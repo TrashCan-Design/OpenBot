@@ -4,10 +4,10 @@ OPENBOT DUAL-ENGINE BROWSER & LINUX REMOTE DESKTOP REVISED IMPLEMENTATION PLAN
 Target File       : imp_update.txt
 Target Repository : https://github.com/TrashCan-Design/OpenBot
 Target Branch     : release/0.1.145 (Branched cleanly from release/0.1.144 at d1769e311)
-Reference Specs   : integrate.txt (506 lines) & Ground-Truth Pasted Specification
-Architecture      : 1. Tier A (Autonomous Headless): h4ckf0r0day/obscura (v0.2.6+ CDP :9222)
-                    2. Tier B (Visual / Interactive): qutebrowser/qutebrowser (DISPLAY :1, CDP :9223)
-                    3. Strict Fallback: Google Chrome (strictly gated behind >= 3 Qutebrowser retries)
+Reference Specs   : integrate.txt (superseded; 506 lines), current.txt, vault-cdp-spec.md
+Architecture      : 1. Tier A (Autonomous Headless): h4ckf0r0day/obscura (v0.2.6+ dynamic CDP)
+                    2. Tier B (Visual / Interactive): qutebrowser/qutebrowser (DISPLAY=:1, dynamic CDP via --qt-flag)
+                    3. Strict Fallback: Google Chrome (strictly gated behind >= 3 Qutebrowser retries or explicit command)
                     4. Auth Vault: AES-256-GCM Encrypted At-Rest Storage (<dataDir>/auth-vault/<botId>.state.json.enc)
                     5. Linux Remote Desktop: trycua/xfce-cua container & VPS (IMAGE_LAYER_VERSION = "8")
                     6. Zero Ungoogled Chromium / Helium anywhere in the stack
@@ -24,7 +24,7 @@ TABLE OF CONTENTS
    6.1  server/browser-engine.ts
    6.2  server/browser/engines.ts & server/browser/config.ts
    6.3  server/browser/auth-vault.ts (New File)
-   6.4  server/browser-runtime.ts & server/browser/dispatch.ts & server/browser/tools.ts
+   6.4  server/browser-runtime.ts, server/browser/dispatch.ts & server/browser/tools.ts
    6.5  server/host/browser.ts, server/host/browser-reclaim.ts & server/browser-lifecycle-cleanup.ts
    6.6  server/browser/service.ts, server/browser/backends.ts & server/browser/cdp/policy.ts
    6.7  server/container-computer.ts, server/vps-computer.ts, server/container-workspace.ts & Dockerfile
@@ -32,6 +32,7 @@ TABLE OF CONTENTS
    6.9  server/system-prompt.ts, server/sandbox-desktop-input.ts & server/computer-tool-list.ts
    6.10 server/routes/browser-viewers.ts, server/routes/desktop-viewer.ts, server/routes/computers.ts & server/index.ts
    6.11 Companion & Android Subsystems (Zero-Change Verification)
+   6.12 deploy/install.sh & deploy/update.sh (Obscura Host Installation)
 7. Unhandled Edge Cases, Security Vulnerabilities & Leakage Vectors
 8. Master Categorized Bugs, Leakage, Test & Logic Table
 9. Comprehensive Unit, Integration & End-to-End Test Matrix
@@ -44,20 +45,24 @@ TABLE OF CONTENTS
 The OpenBot Dual-Engine system splits web automation across two local execution
 tiers while preserving all security invariants on branch release/0.1.145:
 
-- Tier A (Autonomous Headless - Obscura Engine, CDP :9222):
+- Tier A (Autonomous Headless - Obscura Engine, dynamic loopback CDP):
   Lightweight Rust engine for DOM extraction, search, and autonomous actions.
   Driven via `agent-browser --engine obscura` (`AGENT_BROWSER_NAMESPACE=obscura`,
-  ~30-50 MB RAM, 51-85 ms startup).
+  ~30-50 MB RAM, 51-85 ms startup) with Obscura-specific env/flag sanitization.
 
-- Tier B (Visual / Interactive - Qutebrowser on DISPLAY=:1, CDP :9223):
+- Tier B (Visual / Interactive - Qutebrowser on DISPLAY=:1, dynamic loopback CDP):
   Keyboard- and IPC-driven QtWebEngine GUI browser running inside the hardened
-  trycua/xfce-cua container or VPS on DISPLAY=:1, driven via `agent-browser --cdp 9223`
-  (`AGENT_BROWSER_NAMESPACE=qutebrowser`) with 2-letter visual `:hint` badges ([AA], [AB]).
-  Supported by a persistent Auth Vault for logins and cookies.
+  trycua/xfce-cua container or VPS on DISPLAY=:1, launched with an ephemeral
+  loopback port (`--qt-flag "remote-debugging-port=${QUTE_CDP_PORT}"`) and
+  driven via `agent-browser --cdp <port>` (`AGENT_BROWSER_NAMESPACE=qutebrowser`)
+  with 2-letter visual `:hint` badges ([AA], [AB]). Supported by an encrypted
+  Auth Vault for logins, cookies, and multi-tab localStorage.
 
 - Tier C (Strict Last-Resort Fallback - Google Chrome):
-  Disabled by default. Activated ONLY when Qutebrowser hits >= 3 consecutive failures
-  on the current thread (circuit breaker) OR when the user explicitly commands "use chrome".
+  Disabled by default. Activated ONLY when Qutebrowser hits >= 3 consecutive
+  infrastructure failures on the current thread (circuit breaker), when
+  `quteAvailable` is false during fallback, when `OPENBOT_BROWSER_ENGINE=chrome`
+  is set, OR when the user explicitly commands "use chrome".
   Zero Ungoogled Chromium / Helium anywhere in the stack.
 
 Mandatory Invariants for release/0.1.145:
@@ -67,10 +72,14 @@ Mandatory Invariants for release/0.1.145:
    zero guest meeting bots, zero vendor hosting/billing.
 3. Strict openbot / OPENBOT_ / com.openbot.* primary branding for all new identifiers.
    OMB_* and com.openmausbot.* remain only as backward-compatible read fallbacks.
-4. BATCH_RUNNERS = new Set(["run_steps", "run_script"]) in server/computer-tool-list.ts
-   remains intact. CUA computer tools NEVER run arbitrary batch scripts. Batching is
-   achieved via Step 1 (auto-appending snapshot -i) and optional schema-validated
-   browser_batch (capped at 5 steps, zero eval) strictly on the browser MCP server.
+   Do NOT rename `com.openmausbot.app` (`electron-builder.yml:1`, `package.json:16`)
+   or `com.openmausbot.companion` (`android/app/build.gradle.kts:94,98`) mid-release.
+4. BATCH_RUNNERS = new Set(["run_steps", "run_script"]) in server/computer-tool-list.ts:17
+   remains intact. CUA computer tools NEVER run arbitrary batch scripts. Turn reduction
+   is achieved in Phase 1 via `server/browser-runtime.ts:592-625` (which already
+   auto-appends `agent_browser_snapshot` `{ compact: true }` on `agent_browser_open`)
+   and strictly in Phase 2 via optional schema-validated `browser_batch` (<= 5 steps,
+   flat Zod schema, zero eval) strictly on the browser MCP server.
 5. Zero published CDP ports on containers/VPS: preserve dockerPortsAreLocal() in
    server/container-computer.ts and hasNoPublishedPorts() in server/vps-computer.ts.
    Tunnel CDP and MCP over `docker exec -i socat` or Unix sockets.
@@ -78,61 +87,74 @@ Mandatory Invariants for release/0.1.145:
 
 2. CRITICAL RECONCILIATIONS: integrate.txt VS GROUND-TRUTH VS release/0.1.144/145
 --------------------------------------------------------------------------------
-Inspection of release/0.1.144 reveals that the repository already contains most
+Inspection of release/0.1.144/145 reveals that the repository already contains most
 of the routing, namespacing, and lifecycle machinery that integrate.txt attempted
-to build from scratch. Reusing existing primitives reduces the implementation from
-18+ files down to ~6 core files and eliminates major failure modes:
+to build from scratch. Reusing existing primitives eliminates major failure modes:
 
 1. Built-in Routers vs integrate.txt Custom Router:
    - integrate.txt proposed a custom router in server/index.ts and new Companion routes.
    - Ground Truth: server/browser/engines.ts already provides RuntimeRouter (lines 199-278)
      and LiveRouter (lines 287-335) dispatching agentRpc, previewFrame, withSecretInput,
      heldBy, closeIfIdle, closeUnused, open, action, stream, file pickers, and downloads
-     between two engines (old: BrowserRuntime and chrome: ChromeEngine), with MAX_RUNNING
-     caps ({ desktop: 6, server: 4, container: 2 }) and 60s idle sweep (SWEEP_MS = 60_000).
-   - Fix: Wire Obscura and Qutebrowser directly through RuntimeRouter and LiveRouter.
+     between two engines (`#old`: BrowserRuntime and `#chrome`: ChromeEngine `"omb-cdp"`),
+     with MAX_RUNNING caps ({ desktop: 6, server: 4, container: 2 }) and 60s sweep check
+     (SWEEP_MS = 60_000).
+   - Fix: Dispatch Obscura and Qutebrowser through `#old` (`BrowserRuntime`) using
+     `AGENT_BROWSER_NAMESPACE` without changing `RuntimeRouter` or `LiveRouter` routing.
 
 2. Session Namespacing vs Colon Crash Bug:
    - integrate.txt proposed session ID suffixing (${baseSession}:obscura).
    - Ground Truth: server/browser-engine.ts:30-33 (browserRestoreKey) strictly validates
-     session IDs against /^[A-Za-z0-9._-]{1,96}$/. Adding colons causes immediate validation
-     exceptions.
-   - Fix: Use existing server/browser-engine.ts:50-56 AGENT_BROWSER_NAMESPACE env var
-     (/^[a-z0-9]+(?:[_-][a-z0-9]+)*$/) to isolate state into ~/.agent-browser/namespaces/<name>/.
-     Update browserProfileDirectory to include namespace in its SHA-256 hash.
+     session IDs against /^[A-Za-z0-9_.-]{1,96}$/. Adding colons causes immediate
+     validation exceptions and breaks `/api/internal/browser/mcp` `browser.session ===
+     internalCapability.browserSession` (`server/index.ts:13273`).
+   - Fix: Use existing server/browser-engine.ts:50-56,200-207 AGENT_BROWSER_NAMESPACE env
+     var (/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/) to isolate state into
+     ~/.agent-browser/namespaces/<name>/. Update browserProfileDirectory to include
+     namespace in its SHA-256 hash.
 
 3. Qutebrowser Control vs Python Bridge Daemon:
    - integrate.txt proposed a custom Python asyncio daemon (/run/user/1000/openbot-qute-bridge.sock)
      translating actions to Qutebrowser IPC / :jseval.
-   - Ground Truth: Delete the Python bridge entirely. Launch Qutebrowser with
-     `--qt-flag remote-debugging-port=9223` and attach OpenBot's existing CDP path
-     (`--cdp 9223` or ChromeEngine CDP). For `:hint` badges, use a tiny one-shot AF_UNIX helper
-     or keyboard triggers without maintaining a persistent Python daemon.
+   - Ground Truth: Delete the Python bridge entirely. Launch Qutebrowser inside the
+     container with an ephemeral loopback port via `--qt-flag "remote-debugging-port=${QUTE_CDP_PORT}"`
+     and attach OpenBot's existing CDP path (`agent-browser --cdp <port>`). Do NOT put
+     `--remote-allow-origins=*`, leading `--`, or a hardcoded port in `/etc/qutebrowser/config.py`.
 
 4. LLM Turn Reduction (Batching):
-   - integrate.txt proposed a new browser_batch MCP tool, new Companion HTTP routes, and
-     custom step inspection in server/auto-approve.ts.
+   - integrate.txt proposed a new browser_batch MCP tool in Phase 1, new Companion HTTP routes,
+     and custom step inspection in server/auto-approve.ts.
    - Ground Truth:
-     * Step 1: Auto-append `snapshot -i` to every open/navigate response (and URL-changing
-       click/fill responses) in server/browser-runtime.ts, cutting round trips by ~50%
-       with zero new tool schemas, zero auto-approve changes, and zero Companion edits.
-     * Step 2 (Optional): Add browser_batch strictly inside the browser MCP layer (capped
-       at 5 steps, flat Zod schema without discriminatedUnion, no eval).
+     * Phase 1 (Already Landed): `server/browser-runtime.ts:592-625` ALREADY auto-appends
+       `agent_browser_snapshot` (`{ compact: true }`) to every successful `agent_browser_open`
+       response, cutting round trips with zero new tool schemas or Companion edits.
+     * Phase 2 (Deferred): Optional `browser_batch` strictly inside the browser MCP layer
+       (server/browser-runtime.ts + server/browser/tools.ts, capped at 5 steps, flat Zod
+       schema without `oneOf`/`anyOf`/`allOf`/`const`, zero eval).
 
-5. Cookie / State Handoff:
-   - integrate.txt proposed bidirectional CDP cookie synchronization between :9222 and :9223.
-   - Ground Truth: Obscura v0.2.6 drops cookies across restarts via --storage-dir and has
-     unreliable add_cookies(). Bidirectional sync causes race conditions.
-   - Fix: One-way thread escalation. Start on Obscura; escalate and pin to Qutebrowser upon
-     auth wall, CAPTCHA, or user request. Treat Qutebrowser as the persistent login vault
-     backed by an encrypted Auth Vault (server/browser/auth-vault.ts) using AES-256-GCM.
+5. Cookie / State Handoff & Raw CDP Standardization:
+   - integrate.txt proposed bidirectional CDP cookie synchronization using `Storage.*`.
+   - Ground Truth:
+     * Obscura v0.2.6 drops cookies across restarts via --storage-dir and can silently
+       drop `Network.setCookies` cookies.
+     * QtWebEngine exposes `Network.*` for cookies (`Storage.getCookies`/`Storage.setCookies`
+       are Chrome browser-level APIs unavailable in QtWebEngine).
+     * `server/browser/cdp/policy.ts:23` puts `Network.getAllCookies` on the `NEVER` list for
+       `omb-cdp` `CdpSession` (anti-automation guard). Auth Vault instead connects via a raw
+       WebSocket `cdpClient: any` bypassing `policy.ts` entirely (so `policy.ts` needs zero edits).
+   - Fix: One-way thread escalation + AES-256-GCM Auth Vault (`server/browser/auth-vault.ts`)
+     standardized strictly on raw CDP `Network.getAllCookies` / `Network.setCookies` /
+     `Network.getCookies` + `Network.setExtraHTTPHeaders` fallback + multi-tab `Target.getTargets()`
+     localStorage crawl.
 
 6. Android & Companion Scope:
    - integrate.txt proposed 2 new routes in companion/src/routes.ts, syncing leases across
      :8810 and :8799, and editing Android CloudDesktopBrowser.kt.
    - Ground Truth: Zero Companion or Android edits needed. Existing routes
-     GET /api/bots/:id/browser/live, POST /api/bots/:id/browser/action, and CloudDesktopBrowser.kt
-     already route through LiveRouter and POST /api/bots/:id/computer/join.
+     `GET /api/bots/:id/browser/live`, `POST /api/bots/:id/browser/action`,
+     `POST /api/bots/:id/computer/viewer-close` (proxied by `companion/src/proxy.ts:411`),
+     and `CloudDesktopBrowser.kt` already route through `LiveRouter`, `viewer-relay.ts`, and
+     `POST /api/bots/:id/(computer|local-computer)/join`.
 
 7. Windows & Linux Packaging:
    - integrate.txt proposed cross-compiling Obscura via MinGW in build-windows-browser-vendor.mjs.
@@ -156,32 +178,35 @@ The dual-engine integration operates across three clean tiers:
                                           v
 +-----------------------------------------------------------------------------------+
 | OpenBot Server Harness (:8799)                                                    |
-|  - BrowserHost (server/host/browser.ts)                                           |
+|  - BrowserHost (server/host/browser.ts) & BrowserReclaim (browser-reclaim.ts)     |
 |  - RuntimeRouter & LiveRouter (server/browser/engines.ts)                         |
-|      * Intelligent Intent Routing (resolveIntelligentBackend)                     |
-|      * One-Way Thread Pinning (obscura -> qutebrowser -> chrome)                  |
-|      * Circuit Breaker (>= 3 Qutebrowser retries -> Chrome fallback)              |
-|      * 5-Minute Idle Sweep (IDLE_TTL_MS = 300_000, SWEEP_MS = 60_000)             |
-|      * BrowserEgressGate (SOCKS5 127.0.0.1:<port>) & BrowserReclaim Memory Guard  |
-|  - BrowserRuntime (server/browser-runtime.ts) & dispatch.ts                       |
-|      * Auto-append snapshot -i interactive tree on open/navigate                  |
-|      * Optional 5-step browser_batch (browser MCP layer only)                     |
+|      * Intelligent Intent Routing (resolveIntelligentBackend + line-1 kill switch)|
+|      * One-Way Thread Pinning (obscura -> qutebrowser -> chrome) + 24h/500 evict  |
+|      * Circuit Breaker (>= 3 Qutebrowser infra failures -> Chrome fallback)       |
+|      * Idle TTL (IDLE_TTL_MS = 300_000 / browserIdleMs) & 60s Sweep (SWEEP_MS)    |
+|      * BrowserEgressGate (SOCKS5 127.0.0.1:<port>) & WAL stopQutebrowser cleanup  |
+|  - BrowserRuntime (server/browser-runtime.ts)                                     |
+|      * Already auto-appends snapshot on open (L592-625); Phase 2 browser_batch    |
 |  - Auth Vault (server/browser/auth-vault.ts)                                      |
 |      * AES-256-GCM Encrypted State (<dataDir>/auth-vault/<botId>.state.json.enc)   |
-|      * CDP :9223 Export & Domain-Scoped Hydration into :9222                      |
+|      * Raw CDP Network.getAllCookies Export & Domain-Scoped Hydration             |
 +-----------+-----------------------------------+-----------------------------------+
             |                                   |                                   |
    [Default: Headless]                 [Escalated: GUI]                   [Fallback: >=3 fails]
    AGENT_BROWSER_NAMESPACE=obscura     AGENT_BROWSER_NAMESPACE=qutebrowser  ChromeEngine ("omb-cdp")
+   sanitizeEnvForObscura(env)          Ephemeral QUTE_CDP_PORT              daemonControlEnv untouched
             |                                   |                                   |
             v                                   v                                   v
 +------------------------+   +--------------------------------------+   +------------------------+
-| Obscura (:9222)        |   | Qutebrowser on DISPLAY=:1 (:9223)    |   | ChromeEngine (Chrome)  |
-|  - obscura +           |   |  - --qt-flag remote-debugging-port=  |   |  - --remote-debugging- |
-|    obscura-worker      |   |    9223 (+ no-sandbox in container)  |   |    pipe (fd 3/4)       |
-|  - <50ms boot, <60MB   |   |  - :hint badges; SOCKS5 egress proxy |   |  - Host Chrome         |
-|  - Host native OR      |   |  - Profile: workspace/.browser-      |   |    installation        |
-|    container exec -i   |   |    profiles/qutebrowser              |   |                        |
+| Obscura (ephemeral CDP)|   | Qutebrowser on DISPLAY=:1            |   | ChromeEngine (Chrome)  |
+|  - obscura +           |   |  - --qt-flag                         |   |  - --remote-debugging- |
+|    obscura-worker      |   |    remote-debugging-port=${PORT}     |   |    pipe (fd 3/4)       |
+|  - <50ms boot, <60MB   |   |  - c.qt.args=["no-sandbox",          |   |  - Host Chrome         |
+|  - Host native OR      |   |    "disable-dev-shm-usage"]          |   |    installation        |
+|    container exec -i   |   |  - Host mount: <dataDir>/qutebrowser-|   |                        |
+|                        |   |    profiles/<botDigest> ->           |   |                        |
+|                        |   |    /home/cua/.local/share/           |   |                        |
+|                        |   |    openbot-qute/<botId>              |   |                        |
 +------------------------+   +--------------------------------------+   +------------------------+
 ```
 
@@ -189,56 +214,73 @@ The dual-engine integration operates across three clean tiers:
 4. END-TO-END DATA FLOW & MOVEMENT MECHANICS
 --------------------------------------------------------------------------------
 4.1 Normal Autonomous Flow (Obscura Tier A):
-1. Turn begins in server/index.ts (direct turn line 8440, room turn line 10103).
-2. resolveIntelligentBackend evaluates user prompt, active viewer state, and availability.
+1. Turn begins in server/index.ts (direct turn L8439-8451 [L8440], room turn
+   L10101-10105 [L10103]). Mid-turn tool calls hit `POST /api/internal/browser/mcp`
+   (`server/index.ts:13266-13300`, `L13272`), which re-calls `browserIntegration`
+   without `promptText` and preserves the pinned thread state via `threadStates.get(threadId)`.
+2. `resolveIntelligentBackend` checks `OPENBOT_BROWSER_ENGINE === "chrome"` first,
+   then evaluates user prompt, `desktopViewer.hasActiveViewer` + `agentBrowserRuntime.watched`,
+   pinned thread state, and `obscuraAvailable` / `quteAvailable` availability.
    For read-only lookup, scraping, and "search on internet", it selects "obscura".
-3. If `<dataDir>/auth-vault/<botId>.state.json.enc` exists, Auth Vault filters cookies
-   and localStorage strictly matching the target URL's domain/eTLD+1 and injects them
-   into Obscura :9222 via CDP (Storage.setCookies / Page.addScriptToEvaluateOnNewDocument).
-4. BrowserRuntime executes the requested action. On open/navigate, it automatically
-   appends `snapshot -i` (compact interactive accessibility tree with fresh @e1..@eN refs).
-5. Output is scrubbed of credentials via scrubBrowserResult before returning to the model.
+3. Spawn env passes through `sanitizeEnvForObscura(env)` (removing `NO_PROXY`, `no_proxy`,
+   `AGENT_BROWSER_PROXY_BYPASS` and Chrome-only flags in `AGENT_BROWSER_ARGS`).
+4. If `<dataDir>/auth-vault/<botId>.state.json.enc` exists, `hydrateObscuraForUrl` loads it
+   with `Buffer.from(browserEngineEncryptionKey(dataDir), "hex")`, sets `SHARED_BROWSER_UA`,
+   filters cookies by `cookieMatchesHost(c, parsed.hostname)` (respecting `hostOnly` and
+   `__Host-`), injects origin-gated `localStorage` via `Page.addScriptToEvaluateOnNewDocument`,
+   and calls raw CDP `Network.setCookies` followed by `Network.getCookies` verification and
+   `Network.setExtraHTTPHeaders` (`Cookie:`) fallback for any cookies dropped by Obscura v0.2.6.
+5. BrowserRuntime executes the requested action. `agent_browser_open` already auto-appends
+   `agent_browser_snapshot` `{ compact: true }` (`server/browser-runtime.ts:592-625`).
+6. Output is scrubbed of credentials before returning to the model.
 
 4.2 Escalation & One-Way Pinning (Qutebrowser Tier B):
 1. Escalation triggers:
    - Explicit prompt: "use chrome", "open gui", "show me the browser".
    - Interactive intent: checkout, booking, login, 2FA, CAPTCHA, form submit.
-   - Autonomous auth-failure: Obscura returns HTTP 401/403 or redirects to /login.
-   - User opens Desktop Viewer or Browser Panel.
-2. setThreadState pins the thread to "qutebrowser". Once pinned, the thread never
-   downgrades back to Obscura.
-3. If running inside trycua/xfce-cua container, Qutebrowser renders on DISPLAY=:1.
-   Tool calls dispatch over CDP :9223.
-4. When complex UI elements cannot be clicked via @eN refs, the model triggers `:hint all`
-   and types the 2-letter visual badge ([AA], [AB]).
+   - Autonomous auth-failure: `requiresEscalation(statusCode, finalUrl)` detects HTTP 401/403
+     or redirect to `/login`, `/signin`, `/sign-in`, `/oauth`, `/auth`.
+   - User opens Desktop Viewer (`desktopViewer.hasActiveViewer`) or Browser Panel (`watched`).
+2. `setThreadState` pins the thread to "qutebrowser" (or `"chrome"` if `!quteAvailable`).
+   Once pinned, the thread never downgrades back to Obscura.
+3. If running inside trycua/xfce-cua container, Qutebrowser renders on DISPLAY=:1 with an
+   ephemeral loopback port allocated via `allocateQutebrowserCdpPort()` / `unusedLoopbackPort()`
+   and passed via `--qt-flag "remote-debugging-port=${QUTE_CDP_PORT}"`.
+4. When complex UI elements cannot be clicked via `@eN` refs, the model triggers `:hint all`
+   and types the 2-letter visual badge (`[AA]`, `[AB]`).
 
 4.3 Auth Vault Export & Persistence:
 1. Triggers for export:
-   - Live takeover ends (POST /api/bots/:id/computer/leave or viewer lease timeout).
-   - Turn completes where URL moved off /login, /signin, /oauth, or /auth.
-   - Immediately before 5-minute idle reap closes Qutebrowser.
-   - During graceful server shutdown (SIGTERM/SIGINT).
-2. Exporter attaches to CDP :9223, calls Storage.getCookies (capturing decrypted
-   HttpOnly and Secure cookies), evaluates window.localStorage on open origins,
-   encrypts the payload using AES-256-GCM with the 32-byte key derived from
-   browser-engine-key, and writes atomically to `<dataDir>/auth-vault/<botId>.state.json.enc`.
-3. QtWebEngine flushes its SQLite WAL checkpoint during a <=3s SIGTERM grace window.
+   - Live takeover ends via `POST /api/bots/:id/computer/viewer-close` (`server/index.ts:15448-15458`;
+     note: `POST /api/bots/:id/computer/leave` does NOT exist) or `POST /api/bots/:id/computer/control`
+     with `action === "release"` (`server/index.ts:15435-15443`) or viewer lease timeout.
+   - Turn completes where URL moved off `/login`, `/signin`, `/oauth`, or `/auth`.
+   - Immediately before idle reap closes Qutebrowser (`agentBrowserRuntime.onIdleClose`).
+   - During `gracefulShutdown` (`server/index.ts:15776-15780`).
+2. Exporter connects a raw `cdpClient: any` to Qutebrowser's dynamic CDP port, calls
+   `Network.getAllCookies` (retaining session cookies `c.session === true || c.expires <= 0`
+   and unexpired persistent cookies, plus `hostOnly`), crawls `window.localStorage` across
+   all `"page"` targets via `Target.getTargets()` -> `Target.attachToTarget`, encrypts using
+   AES-256-GCM with `Buffer.from(browserEngineEncryptionKey(dataDir), "hex")` (`server/browser-engine.ts:517-528`),
+   and writes atomically to `<dataDir>/auth-vault/<botId>.state.json.enc`.
+3. `stopQutebrowser()` sends `SIGTERM`, waits up to 3s for QtWebEngine exit, runs
+   `sqlite3 .../data/Cache/Cookies "PRAGMA wal_checkpoint(TRUNCATE);"`, and only then sends `SIGKILL`.
 
 4.4 Circuit Breaker & Fallback (Google Chrome Tier C):
-1. recordQutebrowserOutcome tracks consecutive failures (CDP disconnect, startup timeout,
-   unsupported upload, crashed tab).
+1. `recordQutebrowserOutcome` in `RuntimeRouter` `afterCall` tracks consecutive infrastructure
+   failures (CDP disconnect, startup timeout, unsupported upload, crashed tab).
 2. When failures reach >= 3, the circuit breaker trips:
-   - Thread state updates: backend = "chrome", pinned = true.
-   - ChromeEngine launches managed Google Chrome via pipe or local socket.
+   - Thread state updates: `backend = "chrome"`, `pinned = true`.
+   - `ChromeEngine` (`"omb-cdp"`) launches managed Google Chrome via `--remote-debugging-pipe`.
    - Notice prepended to model output informing it that refs are reset.
-3. Normal application errors (bad CSS selector, 404 response) DO NOT increment the circuit breaker.
+3. Normal page/application errors (bad CSS selector, HTTP 404) DO NOT increment the circuit breaker.
 
 4.5 1 GB Ubuntu VM & Tailscale Portability:
 - Obscura runs headless using ~30-50 MB RAM, allowing 1 GB VMs to perform web scraping
   without triggering the 400 MB Chrome thrash barrier.
-- Users can log into sites once using Qutebrowser on their PC, copy the encrypted
-  `<botId>.state.json.enc` vault over Tailscale to their 1 GB VPS, and Obscura will
-  scrape authenticated pages in ~50 MB RAM with zero GUI overhead.
+- Users can log into sites once using Qutebrowser on their PC, copy `<botId>.state.json.enc`
+  (and `browser-engine-key`) over Tailscale to their 1 GB VPS, and Obscura will scrape
+  authenticated pages in ~50 MB RAM with zero GUI overhead.
 
 
 5. CONFIGURATION & ENVIRONMENT SECURITY MATRIX (BOX_ENV_* & CREDENTIAL STRIPPING)
@@ -246,46 +288,83 @@ The dual-engine integration operates across three clean tiers:
 Blocking Security Prerequisite:
 server/bot-box/env.ts:36 currently includes `"OPENBOT_"` and `"OPENMAUSBOT_"` in
 BOX_ENV_PREFIXES, which blanket-allows any new OPENBOT_* secret directly into
-sandboxed bot shells. This must be corrected before adding dual-engine secrets.
+sandboxed bot shells. This MUST be corrected before adding dual-engine secrets.
 
 5.1 server/bot-box/env.ts Hardening:
-- Remove `"OPENBOT_"` and `"OPENMAUSBOT_"` from `BOX_ENV_PREFIXES`.
-- Add explicit `BOX_ENV_OPENBOT_NAMES`:
-  `OPENBOT_RESOURCES_PATH`, `OPENBOT_AGENT_BROWSER_PATH`, `OPENBOT_MCP_CONFIG`,
-  `OPENBOT_ACP_SHARED_RECYCLE_MS`, and connector-proxy vars (`OPENBOT_CONNECTOR_*`).
-- Add to `BOX_ENV_NEVER`:
-  `OPENBOT_CONTROL_TOKEN`, `OPENBOT_DATA_DIR`, `OPENBOT_AUTH_VAULT_KEY`,
-  `OPENBOT_BROWSER_CONNECTION`, `OPENBOT_BROWSER_IDLE_TTL_MS`, `OPENBOT_PUBLIC_URL`,
-  `OPENMAUSBOT_TOKEN`, `OPENMAUSBOT_URL`, `OPENMAUSBOT_CUA_SDK_LIBRARY`.
-- Add to `BOX_ENV_NEVER_PREFIXES`:
-  `"OPENBOT_CLOUD_"`.
-- In `boxEnvironmentAllows`, guard line 54:
-  `if (allow.has(name) && !name.startsWith("OMB_") && !name.startsWith("OPENBOT_")) return true;`
-  (Preserves instanceEnvNames allow-list for per-instance OPENMAUSBOT_COMPANY_API_KEY).
+Verified lines in `server/bot-box/env.ts` (79 lines):
+- Remove `"OPENBOT_"` and `"OPENMAUSBOT_"` from `BOX_ENV_PREFIXES` (`L36`).
+- Add explicit `export const BOX_ENV_OPENBOT_NAMES: ReadonlySet<string>`:
+  `"OPENBOT_MCP_CONFIG"`, `"OPENBOT_RESOURCES_PATH"`, `"OPENBOT_AGENT_BROWSER_PATH"`,
+  `"OPENBOT_ACP_SHARED_RECYCLE_MS"`, `"OPENBOT_CONNECTOR_UPSTREAM_URL"`,
+  `"OPENBOT_CONNECTOR_UPSTREAM_HEADERS"`, `"OPENBOT_CONNECTOR_TOKEN"`,
+  `"OPENBOT_CONNECTOR_ALLOWED_TOOLS"`, `"OPENBOT_CONNECTOR_SERVICE_SLUGS"`,
+  `"OPENBOT_CONNECTOR_APP_TOOLS"`, `"OPENBOT_CONNECTOR_APP_TOOL_NAMES"`,
+  `"OPENBOT_HARNESS_URL"`, `"OPENBOT_BOT_ID"`, `"OPENBOT_THREAD_ID"`,
+  `"OPENBOT_COMMS_TOKEN"`.
+- Extend `BOX_ENV_NEVER` (`L43-46`):
+  `"OPENBOT_CONTROL_TOKEN"`, `"OPENBOT_DATA_DIR"`, `"OPENBOT_AUTH_VAULT_KEY"`,
+  `"OPENBOT_BROWSER_CONNECTION"`, `"OPENBOT_BROWSER_IDLE_TTL_MS"`, `"OPENBOT_PUBLIC_URL"`,
+  `"OPENMAUSBOT_TOKEN"`, `"OPENMAUSBOT_URL"`, `"OPENMAUSBOT_CUA_SDK_LIBRARY"`.
+- Extend `BOX_ENV_NEVER_PREFIXES` (`L47`): `["OMB_CLOUD_", "OPENBOT_CLOUD_"]`.
+- Update `boxEnvironmentAllows` (`L52-58`):
+  ```typescript
+  export function boxEnvironmentAllows(name: string, deny: ReadonlySet<string> = new Set(), allow: ReadonlySet<string> = new Set()): boolean {
+    if (BOX_ENV_NEVER.has(name) || BOX_ENV_NEVER_PREFIXES.some((prefix) => name.startsWith(prefix))) return false;
+    // CRITICAL: Guard ONLY with !name.startsWith("OPENBOT_") here — do NOT add !name.startsWith("OPENMAUSBOT_"),
+    // because OPENMAUSBOT_COMPANY_API_KEY (server/managed-desktop.ts:71,75; server/drivers/codex.ts:125)
+    // relies on `allow` (instanceEnvNames) once "OPENMAUSBOT_" is removed from BOX_ENV_PREFIXES.
+    if (allow.has(name) && !name.startsWith("OMB_") && !name.startsWith("OPENBOT_")) return true;
+    if (deny.has(name)) return false;
+    if (name.startsWith("OMB_")) return BOX_ENV_OMB_NAMES.has(name) || BOX_ENV_OMB_PREFIXES.some((prefix) => name.startsWith(prefix));
+    if (name.startsWith("OPENBOT_")) return BOX_ENV_OPENBOT_NAMES.has(name);
+    if (name.startsWith("OPENMAUSBOT_")) return false;
+    return BOX_ENV_NAMES.has(name) || BOX_ENV_PREFIXES.some((prefix) => name.startsWith(prefix));
+  }
+  ```
 
-5.2 server/credential-env.ts Hardening:
-- Keep `export const CONTROL_PLANE_ENV_PREFIX = "OMB_CLOUD_";` for backward compatibility.
-- Add `export const CONTROL_PLANE_ENV_PREFIXES = ["OMB_CLOUD_", "OPENBOT_CLOUD_"] as const;`.
-- Add OPENBOT_* secrets to `CONTROL_PLANE_ENV` and `WORKSPACE_CREDENTIAL_ENV`.
-- Update `stripWorkspaceCredentialEnv` to perform case-insensitive stripping for Windows.
+5.2 server/credential-env.ts Hardening (Parity Fixes):
+Verified lines in `server/credential-env.ts` (94 lines):
+- Keep `export const CONTROL_PLANE_ENV_PREFIX = "OMB_CLOUD_";` (`L44`) for backward compatibility,
+  and add `export const CONTROL_PLANE_ENV_PREFIXES = ["OMB_CLOUD_", "OPENBOT_CLOUD_"] as const;`.
+- Extend `CONTROL_PLANE_ENV` (`L43`) with `"OPENBOT_LICENSE_KEY"`, `"OPENBOT_INSTALLATION_CREDENTIAL"`,
+  `"OPENBOT_CONTROL_TOKEN"`, `"OPENBOT_AUTH_VAULT_KEY"`, `"OPENBOT_DATA_DIR"`, `"OPENBOT_PUBLIC_URL"`.
+- Extend `WORKSPACE_CREDENTIAL_ENV` (`L5-40`) with OPENBOT_* equivalents:
+  `"OPENBOT_BROWSER_CONNECTION"`, `"OPENBOT_USER_DATA"`, `"OPENBOT_BOAT_API"`,
+  `"OPENBOT_CLOUD_BOAT_TOKEN"`, `"OPENBOT_CLOUD_VOICE_TOKEN"`, `"OPENBOT_CLOUD_DECIDER_TOKEN"`,
+  `"OPENBOT_CLOUD_AI_TOKEN"`, `"OPENBOT_CLOUD_X_TOKEN"`, `"OPENBOT_CLOUD_CONNECTED_APPS_GRANT"`,
+  `"OPENBOT_GROQ_API_KEY"`, `"OPENBOT_GREENFERENCE_API_KEY"`, `"OPENBOT_META_API_KEY"`,
+  `"OPENBOT_DEEPSEEK_API_KEY"`, `"OPENBOT_ANTHROPIC_API_KEY"`, `"OPENBOT_ANTHROPIC_API_URL"`,
+  `"OPENBOT_OPENAI_API_KEY"`, `"OPENBOT_OPENROUTER_API_KEY"`, `"OPENBOT_TTS_KEY"`.
+- Update `stripControlPlaneEnv` (`L47-52`) to check `CONTROL_PLANE_ENV_PREFIXES.some((prefix) => name.startsWith(prefix))`.
+- Update `stripWorkspaceCredentialEnv` (`L54-57`) to compare `WORKSPACE_CREDENTIAL_ENV` case-insensitively
+  for Windows parity (currently `L55` deletes exact case only):
+  ```typescript
+  const WORKSPACE_CREDENTIAL_UPPER = new Set<string>(WORKSPACE_CREDENTIAL_ENV.map((k) => k.toUpperCase()));
+  export function stripWorkspaceCredentialEnv(env: Record<string, string | undefined>): void {
+    for (const key of Object.keys(env)) {
+      if (WORKSPACE_CREDENTIAL_UPPER.has(key.toUpperCase())) delete env[key];
+    }
+    stripControlPlaneEnv(env);
+  }
+  ```
 
 5.3 Configuration Schema (server/browser/config.ts):
 ```typescript
 export type BrowserEngineKind = "agent-browser" | "chrome" | "dual";
 
 export const browserEngineConfigSchema = z.object({
-  attachCdpUrl: z.string().url().optional(),
-  chromePath: z.string().min(1).optional(),
+  attachCdpUrl: z.string().trim().max(2048).refine((value) => value === "" || isValidCdpTarget(value),
+    { message: "browserEngine.attachCdpUrl must be a CDP port (1-65535) or an http(s)/ws(s) URL" }).optional(),
   idleTimeoutMinutes: z.number().int().min(1).max(60).optional(),
   egress: browserEgressConfigSchema.optional(),
   engine: z.enum(["agent-browser", "chrome", "dual"]).optional(),
   dual: z.object({
-    obscuraPort: z.number().int().min(1024).max(65535).default(9222),
-    qutebrowserPort: z.number().int().min(1024).max(65535).default(9223),
+    obscuraPort: z.number().int().min(1024).max(65535).optional(),
+    qutebrowserPort: z.number().int().min(1024).max(65535).optional(),
     idleTtlMs: z.number().int().min(10_000).max(3_600_000).default(300_000),
     qutebrowserCircuitThreshold: z.number().int().min(1).max(10).default(3),
   }).strict().optional(),
-}).strict();
+});
 ```
 
 
@@ -294,12 +373,18 @@ export const browserEngineConfigSchema = z.object({
 
 6.1 server/browser-engine.ts
 -----------------------------
-Add intelligent intent router, Qutebrowser outcome recorder, and namespace isolation:
+Add after `browserRestoreKey` (line 33): intelligent intent router with line-1
+`OPENBOT_BROWSER_ENGINE=chrome` kill switch, `!quteAvailable` fallbacks to `"chrome"`,
+bounded `threadStates` TTL/size eviction, Obscura env sanitizer (`daemonControlEnv` at
+L78-85 stays untouched for Chrome), and namespace-isolated `browserProfileDirectory`:
 
 ```typescript
 export type BrowserBackend = "obscura" | "qutebrowser" | "chrome";
 
 const QUTE_MAX_RETRIES_BEFORE_CHROME = 3;
+const THREAD_STATE_TTL_MS = 24 * 60 * 60 * 1000;
+const THREAD_STATE_MAX = 500;
+
 const EXPLICIT_CHROME = /\b(?:use|with|in|via|open\s+in|switch\s+to)\s+(?:google\s+)?chrome\b/i;
 const EXPLICIT_QUTE = /\b(?:use|with|in|via|open\s+in|switch\s+to)\s+(?:qutebrowser|qt\s*browser|gui\s*browser)\b/i;
 const EXPLICIT_OBSCURA = /\b(?:use|with|in|via|switch\s+to)\s+obscura\b/i;
@@ -308,7 +393,7 @@ const REQUIRES_GUI_INTENT = /\b(?:log\s*in|sign\s*in|sign\s*up|register|2fa|otp|
 const SCRAPE_OR_READ_INTENT = /\b(?:scrape|crawl|extract|fetch|parse|summarize|summary|read|get\s+(?:price|prices|data|text|links|news|status|headlines)|monitor|check\s+(?:price|status|stock)|compare|research|find\s+out)\b/i;
 const SEARCH_INTERNET_INTENT = /\b(?:search\s+(?:on\s+)?(?:the\s+)?(?:internet|web|online)|look\s+up\s+online|web\s+search|google\s+for)\b/i;
 
-interface ThreadBrowserState {
+export interface ThreadBrowserState {
   backend: BrowserBackend;
   quteFailures: number;
   pinned: boolean;
@@ -317,6 +402,25 @@ interface ThreadBrowserState {
 
 const threadStates = new Map<string, ThreadBrowserState>();
 
+function evictThreadStates(): void {
+  const now = Date.now();
+  for (const [id, state] of threadStates) {
+    if (now - state.updatedAt > THREAD_STATE_TTL_MS) threadStates.delete(id);
+  }
+  if (threadStates.size > THREAD_STATE_MAX) {
+    const oldest = [...threadStates.entries()].sort((a, b) => a[1].updatedAt - b[1].updatedAt);
+    for (const [id] of oldest.slice(0, threadStates.size - THREAD_STATE_MAX)) {
+      threadStates.delete(id);
+    }
+  }
+}
+
+setInterval(evictThreadStates, 60_000).unref();
+
+export function getThreadBrowserState(threadId: string): ThreadBrowserState | undefined {
+  return threadStates.get(threadId);
+}
+
 export function resolveIntelligentBackend(input: {
   threadId: string;
   promptText: string;
@@ -324,6 +428,9 @@ export function resolveIntelligentBackend(input: {
   obscuraAvailable: boolean;
   quteAvailable: boolean;
 }): BrowserBackend {
+  // Line-1 emergency kill switch (Rollout/Rollback guarantee)
+  if (process.env.OPENBOT_BROWSER_ENGINE === "chrome") return "chrome";
+
   const { threadId, promptText, hasActiveViewer, obscuraAvailable, quteAvailable } = input;
   const state = threadStates.get(threadId) ?? {
     backend: "obscura",
@@ -346,32 +453,41 @@ export function resolveIntelligentBackend(input: {
   // 2. Circuit breaker: if already escalated to Chrome after >=3 Qute failures, stay on Chrome
   if (state.pinned && state.backend === "chrome") return "chrome";
 
-  // 3. Active live desktop viewer requires visible Qutebrowser on DISPLAY=:1
-  if (hasActiveViewer && quteAvailable) {
-    return setThreadState(threadId, "qutebrowser", state.quteFailures, true);
+  // 3. Active live desktop/browser viewer requires visible GUI; fall back to Chrome if Qutebrowser unavailable
+  if (hasActiveViewer) {
+    return quteAvailable
+      ? setThreadState(threadId, "qutebrowser", state.quteFailures, true)
+      : "chrome";
   }
 
-  // 4. Thread already escalated to Qutebrowser: preserve one-way stability
+  // 4. Thread already escalated to Qutebrowser: preserve one-way stability while Qutebrowser is up
   if (state.pinned && state.backend === "qutebrowser") {
-    return state.quteFailures >= QUTE_MAX_RETRIES_BEFORE_CHROME ? "chrome" : "qutebrowser";
+    if (state.quteFailures >= QUTE_MAX_RETRIES_BEFORE_CHROME) return "chrome";
+    return quteAvailable ? "qutebrowser" : "chrome";
   }
 
-  // 5. Intelligent intent classification
+  // 5. Intelligent intent classification (also handles empty promptText mid-turn lookups via step 4)
   const needsGui = REQUIRES_GUI_INTENT.test(promptText);
   const isSearch = SEARCH_INTERNET_INTENT.test(promptText);
   const isScrapeOrRead = SCRAPE_OR_READ_INTENT.test(promptText);
 
   if (needsGui) {
-    return quteAvailable ? setThreadState(threadId, "qutebrowser", 0, true) : setThreadState(threadId, "chrome", 0, true);
+    return quteAvailable
+      ? setThreadState(threadId, "qutebrowser", 0, true)
+      : setThreadState(threadId, "chrome", 0, true);
   }
   if (isSearch) {
-    return obscuraAvailable ? setThreadState(threadId, "obscura", 0, false) : setThreadState(threadId, "qutebrowser", 0, true);
+    return obscuraAvailable
+      ? setThreadState(threadId, "obscura", 0, false)
+      : (quteAvailable ? setThreadState(threadId, "qutebrowser", 0, true) : "chrome");
   }
   if (isScrapeOrRead && obscuraAvailable) {
     return setThreadState(threadId, "obscura", 0, false);
   }
 
-  return obscuraAvailable ? setThreadState(threadId, "obscura", 0, false) : setThreadState(threadId, "qutebrowser", 0, true);
+  return obscuraAvailable
+    ? setThreadState(threadId, "obscura", 0, false)
+    : (quteAvailable ? setThreadState(threadId, "qutebrowser", 0, true) : "chrome");
 }
 
 export function recordQutebrowserOutcome(threadId: string, ok: boolean): BrowserBackend {
@@ -404,6 +520,21 @@ function setThreadState(threadId: string, backend: BrowserBackend, quteFailures:
   return backend;
 }
 
+/** Keep daemonControlEnv (L78-85) untouched for Chrome; sanitize env exclusively for Obscura spawns. */
+export function sanitizeEnvForObscura(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const cleaned: NodeJS.ProcessEnv = { ...env };
+  delete cleaned.NO_PROXY;
+  delete cleaned.no_proxy;
+  delete cleaned.AGENT_BROWSER_PROXY_BYPASS;
+  if (cleaned.AGENT_BROWSER_ARGS) {
+    cleaned.AGENT_BROWSER_ARGS = cleaned.AGENT_BROWSER_ARGS
+      .split("\n")
+      .filter((flag) => !/^--(profile|state|extension|headed|args)(?:=|$)/.test(flag.trim()))
+      .join("\n");
+  }
+  return cleaned;
+}
+
 export function browserProfileDirectory(session: string, dataDir = DATA_DIR, namespace?: string): string {
   if (!/^[A-Za-z0-9_.-]{1,96}$/.test(session)) throw new Error("Invalid browser session.");
   const VALID_NAMESPACE = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/;
@@ -416,21 +547,29 @@ export function browserProfileDirectory(session: string, dataDir = DATA_DIR, nam
 
 6.2 server/browser/engines.ts & server/browser/config.ts
 -------------------------------------------------------
-Increase idle reap timeout to 5 minutes (300_000 ms) configurable via OPENBOT_BROWSER_IDLE_TTL_MS:
-
-```typescript
-// server/browser/engines.ts:48
-export const IDLE_TTL_MS = Number(process.env.OPENBOT_BROWSER_IDLE_TTL_MS) || 5 * 60_000; // 300_000 ms
-const SWEEP_MS = 60_000; // check every 60s, but only reap sessions idle > IDLE_TTL_MS (5 min)
-
-// Wire the selected engine directly through RuntimeRouter and LiveRouter
-// Preserves MAX_RUNNING ({ desktop: 6, server: 4, container: 2 })
-```
+Verified structure in `server/browser/engines.ts` (335 lines):
+- `CHROME_ENGINE = "omb-cdp"` (`L25`), `chromeTarget(session, spec)` (`L29-32`),
+  `MAX_RUNNING` (`L40`), `SWEEP_MS = 60_000` (`L41`), `RuntimeRouter` (`L199-278`),
+  `LiveRouter` (`L287-335`).
+- Add `IDLE_TTL_MS` beside `SWEEP_MS` (`L41`):
+  ```typescript
+  export const IDLE_TTL_MS = Number(process.env.OPENBOT_BROWSER_IDLE_TTL_MS) || 5 * 60_000; // 300_000 ms
+  const SWEEP_MS = 60_000;
+  ```
+- Explicit `#old` (`BrowserRuntime`) dispatch: `RuntimeRouter.agentRpc` (`L216-236`) and
+  `LiveRouter.open`/`action` (`L296-306`) check `chromeTarget(session, spec)` (`spec.command === CHROME_ENGINE`).
+  Both Obscura (`AGENT_BROWSER_NAMESPACE=obscura`) and Qutebrowser (`AGENT_BROWSER_NAMESPACE=qutebrowser`)
+  run via `agent-browser` specs, so both automatically route through `#old` (`BrowserRuntime`)
+  and `BrowserLive` with zero changes to `RuntimeRouter`/`LiveRouter` method bodies.
+- `server/browser/config.ts`: extend `BrowserEngineKind` (`L19`) and `browserEngineKind` (`L38-40`)
+  with `"dual"` and add the `dual` Zod object from §5.3.
 
 
 6.3 server/browser/auth-vault.ts (New File)
 ------------------------------------------
-Encrypted at-rest Auth Vault for state continuity:
+Verified TypeScript specification (standardizes strictly on raw `cdpClient: any` with
+`Network.*`; drops `Storage.*`; exports `SHARED_BROWSER_UA`; fixes all 6 Auth Vault bugs;
+simplifies multi-tab `localStorage` crawling via `Target.getTargets()`):
 
 ```typescript
 import crypto from "node:crypto";
@@ -445,10 +584,11 @@ export interface VaultCookie {
   value: string;
   domain: string;
   path: string;
-  expires: number;
+  expires: number; // Unix seconds; <= 0 = session
   httpOnly: boolean;
   secure: boolean;
   sameSite?: "Strict" | "Lax" | "None";
+  hostOnly?: boolean;
 }
 
 export interface BotAuthVault {
@@ -482,49 +622,102 @@ export async function saveEncryptedVault(
   await fs.rename(tmp, file);
 }
 
+/** Return null ONLY on ENOENT; rethrow AES-GCM auth-tag/JSON/I/O errors so a wrong key never wipes the vault. */
 export async function loadEncryptedVault(
   dataDir: string,
   botId: string,
   key32: Buffer,
 ): Promise<BotAuthVault | null> {
+  let raw: Buffer;
   try {
-    const raw = await fs.readFile(vaultPath(dataDir, botId));
-    const iv = raw.subarray(0, 12);
-    const tag = raw.subarray(12, 28);
-    const ciphertext = raw.subarray(28);
-    const decipher = crypto.createDecipheriv("aes-256-gcm", key32, iv);
-    decipher.setAuthTag(tag);
-    const json = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
-    return JSON.parse(json) as BotAuthVault;
-  } catch {
-    return null;
+    raw = await fs.readFile(vaultPath(dataDir, botId));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
   }
+  const iv = raw.subarray(0, 12);
+  const tag = raw.subarray(12, 28);
+  const ciphertext = raw.subarray(28);
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key32, iv);
+  decipher.setAuthTag(tag);
+  const json = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+  return JSON.parse(json) as BotAuthVault;
 }
 
-function cookieMatchesHost(cookieDomain: string, hostname: string): boolean {
-  const clean = cookieDomain.replace(/^\./, "").toLowerCase();
+function cookieMatchesHost(c: VaultCookie, hostname: string): boolean {
+  const clean = c.domain.replace(/^\./, "").toLowerCase();
   const host = hostname.toLowerCase();
+  if (c.hostOnly) return host === clean;
   return host === clean || host.endsWith(`.${clean}`);
 }
 
+type RawCdpClient = {
+  send(method: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
+};
+
+async function crawlAllLocalStorage(cdpClient: RawCdpClient): Promise<Record<string, Record<string, string>>> {
+  const result: Record<string, Record<string, string>> = {};
+  const { targetInfos } = await cdpClient.send("Target.getTargets", {}) as {
+    targetInfos: Array<{ targetId: string; type: string; url: string }>;
+  };
+  for (const target of (targetInfos ?? []).filter((t) => t.type === "page")) {
+    try {
+      const { sessionId } = await cdpClient.send("Target.attachToTarget", {
+        targetId: target.targetId,
+        flatten: true,
+      }) as { sessionId: string };
+      try {
+        const evalRes = await cdpClient.send("Runtime.evaluate", {
+          sessionId,
+          expression: `(() => {
+            if (!location.origin || location.origin === "null") return null;
+            const entries = {};
+            for (let i = 0; i < localStorage.length; i++) {
+              const k = localStorage.key(i);
+              if (k) entries[k] = localStorage.getItem(k);
+            }
+            return { origin: location.origin, entries };
+          })()`,
+          returnByValue: true,
+        }) as { result?: { value?: { origin?: string; entries?: Record<string, string> } } };
+        const active = evalRes?.result?.value;
+        if (active?.origin && active?.entries && Object.keys(active.entries).length > 0) {
+          result[active.origin] = { ...(result[active.origin] ?? {}), ...active.entries };
+        }
+      } finally {
+        await cdpClient.send("Target.detachFromTarget", { sessionId });
+      }
+    } catch {
+      // Skip non-page/unattachable targets
+    }
+  }
+  return result;
+}
+
 export async function exportFromQutebrowserCdp(
-  cdpClient: any,
+  cdpClient: RawCdpClient,
   dataDir: string,
   botId: string,
   key32: Buffer,
 ): Promise<BotAuthVault> {
   const existing = (await loadEncryptedVault(dataDir, botId, key32)) ?? {
-    version: 1,
+    version: 1 as const,
     updatedAt: 0,
     cookies: [],
     localStorageByOrigin: {},
   };
 
-  const { cookies } = await cdpClient.send("Network.getAllCookies", {});
+  // Raw CDP client bypasses omb-cdp policy.ts; Qutebrowser/QtWebEngine supports Network.*, not Storage.*
+  const { cookies } = await cdpClient.send("Network.getAllCookies", {}) as {
+    cookies: Array<{
+      name: string; value: string; domain: string; path: string; expires: number;
+      httpOnly: boolean; secure: boolean; sameSite?: string; session?: boolean; hostOnly?: boolean;
+    }>;
+  };
   const nowSec = Math.floor(Date.now() / 1000);
   const liveCookies: VaultCookie[] = (cookies ?? [])
-    .filter((c: any) => c.expires === -1 || c.expires > nowSec)
-    .map((c: any) => ({
+    .filter((c) => c.session === true || c.expires <= 0 || c.expires > nowSec)
+    .map((c) => ({
       name: c.name,
       value: c.value,
       domain: c.domain,
@@ -532,27 +725,12 @@ export async function exportFromQutebrowserCdp(
       expires: c.expires,
       httpOnly: Boolean(c.httpOnly),
       secure: Boolean(c.secure),
-      sameSite: c.sameSite,
+      sameSite: c.sameSite as VaultCookie["sameSite"],
+      hostOnly: Boolean(c.hostOnly),
     }));
 
-  const evalRes = await cdpClient.send("Runtime.evaluate", {
-    expression: `(() => {
-      if (!location.origin || location.origin === "null") return null;
-      const entries = {};
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k) entries[k] = localStorage.getItem(k);
-      }
-      return { origin: location.origin, entries };
-    })()`,
-    returnByValue: true,
-  });
-
-  const mergedStorage = { ...existing.localStorageByOrigin };
-  const active = evalRes?.result?.value;
-  if (active?.origin && active?.entries && Object.keys(active.entries).length > 0) {
-    mergedStorage[active.origin] = active.entries;
-  }
+  const crawledStorage = await crawlAllLocalStorage(cdpClient);
+  const mergedStorage = { ...existing.localStorageByOrigin, ...crawledStorage };
 
   const nextVault: BotAuthVault = {
     version: 1,
@@ -565,13 +743,30 @@ export async function exportFromQutebrowserCdp(
   return nextVault;
 }
 
+export async function mergeLogoutStorage(
+  dataDir: string,
+  botId: string,
+  key32: Buffer,
+  origin: string,
+): Promise<void> {
+  const existing = await loadEncryptedVault(dataDir, botId, key32);
+  if (!existing) return;
+  const mergedStorage = { ...existing.localStorageByOrigin };
+  delete mergedStorage[origin];
+  await saveEncryptedVault(dataDir, botId, key32, {
+    ...existing,
+    localStorageByOrigin: mergedStorage,
+    updatedAt: Date.now(),
+  });
+}
+
 export async function hydrateObscuraForUrl(
-  obscuraCdp: any,
+  obscuraCdp: RawCdpClient,
   targetUrl: string,
   dataDir: string,
   botId: string,
   key32: Buffer,
-): Promise<{ hydratedCookies: number }> {
+): Promise<{ hydratedCookies: number; requiresEscalation?: true }> {
   const vault = await loadEncryptedVault(dataDir, botId, key32);
   if (!vault) return { hydratedCookies: 0 };
 
@@ -582,8 +777,9 @@ export async function hydrateObscuraForUrl(
   await obscuraCdp.send("Network.setUserAgentOverride", { userAgent: SHARED_BROWSER_UA });
 
   const matchingCookies = vault.cookies.filter(
-    (c) => cookieMatchesHost(c.domain, parsed.hostname) &&
-      (c.expires === -1 || c.expires > nowSec) &&
+    (c) =>
+      cookieMatchesHost(c, parsed.hostname) &&
+      (c.session === true || c.expires <= 0 || c.expires > nowSec) &&
       (!c.secure || parsed.protocol === "https:"),
   );
 
@@ -603,176 +799,462 @@ export async function hydrateObscuraForUrl(
 
   if (matchingCookies.length > 0) {
     await obscuraCdp.send("Network.setCookies", {
-      cookies: matchingCookies.map((c) => ({
-        name: c.name,
-        value: c.value,
-        domain: c.domain,
-        path: c.path,
-        expires: c.expires === -1 ? undefined : c.expires,
-        httpOnly: c.httpOnly,
-        secure: c.secure,
-        sameSite: c.sameSite,
-      })),
+      cookies: matchingCookies.map((c) => {
+        const isHostOnly = c.hostOnly || c.name.startsWith("__Host-");
+        return {
+          name: c.name,
+          value: c.value,
+          ...(isHostOnly ? { url: `${parsed.protocol}//${parsed.hostname}` } : { domain: c.domain }),
+          path: c.path,
+          ...(c.expires > 0 ? { expires: c.expires } : {}),
+          httpOnly: c.httpOnly,
+          secure: c.secure,
+          sameSite: c.sameSite,
+        };
+      }),
     });
+
+    const { cookies: setCookies } = await obscuraCdp.send("Network.getCookies", {
+      urls: [targetUrl],
+    }) as { cookies: Array<{ name: string }> };
+
+    const setCookieNames = new Set((setCookies ?? []).map((c) => c.name));
+    const dropped = matchingCookies.filter((c) => !setCookieNames.has(c.name));
+    if (dropped.length > 0) {
+      await obscuraCdp.send("Network.setExtraHTTPHeaders", {
+        headers: { Cookie: dropped.map((c) => `${c.name}=${c.value}`).join("; ") },
+      });
+    }
   }
 
   return { hydratedCookies: matchingCookies.length };
 }
+
+export function requiresEscalation(statusCode: number, finalUrl: string): boolean {
+  if (statusCode === 401 || statusCode === 403) return true;
+  return /\/(?:login|signin|sign-in|oauth|auth)(?:[/?#]|$)/i.test(new URL(finalUrl).pathname);
+}
 ```
 
 
-6.4 server/browser-runtime.ts & server/browser/dispatch.ts
----------------------------------------------------------
-Auto-append `snapshot -i` to `open` / `navigate` responses:
+6.4 server/browser-runtime.ts, server/browser/dispatch.ts & server/browser/tools.ts
+--------------------------------------------------------------------------------
+- Phase 1 (Already Present in Codebase): `server/browser-runtime.ts:592-625` already
+  auto-appends `agent_browser_snapshot` (`{ compact: true }`) after every successful
+  `agent_browser_open` call and shapes the merged tool result.
+- `server/browser-runtime.ts:839,859` (`onIdleClose` / `closeIfIdle`): Currently `onIdleClose`
+  accepts `(session: string) => void` and `closeIfIdle` invokes listeners synchronously at `L859`
+  without awaiting before `await this.closeBrowser(session, launch)` (`L860`). Update `onIdleClose`
+  and `closeIfIdle` to accept `(session: string) => void | Promise<void>` and `await listener(session)`
+  before `this.closeBrowser(...)` so async Auth Vault exports complete before Qutebrowser closes.
+- Optional Phase 1 enhancement: Extend the same auto-snapshot pattern to URL-changing
+  `agent_browser_click` / `agent_browser_fill` calls if URL changes across navigation.
+- Phase 2 (Deferred): `server/browser/tools.ts` (`TOOL_INPUTS` flat Zod schemas, no
+  `oneOf`/`anyOf`/`allOf`/`const`) and `server/browser/dispatch.ts` / `server/browser-runtime.ts`
+  may add `browser_batch` (capped at 5 steps, zero `eval`) strictly in Phase 2.
 
-```typescript
-// server/browser-runtime.ts:592-625
-// After successful navigation action, automatically fetch and append interactive snapshot:
-const snapshotResult = await this.agentRpc(session, {
-  method: "agent_browser_snapshot",
-  params: { compact: true, interactive: true },
-});
-return formatToolResultWithSnapshot(actionResult, snapshotResult);
-```
+
+6.5 server/host/browser.ts, server/host/browser-reclaim.ts & server/browser-lifecycle-cleanup.ts
+--------------------------------------------------------------------------------
+1. `server/host/browser.ts` (`562` lines):
+   - `BrowserHostDeps` (`L54-81`): Add optional `isWatched?: (botId: string, session: string) => boolean;`
+     hook (wired in `server/index.ts` to combine `agentBrowserRuntime.watched(session) || desktopViewer.hasActiveViewer(botId, targetId)`).
+   - `RuntimeRouter` `afterCall` (`L183-191`):
+     ```typescript
+     afterCall: (session, spec, result) => {
+       const failed = result as { isError?: unknown; content?: unknown };
+       if (spec.env.AGENT_BROWSER_NAMESPACE === "qutebrowser") {
+         // server/index.ts:13294 claims `browser:${session}` before dispatch; read threadId from turnResources.
+         const threadId = turnResources.holder(`browser:${session}`)?.threadId;
+         if (threadId) {
+           const infra = failed?.isError === true && isQutebrowserInfraFailure(result);
+           recordQutebrowserOutcome(threadId, !infra);
+         }
+       }
+       // ... preserve existing lentChromeDoors logic at L184-191 ...
+     }
+     ```
+   - `browserIntegration(botId, profile, turn?, audience = browserAudience(turn?.threadId), options?: { threadId?: string; promptText?: string })` (`L342-368`):
+     - Resolve `const threadId = turn?.threadId ?? options?.threadId;` (critical because mid-turn
+       `POST /api/internal/browser/mcp` at `server/index.ts:13272` passes `turn = undefined` to avoid
+       re-minting `turnIntegration`).
+     - When `browserEngineKind(cfg) === "dual"` (and not `usesMyChrome`), resolve backend via
+       `resolveIntelligentBackend({ threadId, promptText: options?.promptText ?? "", hasActiveViewer, obscuraAvailable, quteAvailable })`:
+       * If backend === `"chrome"`, branch to `chromeSpec(botId, profile, audience)` (`ChromeEngine` `"omb-cdp"`,
+         matching `L346-350`), register `usedBrowserSessions.set(session, spec)`, and return.
+       * If backend === `"obscura"` or `"qutebrowser"`, build `spec` via `browserSessionSpec(...)` with
+         `AGENT_BROWSER_NAMESPACE: backend` (applying `sanitizeEnvForObscura(env)` when `backend === "obscura"`),
+         register `usedBrowserSessions.set(session, spec)`, and return.
+     - Because `resolveIntelligentBackend` reads `threadStates.get(threadId)` when `promptText` is `""`,
+       mid-turn `/api/internal/browser/mcp` calls keep the pinned Qutebrowser/Chrome backend without
+       changing `browser.session` (keeping `L13273` `browser.session === internalCapability.browserSession` intact).
+   - `agentBrowserRuntime.onIdleClose` (`server/browser-runtime.ts:839,859`):
+     Register async listener (awaited by `closeIfIdle` before `closeBrowser`) so before idle reap
+     closes a Qutebrowser session, `exportFromQutebrowserCdp()` persists cookies and multi-tab
+     `localStorage` into `<dataDir>/auth-vault/<botId>.state.json.enc`.
+   - `browserReclaim` (`L438-449`):
+     Update `watched` on `ReclaimCandidate` (`L442`):
+     `const watched = agentBrowserRuntime.watched(session) || Boolean(deps.isWatched?.(botId, session));`
+     (`server/host/browser-reclaim.ts` itself requires no changes once `watched`/`attached` are accurate).
+
+2. `server/browser-lifecycle-cleanup.ts` (`483` lines):
+   - Idle TTL Reconciliation (`L380-385`):
+     Currently `DEFAULT_BROWSER_IDLE_MINUTES = 10` (`L380`) and `CLOUD_HOME_BROWSER_IDLE_MINUTES = 3` (`L381`)
+     with `BrowserSweep` checking every `intervalMs = 60_000` (`L421`; `60_000` is the check cadence,
+     NOT the idle TTL). When `cfg.browserEngine?.engine === "dual"`, `browserIdleMs` resolves:
+     ```typescript
+     export function browserIdleMs(
+       cfg: { browserEngine?: { idleTimeoutMinutes?: number; engine?: string; dual?: { idleTtlMs?: number } } },
+       { cloudHome = false }: { cloudHome?: boolean } = {},
+     ): number {
+       if (cfg.browserEngine?.engine === "dual") {
+         return cfg.browserEngine.dual?.idleTtlMs ?? (Number(process.env.OPENBOT_BROWSER_IDLE_TTL_MS) || 300_000);
+       }
+       return (cfg.browserEngine?.idleTimeoutMinutes ?? (cloudHome ? CLOUD_HOME_BROWSER_IDLE_MINUTES : DEFAULT_BROWSER_IDLE_MINUTES)) * 60_000;
+     }
+     ```
+   - Qutebrowser Graceful Shutdown + WAL Checkpoint (`stopQutebrowser`):
+     ```typescript
+     export async function stopQutebrowser(
+       pid: number,
+       profileDir: string,
+       timeoutMs = 3_000,
+     ): Promise<void> {
+       try { process.kill(pid, "SIGTERM"); } catch { return; }
+       const deadline = Date.now() + timeoutMs;
+       while (Date.now() < deadline) {
+         try { process.kill(pid, 0); } catch { break; }
+         await new Promise<void>((r) => setTimeout(r, 100));
+       }
+       const cookieDb = join(profileDir, "data", "Cache", "Cookies");
+       try {
+         await execFileAsync("sqlite3", [cookieDb, "PRAGMA wal_checkpoint(TRUNCATE);"], { timeout: 2_000 });
+       } catch { /* non-fatal when DB absent or sqlite3 unavailable */ }
+       try { process.kill(pid, "SIGKILL"); } catch { /* already exited */ }
+     }
+     ```
+     Inside containers (`docker exec`), invoke `kill -TERM "$pid"`, wait up to 3s, run
+     `sqlite3 /home/cua/.local/share/openbot-qute/${botId}/data/Cache/Cookies "PRAGMA wal_checkpoint(TRUNCATE);"`,
+     then `kill -KILL "$pid"` before container stop.
 
 
-6.5 server/container-computer.ts & server/vps-computer.ts
----------------------------------------------------------
-1. Bump `IMAGE_LAYER_VERSION = "8"`.
-2. Install pinned `obscura` + `obscura-worker` + `qutebrowser` (`PyQt6-WebEngine`) in `/opt/venv`.
-3. Configure `/etc/qutebrowser/config.py`:
-   ```python
-   c.qt.args = ["--remote-debugging-port=9223", "--remote-allow-origins=*", "--no-sandbox", "--disable-dev-shm-usage"]
-   c.hints.chars = "asdfghjklqwertyuiop"
-   c.hints.min_chars = 2
-   c.hints.uppercase = True
-   c.fonts.hints = "bold 13pt monospace"
-   c.colors.hints.bg = "#FFD600"
-   c.colors.hints.fg = "#000000"
-   c.colors.hints.match.fg = "#D50000"
-   c.content.cookies.store = True
-   c.content.cookies.accept = "all"
-   c.auto_save.session = True
-   c.content.headers.user_agent = (
-       "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-       "(KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
-   )
+6.6 server/browser/service.ts, server/browser/backends.ts & server/browser/cdp/policy.ts
+--------------------------------------------------------------------------------
+- `server/browser/cdp/policy.ts` (`148` lines):
+  * `NEVER` (`L14-24`) intentionally blocks `Runtime.enable` (`L15`) and `Network.getAllCookies`
+    (`L23`) on `omb-cdp` `CdpSession` (anti-automation guard).
+  * `BROWSER` (`L26-49`) lists `Storage.getCookies` / `Storage.setCookies` (`L45-48`) which are
+    Chrome-only and unavailable on QtWebEngine.
+  * **Zero edits required** in `policy.ts`, `service.ts`, or `backends.ts`: `auth-vault.ts`
+    uses a raw `cdpClient: any` WebSocket bypassing `policy.ts`, while `ChromeEngine` (`"omb-cdp"`)
+    remains unchanged as Tier C fallback.
+
+
+6.7 server/container-computer.ts, server/vps-computer.ts, server/container-workspace.ts & Dockerfile
+--------------------------------------------------------------------------------
+1. `server/container-computer.ts` (`1,273` lines):
+   - Bump `IMAGE_LAYER_VERSION = "8"` (`L33`).
+   - Inside `managedImageDockerfile()` (`L129+`), use inline `RUN` / `printf` heredocs ONLY
+     (NO `COPY`, because `server/vps-computer.ts:927` feeds `managedImageDockerfile()` via stdin
+     `docker build -` with zero build context).
+   - Install SHA-256-pinned `obscura` + `obscura-worker` into `/usr/local/bin/` and install
+     `qutebrowser` + `PyQt6` + `PyQt6-WebEngine` into `/opt/venv`.
+   - Write `/etc/qutebrowser/config.py` (NO `--remote-allow-origins=*`, NO leading `--`,
+     NO hardcoded `remote-debugging-port`):
+     ```python
+     c.qt.args = ["no-sandbox", "disable-dev-shm-usage"]
+     c.hints.chars = "asdfghjklqwertyuiop"
+     c.hints.min_chars = 2
+     c.hints.uppercase = True
+     c.fonts.hints = "bold 13pt monospace"
+     c.colors.hints.bg = "#FFD600"
+     c.colors.hints.fg = "#000000"
+     c.colors.hints.match.fg = "#D50000"
+     c.content.cookies.store = True
+     c.content.cookies.accept = "all"
+     c.auto_save.session = True
+     c.content.headers.user_agent = (
+         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+         "(KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
+     )
+     ```
+   - Ephemeral Qutebrowser CDP port allocation (matching `vps-computer.ts:224` `unusedLoopbackPort()`):
+     ```typescript
+     async function allocateQutebrowserCdpPort(): Promise<number> {
+       return new Promise((resolve, reject) => {
+         const probe = createServer();
+         probe.once("error", reject);
+         probe.listen(0, "127.0.0.1", () => {
+           const port = (probe.address() as AddressInfo).port;
+           probe.close((err) => (err ? reject(err) : port >= 1024 ? resolve(port) : reject(new Error("port out of range"))));
+         });
+       });
+     }
+     // Launch via docker exec -e QUTE_CDP_PORT=<port> -e OPENBOT_BOT_ID=<botId>:
+     // exec qutebrowser --qt-flag "remote-debugging-port=${QUTE_CDP_PORT}" \
+     //   --basedir "/home/cua/.local/share/openbot-qute/${OPENBOT_BOT_ID}" \
+     //   --config-py /etc/qutebrowser/config.py
+     ```
+   - Bind-mount persistent Qutebrowser profile in `containerRunArgs()` (`L841+`, using `botDigest`
+     matching `perBotLocalVmTarget` `L84-94`):
+     `<dataDir>/qutebrowser-profiles/<botDigest>` -> `/home/cua/.local/share/openbot-qute/<botId>`.
+   - Zero published CDP ports: tunnel CDP via `docker [-H ssh://<alias>] exec -i -u cua <container> socat STDIO TCP:127.0.0.1:<port>`.
+
+2. `server/vps-computer.ts` (`1,410` lines):
+   - Align VPS container provisioning (`L927`) and SSH/`socat` CDP tunnel (`unusedLoopbackPort` `L224-238`).
+   - `SCREENSHOT_TRANSFER` note: `server/vps-computer.ts:65-71` currently uses `(1280, 1280)` quality `70`
+     and outputs raw base64 WITHOUT a `"jpeg:"` prefix (decoded directly at `L1392` via
+     `wholeScreenshot(Buffer.from(encoded, "base64"))`), whereas `server/container-computer.ts:1035-1041`
+     uses `(1280, 720)` quality `75` WITH a `"jpeg:"` prefix (`L1085-1092`). If unified with
+     `container-computer.ts`'s `SCREENSHOT_TRANSFER`, `vps-computer.ts:1392` MUST strip `"jpeg:"`
+     before `Buffer.from(..., "base64")`.
+
+3. `server/container-workspace.ts`: Preserved unchanged for `/home/cua/workspace`.
+
+
+6.8 scripts/prepare-browser.mjs, scripts/after-pack.mjs, server/browser-bundle-release.ts & electron/main.mjs
+--------------------------------------------------------------------------------
+- `server/browser-bundle-release.ts`, `scripts/prepare-browser.mjs`, `scripts/after-pack.mjs`:
+  Add SHA-256 pinned `obscura` and `obscura-worker` entries alongside `agent-browser` in
+  `browserBundleSpec` and `verifyBrowserBundle()` (staging into `dist-native/browser/<platform>/`,
+  gated on published upstream `h4ckf0r0day/obscura` v0.2.6+ hashes).
+- `electron/main.mjs:351-378` (`stopUtilityServer`):
+  Currently (`L355-365`) `stopUtilityServer` invokes `taskkill /PID ... /T /F` immediately on `win32`
+  BEFORE `proc.kill()` (`L367`) or waiting for `exited`. Fix the order: send graceful shutdown
+  IPC / `proc.kill()` first, wait up to `UTILITY_SERVER_STOP_TIMEOUT_MS = 9_500` ms for the child
+  to flush Auth Vault and WAL checkpoints (`exited`), and only if the timeout expires on `win32`
+  issue fallback `taskkill /PID <pid> /T /F`.
+
+
+6.9 server/system-prompt.ts, server/sandbox-desktop-input.ts & server/computer-tool-list.ts
+--------------------------------------------------------------------------------
+- `server/system-prompt.ts:110-111`: Update `SANDBOX_DESKTOP_INPUT`:
+  ```typescript
+  `* Use browser_* tools directly (automatically backed by Obscura for scraping, reading,
+     and info-only internet searches, and Qutebrowser on DISPLAY=:1 for interactive UI,
+     logins, forms, and visual tasks).
+  * If a Qutebrowser CDP click fails on a custom UI widget, trigger Qutebrowser ':hint all'
+    and type the visible 2-letter [AA]/[AB] badge rather than guessing (x, y) pixel coordinates.
+  * Never ask for Google Chrome directly unless the user explicitly says "use chrome"
+    or Qutebrowser has failed 3 times (at which point the runtime auto-escalates to Chrome).`
+  ```
+- `server/sandbox-desktop-input.ts` (`67` lines): Zero changes needed (`foregroundSandboxInput`
+  and `annotateSandboxInputResult` continue enforcing foreground delivery on X11).
+- `server/computer-tool-list.ts:17`: `BATCH_RUNNERS = new Set(["run_steps", "run_script"])`
+  remains intact (zero changes).
+
+
+6.10 server/routes/browser-viewers.ts, server/routes/desktop-viewer.ts, server/routes/computers.ts & server/index.ts
+--------------------------------------------------------------------------------
+1. `server/routes/desktop-viewer.ts` (`213` lines):
+   Export `hasActiveViewer(botId: string, targetId?: string): boolean` on `createDesktopViewer`
+   (`L51`, `L178-212`):
+   ```typescript
+   hasActiveViewer: (botId: string, targetId?: string): boolean => {
+     for (const viewer of viewers.values()) {
+       if (viewer.socket.destroyed) continue;
+       if (viewer.botId === botId || (targetId !== undefined && viewer.targetId === targetId)) return true;
+     }
+     return false;
+   },
    ```
-4. Bind-mount profile directory:
-   `<dataDir>/qutebrowser-profiles/<botId>` -> `/home/cua/.local/share/openbot-qute/<botId>`
-5. Zero published CDP ports: Tunnel CDP :9222 and :9223 via `docker exec -i socat`.
-6. Fix `vps-computer.ts` SCREENSHOT_TRANSFER "jpeg:" prefix stripping.
+2. `server/routes/browser-viewers.ts` (`202` lines) & `server/routes/computers.ts` (`L424-458`):
+   - `browser-viewers.ts` needs zero changes (`StreamV2` WS + `LiveV1` SSE already go through `LiveRouter`).
+   - `computers.ts:424-458` (`POST /api/bots/:id/local-computer/join`) opens local VM viewers that
+     connect to `/api/desktop-viewer/.../websockify` and become visible to `desktopViewer.hasActiveViewer`.
+3. `server/index.ts` Exact Hook Sites:
+   - **Direct turn (`L8439-8451`, `L8440`)** & **Room turn (`L10101-10105`, `L10103`)**:
+     Pass `{ promptText }` into `browserIntegration(bot.id, selectedProfile, { threadId, generation }, undefined, { promptText })`.
+   - **Mid-turn Internal MCP (`POST /api/internal/browser/mcp`, `L13266-13300`, `L13272`)**:
+     Re-calls `browserIntegration(bot.id, bot.browserProfile, undefined, teamHost.browserAudience(internalCapability.threadId), { threadId: internalCapability.threadId })`
+     with `turn = undefined` (avoiding re-minting `turnIntegration`) and without `promptText`,
+     so `browserIntegration` reads `threadStates` via `options.threadId`, keeps the pinned
+     Qutebrowser/Chrome backend (`chromeSpec` when `"chrome"`), and preserves `L13273`
+     (`browser.session === internalCapability.browserSession`).
+   - **Takeover / Viewer Close (`L15448-15458` & `L15435-15443`)**:
+     Note: `POST /api/bots/:id/computer/leave` does NOT exist anywhere in `server/`, `src/`, or `companion/`.
+     Hook Auth Vault export (`exportFromQutebrowserCdp`) into the real close/release endpoints:
+     * `POST /api/bots/:id/computer/viewer-close` (`L15448-15458`)
+     * `POST /api/bots/:id/computer/control` when `action === "release"` (`L15435-15443`).
+   - **Graceful Server Shutdown (`gracefulShutdown`, `L15776-15780`)**:
+     Export Auth Vault for any active Qutebrowser sessions and invoke `stopQutebrowser` WAL
+     checkpoint before `browserSweep.closeAll()` (`L15778`) and `browserRuntime.closeAll()` (`L15779`).
 
 
-6.6 scripts/prepare-browser.mjs & scripts/after-pack.mjs
--------------------------------------------------------
-Download and package prebuilt SHA-256 verified Obscura binaries:
-- `scripts/prepare-browser.mjs`: Staging `obscura` + `obscura-worker` into
-  `dist-native/browser/<platform>/` alongside `agent-browser`.
-- `scripts/after-pack.mjs`: Verify `agent-browser.exe`, `obscura.exe`, `obscura-worker.exe`,
-  `cua-driver.exe`, `cua-driver-background.exe`, and `cua-sdk/` on win32/linux.
-- `electron/main.mjs`: `stopUtilityServer` sends graceful shutdown IPC and waits
-  up to 9,500 ms before fallback `taskkill /T /F`.
+6.11 Companion & Android Subsystems (Zero-Change Verification)
+------------------------------------------------------------
+Verified zero changes required:
+- `companion/src/proxy.ts:411` already forwards `POST /api/bots/:id/computer/viewer-close`.
+- `companion/src/viewer-relay.ts` (`390` lines) already relays `/api/bots/:id/(computer|local-computer)/join`.
+- `companion/src/routes.ts` already forwards `/api/bots/:id/browser/live` and `/browser/action`.
+- `android/.../CloudDesktopBrowser.kt` already routes through `LiveV1` + `POST /api/bots/:id/computer/join`.
 
 
-6.7 server/system-prompt.ts
----------------------------
-Update `SANDBOX_DESKTOP_INPUT` (lines 110-112):
-```typescript
-`* Use browser_* tools directly (automatically backed by Obscura for scraping, reading,
-   and info-only internet searches, and Qutebrowser on DISPLAY=:1 for interactive UI,
-   logins, forms, and visual tasks).
-* If a Qutebrowser CDP click fails on a custom UI widget, trigger Qutebrowser ':hint all'
-  and type the visible 2-letter [AA]/[AB] badge rather than guessing (x, y) pixel coordinates.
-* Never ask for Google Chrome directly unless the user explicitly says "use chrome"
-  or Qutebrowser has failed 3 times (at which point the runtime auto-escalates to Chrome).`
+6.12 deploy/install.sh & deploy/update.sh (Obscura Host Installation)
+---------------------------------------------------------------------
+Add `install_obscura()` in `deploy/install.sh` and call it inside `install_server()` after
+`prepare_data` (`L980`) and before `compose_quietly up -d --remove-orphans` (`L982`), plus
+refresh during `deploy/update.sh` (`L105-283` `flock -n 9` with `9>&-`).
+Note: Blocked on upstream `h4ckf0r0day/obscura` v0.2.6+ publishing pinned SHA-256 hashes:
+
+```sh
+install_obscura() {
+  OBSCURA_VERSION="0.2.6"
+  OBSCURA_BASE_URL="https://github.com/h4ckf0r0day/obscura/releases/download/v${OBSCURA_VERSION}"
+
+  # GATED ON UPSTREAM: replace REPLACE_WITH_* placeholders with verified release SHA-256 hashes before shipping.
+  case "$(uname -m)" in
+    x86_64)
+      OBSCURA_SHA256="REPLACE_WITH_LINUX_X64_SHA256"
+      OBSCURA_WORKER_SHA256="REPLACE_WITH_LINUX_X64_WORKER_SHA256"
+      OBSCURA_URL="${OBSCURA_BASE_URL}/obscura-linux-x64"
+      OBSCURA_WORKER_URL="${OBSCURA_BASE_URL}/obscura-worker-linux-x64"
+      ;;
+    aarch64|arm64)
+      OBSCURA_SHA256="REPLACE_WITH_LINUX_ARM64_SHA256"
+      OBSCURA_WORKER_SHA256="REPLACE_WITH_LINUX_ARM64_WORKER_SHA256"
+      OBSCURA_URL="${OBSCURA_BASE_URL}/obscura-linux-arm64"
+      OBSCURA_WORKER_URL="${OBSCURA_BASE_URL}/obscura-worker-linux-arm64"
+      ;;
+    *)
+      note "obscura is not available for $(uname -m); skipping."
+      return
+      ;;
+  esac
+
+  tmp_obscura=$(mktemp)
+  tmp_worker=$(mktemp)
+  trap 'rm -f "$tmp_obscura" "$tmp_worker"' EXIT
+
+  curl -fsSL --max-time 120 "$OBSCURA_URL" -o "$tmp_obscura" ||
+    fail "Could not download obscura v${OBSCURA_VERSION}."
+  printf '%s  %s\n' "$OBSCURA_SHA256" "$tmp_obscura" | sha256sum -c - ||
+    fail "obscura v${OBSCURA_VERSION} SHA-256 mismatch."
+
+  curl -fsSL --max-time 120 "$OBSCURA_WORKER_URL" -o "$tmp_worker" ||
+    fail "Could not download obscura-worker v${OBSCURA_VERSION}."
+  printf '%s  %s\n' "$OBSCURA_WORKER_SHA256" "$tmp_worker" | sha256sum -c - ||
+    fail "obscura-worker v${OBSCURA_VERSION} SHA-256 mismatch."
+
+  install -m 0755 "$tmp_obscura" /usr/local/bin/obscura
+  install -m 0755 "$tmp_worker" /usr/local/bin/obscura-worker
+  rm -f "$tmp_obscura" "$tmp_worker"
+  trap - EXIT
+  note "obscura v${OBSCURA_VERSION} installed in /usr/local/bin/"
+}
 ```
 
 
 7. UNHANDLED EDGE CASES, SECURITY VULNERABILITIES & LEAKAGE VECTORS
 --------------------------------------------------------------------------------
 1. Container Rebuild / Image Upgrade:
-   - Qutebrowser `--basedir` lives on a host bind-mount (`<dataDir>/qutebrowser-profiles/<botId>`),
-     so SQLite Cookies WAL and IndexedDB survive container recreation.
-2. TLS-Fingerprint-Bound Cookies (Cloudflare `cf_clearance`, strict banking SSO):
-   - Obscura attempts scrape first; if redirected to `/login` or HTTP 401/403,
-     RuntimeRouter automatically retries the turn in Qutebrowser.
+   - Qutebrowser `--basedir` lives on a host bind-mount (`<dataDir>/qutebrowser-profiles/<botDigest>`
+     -> `/home/cua/.local/share/openbot-qute/<botId>`), so SQLite Cookies WAL and IndexedDB survive
+     container recreation.
+2. TLS-Fingerprint-Bound Cookies (Cloudflare `cf_clearance`, strict banking SSO) & Obscura Cookie Drop:
+   - `hydrateObscuraForUrl` verifies `Network.setCookies` via `Network.getCookies` and falls back to
+     `Network.setExtraHTTPHeaders` (`Cookie:`) for dropped cookies; `requiresEscalation(statusCode, finalUrl)`
+     pins 401/403/login redirects to Qutebrowser.
 3. Multi-Bot Cross-Talk & Cookie Leaks:
    - Auth Vaults are strictly isolated per `botId` (`<dataDir>/auth-vault/<botId>.state.json.enc`),
-     encrypted with AES-256-GCM (`0o600`). `hydrateObscuraForUrl()` filters cookies to
-     `cookieMatchesHost()` and gates localStorage to `window.location.origin === expectedOrigin`.
-4. Secret Leakage in Logs:
-   - Cookie values and tokens never pass through CLI arguments (`ps aux` cannot inspect them)
-     and are filtered from tool calling outputs.
-5. Windows Process Tree Orphan Leaks:
-   - `stopUtilityServer` in `electron/main.mjs` waits 9,500 ms for graceful child shutdown
-     and Auth Vault WAL flush before issuing `taskkill /PID <pid> /T /F`.
-6. Stale DOM Refs after Action Auto-Snapshot:
-   - Auto-snapshotting renumbers `@eN` refs. Prompts explicitly instruct the LLM to use
-     the latest snapshot's refs and discard prior turn refs.
+     encrypted with AES-256-GCM (`0o600`). `loadEncryptedVault()` throws on key/auth-tag errors
+     (never wiping existing vaults); `cookieMatchesHost` enforces exact-host matching for `hostOnly`
+     and `__Host-` cookies; `mergeLogoutStorage()` deletes empty origins.
+4. Secret Leakage in Logs & Bot Sandboxes:
+   - `server/bot-box/env.ts` removes `"OPENBOT_"`/`"OPENMAUSBOT_"` prefixes and guards L54 with
+     `!name.startsWith("OPENBOT_")` (preserving `OPENMAUSBOT_COMPANY_API_KEY`); `server/credential-env.ts`
+     strips `OPENBOT_*` & `OPENBOT_CLOUD_*` case-insensitively on Windows.
+5. Windows Process Tree Orphan Leaks & WAL Flush:
+   - `stopUtilityServer` in `electron/main.mjs:351-378` must send graceful shutdown first and wait up to
+     `9,500` ms for Auth Vault WAL flush before fallback `taskkill /PID <pid> /T /F`.
+6. Unbounded `threadStates` Growth & Mid-Turn MCP Drift:
+   - `evictThreadStates()` bounds `threadStates` to 500 entries / 24h TTL; `/api/internal/browser/mcp`
+     (`L13272`) reads `threadStates` by `threadId` so mid-turn calls never revert to Obscura.
 
 
 8. MASTER CATEGORIZED BUGS, LEAKAGE, TEST & LOGIC TABLE
 --------------------------------------------------------------------------------
 | Category | Name | Severity | File Names | Description | Bug Cause | Bug Fix (Pseudo Code) | Confidence Level | Workflow Analysis & Tool Calling Impact |
 |---|---|---|---|---|---|---|---|---|
-| Security / Leakage | Blanket OPENBOT_* Env Leak into Bot Sandbox | Critical | server/bot-box/env.ts:35-58, server/credential-env.ts:5-57 | Any OPENBOT_* host secret (auth vault keys, tokens, internal URLs) leaks into untrusted bot containers. | BOX_ENV_PREFIXES includes "OPENBOT_" and "OPENMAUSBOT_"; line 54 only excludes "OMB_". | Remove "OPENBOT_" & "OPENMAUSBOT_" from BOX_ENV_PREFIXES. Add explicit BOX_ENV_OPENBOT_NAMES allowlist. Add OPENBOT_AUTH_VAULT_KEY, OPENBOT_CLOUD_*, OPENBOT_CONTROL_TOKEN to BOX_ENV_NEVER. Guard line 54 with !name.startsWith("OPENBOT_"). | High | Blocks untrusted code from stealing host auth tokens and browser vault keys. |
-| Crash / Stability | Colon Session ID Validation Crash | High | server/browser-engine.ts:30-33, 44-47, 135, 174, 182 | Suffixing session IDs (${baseSession}:obscura) throws "Invalid browser session." error. | browserRestoreKey strictly validates against /^[A-Za-z0-9._-]{1,96}$/. Colons are rejected. | Keep session IDs unchanged. Isolate engines via AGENT_BROWSER_NAMESPACE ("obscura" vs "qutebrowser" vs "chrome") in env. | High | Eliminates immediate runtime crash on dual-engine startup. |
-| Invariant / Logic | CUA Computer BATCH_RUNNERS Violation | High | server/computer-tool-list.ts:17, 25-27, fast.txt:28 | Spec proposed run_steps for CUA computer automation, violating repository invariant. | BATCH_RUNNERS intentionally blocks run_steps and run_script on computer MCP server. | Reject run_steps on computer tools. Implement turn reduction via Step 1 auto-snapshot and optional browser_batch strictly on browser MCP. | High | Preserves safety boundary; prevents arbitrary script injection into CUA driver. |
-| Container / Sandbox | QtWebEngine Sandbox Failure in Hardened Container | High | server/container-computer.ts:900-906, server/vps-computer.ts:892-897 | Qutebrowser crashes on startup inside Docker with cap-drop ALL. | Chromium SUID sandbox requires unprivileged user namespaces, blocked in hardened containers. | Set c.qt.args = ["--remote-debugging-port=9223", "--no-sandbox", ...] in /etc/qutebrowser/config.py. | High | Allows Qutebrowser GUI to render reliably on DISPLAY=:1 inside container. |
-| Network / Security | Container CDP Port Exposure Violation | High | server/container-computer.ts:667-692, server/vps-computer.ts:459-473 | Exposing :9222/:9223 via -p violates dockerPortsAreLocal() fail-closed check. | Container policy strictly forbids published ports other than internal viewer 6901. | Tunnel CDP :9222 and :9223 over docker exec -i socat STDIO TCP:127.0.0.1:<port>. | High | Prevents container provisioning rejection; keeps DevTools ports inaccessible externally. |
-| Remote Desktop | VPS Screenshot JPEG Prefix Incompatibility | High | server/vps-computer.ts:65-71, 1391-1394 | VPS desktop frame capture fails or produces corrupted image buffer. | ba398b1 updated container-computer.ts with "jpeg:" prefix, but vps-computer.ts was not updated. | Import SCREENSHOT_TRANSFER from container-computer.ts and strip "jpeg:" prefix before decoding buffer. | High | Restores live preview frames for remote VPS desktop viewer. |
-| Concurrency / Race | Premature pendingContainerFrames Deletion | High | server/container-computer.ts:954-958 | Frame capture listener dropped prematurely during concurrent container actions. | Unconditional Map.delete() without checking active promise identity. | Capture pending promise; delete only if pendingContainerFrames.get(key) === currentPromise. | High | Eliminates race condition causing blank or dropped frames during container actions. |
-| Lifecycle / Data Loss | Qutebrowser SQLite WAL Corruption on Shutdown | Medium | server/container-computer.ts:991-999, electron/main.mjs:351-378 | Stopping container or closing app wipes un-checkpointed cookies and tabs. | SIGKILL sent before QtWebEngine finishes SQLite WAL checkpoint. | Send SIGTERM, wait up to 3s for graceful exit, and execute sqlite3 PRAGMA wal_checkpoint(TRUNCATE). | High | Guarantees logins and session cookies persist across container restarts. |
-| Lifecycle / Leakage | Premature Idle Browser Termination | Medium | server/browser/engines.ts:48, server/host/browser-reclaim.ts:30 | 60-second idle reap closes warm browsers while user is reviewing results. | Default SWEEP_MS and idle TTL were coupled at 60_000 ms. | Set IDLE_TTL_MS = Number(process.env.OPENBOT_BROWSER_IDLE_TTL_MS) || 300_000 (5 min). Keep SWEEP_MS = 60_000. | High | Keeps sessions alive for 5 minutes between turns without excessive RAM waste. |
-| Build / Packaging | Packaged Server Bundle Missing Obscura Binaries | Medium | scripts/after-pack.mjs:150, scripts/smoke-packaged-server.mjs:18-30 | Packaged Electron app fails bundle verification on startup. | verifyBrowserBundle() asserts exact manifest match against browserBundleSpec. | Add obscura and obscuraWorker to browserBundleSpec, verifyBrowserBundle, and staging scripts. | High | Prevents packaging failure and runtime missing-binary errors in distribution. |
+| Security / RCE | Qutebrowser DevTools RCE & Invalid `c.qt.args` | Critical (P0) | server/container-computer.ts (`managedImageDockerfile`) | `--remote-allow-origins=*` lets any local web page execute commands via QtWebEngine DevTools; leading `--` breaks Qt arg parsing; hardcoded `:9223` collides. | Spec included `--remote-allow-origins=*`, `--` prefixes, and hardcoded port in `/etc/qutebrowser/config.py`. | Set `c.qt.args = ["no-sandbox", "disable-dev-shm-usage"]` in `config.py`; pass ephemeral `--qt-flag "remote-debugging-port=${QUTE_CDP_PORT}"` at launch. | High | Eliminates DevTools RCE and multi-session port collisions in containers. |
+| Security / Leakage | Blanket `OPENBOT_*` / `OPENMAUSBOT_*` Env Leak | Critical (P1) | server/bot-box/env.ts:35-58, server/credential-env.ts:5-57 | Host `OPENBOT_*` secrets (`OPENBOT_AUTH_VAULT_KEY`, `OPENBOT_CONTROL_TOKEN`, `OPENBOT_CLOUD_*`) leak into sandboxed bot shells; Windows `WORKSPACE_CREDENTIAL_ENV` strip is case-sensitive. | `BOX_ENV_PREFIXES` contains `"OPENBOT_"` & `"OPENMAUSBOT_"`; L54 only checks `!name.startsWith("OMB_")`. | Remove both prefixes; add `BOX_ENV_OPENBOT_NAMES`, `BOX_ENV_NEVER`, `"OPENBOT_CLOUD_"`; guard L54 ONLY with `&& !name.startsWith("OPENBOT_")` (preserving `OPENMAUSBOT_COMPANY_API_KEY`); case-insensitive `stripWorkspaceCredentialEnv`. | High | Blocks sandboxed bots from reading host vault keys while keeping company API keys working. |
+| Security / Stability | Obscura Env & Chrome-Flag Failure | High (P1) | server/browser-engine.ts | `agent-browser --engine obscura` fails closed if `NO_PROXY`, `no_proxy`, `AGENT_BROWSER_PROXY_BYPASS`, or Chrome flags (`--profile`, `--state`, etc.) are inherited. | `daemonControlEnv` (`L78-85`) is Chrome-oriented and spec lacked an Obscura sanitizer. | Keep `daemonControlEnv` untouched for Chrome; add `sanitizeEnvForObscura(env)` for `backend === "obscura"`. | High | Prevents Obscura launch failures without regressing Chrome daemon control. |
+| Memory / Routing | Unbounded `threadStates` Leak & `!quteAvailable` Fallbacks | High (P1) | server/browser-engine.ts | `threadStates` Map grows unbounded; `hasActiveViewer`, pinned `qutebrowser`, and `!obscuraAvailable` branches return `"qutebrowser"` or Obscura when `!quteAvailable`; `OPENBOT_BROWSER_ENGINE=chrome` kill switch unwired. | Missing eviction, missing `quteAvailable` checks, and missing env override check in `resolveIntelligentBackend`. | Wire `OPENBOT_BROWSER_ENGINE === "chrome"` at L1; fall back to `"chrome"` when `!quteAvailable`; add 24h TTL / 500-entry `evictThreadStates()` 60s `.unref()` sweep. | High | Prevents memory leak and broken tool routing when Qutebrowser is unavailable. |
+| Auth / Data Loss | Auth Vault 6 Bugs & CDP Standardization | High (P1) | server/browser/auth-vault.ts (new) | Missing `SHARED_BROWSER_UA`; `Storage.*` unavailable on QtWebEngine; Obscura drops `Network.setCookies`; `__Host-`/host-only over-match; session cookies (`session===true, expires===0`) dropped; logout leaves stale storage; non-ENOENT errors wipe vault. | `Storage.*` used instead of raw CDP `Network.*`; broad `catch` in `loadEncryptedVault`; missing `hostOnly`, `Network.getCookies` check, and `Target.getTargets()` crawl. | Standardize on raw `cdpClient: any` (`Network.getAllCookies`/`setCookies`/`getCookies` + `setExtraHTTPHeaders` fallback + `requiresEscalation`); `hostOnly` + `url:`; `c.session \|\| c.expires<=0`; `mergeLogoutStorage()`; ENOENT-only null; multi-tab `Target.getTargets()`. | High | Guarantees persistent logins across Obscura, Qutebrowser, and restarts without vault corruption. |
+| Crash / Stability | Colon Session ID & Mid-Turn MCP Drift | High | server/browser-engine.ts:30-33, server/index.ts:13272-13273 | Suffixing session IDs (`:obscura`) crashes `browserRestoreKey`; mid-turn `/api/internal/browser/mcp` omits `promptText`. | Regex `/^[A-Za-z0-9_.-]{1,96}$/` rejects colons; `L13272` re-calls `browserIntegration` without prompt text. | Keep session IDs unchanged via `AGENT_BROWSER_NAMESPACE`; pass `threadId` so `browserIntegration` preserves `threadStates` mid-turn. | High | Eliminates session crash and prevents mid-turn downgrade from Qutebrowser to Obscura. |
+| Invariant / Logic | CUA Computer `BATCH_RUNNERS` Violation | High | server/computer-tool-list.ts:17, server/browser-runtime.ts:592-625 | Prior specs proposed `run_steps` on CUA computer MCP, violating safety boundary. | `BATCH_RUNNERS` intentionally blocks `run_steps` and `run_script` on computer MCP server. | Keep `BATCH_RUNNERS` untouched; use existing `browser-runtime.ts:592-625` `open` auto-snapshot in Phase 1 and defer `browser_batch` (<=5 steps, zero eval) strictly to Phase 2. | High | Preserves per-action CUA approval safety while cutting browser round trips. |
+| Network / Security | Container CDP Port Exposure Violation | High | server/container-computer.ts:667-692, server/vps-computer.ts:459-473 | Publishing CDP ports via `-p` fails `dockerPortsAreLocal()` / `hasNoPublishedPorts()`. | Container policy forbids published ports other than internal viewer `6901`. | Tunnel CDP over `docker [-H ssh://...] exec -i socat STDIO TCP:127.0.0.1:<port>` using dynamic loopback ports. | High | Keeps DevTools inaccessible externally and satisfies container security checks. |
+| Remote Desktop | VPS Screenshot JPEG Prefix Divergence | Medium | server/vps-computer.ts:65-71, 1392, server/container-computer.ts:1035-1041 | `vps-computer.ts` uses `1280x1280` q=70 without `"jpeg:"` prefix; unifying with `container-computer.ts` (`1280x720` q=75 `"jpeg:"`) would corrupt `L1392` `Buffer.from` if unstripped. | `ba398b104` / `f07c9d4ff` updated `container-computer.ts` with `"jpeg:"` prefix; `vps-computer.ts` kept its own non-prefixed `SCREENSHOT_TRANSFER`. | Document divergence; if unified with `container-computer.ts`, strip `"jpeg:"` prefix at `vps-computer.ts:1392` before `Buffer.from`. | High | Prevents broken VPS preview images when unifying screenshot transfer. |
+| Lifecycle / Data Loss | Qutebrowser SQLite WAL & `electron/main.mjs` `taskkill` Order | Medium | server/browser-lifecycle-cleanup.ts, electron/main.mjs:351-378 | Immediate `SIGKILL` or `win32` `taskkill /F` (currently before `proc.kill()` at `L355-365`) prevents SQLite WAL checkpoint and Auth Vault flush. | `stopUtilityServer` runs `taskkill /T /F` immediately on Windows; Qutebrowser lacks `SIGTERM` -> WAL checkpoint helper. | Add `stopQutebrowser` (`SIGTERM` -> <=3s -> `PRAGMA wal_checkpoint(TRUNCATE);` -> `SIGKILL`); reorder `stopUtilityServer` to wait up to 9,500 ms before fallback `taskkill /T /F`. | High | Guarantees cookies/sessions survive container and desktop app restarts. |
+| Lifecycle / Viewer | Nonexistent `/computer/leave` & `hasActiveViewer` Gap | Medium | server/index.ts:15435,15448,15776, server/routes/desktop-viewer.ts:51,178-212 | Earlier spec referenced nonexistent `POST /api/bots/:id/computer/leave`; `desktopViewer` lacked `hasActiveViewer()`; `browserIdleMs` (10m/3m) mismatched `IDLE_TTL_MS` (5m). | Routes use `viewer-close` (`L15448`) & `control` release (`L15435`); `SWEEP_MS` (60s) was mistaken for idle TTL. | Export `desktopViewer.hasActiveViewer`; wire Auth Vault export to `viewer-close`, `control` release, `onIdleClose`, and `gracefulShutdown`; reconcile `IDLE_TTL_MS = 300_000` for `"dual"`. | High | Ensures live viewers force Qutebrowser and export Vault cleanly on close. |
+| Build / Packaging | Packaged Bundle & `install.sh` Missing Obscura | Medium | scripts/after-pack.mjs:150, scripts/prepare-browser.mjs, server/browser-bundle-release.ts, deploy/install.sh | Packaged app and Linux VM installer lack SHA-256-pinned `obscura` + `obscura-worker`. | `verifyBrowserBundle()` checks exact `browserBundleSpec` manifest; `deploy/install.sh` has no `install_obscura()`. | Add `obscura` + `obscura-worker` to `browserBundleSpec` & `install_obscura()` once upstream v0.2.6+ SHA-256 hashes are published. | High | Prevents missing-binary failures across desktop packages and 1 GB VPS installs. |
 
 
 9. COMPREHENSIVE UNIT, INTEGRATION & END-TO-END TEST MATRIX
 --------------------------------------------------------------------------------
 1. Security & Env Sandbox Suite:
-   - `server/bot-box/env.test.ts`: Assert BOX_ENV_PREFIXES excludes "OPENBOT_"; assert
-     OPENBOT_AUTH_VAULT_KEY, OPENBOT_CONTROL_TOKEN, and OPENBOT_CLOUD_* are blocked;
-     assert explicit BOX_ENV_OPENBOT_NAMES pass through.
-   - `server/credential-env.test.ts`: Verify case-insensitive stripping of OPENBOT_* secrets.
-2. Router & Circuit Breaker Suite:
-   - `server/browser-engine.test.ts`: Test resolveIntelligentBackend routing rules
-     ("search on internet" -> obscura, "checkout" -> qutebrowser, explicit overrides).
-   - Test recordQutebrowserOutcome: failure count increments, trips to "chrome" at 3,
-     resets on success=true.
+   - `server/bot-box/env.test.ts`: Assert `BOX_ENV_PREFIXES` excludes `"OPENBOT_"` & `"OPENMAUSBOT_"`;
+     assert `OPENBOT_AUTH_VAULT_KEY`, `OPENBOT_CONTROL_TOKEN`, and `OPENBOT_CLOUD_*` are blocked;
+     assert `BOX_ENV_OPENBOT_NAMES` pass through; assert `OPENMAUSBOT_COMPANY_API_KEY` still
+     passes via `allow` (`instanceEnvNames`).
+   - `server/credential-env.test.ts`: Verify case-insensitive stripping of `WORKSPACE_CREDENTIAL_ENV`
+     and `OPENBOT_CLOUD_*` / `OPENBOT_*` control-plane secrets on Windows/Linux.
+2. Router, Sanitizer & Circuit Breaker Suite:
+   - `server/browser-engine.test.ts`: Test `OPENBOT_BROWSER_ENGINE=chrome` kill switch, `!quteAvailable`
+     fallbacks to `"chrome"`, `threadStates` 24h TTL / 500-entry eviction, `sanitizeEnvForObscura`
+     (`NO_PROXY`, `no_proxy`, `AGENT_BROWSER_PROXY_BYPASS`, Chrome flags stripped; `daemonControlEnv`
+     unchanged), and `recordQutebrowserOutcome` tripping at 3 infra failures.
 3. Auth Vault Encryption Suite:
-   - `server/browser/auth-vault.test.ts`: Test AES-256-GCM round-trip encryption/decryption;
-     verify tamper rejection; test domain-scoped cookie hydration filtering; verify
-     atomic file write.
-4. Container & VPS Provisioning Suite:
-   - `server/container-computer.test.ts`: Verify managedImageDockerfile contains QtWebEngine
-     --no-sandbox, supervisor configs, and dual labels; verify zero published ports.
-   - `server/vps-computer.test.ts`: Verify SCREENSHOT_TRANSFER "jpeg:" prefix stripping.
-5. Lifecycle & Packaging Suite:
-   - `scripts/prepare-browser.test.mjs`: Verify SHA-256 verification of prebuilt Obscura binaries.
-   - `scripts/after-pack.test.mjs`: Verify bundle validation includes Obscura executables.
-   - `server/browser-lifecycle-cleanup.test.ts`: Verify 5-minute idle reap sweep.
+   - `server/browser/auth-vault.test.ts`: Test AES-256-GCM round-trip, `ENOENT`-only `null` return
+     (decryption error throws), `SHARED_BROWSER_UA` export, `hostOnly`/`__Host-` exact-host filtering
+     and `url:` `Network.setCookies`, session cookie retention (`session === true`, `expires <= 0`),
+     `Network.getCookies` + `Network.setExtraHTTPHeaders` fallback, `mergeLogoutStorage()`,
+     `crawlAllLocalStorage()` multi-tab `Target.getTargets()`, and `requiresEscalation()`.
+4. Host, Viewer & Lifecycle Suite:
+   - `server/routes/desktop-viewer.test.ts`: Verify `hasActiveViewer(botId, targetId)`.
+   - `server/host/browser.test.ts`: Verify `AGENT_BROWSER_NAMESPACE` routing, `afterCall` circuit
+     breaker, `isWatched` reclaim guard, and mid-turn `/api/internal/browser/mcp` pinned state.
+   - `server/browser-lifecycle-cleanup.test.ts`: Verify `stopQutebrowser` WAL checkpoint sequence
+     and `browserIdleMs` (`300_000` ms in `"dual"` mode).
+5. Container, VPS & Packaging Suite:
+   - `server/container-computer.test.ts`: Verify `IMAGE_LAYER_VERSION = "8"`, `c.qt.args = ["no-sandbox",
+     "disable-dev-shm-usage"]` (zero `--remote-allow-origins=*`, zero leading `--`, zero hardcoded port),
+     profile bind-mount, and zero published CDP ports.
+   - `server/vps-computer.test.ts`: Verify dynamic port / CDP tunnel & `SCREENSHOT_TRANSFER` parsing.
+   - `scripts/testing/deploy-install.test.ts`, `scripts/prepare-browser.test.mjs`, `scripts/after-pack.test.mjs`:
+     Verify SHA-256 checks for `obscura` + `obscura-worker` (once upstream hashes are populated).
 
 
 10. ROLLOUT STRATEGY, UPSTREAM PREREQUISITES & ROLLBACK PLAN
 --------------------------------------------------------------------------------
-Rollout Phases:
-- Phase 0: Security hardening in server/bot-box/env.ts & server/credential-env.ts.
-- Phase 1: Container Dockerfile and VPS provisioning for Obscura + Qutebrowser.
-- Phase 2: Auth Vault (server/browser/auth-vault.ts) & router wiring in server/browser-engine.ts.
-- Phase 3: Packaging scripts & Electron shutdown grace window.
-- Phase 4: Prompt updates in server/system-prompt.ts.
-- Phase 5: End-to-end verification and test suite execution.
+Rollout Phases (Gated on Explicit User Approval after Track A Spec Review):
+- Phase 0: Security & env hardening in `server/bot-box/env.ts` & `server/credential-env.ts` + tests.
+- Phase 1: Container Dockerfile (`IMAGE_LAYER_VERSION = "8"` in `server/container-computer.ts`),
+           `server/vps-computer.ts` CDP tunnel/screenshot alignment, and `deploy/install.sh` /
+           `deploy/update.sh` `install_obscura()`.
+- Phase 2: `server/browser/auth-vault.ts`, `server/browser/config.ts`, `server/browser-engine.ts`,
+           `server/browser/engines.ts` (`IDLE_TTL_MS`), `server/host/browser.ts`,
+           `server/routes/desktop-viewer.ts`, `server/index.ts` turn/MCP/viewer-close/shutdown hooks,
+           and `server/browser-lifecycle-cleanup.ts` (`stopQutebrowser`).
+           *(Optional `browser_batch` <= 5 steps, flat schema, zero eval strictly in Phase 2.)*
+- Phase 3: Packaging scripts (`browser-bundle-release.ts`, `prepare-browser.mjs`, `after-pack.mjs`)
+           & `electron/main.mjs` `stopUtilityServer` 9,500 ms graceful wait before `taskkill /T /F`.
+- Phase 4: Prompt updates in `server/system-prompt.ts` (`SANDBOX_DESKTOP_INPUT` L110-111).
+- Phase 5: Static gates (`pnpm typecheck`, `pnpm lint`, `pnpm i18n:check`, `pnpm check:electron`),
+           full unit/integration suites (`pnpm test`), and isolated live fixture verification per
+           `docs/verification/README.md` (`node --experimental-strip-types scripts/control-omb.ts launch`).
 
-Upstream Prerequisites:
-- SHA-256 pinned binary releases for h4ckf0r0day/obscura v0.2.6+ for linux-x64, linux-arm64,
-  win32-x64, and darwin-arm64/x64.
-- Container base image trycua/xfce-cua with Python 3.10+ and PyQt6-WebEngine packages.
+Upstream Prerequisites (External Blockers):
+- Published SHA-256 pinned binary releases for `h4ckf0r0day/obscura` v0.2.6+ (`obscura` +
+  `obscura-worker`) for `linux-x64`, `linux-arm64`, `win32-x64`, `darwin-arm64`, and `darwin-x64`.
+- Verified `trycua/xfce-cua` container compatibility with `PyQt6-WebEngine` + `qutebrowser`
+  on `DISPLAY=:1` under `--cap-drop ALL --cap-add SETUID --cap-add SETGID`.
 
 Rollback Triggers & Remediation:
-- If Obscura binary fails on target platform: Fall back immediately to Qutebrowser GUI or
-  ChromeEngine by configuring `OPENBOT_BROWSER_ENGINE=chrome`.
-- If QtWebEngine crashes under container seccomp: Toggle `c.qt.args` in config.py or route
-  directly to Chrome fallback via circuit breaker.
-- Zero risk to codex/windows-installer or existing release/0.1.144 features.
+- Immediate runtime kill switch: Set `OPENBOT_BROWSER_ENGINE=chrome` (checked at line 1 of
+  `resolveIntelligentBackend()` in `server/browser-engine.ts`) to bypass Obscura and Qutebrowser
+  and route directly to `ChromeEngine` (`"omb-cdp"`).
+- If QtWebEngine crashes under container seccomp: Circuit breaker auto-escalates after 3
+  failures to Chrome fallback.
+- Zero risk to `codex/windows-installer` or existing `release/0.1.144` features.
 ================================================================================
