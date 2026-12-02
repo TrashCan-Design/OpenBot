@@ -699,9 +699,9 @@ describe("VPS computer", () => {
     const transfer = fake.calls.find(({ args }) => args.includes("openbot-preview"))!.args;
     expect(transfer.slice(2)).toEqual([
       "exec", "-u", "cua", "-e", "HOME=/home/cua", CONTAINER_ID,
-      "sh", "-c", expect.stringContaining('quality=70'), "openbot-preview", "/tmp/openbot-vps-preview.png",
+      "sh", "-c", expect.stringContaining('quality=75'), "openbot-preview", "/tmp/openbot-vps-preview.png",
     ]);
-    expect(transfer[transfer.indexOf("-c") + 1]).toContain("image.thumbnail((1280, 1280))");
+    expect(transfer[transfer.indexOf("-c") + 1]).toContain("image.thumbnail((1280, 720))");
     expect(fake.calls.some(({ args }) => args.includes("rm") && args.includes("-f"))).toBe(true);
 
     await expect(vpsComputerScreenshot(CONFIG, BOT_ID, fixture({ screenshotValid: false }).runner)).rejects.toThrow(/incomplete/);
@@ -711,7 +711,20 @@ describe("VPS computer", () => {
     expect(failedCapture.calls.some(({ args }) => args.includes("rm") && args.includes("-f"))).toBe(true);
   });
 
-  it.skipIf(!hasPillow)("transfers real JPEG previews at quality 70, within 1280px without upscaling", async () => {
+  it("strips the JPEG transfer prefix before validating or returning frame bytes", async () => {
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.alloc(600), Buffer.from([0xff, 0xd9])]);
+    const fake = fixture();
+    const capture = (image: Buffer): VpsCommandRunner => async (args, options) => args.includes("openbot-preview")
+      ? { stdout: `jpeg:${image.toString("base64")}`, stderr: "" }
+      : fake.runner(args, options);
+    const frame = await vpsComputerScreenshot(CONFIG, BOT_ID, capture(jpeg));
+    expect(frame).toEqual({ png: jpeg.toString("base64"), format: "jpeg" });
+    expect(Buffer.from(frame.png, "base64").equals(jpeg)).toBe(true);
+    await expect(vpsComputerScreenshot(CONFIG, BOT_ID, capture(jpeg.subarray(0, -2)))).rejects.toMatchObject({ status: 502 });
+    expect(fake.calls.filter(({ args }) => args.includes("rm") && args.includes("-f"))).toHaveLength(2);
+  });
+
+  it.skipIf(!hasPillow)("transfers real prefixed JPEG previews at quality 75, within 1280x720 without upscaling", async () => {
     const fake = fixture();
     await vpsComputerScreenshot(CONFIG, BOT_ID, fake.runner);
     const transfer = fake.calls.find(({ args }) => args.includes("openbot-preview"))!.args;
@@ -719,28 +732,29 @@ describe("VPS computer", () => {
     const script = transfer[transfer.indexOf("-c") + 1].replace("/opt/venv/bin/python", "python3");
     const scratch = mkdtempSync(join(tmpdir(), "omb-vps-preview-image-"));
     try {
-      for (const [width, height, expected] of [[2560, 1600, [1280, 800]], [1600, 2560, [800, 1280]], [320, 200, [320, 200]]] as const) {
+      for (const [width, height, expected] of [[2560, 1600, [1152, 720]], [1600, 2560, [450, 720]], [320, 200, [320, 200]]] as const) {
         const original = execFileSync("python3", ["-I", "-c", `from PIL import Image; import sys; Image.effect_noise((${width}, ${height}), 64).convert("RGBA").save(sys.stdout.buffer, format="PNG")`], { maxBuffer: 32 * 1024 * 1024 });
         const path = join(scratch, "preview.png");
         writeFileSync(path, original);
         const encoded = execFileSync("sh", ["-c", script, "openbot-preview", path], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
-        const jpeg = Buffer.from(encoded, "base64");
+        expect(encoded.startsWith("jpeg:")).toBe(true);
+        const jpeg = Buffer.from(encoded.slice(5), "base64");
         const decoded = execFileSync("python3", ["-I", "-c", [
           "from PIL import Image",
           "import io, json, sys",
           "image = Image.open(io.BytesIO(sys.stdin.buffer.read()))",
           "image.load()",
           "reference = io.BytesIO()",
-          "Image.new('RGB', (1, 1)).save(reference, format='JPEG', quality=70)",
-          "print(json.dumps(dict(format=image.format, size=image.size, mode=image.mode, quality70=image.quantization == Image.open(reference).quantization)))",
+          "Image.new('RGB', (1, 1)).save(reference, format='JPEG', quality=75)",
+          "print(json.dumps(dict(format=image.format, size=image.size, mode=image.mode, quality75=image.quantization == Image.open(reference).quantization)))",
         ].join("\n")], { input: jpeg, encoding: "utf8" });
-        expect(JSON.parse(decoded)).toEqual({ format: "JPEG", size: expected, mode: "RGB", quality70: true });
+        expect(JSON.parse(decoded)).toEqual({ format: "JPEG", size: expected, mode: "RGB", quality75: true });
         expect(jpeg.length).toBeLessThan(original.length / 2);
         expect(readFileSync(path).equals(original)).toBe(true);
         const frame = await vpsComputerScreenshot(CONFIG, BOT_ID, async (args, options) => args.includes("openbot-preview")
           ? { stdout: encoded, stderr: "" }
           : fake.runner(args, options));
-        expect(frame).toEqual({ png: encoded, format: "jpeg" });
+        expect(frame).toEqual({ png: encoded.slice(5), format: "jpeg" });
       }
     } finally { rmSync(scratch, { recursive: true, force: true }); }
   });

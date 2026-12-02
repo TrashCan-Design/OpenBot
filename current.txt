@@ -608,3 +608,14 @@ Track C — Audit, verification and separately approved release work
 - Pending implementation edits are preserved for audit and later phase commits.
 - Native activation remains blocked: docker, podman, obscura, qutebrowser, adb and
   Xvfb are absent from this executor. No native/container/mobile readiness claim.
+
+2026-12-03 continuation — independent Phase 1a VPS screenshot parity
+- VPS previews now reuse the container transfer contract (1280x720 JPEG q75,
+  jpeg: marker stripped before decoding, complete-image validation, PNG fallback).
+- Existing tunnel helpers extracted to vps-tunnel.ts to preserve file limits.
+- Focused container/VPS tests and index-route ratchet: 3 files, 149 tests passed.
+- File-size ratchet failed in five untouched baseline files: container-computer,
+  drivers/acp/core, drivers/openai-chat, routines, shared/wire. git diff against
+  e6145dcb0 confirms all five unchanged. Limits/assertions remain intact.
+- Full native Phase 1 remains blocked; this completes only independent preview
+  parity. Phase 0 handoff: docs/handoffs/phase-0-security-master-prompt.md.

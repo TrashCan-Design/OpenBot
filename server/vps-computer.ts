@@ -1,7 +1,6 @@
 // BYO Linux VPS: Docker's SSH transport reaches the user's daemon; one Cua MCP container per bot.
 import { createHash, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
-import { createConnection, createServer, type AddressInfo } from "node:net";
 
 import {
   BASE_IMAGE,
@@ -13,6 +12,7 @@ import {
   imageLabelsMatch,
   managedImageDockerfile,
   wholeScreenshot,
+  SCREENSHOT_TRANSFER,
   type DockerHardeningConfig,
   BASE_IMAGE_DIGEST,
   BASE_IMAGE_LABEL,
@@ -32,6 +32,8 @@ import { killCliTree, spawnCli } from "./procs.ts";
 import { prepareVpsSsh } from "./vps-ssh.ts";
 import { loadEnvironmentId } from "./environment.ts";
 import { SPAWNED_PROXIES } from "./proxy-paths.ts";
+import { loopbackAnswers, privateDockerIpv4, unusedLoopbackPort, vpsSshTunnelArgs } from "./vps-tunnel.ts";
+export { vpsSshTunnelArgs } from "./vps-tunnel.ts";
 
 export const VPS_IMAGE = CUA_IMAGE;
 export const OPENBOT_VPS_MANAGED_LABEL = "com.openbot.vps";
@@ -61,15 +63,6 @@ const FULL_CONTAINER_ID = /^[a-f0-9]{64}$/i;
 const MANAGED_VPS_CONTAINER_NAME = /^(?:openbot-vps|openmausbot-vps)-[a-z0-9]{1,12}-[a-f0-9]{12}$/;
 const IMAGE_ID = /^sha256:[a-f0-9]{64}$/i;
 const SCREENSHOT_PATH = "/tmp/openbot-vps-preview.png";
-// The Cua XFCE base ships Pillow in /opt/venv; a container without it returns the original PNG.
-const SCREENSHOT_TRANSFER = `/opt/venv/bin/python -I -c 'import base64, io, sys
-from PIL import Image
-with Image.open(sys.argv[1]) as image:
-    image.thumbnail((1280, 1280))
-    output = io.BytesIO()
-    image.convert("RGB").save(output, format="JPEG", quality=70)
-sys.stdout.write(base64.b64encode(output.getvalue()).decode("ascii"))' "$1" 2>/dev/null || { base64 < "$1" | tr -d "\\n"; }`;
-const INTERNAL_VIEWER_PORT = 6901;
 const VIEWER_VERSION = "1";
 const lifecycleLocks = new Map<string, Promise<void>>();
 
@@ -193,64 +186,6 @@ export function vpsDockerArgs(alias: string, args: string[]): string[] {
     throw new Error("invalid VPS SSH config alias");
   }
   return ["-H", `ssh://${alias}`, ...args];
-}
-
-/** Never published by Docker: SSH forwards one loopback port to noVNC, and every caller-controlled part is validated before argv. */
-export function vpsSshTunnelArgs(alias: string, localPort: number, privateIp: string, configPath: string | null = null): string[] {
-  if (!isValidSshAlias(alias)) throw new Error("invalid VPS SSH config alias");
-  if (!Number.isInteger(localPort) || localPort < 1024 || localPort > 65535) {
-    throw new Error("invalid VPS viewer port");
-  }
-  if (!privateDockerIpv4(privateIp)) throw new Error("invalid VPS private container address");
-  return [
-    ...(configPath ? ["-F", configPath] : []),
-    "-N",
-    "-o",
-    "BatchMode=yes",
-    "-o",
-    "ExitOnForwardFailure=yes",
-    "-o",
-    "PermitLocalCommand=no",
-    "-o",
-    "ServerAliveInterval=30",
-    "-o",
-    "ServerAliveCountMax=3",
-    "-L",
-    `127.0.0.1:${localPort}:${privateIp}:${INTERNAL_VIEWER_PORT}`,
-    alias,
-  ];
-}
-
-function unusedLoopbackPort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = createServer();
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
-      // SAFETY: bound to an IPv4 TCP address above, so Node returns AddressInfo, not a socket path.
-      const port = (probe.address() as AddressInfo).port;
-      probe.close((error) => {
-        if (error) reject(error);
-        else if (port >= 1024) resolve(port);
-        else reject(new Error("could not reserve a VPS viewer port"));
-      });
-    });
-  });
-}
-
-function loopbackAnswers(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = createConnection({ host: "127.0.0.1", port });
-    let settled = false;
-    const finish = (answer: boolean) => {
-      if (settled) return;
-      settled = true;
-      socket.destroy();
-      resolve(answer);
-    };
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
-    socket.setTimeout(250, () => finish(false));
-  });
 }
 
 export function stopDesktopTunnel(botId: string): boolean {
@@ -426,17 +361,6 @@ function transportFailure(message: string): string {
     return "Docker over SSH failed while checking the VPS: the connection timed out. Check that the VPS is online, SSH is reachable from this computer, and Docker is running on the VPS, then retry. No computer was reset.";
   }
   return `Docker over SSH failed while checking the VPS: ${message.trim().slice(0, 200) || "unknown transport error"}`;
-}
-
-function privateDockerIpv4(value: string | undefined): boolean {
-  if (!value) return false;
-  const parts = value.split(".").map(Number);
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
-  return (
-    parts[0] === 10 ||
-    (parts[0] === 172 && parts[1]! >= 16 && parts[1]! <= 31) ||
-    (parts[0] === 192 && parts[1] === 168)
-  );
 }
 
 function viewerPassword(env: string[] | undefined): string | null {
@@ -1389,9 +1313,10 @@ export async function vpsComputerScreenshot(
         "openbot-preview",
         SCREENSHOT_PATH,
       ]), { timeoutMs: 30_000 })).stdout.trim();
-      const checked = wholeScreenshot(Buffer.from(encoded, "base64"));
+      const data = encoded.startsWith("jpeg:") ? encoded.slice(5) : encoded;
+      const checked = wholeScreenshot(Buffer.from(data, "base64"));
       if (!checked.ok) throw Object.assign(new Error("Cua Driver returned an incomplete VPS screenshot"), { status: 502 });
-      frame = { png: encoded, format: checked.mime === "image/jpeg" ? "jpeg" : "png" };
+      frame = { png: data, format: checked.mime === "image/jpeg" ? "jpeg" : "png" };
     } catch (error) {
       if (cacheable) statusCache.delete(key);
       throw error;
