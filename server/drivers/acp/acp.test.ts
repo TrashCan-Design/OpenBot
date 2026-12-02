@@ -2524,7 +2524,7 @@ describe("ACP turns (fake CLI)", () => {
         threadId: "t-reestablish-fail",
         text: "second",
         resumeCursor: started.type === "session.started" ? started.sessionId : undefined,
-        integrations: { custom: [{ id: "extra", name: "extra", transport: "stdio", command: "true", args: [] }] },
+        integrations: { custom: { extra: { command: "true", args: [], env: {} } } },
       });
       const completed = await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
       expect(completed).toMatchObject({ ok: false, stopReason: "rpc_error" });

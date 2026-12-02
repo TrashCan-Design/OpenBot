@@ -653,3 +653,13 @@ Track C — Audit, verification and separately approved release work
 - Guidance describes verified dual routing, visible two-letter Qutebrowser hints,
   explicit/three-failure Chrome fallback and no uncertain mutation replay.
 - Obscura packaging/native Phase 3 remains blocked by the prerequisite gate.
+
+2026-12-03 continuation — Phase 5a verification checkpoint (release gate OPEN)
+- Four inherited test fixture type corrections were reviewed and tested: ACP
+  custom integration map, void memory-stop callback, RoutineSchedule input, and
+  explicit pairing-failure discriminant narrowing. Their suites passed 502 tests.
+- Complete evidence and rerun instructions: docs/verification/dual-browser-foundation-2026-12-03.md.
+- The full test chain is incomplete (interrupted130); Unix socket denial blocks
+  permission-broker workflows, and additional broad-suite failures need triage.
+- Native provider/provisioning/packaging/mobile qualification remains blocked.
+  No package version bump or release publication; no claim all phases are done.

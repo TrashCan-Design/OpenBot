@@ -91,6 +91,7 @@ describe("the native-app encoding of a pairing window", () => {
       expect(registry.openPairings()).toHaveLength(1);
       const wrong = registry.exchange({ code: generatePairingCredential(), label: "", source });
       expect(wrong.ok).toBe(false);
+      if (wrong.ok) throw new Error("expected pairing rejection");
       expect(wrong.status).toBe(401);
       expect(registry.openPairings()).toHaveLength(0);
       for (let attempt = 0; attempt < LOCKOUT.failures + 1; attempt += 1) {

@@ -290,7 +290,7 @@ describe("bots' browsers", () => {
   /** Threads whose bot may browse and whose browser is not running yet, and the threads whose browser was told to close. */
   function browsers(h: ReturnType<typeof host>, starting: Iterable<string>, open: Iterable<string> = []) {
     const pending = new Set(starting), running = new Set(open), closed: string[] = [];
-    h.memory.useBrowsers({ starts: (threadId) => pending.has(threadId), running: (threadId) => running.has(threadId), stopped: (threadId) => closed.push(threadId) });
+    h.memory.useBrowsers({ starts: (threadId) => pending.has(threadId), running: (threadId) => running.has(threadId), stopped: (threadId) => { closed.push(threadId); } });
     return { pending, closed };
   }
 
