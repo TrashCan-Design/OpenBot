@@ -22,6 +22,8 @@ import {
   type AgentBrowserReleaseAsset,
 } from "./browser-engine-release.ts";
 
+export { resolveIntelligentBackend, getThreadBrowserState, recordQutebrowserOutcome, evictThreadStates, consumeBrowserFallbackNotice, sanitizeEnvForObscura, retainThreadBrowserState, type BrowserBackend, type ThreadBrowserState } from "./browser-dual-routing.ts";
+
 const ENGINE_DIR = "tools/agent-browser";
 const KEY_FILE = "browser-engine-key";
 const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
@@ -41,15 +43,16 @@ export function browserProfilesRoot(dataDir = DATA_DIR): string {
 
 /** A saved session's own Chrome profile, kept between launches: agent-browser 0.37 otherwise starts each Chrome on a new
  * temporary profile that keeps only the cookies its restore file carries, never IndexedDB. */
-export function browserProfileDirectory(session: string, dataDir = DATA_DIR): string {
+export function browserProfileDirectory(session: string, dataDir = DATA_DIR, namespace?: string): string {
   if (!/^[A-Za-z0-9_.-]{1,96}$/.test(session)) throw new Error("Invalid browser session.");
-  return join(browserProfilesRoot(dataDir), createHash("sha256").update(session).digest("hex").slice(0, 32));
+  if (namespace !== undefined && !/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(namespace)) throw new Error("Invalid browser namespace.");
+  return join(browserProfilesRoot(dataDir), createHash("sha256").update(namespace ? `${namespace}\0${session}` : session).digest("hex").slice(0, 32));
 }
 
 /** agent-browser's saved-state dir: `~/.agent-browser[/namespaces/<name>/state]/sessions`. */
 export function browserSessionsDirectory(env: NodeJS.ProcessEnv): string {
   const namespace = env.AGENT_BROWSER_NAMESPACE;
-  if (namespace && !/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(namespace)) throw new Error("Invalid browser namespace.");
+  if (namespace !== undefined && !/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(namespace)) throw new Error("Invalid browser namespace.");
   const home = (process.platform === "win32" ? env.USERPROFILE : env.HOME) || homedir();
   const stateRoot = namespace ? join(home, ".agent-browser", "namespaces", namespace, "state") : join(home, ".agent-browser");
   return join(stateRoot, "sessions");

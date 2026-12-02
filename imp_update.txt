@@ -139,14 +139,16 @@ server/browser-runtime.ts:
 
 ```typescript
 onIdleClose(listener: (session: string) => void | Promise<void>): void;
-retireForEngineSwitch(session: string, nextSpec: BrowserSpawnSpec): Promise<void>;
+retireForEngineSwitch(session: string, nextSpec: BrowserSpawnSpec, current?: () => void): Promise<void>;
 ```
 
 retireForEngineSwitch is the explicit pre-connect transition. Identical launch
 settings are a no-op. Serialize transitions per logical session. Reject while a
 person owns/takes/releases control, a call or agent/human action is active, the
-lane is held, or the old action outcome is uncertain. Recheck after every await;
-set a barrier before export/close so no new action/view can enter the transition.
+lane is held, or the old action outcome is uncertain. Recheck after every await; carry the ownership/generation validator through
+CloseBrowser and provider retirement, including any repeated export. Keep that
+validator separate from the busy check because this transition owns its closing
+barrier. Set a barrier before export/close so no new action/view can enter the transition.
 Await Auth Vault export before closing the old browser; do not ignore export
 failure and destroy the only copy of authentication state. Retire old MCP client,
 close/rebind viewers under the existing authorization boundary, forget snapshots,
@@ -290,6 +292,12 @@ claim; canceled setup must not export/start/close a later turn's browser.
 BrowserHostDeps gains optional isWatched(botId:string,session:string):boolean.
 createDesktopViewer exposes hasActiveViewer(botId:string,targetId?:string):boolean
 using live authorized sockets; never conflate another bot's viewer by display name.
+Viewer/control-close exports actual active bot contexts, including secondary and
+group threads, only when visibleTo(viewerFor(auth)).thread(context.threadId) is
+still true inside that session lock. Do not export another private audience.
+Hydration captures the caller's context before its lock, checks its live
+generation/claim inside the lock, and enters the runtime action/lane barrier
+before provider work so human ownership and idle close cannot interrupt it.
 Combine BrowserRuntime.watched(session) and desktopViewer visibility for routing
 and non-thrashing reclaim; preserve shared-target visibility where authorized.
 
@@ -429,10 +437,13 @@ After that prerequisite gate passes:
 
 8. VERIFICATION GATES AND CLAIMS
 --------------------------------------------------------------------------------
-Current implementation checkpoint (uncommitted; Wave 3 audit pending): guarded
-security filters, Vault/CDP library, routing/runtime/lifecycle helpers and host
-integration seams are implemented or under owner verification; independent VPS
-JPEG parity is implemented and focused-tested. These do not install a native
+Current implementation checkpoint (2026-12-03): security Phase 0 and independent
+VPS preview Phase 1a are published. Guarded Vault/CDP, routing/runtime/lifecycle
+and host integration foundations have completed the independent Wave 3 audit
+and correction/re-audit cycle. Focused tests cover failed prerequisites, canceled
+retirement exports, queued hydration, runtime hydration protection, private
+audience export and missing SQLite tooling. Wave 4 broad verification is running
+with known baseline and executor limitations recorded in current.txt. These do not install a native
 provider. Real native DualBrowserProvider, container provisioning/image-layer 8,
 Obscura install/staging/package activation and native/mobile E2E remain BLOCKED
 by unavailable prerequisites. Do not claim all phases complete or native runtime

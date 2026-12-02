@@ -8,6 +8,9 @@ import { browserDaemonFile, browserProfilesRoot, closeBrowserSession, runningBro
 import { orphanedBrowsers, stopBrowserProcesses } from "./browser-processes.ts";
 import { browserRuntimeEnv } from "./browser-runtime.ts";
 
+import { dualBrowserIdleMs } from "./browser-dual-routing.ts";
+export { stopQutebrowser } from "./qutebrowser-lifecycle.ts";
+
 const BOT_ID = /^[A-Za-z0-9_-]{1,120}$/;
 const PROFILE_ID = /^[a-z0-9_-]{1,40}$/;
 const PROFILE_PARTITION_ID = /^[A-Za-z0-9_-]{1,40}$/;
@@ -380,7 +383,8 @@ export class BrowserCleanupCoordinator {
 export const DEFAULT_BROWSER_IDLE_MINUTES = 10;
 export const CLOUD_HOME_BROWSER_IDLE_MINUTES = 3;
 
-export function browserIdleMs(cfg: { browserEngine?: { idleTimeoutMinutes?: number } }, { cloudHome = false }: { cloudHome?: boolean } = {}): number {
+export function browserIdleMs(cfg: { browserEngine?: { idleTimeoutMinutes?: number; engine?: string; dual?: { idleTtlMs?: number } } }, { cloudHome = false }: { cloudHome?: boolean } = {}): number {
+  if (cfg.browserEngine?.engine === "dual") return dualBrowserIdleMs(cfg.browserEngine.dual?.idleTtlMs ?? process.env.OPENBOT_BROWSER_IDLE_TTL_MS);
   return (cfg.browserEngine?.idleTimeoutMinutes ?? (cloudHome ? CLOUD_HOME_BROWSER_IDLE_MINUTES : DEFAULT_BROWSER_IDLE_MINUTES)) * 60_000;
 }
 

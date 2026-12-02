@@ -454,6 +454,7 @@ import { browserRestartRefusal } from "./browser-live.ts";
 import { browserEngineStatus } from "./browser-engine.ts";
 import { chromeLauncher } from "./browser/chrome/launcher.ts";
 import { createBrowserHost } from "./host/browser.ts";
+import { createShutdownExit } from "./host/shutdown-exit.ts";
 import { createScreenFrameSource, rememberTurnFrame, type ScreenCapture } from "./screen-frame-source.ts";
 import { screenFrameHash, screenSurfaceForTool, screenTouchingTool, settledFrameIsNews } from "./screen-frame-gate.ts";
 import { asSchedule, RoutineRequestService } from "./routine-requests.ts"; import { ownerSpokeOnly } from "./cloud-routine-level.ts"; import { routineRunCard, routineRunFallbackText } from "./routine-run-card.ts";
@@ -2433,10 +2434,10 @@ function cancelDirectTurnDispatch(botId: string, expectedThreadId?: string): Dir
 }
 
 const {
-  browserRuntime, browserLive, usedBrowserSessions, browserSweep, temporaryBrowserSessions,
+  browserRuntime, browserLive, usedBrowserSessions, browserSweep, temporaryBrowserSessions, exportBrowserForThread, exportBrowserForBot, closeDualBrowsers, hydrateBrowserNavigation,
   currentBrowserSession, forgetTemporaryBrowser, myChromeAvailable, usesMyChrome, lentChromeSummary, browserSessionSpec, browserIntegration,
   browserReady, currentBrowserSpec, loginInput, browserSystemPrompt, closeBrowser, browserEngineSwitched, eraseDeletedBrowser, engineSummary, browserSessionsOf, signedInSitesTarget, uploadPaths, eraseAudienceBrowsers,
-} = createBrowserHost({ cfg, store: () => store, turnResources, activeInternalGenerationByThread, mintInternalCapability, DESKTOP_MANAGED, CLOUD_HOME, PORT, engineMemory, audienceOf: teamHost.browserAudience, ...(CLOUD_TEAM ? { browserBox: (fd: number, ro: readonly string[]) => botBox.browserBox(fd, ro) } : {}), lendRefusal: (turn) => cloudLendingRefusal({ botId: store.botByThread(turn.threadId)?.id ?? "", threadId: turn.threadId, generation: turn.generation }), device: () => deviceLinks.route(CLOUD_HOME_LENDER) ?? sharedComputers.internetAway(CLOUD_HOME_LENDER) ?? { unshared: true as const }, lentChrome: CLOUD_PERSONAL ? { route: () => deviceLinks.chromeRoute(CLOUD_HOME_LENDER), lender: () => sharedComputers.chromeLender(CLOUD_HOME_LENDER) } : undefined });
+} = createBrowserHost({ cfg, authorizeBrowserThread: (botId, threadId) => store.botByThread(threadId)?.id === botId || groupSpeakers.get(threadId)?.botId === botId, claimBrowser: (owner, session) => claimTurnResource(owner, `browser:${session}`), isWatched: (botId) => desktopViewer.hasActiveViewer(botId, store.bot(botId)?.cloudBackend === "vps" ? `vps/${botId}` : viewerTargetId(localVmTargetForStatus(botId))), notifyBrowserFallback: (threadId, text) => { store.appendMessage(threadId, { role: "bot", kind: "text", text }); }, store: () => store, turnResources, activeInternalGenerationByThread, mintInternalCapability, DESKTOP_MANAGED, CLOUD_HOME, PORT, engineMemory, audienceOf: teamHost.browserAudience, ...(CLOUD_TEAM ? { browserBox: (fd: number, ro: readonly string[]) => botBox.browserBox(fd, ro) } : {}), lendRefusal: (turn) => cloudLendingRefusal({ botId: store.botByThread(turn.threadId)?.id ?? "", threadId: turn.threadId, generation: turn.generation }), device: () => deviceLinks.route(CLOUD_HOME_LENDER) ?? sharedComputers.internetAway(CLOUD_HOME_LENDER) ?? { unshared: true as const }, lentChrome: CLOUD_PERSONAL ? { route: () => deviceLinks.chromeRoute(CLOUD_HOME_LENDER), lender: () => sharedComputers.chromeLender(CLOUD_HOME_LENDER) } : undefined });
 
 const dataSheets = new DataSheetRegistry({
   broadcast: (frame) => broadcast({ ...frame }),
@@ -2470,10 +2471,9 @@ function dataIntegration(botId: string, turn: { threadId: string; generation: st
 function highlevelIntegration(bot: BotRecord, turn: { threadId: string; generation: string }) {
   return highlevelHost.integration(bot, () => mintInternalCapability({ botId: bot.id, ...turn, kind: "highlevel", depth: 0, skillAuthoring: false, createdBots: 0, openedThreads: 0 }), `http://127.0.0.1:${PORT}`);
 }
-
 let browserEngineInstall: Promise<void> | null = null;
 let browserEngineInstallError: string | null = null;
-export function browserEngineSummary(): { kind: "engine" | "unavailable"; reason?: string; installable?: boolean; version?: string; chrome?: string; installing?: boolean; installError?: string; myChrome: boolean; myChromeOn?: { name: string; device: "PC" | "Mac" | "computer"; online: boolean }; myChromeLendable?: true; engine: "agent-browser" | "chrome" } {
+export function browserEngineSummary(): { kind: "engine" | "unavailable"; reason?: string; installable?: boolean; version?: string; chrome?: string; installing?: boolean; installError?: string; myChrome: boolean; myChromeOn?: { name: string; device: "PC" | "Mac" | "computer"; online: boolean }; myChromeLendable?: true; engine: "agent-browser" | "chrome" | "dual" } {
   const status = browserEngineStatus();
   const progress = { myChrome: myChromeAvailable(), ...lentChromeSummary(), ...(browserEngineInstall ? { installing: true } : {}), ...(browserEngineInstallError ? { installError: browserEngineInstallError } : {}) };
   return engineSummary(status.kind === "ready"
@@ -6753,6 +6753,7 @@ bus.subscribe((event: RuntimeEvent) => {
       }
       break;
     case "turn.completed": {
+      void exportBrowserForThread(event.threadId).catch((error) => console.warn("browser authentication export failed", error));
       askCards.settleWaitingOnPersonChips(event.threadId);
       const internal = isInternalTurn(event.threadId);
       clearInternalTurn(event.threadId);
@@ -8437,7 +8438,7 @@ async function startTurn(
         instance.adapter.capabilities.browserMcp === true
       ) {
         const selectedProfile = liveBot.browserProfile;
-        browser = await browserIntegration(bot.id, selectedProfile, { threadId, generation: dispatchClaimId });
+        browser = await browserIntegration(bot.id, selectedProfile, { threadId, generation: dispatchClaimId }, undefined, { promptText: text });
         if (browser) integrations.browser = browser.integration;
         if (browser) {
           const spec = browser.spec;
@@ -10100,7 +10101,7 @@ async function runClaimedGroupMemberTurn(
   if (phone) integrations.device = phone;
   if (roomPlan.browser && !(roomPlan.computer === undefined && roomTeamComputer)) {
     const selectedProfile = readyBot.browserProfile;
-    const browser = await browserIntegration(readyBot.id, selectedProfile, { threadId, generation: internalGeneration });
+    const browser = await browserIntegration(readyBot.id, selectedProfile, { threadId, generation: internalGeneration }, undefined, { promptText: resolvedLatestImages.text });
     if (browser) integrations.browser = browser.integration;
   }
   const browserReadyBot = store.bot(readyBot.id);
@@ -13269,7 +13270,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!bot || bot.browser === false || bot.computer === "off" || !builtInBrowserEnabled(cfg)) {
           return json(res, 403, { error: "browser tools are not enabled for this bot" });
         }
-        const browser = await browserIntegration(bot.id, bot.browserProfile, undefined, teamHost.browserAudience(internalCapability.threadId));
+        let browser = await browserIntegration(bot.id, bot.browserProfile, undefined, teamHost.browserAudience(internalCapability.threadId), { threadId: internalCapability.threadId });
         if (!browser || browser.session !== internalCapability.browserSession) {
           return json(res, 409, { error: "this browser profile changed; start a new turn" });
         }
@@ -13277,6 +13278,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           return json(res, 400, { error: "unsupported browser method" });
         }
         let params = body.params;
+        if (body.method === "tools/call" && params?.name === "agent_browser_open" && typeof params.arguments?.url === "string") {
+          requireActiveInternalCapability();
+          if (await hydrateBrowserNavigation(browser.session, params.arguments.url, { ...internalCapability, current: requireActiveInternalCapability })) browser = await browserIntegration(bot.id, bot.browserProfile, undefined, teamHost.browserAudience(internalCapability.threadId), { threadId: internalCapability.threadId });
+          requireActiveInternalCapability();
+          if (!browser || browser.session !== internalCapability.browserSession) return json(res, 409, { error: "Browser setup changed while preparing authentication." });
+        }
         if (body.method === "tools/call" && params?.name === BROWSER_UPLOAD_TOOL) {
           const upload = uploadableFiles(params.arguments?.files, messageFileRootsForThread(bot.id, internalCapability.threadId));
           if ("error" in upload) return json(res, 200, { result: { isError: true, content: [{ type: "text", text: upload.error }] } });
@@ -15409,6 +15416,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const alias = currentBot.cloudBackend === "vps" && currentBot.vpsDesktopMode === "shared"
           ? vpsSshAliasForBot(cfg, currentBot) : null;
         if (alias) {
+          if (action === "release" && controlLeaseId && sharedVpsSeat.owns(alias, controlLeaseId, auth.kind === "session" ? auth.session.id : "loopback")) await exportBrowserForBot(currentBot.id, (threadId) => visibleTo(viewerFor(auth)).thread(threadId));
           const answer = await sharedVpsSeat.respondHttp(res, {
             alias, action, lease: controlLeaseId, session: auth.kind === "session" ? auth.session.id : "loopback",
             changing: boatLifecycleBusyBots.has(sharedVpsOwnerId(alias)) || vps.vpsLifecycleBusy(),
@@ -15433,6 +15441,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           });
         }
         if (action === "release" && controlLeaseId) {
+          if (computerControl.ownsLease(controlKey, controlLeaseId)) await exportBrowserForBot(currentBot.id, (threadId) => visibleTo(viewerFor(auth)).thread(threadId));
           const result = computerControl.releaseLease(controlKey, controlLeaseId);
           return json(res, 200, { ...result.snapshot, released: result.released });
         }
@@ -15440,7 +15449,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           return json(res, 200, { ...computerControl.snapshot(controlKey), owned: computerControl.ownsLease(controlKey, controlLeaseId) });
         }
         if (action === "take") return json(res, 200, computerControl.take(controlKey));
-        if (action === "release") return json(res, 200, computerControl.release(controlKey));
+        if (action === "release") { await exportBrowserForBot(currentBot.id, (threadId) => visibleTo(viewerFor(auth)).thread(threadId)); return json(res, 200, computerControl.release(controlKey)); }
         return json(res, 400, { error: "action must be take, release, or check" });
       }
       return json(res, 405, { error: "method not allowed" });
@@ -15452,6 +15461,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
         return json(res, 415, { error: "content-type must be application/json" });
       }
+      if (auth.kind === "session" && desktopViewer.hasViewerForOwner(auth.session.id, bot.id)) await exportBrowserForBot(bot.id, (threadId) => visibleTo(viewerFor(auth)).thread(threadId));
       const closedViewers = auth.kind === "session" ? desktopViewer.closeForOwner(auth.session.id, bot.id) : 0;
       if (bot.cloudBackend === "vps") return json(res, 200, vps.closeVpsDesktopTunnel(vpsDesktopOwnerId(bot, vpsSshAliasForBot(cfg, bot))));
       return json(res, 200, { closed: closedViewers > 0 });
@@ -15739,7 +15749,6 @@ function noteTurnsCutByShutdown(): void {
 function runtimeHoldsRoot(threadId: string): boolean {
   return coordinator.active().some((n) => !n.parentId && n.threadId === threadId && !ENDED.has(n.status));
 }
-
 const gracefulShutdown = createGracefulShutdown({
   cleanup: [
     async () => {
@@ -15774,6 +15783,7 @@ const gracefulShutdown = createGracefulShutdown({
     async () => { await managedDesktop.close(); await registry.disposeAll(); },
     async () => { await dataEngine.closeAll().catch((error) => console.warn("data: close failed", error)); },
     async () => {
+      await closeDualBrowsers();
       const temporaries = [...temporaryBrowserSessions.keys()].map((botId) => forgetTemporaryBrowser(botId));
       await Promise.all([...temporaries, browserSweep.closeAll()]);
       await browserRuntime.closeAll();
@@ -15787,34 +15797,12 @@ const gracefulShutdown = createGracefulShutdown({
     () => bus.flush(),
     () => closeMessageSearch(),
   ],
-  // Release only after the concurrent cleanup jobs settle, right before exit, so no new server overlaps a still-mutating old one.
-  exit: (code) => {
-    let finished = false;
-    const finish = (exitCode: number) => {
-      if (finished) return;
-      finished = true;
-      try { sessions.close(); }
-      catch {
-        // An uncleared marker makes saved sessions require sign-in next boot: never label failed persistence a clean shutdown.
-        console.error("Session persistence failed during shutdown; account sign-in will be required again.");
-        exitCode = 1;
-      }
-      closeMessageDb();
-      mcpOAuth.dispose();
-      releaseDataDirLeaseAtExit();
-      process.exit(restartRequested && exitCode === 0 ? RESTART_EXIT_CODE : exitCode);
-    };
-    // Streamed text and lines queued after the cleanup flush reach disk before exit; the deadline already elapsed, so the wait is short.
-    void bus.flushWithin(1_000).then((done) => {
-      if (!done) console.error("bus: the canonical event log did not finish writing at exit; the newest thread history may be incomplete.");
-      finish(code);
-    }, (error: unknown) => {
-      console.error("bus: canonical event log flush failed; the newest thread history may be incomplete.", error);
-      finish(code);
-    });
-  },
+  exit: createShutdownExit({ closeSessions: () => sessions.close(), closeMessages: closeMessageDb, disposeOAuth: () => mcpOAuth.dispose(),
+    releaseLease: releaseDataDirLeaseAtExit, flushWithin: (ms) => bus.flushWithin(ms), restart: () => restartRequested,
+    restartCode: RESTART_EXIT_CODE, exit: (code) => process.exit(code) }),
 });
 
+utilityParentPort?.on("message", ({ data }) => { if ((data as { type?: unknown } | undefined)?.type === "openbot:graceful-shutdown") gracefulShutdown(); });
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, gracefulShutdown);
 }

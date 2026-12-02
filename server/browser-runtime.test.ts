@@ -673,7 +673,7 @@ describe("server-owned browser MCP runtime", () => {
     const order: string[] = [];
     const closeBrowser = vi.fn(async (session: string) => { order.push(`close ${session}`); return true; });
     const value = runtime({ closeBrowser });
-    value.onIdleClose((session) => order.push(`views ${session}`));
+    value.onIdleClose((session) => { order.push(`views ${session}`); });
     await value.agentRpc("s", spec(), "tools/call", { name: "echo" });
     await new Promise((resolve) => setTimeout(resolve, 15));
     const unwatch = value.watch("s", spec());
@@ -724,13 +724,15 @@ describe("server-owned browser MCP runtime", () => {
     expect(closeBrowser).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps a browser it could not close, and the person's own Chrome, open", async () => {
+  it("quarantines a browser it could not close and leaves the person's own Chrome open", async () => {
     const value = runtime({ closeBrowser: async () => false });
     await value.agentRpc("s", spec(), "tools/call", { name: "echo" });
     await new Promise((resolve) => setTimeout(resolve, 15));
     expect(await value.closeIfIdle("s", 10)).toBe(false);
     const next = await value.agentRpc("s", spec(), "tools/call", { name: "echo", arguments: { text: "same page" } }) as { content: Array<{ text: string }> };
-    expect(next.content[0].text).toContain("same page");
+    expect(value.interrupted("s")).toBe(true);
+    expect(next).toMatchObject({ isError: true, content: [{ type: "text", text: expect.stringContaining("Press Restart") }] });
+    expect(next.content[0].text).not.toContain("same page");
     const closeBrowser = vi.fn(async () => true);
     const attached = runtime({ closeBrowser });
     const mine = { ...spec(), env: { ...spec().env, AGENT_BROWSER_AUTO_CONNECT: "1" } };

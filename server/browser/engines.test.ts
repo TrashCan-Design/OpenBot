@@ -279,3 +279,24 @@ describe("the new engine's minute", () => {
     expect(closeIdle).toHaveBeenCalledTimes(3);
   });
 });
+
+
+describe("runtime router thrown failures", () => {
+  it("reports thrown startup/transport failures exactly once and rethrows", async () => {
+    const onError = vi.fn(), afterCall = vi.fn();
+    const { old, runtime } = engines({ onError, afterCall });
+    const error = new Error("backend startup failed");
+    old.agentRpc.mockRejectedValueOnce(error);
+    await expect(runtime.agentRpc("s", AGENT_BROWSER, "tools/call", {})).rejects.toBe(error);
+    expect(onError).toHaveBeenCalledExactlyOnceWith("s", AGENT_BROWSER, error);
+    expect(afterCall).not.toHaveBeenCalled();
+  });
+  it("does not classify a claim refusal or a resolved result as a thrown infrastructure failure", async () => {
+    const onError = vi.fn();
+    const refused = engines({ onError, afterClaim: () => "person took over" });
+    await expect(refused.runtime.agentRpc("s", AGENT_BROWSER, "tools/call", {})).resolves.toMatchObject({ isError: true });
+    const normal = engines({ onError });
+    await normal.runtime.agentRpc("s", AGENT_BROWSER, "tools/call", {});
+    expect(onError).not.toHaveBeenCalled();
+  });
+});

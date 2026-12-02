@@ -33,7 +33,7 @@ export function desktopViewerUrl(target: string, threadId?: string): string {
   return `/desktop-viewer#${params}`;
 }
 
-interface Viewer { socket: Socket; closed?: Promise<void>; close: () => void; owner?: string; botId?: string; targetId?: string }
+interface Viewer { live?: () => boolean; socket: Socket; closed?: Promise<void>; close: () => void; owner?: string; botId?: string; targetId?: string }
 
 export function createDesktopViewer(deps: {
   target: (id: string) => DesktopTarget | undefined;
@@ -105,6 +105,7 @@ export function createDesktopViewer(deps: {
       deps.target(match[1])?.key === target.key && (connection.live?.() ?? true);
     if (!live()) return json(res, 401, { error: "Viewer access expired" });
     if (!holds()) return json(res, 409, { error: "Take control of this computer first" });
+    if (upgrade) upgrade.live = () => live() && holds();
     if (!Number.isInteger(connection.port) || connection.port < 1 || connection.port > 65535) {
       return json(res, 409, { error: "The desktop viewer is not available." });
     }
@@ -178,6 +179,10 @@ export function createDesktopViewer(deps: {
   return {
     route,
     attach: upgrades.attach,
+    hasActiveViewer: (botId: string, targetId?: string): boolean => [...viewers.values()].some(viewer =>
+      !viewer.socket.destroyed && viewer.live?.() === true && (viewer.botId === botId || (targetId !== undefined && viewer.targetId === targetId))),
+    hasViewerForOwner: (owner: string, botId: string): boolean => [...viewers.values()].some(viewer =>
+      viewer.owner === owner && viewer.botId === botId && !viewer.socket.destroyed && viewer.live?.() === true),
     closeForOwner: (owner: string, botId?: string) => {
       let closed = 0;
       for (const viewer of viewers.values()) {

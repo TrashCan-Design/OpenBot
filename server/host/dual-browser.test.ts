@@ -1,0 +1,255 @@
+import { randomUUID } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
+import { createDualBrowserHost, DualBrowserUnavailableError, qutebrowserInfrastructureFailure, type DualBrowserContext, type DualBrowserProvider } from "./dual-browser.ts";
+import { TransportError, type BrowserSpawnSpec } from "../browser-runtime.ts";
+
+const context = (): DualBrowserContext => ({ session: `bot-${randomUUID()}`, botId: "fixture", threadId: randomUUID(), dataDir: "/fixture" });
+const spec = (ctx: DualBrowserContext, backend = "qutebrowser"): BrowserSpawnSpec => ({ command: "fixture-browser", args: ["mcp"], env: { AGENT_BROWSER_SESSION: ctx.session, AGENT_BROWSER_NAMESPACE: backend } });
+const chrome = (): BrowserSpawnSpec => ({ command: "omb-cdp", args: ["fixture-profile"], env: {} });
+function fixture(overrides: Partial<DualBrowserProvider> = {}, notify = vi.fn(async () => {})) {
+  const provider: DualBrowserProvider = { available: () => true, resolve: async (backend, ctx) => spec(ctx, backend), prepare: vi.fn(async () => {}),
+    export: vi.fn(async () => {}), hydrate: async () => ({ hydratedCookies: 0 }), teardown: vi.fn(async () => {}), ...overrides };
+  const retire = vi.fn(async () => {}), closeViewers = vi.fn();
+  return { provider, retire, notify, host: createDualBrowserHost({ provider, retire, closeViewers, notify }) };
+}
+const input = (promptText = "show me the browser") => ({ promptText, watched: false, current: () => {}, chrome });
+
+describe("dual browser host boundaries", () => {
+  it("does not hydrate a canceled request after waiting for another preparation", async () => {
+    const ctx = context(), hydrate = vi.fn(async () => ({ hydratedCookies: 0 }));
+    let release!: () => void;
+    const f = fixture({ hydrate });
+    await f.host.prepare(ctx, input("read this page"));
+    f.provider.resolve = () => new Promise(resolve => { release = () => resolve(spec(ctx)); });
+    const switching = f.host.prepare(ctx, input());
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    let canceled = false;
+    const hydration = f.host.hydrate(ctx.session, "https://example.com/", { ...ctx, current: () => { if (canceled) throw new Error("stale hydration"); } });
+    const rejected = expect(hydration).rejects.toThrow("stale hydration");
+    canceled = true;
+    release();
+    await switching;
+    await rejected;
+    expect(hydrate).not.toHaveBeenCalled();
+  });
+
+  it("rejects queued hydration when the active browser context changed", async () => {
+    const ctx = context(), hydrate = vi.fn(async () => ({ hydratedCookies: 0 }));
+    let release!: () => void;
+    const f = fixture({ hydrate });
+    await f.host.prepare(ctx, input("read this page"));
+    f.provider.teardown = () => new Promise(resolve => { release = resolve; });
+    const closing = f.host.closeSession(ctx.session);
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    const hydration = f.host.hydrate(ctx.session, "https://example.com/", { ...ctx, current: () => {} });
+    const rejected = expect(hydration).rejects.toThrow("context changed");
+    release();
+    await closing;
+    await rejected;
+    expect(hydrate).not.toHaveBeenCalled();
+  });
+
+  it("exports a bot's active secondary and group contexts without exporting another bot", async () => {
+    const f = fixture(), secondary = context(), group = context(), other = { ...context(), botId: "other" };
+    await f.host.prepare(secondary, input());
+    await f.host.prepare(group, input());
+    await f.host.prepare(other, input());
+    await f.host.exportBot("fixture", () => true);
+    expect(f.provider.export).toHaveBeenCalledTimes(2);
+    expect(f.provider.export).toHaveBeenCalledWith(secondary);
+    expect(f.provider.export).toHaveBeenCalledWith(group);
+    expect(f.provider.export).not.toHaveBeenCalledWith(other);
+  });
+
+  it("exports only visible private audiences of the same bot", async () => {
+    const f = fixture(), ada = context(), cleo = context();
+    await f.host.prepare(ada, input()); await f.host.prepare(cleo, input());
+    await f.host.exportBot(ada.botId, threadId => threadId === ada.threadId);
+    expect(f.provider.export).toHaveBeenCalledExactlyOnceWith(ada);
+  });
+
+  it("recognizes the runtime's actual transport class without counting generic or name-spoofed errors", () => {
+    const transport = new TransportError("MCP socket closed");
+    expect(transport.name).toBe("Error");
+    expect(qutebrowserInfrastructureFailure(transport)).toBe(true);
+    expect(qutebrowserInfrastructureFailure(new Error("takeover refused"))).toBe(false);
+    expect(qutebrowserInfrastructureFailure(Object.assign(new Error("unrelated error"), { name: "TransportError" }))).toBe(false);
+  });
+  it("makes three safe failed preparations and publishes the notice before Chrome retirement", async () => {
+    const events: string[] = [];
+    const f = fixture({ prepare: async () => { events.push("prepare"); throw new DualBrowserUnavailableError("qutebrowser", "not installed"); } }, vi.fn(async () => { events.push("notice"); }));
+    f.retire.mockImplementation(async () => { events.push("retire"); });
+    expect((await f.host.prepare(context(), input())).command).toBe("omb-cdp");
+    expect(events).toEqual(["retire", "prepare", "retire", "prepare", "retire", "prepare", "notice", "retire"]);
+  });
+
+  it("fails closed on an absent native provider without synthesizing readiness attempts or fallback", async () => {
+    const retire = vi.fn(async () => {});
+    const notify = vi.fn(async () => {}), chooseChrome = vi.fn(chrome), ctx = context();
+    const host = createDualBrowserHost({ retire, closeViewers: () => {}, notify });
+    await expect(host.prepare(ctx, { ...input(), chrome: chooseChrome })).rejects.toThrow("runtime prerequisites have not been verified");
+    expect(host.state(ctx.threadId)).toBeUndefined();
+    expect(retire).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    expect(chooseChrome).not.toHaveBeenCalled();
+  });
+
+  it("permits explicit Chrome without inventing native readiness attempts", async () => {
+    const retire = vi.fn(async () => {}), notify = vi.fn(async () => {}), ctx = context();
+    const host = createDualBrowserHost({ retire, closeViewers: () => {}, notify });
+    expect((await host.prepare(ctx, input("use Chrome for this page"))).command).toBe("omb-cdp");
+    expect(host.state(ctx.threadId)).toMatchObject({ backend: "chrome", quteFailures: 0, pinned: true });
+    expect(retire).toHaveBeenCalledTimes(1);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("fails closed without notification after three actual provider readiness failures", async () => {
+    const f = fixture({ prepare: async () => { throw new DualBrowserUnavailableError("qutebrowser", "startup unavailable"); } });
+    const host = createDualBrowserHost({ provider: f.provider, retire: f.retire, closeViewers: () => {} });
+    const chooseChrome = vi.fn(chrome);
+    await expect(host.prepare(context(), { ...input(), chrome: chooseChrome })).rejects.toThrow("user-visible notification");
+    expect(f.retire).toHaveBeenCalledTimes(3);
+    expect(chooseChrome).not.toHaveBeenCalled();
+  });
+
+  it("retains a failed notice for retry and does not silently dispatch Chrome", async () => {
+    const ctx = context(), notify = vi.fn().mockRejectedValueOnce(new Error("delivery unavailable")).mockResolvedValue(undefined);
+    const f = fixture({ prepare: async () => { throw new DualBrowserUnavailableError("qutebrowser", "not installed"); } }, notify);
+    await expect(f.host.prepare(ctx, input())).rejects.toThrow("delivery unavailable");
+    expect(f.retire).toHaveBeenCalledTimes(3);
+    expect((await f.host.prepare(ctx, input("")).then(result => result.command))).toBe("omb-cdp");
+    expect(notify).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry policy refusal or cancellation as infrastructure failure", async () => {
+    const prepare = vi.fn(async () => { throw new Error("takeover refused"); });
+    const f = fixture({ resolve: prepare });
+    await expect(f.host.prepare(context(), input())).rejects.toThrow("takeover refused");
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(f.notify).not.toHaveBeenCalled();
+  });
+
+  it("rechecks canceled setup after resolution before retiring the old browser", async () => {
+    let canceled = false;
+    const f = fixture({ resolve: async (_backend, ctx) => { canceled = true; return spec(ctx); } });
+    await expect(f.host.prepare(context(), { ...input(), current: () => { if (canceled) throw new Error("canceled"); } })).rejects.toThrow("canceled");
+    expect(f.retire).not.toHaveBeenCalled();
+  });
+
+  it("rejects a prepared session or namespace that differs from its authorized context", async () => {
+    const f = fixture({ resolve: async (_backend, ctx) => spec({ ...ctx, session: "another-browser" }) });
+    await expect(f.host.prepare(context(), input())).rejects.toThrow("authorized session");
+    expect(f.retire).not.toHaveBeenCalled();
+  });
+
+  it("exports only contexts registered to the requested thread", async () => {
+    const f = fixture(), first = context(), second = context();
+    await f.host.prepare(first, input()); await f.host.prepare(second, input());
+    await f.host.exportThread(first.threadId);
+    expect(f.provider.export).toHaveBeenCalledExactlyOnceWith(first);
+    await f.host.closeAll();
+    expect(f.provider.teardown).toHaveBeenCalledWith(first);
+    expect(f.provider.teardown).toHaveBeenCalledWith(second);
+  });
+
+  it("serializes preparation for one logical session and aborts a stale queued generation", async () => {
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const ctx = context(), events: string[] = [];
+    const f = fixture({ prepare: async (_backend, current) => { events.push(current.threadId); await gate; } });
+    const first = f.host.prepare(ctx, input());
+    let stale = false;
+    const queued = f.host.prepare({ ...ctx, threadId: randomUUID() }, { ...input(), current: () => { if (stale) throw new Error("stale generation"); } });
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    stale = true; finish();
+    await first; await expect(queued).rejects.toThrow("stale generation");
+    expect(events).toEqual([ctx.threadId]);
+  });
+
+  it("does not erase the context when authentication export fails during close", async () => {
+    const f = fixture({ export: async () => { throw new Error("vault is unreadable"); } }), ctx = context();
+    await f.host.prepare(ctx, input());
+    await expect(f.host.closeAll()).rejects.toThrow("vault is unreadable");
+    expect(f.provider.teardown).not.toHaveBeenCalled();
+    expect(f.host.context(ctx.session)).toEqual(ctx);
+  });
+
+  it("waits for a pending fallback notice across concurrent preparations in one session", async () => {
+    let deliver!: () => void;
+    const notification = new Promise<void>(resolve => { deliver = resolve; });
+    const notify = vi.fn(() => notification), ctx = context();
+    const f = fixture({ prepare: async () => { throw new DualBrowserUnavailableError("qutebrowser", "missing"); } }, notify);
+    const first = f.host.prepare(ctx, input()), second = f.host.prepare(ctx, input(""));
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    expect(f.retire).toHaveBeenCalledTimes(3);
+    deliver(); await Promise.all([first, second]);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(f.retire).toHaveBeenCalledTimes(5);
+  });
+
+  it("serializes a thread's fallback notice even when its browser profile changes", async () => {
+    let deliver!: () => void;
+    const notification = new Promise<void>(resolve => { deliver = resolve; });
+    const notify = vi.fn(() => notification), ctx = context();
+    const f = fixture({ prepare: async () => { throw new DualBrowserUnavailableError("qutebrowser", "missing"); } }, notify);
+    const first = f.host.prepare(ctx, input()), second = f.host.prepare({ ...ctx, session: "another-profile" }, input(""));
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    expect(f.retire).toHaveBeenCalledTimes(3);
+    deliver(); await Promise.all([first, second]);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses shared-profile reassignment across thread or bot authentication contexts", async () => {
+    const prepare = vi.fn(async () => {}), f = fixture({ prepare }), ctx = context();
+    await f.host.prepare(ctx, input());
+    await expect(f.host.prepare({ ...ctx, threadId: randomUUID() }, input())).rejects.toThrow("another authentication context");
+    await expect(f.host.prepare({ ...ctx, botId: "another-bot" }, input())).rejects.toThrow("another authentication context");
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(f.host.context(ctx.session)).toEqual(ctx);
+  });
+
+  it("does not publish a prepared context when old-browser retirement fails", async () => {
+    const f = fixture(), ctx = context();
+    f.retire.mockRejectedValue(new Error("vault export failed"));
+    await expect(f.host.prepare(ctx, input())).rejects.toThrow("vault export failed");
+    expect(f.host.context(ctx.session)).toBeUndefined();
+    expect(f.provider.prepare).not.toHaveBeenCalled();
+    expect(f.provider.teardown).not.toHaveBeenCalled();
+  });
+
+  it("records infrastructure failures after dispatch without retrying the action", async () => {
+    const prepare = vi.fn(async () => {}), f = fixture({ prepare }), ctx = context();
+    await f.host.prepare(ctx, input());
+    for (let i = 0; i < 3; i++) f.host.outcome(ctx.session, new TransportError("MCP socket disconnected"));
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(f.notify).not.toHaveBeenCalled();
+    expect((await f.host.prepare(ctx, input("")).then(value => value.command))).toBe("omb-cdp");
+    expect(f.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves the old browser if resolving or retiring its replacement fails", async () => {
+    const f = fixture(), ctx = context();
+    await f.host.prepare(ctx, input("read the page"));
+    f.provider.resolve = async () => { throw new Error("pure planning probe failed"); };
+    await expect(f.host.prepare(ctx, input())).rejects.toThrow("pure planning probe failed");
+    expect(f.host.context(ctx.session)).toEqual(ctx);
+    expect(f.provider.teardown).not.toHaveBeenCalled();
+    f.provider.resolve = async (backend, current) => spec(current, backend);
+    f.retire.mockRejectedValue(new Error("old-browser export failed"));
+    await expect(f.host.prepare(ctx, input())).rejects.toThrow("old-browser export failed");
+    expect(f.provider.prepare).toHaveBeenCalledTimes(1);
+    expect(f.provider.teardown).not.toHaveBeenCalled();
+    expect(f.host.spec(ctx.session)?.env.AGENT_BROWSER_NAMESPACE).toBe("obscura");
+  });
+
+  it("keeps failed partial startup cleanup quarantined and retries cleanup before another startup", async () => {
+    const prepare = vi.fn(async () => { throw new DualBrowserUnavailableError("qutebrowser", "startup failed"); });
+    const teardown = vi.fn().mockRejectedValueOnce(new Error("process still alive")).mockResolvedValue(undefined);
+    const f = fixture({ prepare, teardown }), ctx = context();
+    await expect(f.host.prepare(ctx, input())).rejects.toThrow("process still alive");
+    expect(f.host.context(ctx.session)).toBeUndefined();
+    expect(prepare).toHaveBeenCalledTimes(1);
+    await f.host.closeAll();
+    expect(teardown).toHaveBeenCalledTimes(2);
+  });
+});

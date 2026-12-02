@@ -7,13 +7,15 @@ import { SECRET_ON_PAGE, SecretHolds, type SecretHold } from "./browser-secret-h
 import type { BrowserSteps, StepCall, StepContext } from "./browser-steps.ts";
 import { HARNESS_CALL_BUDGET_MS } from "./harness-budget.ts";
 import { launchSettingsKey } from "./browser-launch-key.ts";
-
+import { dualBrowserSpec } from "./browser-dual-routing.ts";
+import { browserRuntimeEnv, attachesToChrome } from "./browser-runtime-env.ts";
+export { browserRuntimeEnv, attachesToChrome, ownsBrowserViewport } from "./browser-runtime-env.ts";
+import { assertCurrentBrowserEngine, retireBrowserForEngineSwitch } from "./browser-engine-transition.ts";
 export interface BrowserSpawnSpec {
   command: string;
   args: string[];
   env: Record<string, string | undefined>;
 }
-
 export const BROWSER_CONTROL_REFUSAL = "Browser tools are paused while a person controls this browser. Wait for them to hand control back; do not try another browser or execution tool.";
 export const BROWSER_RESTART_TOOL = "restart_browser";
 const BROWSER_RESTART_TOOL_SPEC = {
@@ -55,7 +57,6 @@ const LANE_BUSY = "Your previous browser call is still running; wait for it to f
 export const BROWSER_CALL_DEFAULTS = { requestTimeoutMs: 120_000, laneWaitMs: 10_000, callBudgetMs: HARNESS_CALL_BUDGET_MS, followUpReserveMs: 15_000 } as const;
 const RESTART_COST = "a restart closes every tab and loses page state such as form input";
 const LATE = Symbol("late");
-
 const PAGE_ACTIONS: ReadonlySet<string> = new Set([
   "agent_browser_click", "agent_browser_fill", "agent_browser_type", "agent_browser_press",
   "agent_browser_check", "agent_browser_uncheck", "agent_browser_select", BROWSER_UPLOAD_TOOL, BROWSER_HOVER_TOOL,
@@ -63,24 +64,7 @@ const PAGE_ACTIONS: ReadonlySet<string> = new Set([
 const MAX_REQUEST_BYTES = 1_048_576;
 const MAX_RESPONSE_BYTES = 16_777_216;
 const HANDSHAKE_TIMEOUT_MS = 1_000;
-const HOST_ENV = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATH", "Path", "TMPDIR", "TMP", "TEMP", "SystemRoot", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "LANG", "LC_ALL", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"];
-
-/** One env for MCP, viewer and cleanup so they share HOME/socket paths: OS plumbing, never provider credentials. */
-export function browserRuntimeEnv(overrides: Record<string, string | undefined>): NodeJS.ProcessEnv {
-  const env = Object.fromEntries(HOST_ENV.flatMap((key) => process.env[key] === undefined ? [] : [[key, process.env[key]]]));
-  return { ...env, ...overrides };
-}
-
-export function attachesToChrome(env: NodeJS.ProcessEnv): boolean {
-  return Boolean(env.AGENT_BROWSER_CDP || env.AGENT_BROWSER_AUTO_CONNECT);
-}
-
-export function ownsBrowserViewport(env: NodeJS.ProcessEnv): boolean {
-  return env.AGENT_BROWSER_HEADLESS === "1" && !attachesToChrome(env);
-}
-
 export class TransportError extends Error {}
-
 /** One timed browser action (ms), logged with OMB_BROWSER_TIMING=1; `inFlight` is this session's work already running. */
 export interface BrowserTiming {
   session: string;
@@ -94,7 +78,6 @@ export interface BrowserTiming {
   chars?: number;
   inFlight: number;
 }
-
 export function formatBrowserTiming(timing: BrowserTiming): string {
   const parts = [`browser timing: ${timing.tool} ${timing.outcome}`];
   const phases: Array<[string, number | undefined]> = [
@@ -107,7 +90,6 @@ export function formatBrowserTiming(timing: BrowserTiming): string {
   parts.push(`inflight=${timing.inFlight}`, `session=${timing.session}`);
   return parts.join(" ");
 }
-
 function resultChars(result: unknown): number {
   const content = (result as { content?: unknown } | null)?.content;
   if (!Array.isArray(content)) return 0;
@@ -118,7 +100,6 @@ function resultChars(result: unknown): number {
   }
   return chars;
 }
-
 /** The engine answered with a failure (marked `settled: true`): nothing is left running, so no restart is needed. */
 export function isSettledBrowserFailure(error: unknown): boolean {
   return (error as { settled?: unknown } | null)?.settled === true;
@@ -324,7 +305,7 @@ interface Gate {
 type ClientEntry = { key: string; client: BrowserClient };
 
 /** Closes one session's native browser daemon; true only when it is gone. */
-export type CloseBrowser = (session: string, spec: BrowserSpawnSpec) => Promise<boolean>;
+export type CloseBrowser = (session: string, spec: BrowserSpawnSpec, current?: () => void) => Promise<boolean>;
 /** Sends one command to the session's running agent-browser daemon. Throws TransportError when it does not answer in time. */
 export type RelayCommand = (spec: BrowserSpawnSpec, session: string, command: Record<string, unknown>, timeoutMs: number) =>
   Promise<{ success: boolean; data: Record<string, unknown> | null; error?: string }>;
@@ -334,7 +315,7 @@ export class BrowserRuntime {
   private clients = new Map<string, ClientEntry>();
   private recoveries = new Map<string, Promise<string | null>>();
   private toolLists = new Map<string, unknown>();
-  private idleCloseListeners = new Set<(session: string) => void>();
+  private idleCloseListeners = new Set<(session: string) => void | Promise<void>>();
   private options: { requestTimeoutMs: number; takeoverTimeoutMs: number; idleMs: number; maxPending: number; resultBudget: number; recoveryCheckMs: number; laneWaitMs: number; callBudgetMs: number; followUpReserveMs: number };
   private closeBrowser: CloseBrowser;
   private applyViewport?: ApplyViewport;
@@ -401,6 +382,12 @@ export class BrowserRuntime {
     return this.agentAction(session, fn, true);
   }
 
+  async withExclusiveAgentAction<T>(session: string, fn: () => Promise<T>): Promise<T> {
+    const outcome = await this.lanes.run(session, async () => ({ value: await this.withAgentAction(session, fn) }), this.options.laneWaitMs);
+    if (outcome === null) throw new Error(LANE_BUSY);
+    return outcome.value;
+  }
+
   /** `use`: a bot's own action restarts idle time; a preview frame holds off an idle close but never keeps the browser open. */
   private async agentAction<T>(session: string, fn: () => Promise<T>, use: boolean): Promise<T> {
     const gate = this.gate(session);
@@ -453,6 +440,7 @@ export class BrowserRuntime {
     // Counted in the same event-loop turn, so no idle close can start under a call.
     for (let closing = this.gates.get(session)?.idleClose; closing; closing = this.gates.get(session)?.idleClose) await closing;
     const gate = this.gate(session);
+    assertCurrentBrowserEngine(gate.spec, spec);
     gate.spec = spec;
     gate.calls++;
     const deadline = Date.now() + this.options.callBudgetMs;
@@ -811,6 +799,8 @@ export class BrowserRuntime {
   /** A person opened a view, which counts as use; call the returned function when it closes. */
   watch(session: string, spec: { command: string; args?: readonly string[]; env?: Record<string, string | undefined> }): () => void {
     const gate = this.gate(session);
+    if (gate.closing) throw new Error("The browser is closing. Try again shortly.");
+    assertCurrentBrowserEngine(gate.spec, { command: spec.command, args: [...spec.args ?? []], env: { ...spec.env } });
     gate.watchers++;
     gate.lastUsed = Date.now();
     gate.spec = { command: spec.command, args: [...spec.args ?? []], env: { ...spec.env } };
@@ -835,13 +825,21 @@ export class BrowserRuntime {
     return Boolean(gate && gate.watchers > 0 && !gate.closing);
   }
 
+  retireForEngineSwitch(session: string, nextSpec: BrowserSpawnSpec, current?: () => void): Promise<void> {
+    const gate = this.gate(session);
+    return retireBrowserForEngineSwitch({ session, next: nextSpec, gate, key: this.clients.get(session)?.key,
+      busy: () => this.lanes.held(session), listeners: this.idleCloseListeners, close: this.closeBrowser,
+      retire: async () => { await this.clients.get(session)?.client.stop(); this.clients.delete(session); },
+      forget: () => { this.steps?.forget(session); this.pageSizes.forget(session); this.toolLists.delete(session); this.holds.drop(session); if (!dualBrowserSpec(gate.spec ?? {})) this.launch?.stopped(session); },
+      changed: () => this.changed(gate), current });
+  }
   /** Told just before an idle close stops a session's browser. */
-  onIdleClose(listener: (session: string) => void): void { this.idleCloseListeners.add(listener); }
+  onIdleClose(listener: (session: string) => void | Promise<void>): void { this.idleCloseListeners.add(listener); }
 
-  launchReady(spec: LaunchSpec): Promise<void> { return this.launch?.ready(spec) ?? Promise.resolve(); }
+  launchReady(spec: LaunchSpec): Promise<void> { return dualBrowserSpec(spec) ? Promise.resolve() : this.launch?.ready(spec) ?? Promise.resolve(); }
 
   /** A browser without its identity still browses, so a failure here never fails the call. */
-  launched(session: string, spec: LaunchSpec): Promise<void> { return this.launch?.started(session, spec).catch(() => undefined) ?? Promise.resolve(); }
+  launched(session: string, spec: LaunchSpec): Promise<void> { return dualBrowserSpec(spec) ? Promise.resolve() : this.launch?.started(session, spec).catch(() => undefined) ?? Promise.resolve(); }
 
   /** The same barrier as a restart. Saved sign-ins stay, and a browser attached to the person's own Chrome is never closed. */
   async closeIfIdle(session: string, idleMs: number, spec?: { command: string; args?: readonly string[]; env: Record<string, string | undefined> }): Promise<boolean> {
@@ -855,18 +853,22 @@ export class BrowserRuntime {
     let finished!: () => void;
     gate.idleClose = new Promise((resolve) => { finished = resolve; });
     this.changed(gate);
+    let closeAttempted = false;
     try {
-      for (const listener of this.idleCloseListeners) listener(session);
-      if (!await this.closeBrowser(session, launch)) return false;
+      for (const listener of this.idleCloseListeners) await listener(session);
+      closeAttempted = true;
+      if (!await this.closeBrowser(session, launch)) { gate.uncertain = true; return false; }
       this.steps?.forget(session);
-      this.launch?.stopped(session);
+      if (!dualBrowserSpec(launch)) this.launch?.stopped(session);
       await this.clients.get(session)?.client.stop();
       await this.clients.get(session)?.client.stop();
       gate.uncertain = false;
       gate.lostCall = null;
       gate.reopened = "idle";
       return true;
-    } catch {
+    } catch (error) {
+      if (!closeAttempted) throw error;
+      gate.uncertain = true;
       return false;
     } finally {
       gate.closing = false;

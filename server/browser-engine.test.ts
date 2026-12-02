@@ -1138,3 +1138,16 @@ describe("what a bot gets", () => {
     mkdirSync(join(dataDir, "unused"));
   });
 });
+
+
+describe("dual backend profile namespace", () => {
+  it("isolates profiles while preserving the legacy hash and refusing invalid names", () => {
+    const root = "/tmp/synthetic-openbot-profile";
+    const legacy = browserProfileDirectory("bot-safe", root);
+    expect(browserProfileDirectory("bot-safe", root, undefined)).toBe(legacy);
+    expect(browserProfileDirectory("bot-safe", root, "obscura")).not.toBe(legacy);
+    expect(browserProfileDirectory("bot-safe", root, "obscura")).not.toBe(browserProfileDirectory("bot-safe", root, "qutebrowser"));
+    for (const namespace of ["", "../escape", "UPPER", "a:b"]) expect(() => browserProfileDirectory("bot-safe", root, namespace)).toThrow(/namespace/);
+    expect(() => browserProfileDirectory("bot-safe:obscura", root, "obscura")).toThrow(/session/);
+  });
+});

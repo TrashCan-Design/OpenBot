@@ -21,6 +21,7 @@ import type { CdpSession, Params } from "../browser/cdp/connection.ts";
 import { FileChoosers } from "../browser/cdp/files.ts";
 import { uploadableFiles } from "../browser-upload.ts";
 import { createBrowserHost, type BrowserHostDeps } from "./browser.ts";
+import { randomUUID } from "node:crypto";
 
 vi.mock("../browser-engine.ts", async (original) => {
   const actual = await original<typeof import("../browser-engine.ts")>();
@@ -43,10 +44,11 @@ afterEach(async () => { await Promise.all(hosts.splice(0).map((host) => host.bro
 
 const turn = { threadId: "thread-1", generation: "gen-1" };
 
-function setup(engine: "chrome" | "agent-browser" | undefined, { cloudHome = false, device, lendRefusal, holder, audienceOf, bots: botIds = ["scout"], browserBox, lentChrome, turnResources }: {
+function setup(engine: "chrome" | "agent-browser" | "dual" | undefined, { cloudHome = false, device, lendRefusal, holder, audienceOf, bots: botIds = ["scout"], browserBox, lentChrome, turnResources, dualBrowser, notifyBrowserFallback, claimBrowser }: {
   cloudHome?: boolean; device?: BrowserHostDeps["device"]; lendRefusal?: BrowserHostDeps["lendRefusal"]; holder?: (resource: string) => TurnOwner | undefined;
   audienceOf?: BrowserHostDeps["audienceOf"]; bots?: string[]; browserBox?: BrowserHostDeps["browserBox"];
   lentChrome?: BrowserHostDeps["lentChrome"]; turnResources?: BrowserHostDeps["turnResources"];
+  dualBrowser?: BrowserHostDeps["dualBrowser"]; notifyBrowserFallback?: BrowserHostDeps["notifyBrowserFallback"]; claimBrowser?: BrowserHostDeps["claimBrowser"];
 } = {}) {
   const cfg = {
     features: { browser: true },
@@ -58,11 +60,12 @@ function setup(engine: "chrome" | "agent-browser" | undefined, { cloudHome = fal
   } as unknown as AppConfig;
   const bots = botIds.map((id) => ({ id, name: id, browser: true }));
   const minted: unknown[] = [];
+  const active = new Map([[turn.threadId, turn.generation]]);
   const host = createBrowserHost({
     cfg,
     store: () => ({ bots, bot: (id: string) => bots.find((bot) => bot.id === id), botByThread: () => bots[0] }) as unknown as Pick<Store, "bots" | "bot" | "botByThread">,
     turnResources: turnResources ?? { free: () => true, holder: holder ?? (() => undefined), onClaim: () => () => {} },
-    activeInternalGenerationByThread: new Map([[turn.threadId, turn.generation]]),
+    activeInternalGenerationByThread: active,
     mintInternalCapability: (capability) => { minted.push(capability); return "capability-token"; },
     DESKTOP_MANAGED: !cloudHome,
     CLOUD_HOME: cloudHome ? { machineId: "m-1" } : null,
@@ -72,9 +75,10 @@ function setup(engine: "chrome" | "agent-browser" | undefined, { cloudHome = fal
     audienceOf,
     browserBox,
     lentChrome,
+    dualBrowser, notifyBrowserFallback, claimBrowser,
   });
   hosts.push(host);
-  return { cfg, host, minted, bots };
+  return { cfg, host, minted, bots, active };
 }
 
 describe("the bots' browser host and the engine memory guard", () => {
@@ -93,6 +97,161 @@ describe("the bots' browser host and the engine memory guard", () => {
     });
     hosts.push(host);
     expect(told).toEqual([host.engineBrowsers]);
+  });
+});
+
+describe("dual browser host caller authorization", () => {
+  const dual = (prepare?: NonNullable<BrowserHostDeps["dualBrowser"]>["prepare"]): NonNullable<BrowserHostDeps["dualBrowser"]> => ({
+    available: () => true,
+    resolve: async (backend, ctx) => ({ command: "fixture-browser", args: [], env: { AGENT_BROWSER_NAMESPACE: backend, AGENT_BROWSER_SESSION: ctx.session } }),
+    prepare: prepare ?? (async () => {}),
+    export: async () => {}, hydrate: async () => ({ hydratedCookies: 0 }), teardown: async () => {},
+  });
+  const freshTurn = () => ({ threadId: randomUUID(), generation: randomUUID() });
+  function captureRuntime() {
+    const runtimes: BrowserRuntime[] = [];
+    const original = BrowserRuntime.prototype.retireForEngineSwitch;
+    const spy = vi.spyOn(BrowserRuntime.prototype, "retireForEngineSwitch").mockImplementation(function(this: BrowserRuntime, ...args) {
+      runtimes.push(this); return original.apply(this, args);
+    });
+    return { get runtime() { const runtime = runtimes.at(-1); if (!runtime) throw new Error("Runtime was not prepared."); return runtime; }, restore: () => spy.mockRestore() };
+  }
+
+  it("does not tear down the old browser when its caller is canceled during the native close's second export", async () => {
+    const captured = captureRuntime();
+    let finishExport!: () => void;
+    const secondExport = new Promise<void>(resolve => { finishExport = resolve; });
+    const provider = dual();
+    const exported = vi.fn().mockResolvedValueOnce(undefined).mockImplementationOnce(() => secondExport);
+    const teardown = vi.fn(async () => {}), prepare = vi.fn(provider.prepare);
+    provider.export = exported; provider.teardown = teardown; provider.prepare = prepare;
+    try {
+      const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => true });
+      const t = freshTurn(); active.set(t.threadId, t.generation);
+      const first = await host.browserIntegration("scout", undefined, t, "team", { promptText: "show me the page" });
+      captured.runtime.watch(first!.session, first!.spec)();
+      const switching = host.browserIntegration("scout", undefined, t, "team", { promptText: "use chrome for this page" });
+      const rejected = expect(switching).rejects.toThrow("no longer owns");
+      await vi.waitFor(() => expect(exported).toHaveBeenCalledTimes(2));
+      active.delete(t.threadId); finishExport();
+      await rejected;
+      expect(teardown).not.toHaveBeenCalled();
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(host.usedBrowserSessions.get(first!.session)).toEqual(first!.spec);
+    } finally { finishExport(); captured.restore(); }
+  });
+
+  it("holds off idle cleanup and human control until pending authentication hydration settles", async () => {
+    const captured = captureRuntime(), t = freshTurn(), provider = dual();
+    let finishHydration!: () => void;
+    const hydrationWork = new Promise<void>(resolve => { finishHydration = resolve; });
+    const hydrate = vi.fn(async () => { await hydrationWork; return { hydratedCookies: 0 }; });
+    const teardown = vi.fn(async () => {});
+    provider.hydrate = hydrate; provider.teardown = teardown;
+    let restoreClock: (() => void) | undefined;
+    try {
+      const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => true, holder: () => t });
+      active.set(t.threadId, t.generation);
+      const browser = await host.browserIntegration("scout", undefined, t, "team", { promptText: "read this page" });
+      captured.runtime.watch(browser!.session, browser!.spec)();
+      const hydration = host.hydrateBrowserNavigation(browser!.session, "https://example.com/", { ...t, botId: "scout", current: () => {} });
+      const interrupted = expect(hydration).rejects.toThrow("person controls");
+      await vi.waitFor(() => expect(hydrate).toHaveBeenCalledTimes(1));
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+      restoreClock = () => clock.mockRestore();
+      expect(await host.browserRuntime.closeIfIdle(browser!.session, 1, browser!.spec)).toBe(false);
+      expect(teardown).not.toHaveBeenCalled();
+      expect(captured.runtime.working(browser!.session)).toBe(true);
+      let granted = false;
+      const takeover = captured.runtime.take(browser!.session, "person").then(() => { granted = true; });
+      await Promise.resolve();
+      expect(granted).toBe(false);
+      expect(captured.runtime.canControl(browser!.session, "person")).toBe(false);
+      finishHydration(); await interrupted; await takeover;
+      expect(captured.runtime.canControl(browser!.session, "person")).toBe(true);
+      captured.runtime.release(browser!.session, "person");
+    } finally { finishHydration(); restoreClock?.(); captured.restore(); }
+  });
+
+  it("refuses authentication hydration while a person already controls the browser", async () => {
+    const captured = captureRuntime(), t = freshTurn(), provider = dual();
+    provider.hydrate = vi.fn(provider.hydrate);
+    try {
+      const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => true, holder: () => t });
+      active.set(t.threadId, t.generation);
+      const browser = await host.browserIntegration("scout", undefined, t, "team", { promptText: "read this page" });
+      captured.runtime.watch(browser!.session, browser!.spec)();
+      await captured.runtime.take(browser!.session, "person");
+      await expect(host.hydrateBrowserNavigation(browser!.session, "https://example.com/", { ...t, botId: "scout", current: () => {} })).rejects.toThrow("person controls");
+      expect(provider.hydrate).not.toHaveBeenCalled();
+      captured.runtime.release(browser!.session, "person");
+    } finally { captured.restore(); }
+  });
+
+  it("claims the exact logical session before preparing a dual provider", async () => {
+    const order: string[] = [], provider = dual(async () => {
+      order.push("prepare");
+    });
+    const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => { order.push("claim"); return true; } });
+    const t = freshTurn(); active.set(t.threadId, t.generation);
+    const browser = await host.browserIntegration("scout", undefined, t, "team", { promptText: "show me the page" });
+    expect(browser?.spec.env.AGENT_BROWSER_NAMESPACE).toBe("qutebrowser");
+    expect(order.indexOf("claim")).toBeLessThan(order.indexOf("prepare"));
+    expect(host.usedBrowserSessions.get(browser!.session)).toEqual(browser?.spec);
+  });
+
+  it("refuses a viewer request with no bound turn instead of preparing a provider", async () => {
+    const provider = dual(); provider.prepare = vi.fn(provider.prepare);
+    const { host } = setup("dual", { dualBrowser: provider, claimBrowser: () => true });
+    expect(await host.browserIntegration("scout", undefined)).toBeNull();
+    expect(provider.prepare).not.toHaveBeenCalled();
+  });
+
+  it("refuses human/other-thread claims before any provider preparation", async () => {
+    const provider = dual(); provider.prepare = vi.fn(provider.prepare);
+    const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => false });
+    const t = freshTurn(); active.set(t.threadId, t.generation);
+    await expect(host.browserIntegration("scout", undefined, t)).rejects.toThrow("no longer owns");
+    expect(provider.prepare).not.toHaveBeenCalled();
+  });
+
+  it("does not publish a provider prepared after the active turn was stopped", async () => {
+    let stop!: () => void;
+    const provider = dual(async () => { stop(); });
+    const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => true });
+    const t = freshTurn(); active.set(t.threadId, t.generation); stop = () => { active.delete(t.threadId); };
+    await expect(host.browserIntegration("scout", undefined, t)).rejects.toThrow("no longer owns");
+    expect(host.usedBrowserSessions.size).toBe(0);
+  });
+
+  it("reuses a thread's GUI choice for an internal MCP request with empty prompt text", async () => {
+    const provider = dual(); provider.prepare = vi.fn(provider.prepare);
+    const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => true });
+    const t = freshTurn(); active.set(t.threadId, t.generation);
+    await host.browserIntegration("scout", undefined, t, "team", { promptText: "log in to this site" });
+    const browser = await host.browserIntegration("scout", undefined, undefined, "team", { threadId: t.threadId });
+    expect(browser?.spec.env.AGENT_BROWSER_NAMESPACE).toBe("qutebrowser");
+    expect(vi.mocked(provider.prepare).mock.calls.map(call => call[0])).toEqual(["qutebrowser"]);
+  });
+
+  it("retires through the real runtime callback before starting the replacement without a lock deadlock", async () => {
+    const runtimes: BrowserRuntime[] = [];
+    const original = BrowserRuntime.prototype.retireForEngineSwitch;
+    const retire = vi.spyOn(BrowserRuntime.prototype, "retireForEngineSwitch").mockImplementation(function(this: BrowserRuntime, ...args) {
+      runtimes.push(this); return original.apply(this, args);
+    });
+    try {
+    const order: string[] = [], provider = dual(async backend => { order.push(`prepare:${backend}`); });
+    provider.teardown = async () => { order.push("teardown:old"); };
+    const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => true });
+    const t = freshTurn(); active.set(t.threadId, t.generation);
+    const first = await host.browserIntegration("scout", undefined, t, "team", { promptText: "read this page" });
+    const unwatch = runtimes[0].watch(first!.session, first!.spec); unwatch();
+    const next = await host.browserIntegration("scout", undefined, t, "team", { promptText: "show me the browser" });
+    expect(next?.spec.env.AGENT_BROWSER_NAMESPACE).toBe("qutebrowser");
+    expect(order).toEqual(["prepare:obscura", "teardown:old", "prepare:qutebrowser"]);
+    expect(host.usedBrowserSessions.get(next!.session)).toEqual(next?.spec);
+    } finally { retire.mockRestore(); }
   });
 });
 

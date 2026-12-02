@@ -440,3 +440,25 @@ it("keeps the session and scope checks ahead of the lease, and closes a session'
   expect(viewer.closeForOwner(admin.session.id)).toBe(2);
   await rest;
 });
+
+it("counts only connected viewers whose owner and control lease are still live", async () => {
+  leases.add(leaseKey(phoneTarget, "test-bot", lease));
+  expect(viewer.hasActiveViewer("test-bot")).toBe(false);
+  expect((await open(bound())).status).toBe(101);
+  expect(viewer.hasActiveViewer("test-bot")).toBe(true);
+  expect(viewer.hasActiveViewer("another-bot")).toBe(false);
+  expect(viewer.hasViewerForOwner(admin.session.id, "test-bot")).toBe(true);
+  expect(viewer.hasViewerForOwner(member.session.id, "test-bot")).toBe(false);
+  leases.clear();
+  expect(viewer.hasActiveViewer("test-bot")).toBe(false);
+  expect(viewer.hasViewerForOwner(admin.session.id, "test-bot")).toBe(false);
+});
+
+it("counts an unbound desktop viewer only for its exact resolved target", async () => {
+  expect((await open()).status).toBe(101);
+  expect(viewer.hasActiveViewer("test-bot")).toBe(false);
+  expect(viewer.hasActiveViewer("test-bot", "local/shared")).toBe(true);
+  expect(viewer.hasActiveViewer("test-bot", phoneTarget)).toBe(false);
+  viewer.closeForOwner(admin.session.id);
+  expect(viewer.hasActiveViewer("test-bot", "local/shared")).toBe(false);
+});

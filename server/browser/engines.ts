@@ -39,6 +39,7 @@ export function profileKey(botId: string, session: string, profile: { guest: boo
 
 const MAX_RUNNING: Record<HostKind, number> = { desktop: 6, server: 4, container: 2 };
 const SWEEP_MS = 60_000;
+export { IDLE_TTL_MS } from "../browser-dual-routing.ts";
 
 export interface ChromeEngineOptions {
   dataDir: string;
@@ -190,6 +191,7 @@ export interface RuntimeRouterOptions {
   annotate?(spec: BrowserSpawnSpec, result: unknown): unknown;
   /** The annotated answer, last, for what only the session's host knows about it. */
   afterCall?(session: string, spec: BrowserSpawnSpec, result: unknown): unknown;
+  onError?(session: string, spec: BrowserSpawnSpec, error: unknown): void;
 }
 
 /** afterClaim's refusal, thrown out of the engine's dispatch and answered as the call's result. */
@@ -203,6 +205,7 @@ export class RuntimeRouter {
   readonly #afterClaim: RuntimeRouterOptions["afterClaim"];
   readonly #annotate: RuntimeRouterOptions["annotate"];
   readonly #afterCall: RuntimeRouterOptions["afterCall"];
+  readonly #onError: RuntimeRouterOptions["onError"];
 
   constructor(old: BrowserRuntime, chrome: ChromeEngine, options: RuntimeRouterOptions = {}) {
     this.#old = old;
@@ -211,6 +214,7 @@ export class RuntimeRouter {
     this.#afterClaim = options.afterClaim;
     this.#annotate = options.annotate;
     this.#afterCall = options.afterCall;
+    this.#onError = options.onError;
   }
 
   async agentRpc(session: string, spec: BrowserSpawnSpec, method: "tools/list" | "tools/call", params: unknown, beforeDispatch?: () => void, ctx?: StepContext): Promise<unknown> {
@@ -228,6 +232,7 @@ export class RuntimeRouter {
       result = await (target ? this.#chrome.service.agentRpc(target, method, params, dispatch) : this.#old.agentRpc(session, spec, method, params, dispatch, ctx));
     } catch (error) {
       if (error instanceof ClaimRefused) return { isError: true, content: [{ type: "text", text: error.message }] };
+      this.#onError?.(session, spec, error);
       throw error;
     }
     if (method !== "tools/call") return result;

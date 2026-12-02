@@ -45,12 +45,13 @@ Supersedes: context.md (historical 0.1.136-0.1.139 snapshot)
   only then prepare(backend,context,plannedSpec):Promise<void> starts/checks it.
   Recheck the live generation and resource claim before connecting/dispatching.
   Availability is not readiness; failed old retirement blocks next startup.
-- Uncommitted implementation checkpoint: guarded security/Vault/routing/runtime/
-  lifecycle libraries and host integration seams are implemented or under owner
-  verification; independent VPS JPEG parity is implemented and focused-tested.
-  The real native provider, provisioning/image layer 8, Obscura install/staging/
-  packaging activation and native/mobile E2E remain BLOCKED. Wave 3 adversarial
-  audit is pending; full Wave 4 verification has not started.
+- 2026-12-03 continuation: security Phase 0 published at 6fddbe03, independent
+  VPS preview Phase 1a at acbb6569. Guarded Vault/routing/runtime/lifecycle/host
+  foundations passed independent Wave 3 audit, corrections and re-audit.
+  Wave 4 broad verification has started; baseline file-size/Electron test issues
+  and denied Unix socket binding prevent a green release-readiness claim.
+  Real native provider, provisioning/image layer 8, Obscura install/staging/
+  packaging activation and native/mobile E2E remain BLOCKED.
 - The historical inventory/history below describes its dated baseline. It must
   not be read as current implementation or verification status.
 
@@ -619,3 +620,26 @@ Track C — Audit, verification and separately approved release work
   e6145dcb0 confirms all five unchanged. Limits/assertions remain intact.
 - Full native Phase 1 remains blocked; this completes only independent preview
   parity. Phase 0 handoff: docs/handoffs/phase-0-security-master-prompt.md.
+
+2026-12-03 continuation — Phase 2a guarded dual-browser foundation
+- Implemented encrypted transactional Auth Vault + split restricted hydration
+  capability, pinned thread routing, safe runtime retirement, lifecycle helpers,
+  and host/viewer/internal MCP seams. No native provider installed or activated.
+- Independent audit corrections: no missing-provider fallback synthesis; carry
+  live ownership through all retirement exports; capture/revalidate queued auth
+  hydration and protect it with runtime lane/action ownership; export actual
+  secondary/group contexts only within caller-visible threads; surface missing
+  SQLite checkpoint tooling while cleaning only the verified process tree.
+- Re-audit found no remaining blocker in these corrections. Real host regressions
+  passed 54/54. Final focused suite: 15 files / 399 tests passed. Typecheck with
+  4 GiB heap and full lint passed; i18n and Electron syntax checks passed.
+- Extracted browser-runtime-env.ts to keep browser-runtime.ts under 1000 lines;
+  no ratchet thresholds/assertions changed. The five baseline violations remain.
+- Isolated launch/doctor/bots passed and launcher stopped with SIGINT/exit 0.
+  A separate isolated fake turn failed because this executor denies Unix socket
+  binding to the permission broker (provider_error); no security bypass attempted.
+- Broker tests passed 102/102; packaged-server smoke passed. Full Electron node
+  suite: 1512 passed, 12 skipped, 2 failures in unchanged baseline tests/causes
+  (removed rememberCloudHome marker; tmpdir rejected as HOME_OR_ROOT).
+- Full pnpm test is in progress with observed Unix-socket-related failures.
+  Native/image/package activation and real Windows/Android remain unqualified.
