@@ -663,3 +663,18 @@ Track C — Audit, verification and separately approved release work
   permission-broker workflows, and additional broad-suite failures need triage.
 - Native provider/provisioning/packaging/mobile qualification remains blocked.
   No package version bump or release publication; no claim all phases are done.
+
+2026-12-03 final continuation index
+- Phase 0 security: 6fddbe03d35a40db50f4435c6dfb395fcc4a217d.
+- Phase 1a independent VPS previews: acbb6569ddb3ab36b48848662d3bc8ecc6de9744.
+- Phase 2a guarded browser foundation: 8b88f0f7f85e98d963989c485e73309e93856693.
+- Phase 4a independent shutdown/prompts: 40e48771251bbdafbb0462680be17a359d1048ed.
+- Phase 5a verification checkpoint: 1e1fd280e63ec1ad58ef90dec0fc9fc24c9862b0.
+- Latest complete master prompt: docs/handoffs/phase-5a-verification-master-prompt.md.
+  Earlier per-phase prompts are retained alongside it as dated checkpoints.
+- A final docs-only publication saves this index and the final master prompt;
+  it introduces no new runtime implementation phase. Local and remote trees
+  must match on completion, with no pending inherited code.
+- All still-blocked native/provider/image/package/real-platform work is ordered
+  in the final master prompt. Continue after legitimate prerequisites exist;
+  preserve the fail-closed gates and publication/version/frozen-branch rules.

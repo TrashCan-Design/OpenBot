@@ -442,13 +442,16 @@ VPS preview Phase 1a are published. Guarded Vault/CDP, routing/runtime/lifecycle
 and host integration foundations have completed the independent Wave 3 audit
 and correction/re-audit cycle. Focused tests cover failed prerequisites, canceled
 retirement exports, queued hydration, runtime hydration protection, private
-audience export and missing SQLite tooling. Wave 4 broad verification is running
-with known baseline and executor limitations recorded in current.txt. These do not install a native
-provider. Real native DualBrowserProvider, container provisioning/image-layer 8,
+audience export and missing SQLite tooling. Wave 4 applicable focused/static and
+packaged-server checks passed; the full suite was interrupted after confirmed
+Unix-socket EPERM and additional failures. Verification remains incomplete; see
+docs/verification/dual-browser-foundation-2026-12-03.md for exact evidence.
+These guarded foundations do not install a native provider. Real native DualBrowserProvider, container provisioning/image-layer 8,
 Obscura install/staging/package activation and native/mobile E2E remain BLOCKED
 by unavailable prerequisites. Do not claim all phases complete or native runtime
-ready from the guarded library work. Full Wave 4 verification waits for the
-adversarial audit gate; focused module tests are not a substitute.
+ready from the guarded library work. The adversarial audit gate passed for this
+foundation; full qualification still requires native/platform evidence and a
+completed full-suite run. Focused module tests are not a substitute.
 
 Security gate: targeted env and credential tests prove host secrets are refused,
 OPENBOT safe names retained, case-insensitive Windows stripping works and
