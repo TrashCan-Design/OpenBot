@@ -1,8 +1,8 @@
 ================================================================================
 OPENBOT — AUTHORITATIVE MASTER PROJECT CONTEXT, RULES, LEDGER & ROADMAP
 ================================================================================
-Generated: 2026-12-01
-Target Branch: release/0.1.145 (HEAD c977cfbed)
+Generated: 2026-12-01; implementation checkpoint updated 2026-12-02
+Target Branch: release/0.1.145 (implementation baseline e6145dcb0)
 Repository: /workspaces/OpenBot (TrashCan-Design/OpenBot, forked from milind-soni/OpenMausBot)
 Supersedes: context.md (historical 0.1.136-0.1.139 snapshot)
 
@@ -10,15 +10,49 @@ Supersedes: context.md (historical 0.1.136-0.1.139 snapshot)
 1. PROJECT OVERVIEW & CURRENT GIT / BRANCH STATE
 ================================================================================
 
-1.1 Repository & Release Baseline
-- Active branch: `release/0.1.145` @ `c977cfbed` (0 ahead / 0 behind `origin/release/0.1.145`)
-- Working tree: Tracked files clean (`untracked: current.txt`)
-- `package.json` version: `"0.1.144"` (not yet bumped to `"0.1.145"`)
-- Dual-Engine runtime status on `release/0.1.145`: ZERO Dual-Engine runtime
-  code (`obscura`, `qutebrowser`, `server/browser/auth-vault.ts`,
-  `resolveIntelligentBackend`, `IDLE_TTL_MS`, `OPENBOT_BROWSER_ENGINE`) has
-  landed yet. `release/0.1.145` currently contains only commit `c977cfbed`
-  adding `imp_update.txt`.
+1.1 Repository & Release Baseline — 2026-12-02 Implementation Checkpoint
+- Baseline: release/0.1.145 at e6145dcb0d2832d3ffbb69b28f07aaff03ba7c1f.
+- package.json stays 0.1.144; the release/version bump remains deferred.
+- 2026-12-03 workflow update (Asia/Kolkata): finish and test each phase, commit
+  and push it to release/0.1.145, then have a sub-agent write a detailed master
+  resume prompt. Continue authorized independent work without further approval.
+- The user authorized implementation in four gated waves after Wave 1 contracts
+  and the security environment tests pass. Implementation is not live-qualified.
+- imp_update.txt now holds the frozen contracts and replaces all older snippets.
+- Track A's earlier document revision landed in e6145dcb0. The new nine-blocker
+  reconciliation and capability split are frozen in imp_update.txt on 2026-12-02.
+- An installed provider's real Qutebrowser readiness/startup failure allows two
+  further safe attempts (three total), then a user-visible notice before pinned
+  Chrome. An entirely missing provider fails closed as a prerequisite blocker
+  BEFORE router/state mutation, notice, retirement or startup; no synthetic
+  three-throw loop. Explicit user/operator Chrome selection remains allowed.
+  Never replay a dispatched uncertain mutation.
+- Raw CDP export is Qutebrowser-only. Obscura hydration uses verified native state
+  injection or the strict ObscuraHydrationCdp allowlist and isolated world
+  openbot_auth_vault. No global Cookie header or omb-cdp policy weakening.
+- The user explicitly deferred OpenMausBot upstream inspection/sync until asked;
+  this overrides the usual AGENTS.md daily-sync instruction for this task.
+- main, codex/windows-installer and package-win.yml remain frozen. Deferred
+  bugs1.txt backlog, browser_batch and release cut remain outside authorization.
+- Container/native activation is currently BLOCKED: this executor has no Docker,
+  Podman/socket, Obscura, Qutebrowser, ADB or Xvfb. Published metadata alone does
+  not establish binary/Qt/isolated-world behavior. Missing native SHA-256/binary
+  verification or hardened xfce-cua execution blocks affected activation. Unit tests do not satisfy that
+  prerequisite. Live qualification must report unavailable facilities honestly.
+- Provider contract correction: resolve(backend,context) returns a launch spec
+  without starting/connecting the backend; close EVERY bounded probe resource
+  before returning/throwing and retain no port reservation. Retire/export the old backend first;
+  only then prepare(backend,context,plannedSpec):Promise<void> starts/checks it.
+  Recheck the live generation and resource claim before connecting/dispatching.
+  Availability is not readiness; failed old retirement blocks next startup.
+- Uncommitted implementation checkpoint: guarded security/Vault/routing/runtime/
+  lifecycle libraries and host integration seams are implemented or under owner
+  verification; independent VPS JPEG parity is implemented and focused-tested.
+  The real native provider, provisioning/image layer 8, Obscura install/staging/
+  packaging activation and native/mobile E2E remain BLOCKED. Wave 3 adversarial
+  audit is pending; full Wave 4 verification has not started.
+- The historical inventory/history below describes its dated baseline. It must
+  not be read as current implementation or verification status.
 
 1.2 Tracked & Local Branches (`0 ahead / 0 behind` `origin/*` for all 8 tracked)
 | Branch | Tip Commit | Sync | Role & Key Commits |
@@ -27,10 +61,10 @@ Supersedes: context.md (historical 0.1.136-0.1.139 snapshot)
 | `release/0.1.141` | `d8491a9d7` | 0/0 | Tag `v0.1.141` (`8e717fc1f`, PR #10). Vault, ACP Command Code, CUA `0.41.3`, Groq/Cerebras Tier 1 limits, Android workflow, upstream `v0.1.150`-`v0.1.153` ports (`e9c738d78`), `code.txt`. |
 | `release/0.1.142` | `f527ff1a1` | 0/0 | `OpenMausBot` -> `OpenBot` refactor (`1b7837f89`) + `latency-audit.txt` + `code1.txt` reconciliation (`f527ff1a1`). |
 | `release/0.1.142.1` | `8b302ae9b` | 0/0 | Also local tag/branch `0.1.142.1`. Latency optimizations (`surface.ts` co-mounting, container JPEG preview, `custom.ts` `images: true`, `opencode-go.ts` timeouts, temporary `BATCH_RUNNERS` unban later reverted). |
-| `codex/windows-installer` | `1061e17b9` | 0/0 | Tag `v0.1.142`. Production Windows + Android release line (`267324442` merged `release/0.1.142`; `6522f04e9` unified `.github/workflows/package-win.yml`; `1061e17b9` APK validation). **5 commits ahead of `release/0.1.145`, 30 behind.** FROZEN / UNTOUCHED unless explicitly approved. |
+| `codex/windows-installer` | `1061e17b9` | 0/0 | Tag `v0.1.142`. Production Windows + Android release line (`267324442` merged `release/0.1.142`; `6522f04e9` unified `.github/workflows/package-win.yml`; `1061e17b9` APK validation). **5 unique commits versus 32 on baseline `release/0.1.145` (29 on `release/0.1.144`).** FROZEN / UNTOUCHED unless explicitly approved. |
 | `release/0.1.143` | `c7685b4c8` | 0/0 | 22 commits ahead of `release/0.1.142` (21 ahead of `release/0.1.142.1`). `e078498ff` (v0.1.143), `c8ea86a75` (local-first `ensureCloudAccount`), `2ed3aead2`, `ef7251712`, `0a77f9547`, `ef153cf86`, `e78b6cf7f`, `33df280cf`, `9f2814d1a`, `652a86ae5`, `2db32e05e` (restored `BATCH_RUNNERS`), `eeb0410f7`, `aa1159ce4`, `a0a690fa5`, `d7dab7cf1`, `c7685b4c8`. NOT merged to `codex/windows-installer`. |
 | `release/0.1.144` | `d1769e311` | 0/0 | 7 commits ahead of `release/0.1.143`: `4033f7dd8` (v0.1.144 mega-release: 195 files `bugs1.txt` fixes + `fast.txt`), `ba398b104`, `adc581514`, `f54908094` (`fast.txt` §9), `2870e3bcb`, `f07c9d4ff`, `d1769e311` (`integrate.txt`). NOT merged to `codex/windows-installer`. |
-| `release/0.1.145` | `c977cfbed` | 0/0 | 1 commit ahead of `release/0.1.144`: `c977cfbed` (`imp_update.txt`, 778 lines). Active Dual-Engine planning branch. |
+| `release/0.1.145` | `e6145dcb0` | baseline | 3 docs-only commits ahead of `release/0.1.144`: initial plan, current.txt, then revised imp_update.txt/integrate.txt. New implementation changes are uncommitted. |
 | `swarm-release-builder-0298d24f` | `3bad98f84` | local only | Residual local swarm branch pointing to Android packaging CI commit in `codex/windows-installer` history. |
 
 1.3 Upstream Ref Collision Trap
@@ -519,201 +553,58 @@ and swarm board `#1`-`#38`.
   is only `SWEEP_MS`, not the idle timeout.
 
 ================================================================================
-7. WHAT IS LEFT TO DO (THREE SEPARATE TRACKS)
+7. ACTIVE EXECUTION TRACKS — 2026-12-02
 ================================================================================
 
---------------------------------------------------------------------------------
-TRACK A — IMMEDIATE DOC REVISION TASK (`imp_update.txt` & `integrate.txt`)
---------------------------------------------------------------------------------
-*(Per user instruction `[136]`: revise docs cleanly and push `.txt` update when
-requested; still DO NOT start runtime code implementation without go-ahead.)*
+Track A — Contract freeze and security gate
+- SpecArchitect reconciles imp_update.txt and this checkpoint before builders.
+  Frozen signatures cover routing, three-attempt failure accounting/notification,
+  explicit BrowserRuntime retirement, split CDP clients, cookie tuple checks,
+  host-only prefixes, transactional vault export, top-level sessionId, reachable
+  empty storage deletion, error accounting, and viewer protocol qualification.
+- SecurityGuard owns env.ts, credential-env.ts and tests. It must retain the
+  vouched OPENMAUSBOT_COMPANY_API_KEY while refusing blanket legacy/new names.
+- Wave 1 freeze/security gate passed and Wave 2 began. Current Wave 3 amendment:
+  a missing provider is a prerequisite error before routing/state mutation,
+  notices, retirement or startup; only an installed provider's actual bounded
+  attempts may count three failures. Explicit Chrome selection remains allowed.
+- The parent controls progression from owner verification through the audit gate
+  to full Wave 4 verification. Contracts are in imp_update.txt, not stale code
+  snippets in historical audit documents.
 
-A.1 Fix P0 / P1 / P2 / P3 Defects in `imp_update.txt` (and mark/reconcile `integrate.txt`):
-1. **[P0] Qutebrowser `c.qt.args` (`imp_update.txt:645`, `integrate.txt:245,279-280`)**:
-   - Remove `--remote-allow-origins=*` completely (DevTools RCE).
-   - Remove leading `--` from `c.qt.args` and remove hardcoded port `9223`:
-     `c.qt.args = ["no-sandbox", "disable-dev-shm-usage"]` (inside container only).
-   - Pass ephemeral port via CLI: `--qt-flag "remote-debugging-port=${QUTE_CDP_PORT}"`.
-2. **[P1] `server/bot-box/env.ts` Sandbox Allow-List Nuance (`imp_update.txt:251-265`)**:
-   - Remove `"OPENBOT_"` and `"OPENMAUSBOT_"` from `BOX_ENV_PREFIXES` (`L36`).
-   - Add `BOX_ENV_OPENBOT_NAMES` (incl. `OPENBOT_HARNESS_URL`, `OPENBOT_BOT_ID`,
-     `OPENBOT_THREAD_ID`, `OPENBOT_COMMS_TOKEN`, `OPENBOT_RESOURCES_PATH`,
-     `OPENBOT_AGENT_BROWSER_PATH`, `OPENBOT_MCP_CONFIG`, `OPENBOT_ACP_SHARED_RECYCLE_MS`,
-     `OPENBOT_CONNECTOR_*`).
-   - Extend `BOX_ENV_NEVER` (`OPENBOT_CONTROL_TOKEN`, `OPENBOT_DATA_DIR`,
-     `OPENBOT_AUTH_VAULT_KEY`, `OPENBOT_BROWSER_CONNECTION`, `OPENBOT_BROWSER_IDLE_TTL_MS`,
-     `OPENBOT_PUBLIC_URL`, `OPENMAUSBOT_TOKEN`, `OPENMAUSBOT_URL`,
-     `OPENMAUSBOT_CUA_SDK_LIBRARY`) & `BOX_ENV_NEVER_PREFIXES` (`"OPENBOT_CLOUD_"`).
-   - On `L54`, add ONLY `&& !name.startsWith("OPENBOT_")` — do NOT add
-     `!name.startsWith("OPENMAUSBOT_")`, because `OPENMAUSBOT_COMPANY_API_KEY`
-     (`server/managed-desktop.ts:71,75`) MUST continue passing via `allow`.
-3. **[P1] Missing Obscura Env & Flag Sanitizer (`server/browser-engine.ts`)**:
-   - Keep `daemonControlEnv` (`L78-85`) untouched for Chrome.
-   - Add `sanitizeEnvForObscura(env)` deleting `NO_PROXY`, `no_proxy`,
-     `AGENT_BROWSER_PROXY_BYPASS` and stripping `--profile`, `--state`,
-     `--extension`, `--headed`, `--args` from `AGENT_BROWSER_ARGS`.
-4. **[P1] Routing Fallbacks & Unbounded `threadStates` Leak (`imp_update.txt:318-375`)**:
-   - Add `THREAD_STATE_TTL_MS = 24h` + `THREAD_STATE_MAX = 500` eviction sweep
-     (`setInterval(..., 60_000).unref()`).
-   - Fix `!quteAvailable` fallbacks on `hasActiveViewer`, `state.pinned &&
-     state.backend === "qutebrowser"`, and `!obscuraAvailable` so they fall back
-     to `"chrome"` when `!quteAvailable`.
-5. **[P1] All 6 Auth Vault Bugs (`imp_update.txt:431-621`) + CDP Standardization**:
-   - Export `SHARED_BROWSER_UA` directly from `server/browser/auth-vault.ts`.
-   - Standardize strictly on raw `cdpClient: any` with `Network.getAllCookies` /
-     `Network.setCookies` / `Network.getCookies` (drop `Storage.*`, which are
-     Chrome-only; raw client bypasses `omb-cdp` `policy.ts` `NEVER` list).
-   - Add `Network.getCookies` post-set check + `Network.setExtraHTTPHeaders`
-     `Cookie:` fallback for Obscura v0.2.6 + `requiresEscalation(statusCode, finalUrl)`.
-   - Add `hostOnly?: boolean` to `VaultCookie`, strict exact-host matching for
-     `hostOnly`/`__Host-`, and pass `url:` instead of `domain:` in `Network.setCookies`.
-   - Preserve session cookies (`c.session === true || c.expires <= 0 || c.expires > nowSec`),
-     omitting `expires` on `Network.setCookies`.
-   - Fix `mergeLogoutStorage()` to delete origin keys when empty after logout.
-   - Fix `loadEncryptedVault()` to return `null` ONLY on `ENOENT` and rethrow on
-     decryption/auth-tag/I/O errors (no silent vault wipe).
-   - *(Complete verified TS already prepared in `vault-cdp-spec.md`.)*
-6. **[P2] TOC vs Section 6 Body Mismatches (`imp_update.txt:24-34` vs `295-690`)**:
-   - Align `6.1`-`6.11` TOC with complete specs (reconciling shifted `6.5`-`6.11`,
-     noting `server/browser-runtime.ts:592-625` already has `open` auto-snapshot,
-     and `policy.ts` needs no edits).
-7. **[P2] Dynamic Port, Profile Path, Kill-Switch & Minor Contradictions**:
-   - Replace hardcoded `:9223` in diagrams/config with ephemeral
-     `allocateQutebrowserCdpPort()` / `unusedLoopbackPort()` + `--qt-flag`.
-   - Replace stale diagram path `workspace/.browser-profiles/qutebrowser` (`L184`)
-     with authoritative `<dataDir>/qutebrowser-profiles/<botId>` ->
-     `/home/cua/.local/share/openbot-qute/<botId>` (`L662`).
-   - Wire `if (process.env.OPENBOT_BROWSER_ENGINE === "chrome") return "chrome";`
-     at line 1 of `resolveIntelligentBackend()`.
-   - Correct `"browser-engine-key"` (`L224`) -> `browserEngineEncryptionKey(dataDir)`
-     (64-char hex -> `Buffer.from(hex, "hex")`).
-   - Clarify `server/vps-computer.ts:65-71,1392` `SCREENSHOT_TRANSFER` difference
-     (1280x1280 q=70, non-`jpeg:`) vs `container-computer.ts` (1280x720 q=75, `jpeg:`).
-   - Note in `integrate.txt` header that its Python bridge, custom `DualEngine`
-     router, bidirectional `Storage.*` sync, MinGW Obscura build, and Companion/
-     Android edits are superseded by `imp_update.txt`.
-8. **[P3] Remove Stale `pendingContainerFrames` Row (`imp_update.txt:725`)**:
-   - Already fixed in `f07c9d4ff` via `inFlightContainerFrames`.
-9. **Add the 5 Missing Integration Specs + `viewer-routes` Fixes to `imp_update.txt`**:
-   - `server/host/browser.ts` & `server/host/browser-reclaim.ts` (wire
-     `IDLE_TTL_MS`, `afterCall` `recordQutebrowserOutcome`, `onIdleClose` Auth
-     Vault export, combined `isWatched`).
-   - `server/browser-lifecycle-cleanup.ts` (`stopQutebrowser` SIGTERM -> <=3s ->
-     `PRAGMA wal_checkpoint(TRUNCATE);` -> SIGKILL, plus `browserIdleMs` vs
-     `IDLE_TTL_MS` reconciliation).
-   - `server/routes/desktop-viewer.ts` (`hasActiveViewer`), `server/routes/computers.ts`,
-     and `server/index.ts` (hook `viewer-close` `L15448` [NOT nonexistent `/leave`],
-     `control` release `L15435`, direct turn `L8439`, room turn `L10101`,
-     `/api/internal/browser/mcp` `L13272` `threadStates.get(internalCapability.threadId)`,
-     `gracefulShutdown` `L15776`).
-   - `deploy/install.sh` & `deploy/update.sh` (`install_obscura()` with SHA-256
-     placeholders gated on upstream hashes).
-   - `server/browser/engines.ts` (explicitly document `#old` `BrowserRuntime`
-     dispatch via `AGENT_BROWSER_NAMESPACE` alongside `IDLE_TTL_MS`).
-   - Document the 4 confirmed simplifications (`Target.getTargets()` 20-line
-     `crawlAllLocalStorage()`, CLI `--qt-flag` ephemeral port, line-1 kill switch,
-     Phase 2 deferral of `browser_batch`).
-10. **Housekeeping Before Coding**:
-    - Run daily upstream sync check against `milind-soni/OpenMausBot` and append
-      entries to `docs/upstream-sync.md`.
-    - Bump `package.json` `"version"` to `"0.1.145"` when preparing `0.1.145` release.
+Track B — Four parallel builders with exclusive file ownership
+- VaultCdpEngineer: auth-vault.ts and tests; no raw Obscura privilege, global
+  Cookie header, lossy bot-ID path collisions or un-serialized read/merge/write.
+- RoutingLifecycleEngineer: browser config, engine routing, runtime retirement,
+  lifecycle, stopUtilityServer, prompts; no auto-replayed uncertain mutation.
+- ContainerOpsEngineer: container/VPS/deploy/browser preparation. Native/image
+  activation stops if verified binary pins or real hardened-container tests
+  cannot be obtained. SHA-256 placeholders must never be accepted as pins.
+- RoutesIntegrationEngineer: browser host, reclaim, desktop viewer and minimal
+  existing route hooks; preserve session/generation/owner/egress boundaries.
+- Additional helper/test files require explicit coordinator ownership assignment;
+  do not touch another worker's files or raise ratchets.
 
---------------------------------------------------------------------------------
-TRACK B — REMAINING LEGACY `bugs1.txt` / WINDOWS / VPS / UPSTREAM ITEMS
---------------------------------------------------------------------------------
-1. `server/bot-box/env.ts` prefix leak (covered in Track C Phase 0).
-2. `bugs1.txt` unlanded server/Windows items (if still shipping `agent-browser.exe`
-   and Windows builds):
-   - `server/browser/chrome/shm.ts` & `server/browser-room.ts` items from `bugs1.txt`.
-   - `scripts/build-windows-browser-vendor.mjs`: static CRT/MinGW `RUSTFLAGS`
-     (`L57`) + `try/catch` / blank-line filter on Cargo JSON `JSON.parse` (`L100-101`).
-   - `third_party/browser/agent-browser-windows-stdio.patch`: `stdin` +
-     `INVALID_HANDLE_VALUE` in `prevent_stdio_handle_inheritance` (`L54-68`) +
-     `OPENBOT_` branding (replacing `OMB_CHROME_CONSOLE_PROBE`).
-   - `electron/cua.mjs`: `process.env.LOCALAPPDATA` + `OPENBOT_CUA_SDK_LIBRARY`.
-   - `.github/workflows/package-win.yml` *(only if explicitly approved to touch
-     `codex/windows-installer`)*: run `scripts/smoke-cua-win-embedded.mjs` +
-     headless `OpenBot.exe` verification.
-3. `server/vps-computer.ts:65-71,1392`: Unify `SCREENSHOT_TRANSFER` with
-   `container-computer.ts` (`jpeg:` prefix stripping before `Buffer.from`).
-4. `docs/selected-upstream-work.md` pending items: ID 9 (Responses fallback),
-   ID 10 (local-model text tool recovery), ID 13 (workspace <-> SSH VPS copy),
-   ID 14 (SSH VPS background commands), ID 15 (folder-page map data); held:
-   ID 16, ID 18. Plus `docs/upstream-sync.md` Nov 11 candidates (OpenRouter
-   reasoning limit, connected app error isolation, Codex startup, >25 MB save
-   disclosure, host sandbox isolation) and dormant `electron/cloud-*` cleanup
-   (`docs/security-review.md:19`).
-
---------------------------------------------------------------------------------
-TRACK C — FULL DUAL-ENGINE BROWSER & LINUX REMOTE DESKTOP IMPLEMENTATION PLAN
---------------------------------------------------------------------------------
-GATED ON:
-(1) Explicit user go-ahead after Track A doc revision is reviewed/approved.
-(2) Upstream Prerequisites:
-    - Published SHA-256-pinned `h4ckf0r0day/obscura` `v0.2.6+` (`obscura` +
-      `obscura-worker`) release binaries for `linux-x64`, `linux-arm64`,
-      `win32-x64`, `darwin-arm64`, `darwin-x64`.
-    - Verified `trycua/xfce-cua` container compatibility with `PyQt6-WebEngine` +
-      `qutebrowser` on `DISPLAY=:1` under `--cap-drop ALL --cap-add SETUID --cap-add SETGID`.
-
-- Phase 0 — Security & Env Hardening (Blocking Prerequisite):
-  - `server/bot-box/env.ts` + `env.test.ts` (fix L36, L43-47, L54 preserving
-    `OPENMAUSBOT_COMPANY_API_KEY`).
-  - `server/credential-env.ts` + tests (`OPENBOT_CLOUD_`, `OPENBOT_*` secrets,
-    case-insensitive `stripWorkspaceCredentialEnv` for Windows).
-- Phase 1 — Container & VPS Dual-Engine Runtime (`trycua/xfce-cua` v8):
-  - `server/container-computer.ts`: Bump `IMAGE_LAYER_VERSION` `"7"` -> `"8"`;
-    inline `RUN`/`printf` (NO `COPY`); install `obscura` + `obscura-worker`
-    (SHA-256 verified) + `/opt/venv` `qutebrowser` `PyQt6-WebEngine`; write
-    `/etc/qutebrowser/config.py` (`c.qt.args = ["no-sandbox", "disable-dev-shm-usage"]`,
-    NO `--remote-allow-origins=*`, NO hardcoded port); bind-mount
-    `<dataDir>/qutebrowser-profiles/<botDigest>` -> `/home/cua/.local/share/openbot-qute/<botId>`;
-    allocate dynamic CDP port (`allocateQutebrowserCdpPort()`) + `--qt-flag`;
-    tunnel CDP via `docker exec -i socat` (zero published ports).
-  - `server/vps-computer.ts`: Align VPS image, SSH/socat CDP tunnel, and
-    `jpeg:` `SCREENSHOT_TRANSFER` parsing at `L1392`.
-  - `deploy/install.sh` & `deploy/update.sh`: Add `install_obscura()` with
-    SHA-256 verification.
-- Phase 2 — Auth Vault, Intelligent Routing, Viewer Hooks & Cleanup:
-  - Create `server/browser/auth-vault.ts` + `auth-vault.test.ts` (per `vault-cdp-spec.md`).
-  - `server/browser/config.ts`: Add `"dual"` engine & `dual` Zod block.
-  - `server/browser-engine.ts`: Add `BrowserBackend`, `threadStates` (24h/500
-    eviction), `resolveIntelligentBackend` (line-1 `OPENBOT_BROWSER_ENGINE` kill
-    switch + `quteAvailable` fallbacks), `recordQutebrowserOutcome`,
-    `sanitizeEnvForObscura`, `namespace` on `browserProfileDirectory`.
-  - `server/browser/engines.ts`: Add `IDLE_TTL_MS` (`300_000` /
-    `OPENBOT_BROWSER_IDLE_TTL_MS`).
-  - `server/host/browser.ts` & `server/routes/desktop-viewer.ts` &
-    `server/routes/computers.ts` & `server/index.ts`: Export
-    `desktopViewer.hasActiveViewer`, wire `AGENT_BROWSER_NAMESPACE`, `afterCall`
-    circuit breaker, direct/room turn (`L8439`/`L10101`) & `/api/internal/browser/mcp`
-    (`L13272`) thread lookup, and Auth Vault export on `viewer-close` (`L15448`),
-    `control` release (`L15435`), `onIdleClose`, turn-end, and `gracefulShutdown`
-    (`L15776`).
-  - `server/browser-lifecycle-cleanup.ts`: Add `stopQutebrowser` (`SIGTERM` ->
-    <=3s -> `PRAGMA wal_checkpoint(TRUNCATE);` -> `SIGKILL`) and reconcile
-    `IDLE_TTL_MS` with `browserIdleMs`.
-  - Optional Phase 2: `browser_batch` (<=5 steps, flat schema, zero `eval`) in
-    `server/browser-runtime.ts` ONLY (`BATCH_RUNNERS` in `computer-tool-list.ts`
-    stays untouched).
-- Phase 3 — Packaging & Electron Graceful Shutdown:
-  - `server/browser-bundle-release.ts`, `scripts/prepare-browser.mjs`,
-    `scripts/after-pack.mjs`, `scripts/smoke-browser-bundle.mjs` (bundle &
-    verify SHA-256 `obscura` + `obscura-worker`).
-  - `electron/main.mjs`: `UTILITY_SERVER_STOP_TIMEOUT_MS = 9_500` graceful child
-    shutdown before `taskkill /T /F`.
-- Phase 4 — System Prompt Updates:
-  - `server/system-prompt.ts` (`L110-111` `SANDBOX_DESKTOP_INPUT`): Obscura
-    default, Qutebrowser `:hint` `[AA]`/`[AB]` guidance, 3-failure Chrome fallback.
-- Phase 5 — Verification Gates:
-  - Static & Unit: `pnpm typecheck` (`NODE_OPTIONS="--max-old-space-size=4096"`),
-    `pnpm lint`, `pnpm i18n:check`, `pnpm check:electron`, `pnpm test` + new/
-    focused tests (`env`, `credential-env`, `browser-engine`, `auth-vault`,
-    `engines`, `host/browser`, `browser-lifecycle-cleanup`, `container-computer`,
-    `vps-computer`, `routes/desktop-viewer`, `deploy-install`, `after-pack`,
-    `prepare-browser`).
-  - Live Isolated Fixture (`docs/verification/README.md`):
-    `node --experimental-strip-types scripts/control-omb.ts launch`, plus real
-    Linux container Dual-Engine readiness & Auth Vault escalation check before
-    claiming runtime readiness.
+Track C — Audit, verification and separately approved release work
+- Read-only adversarial audit returns findings to owning builders until clean.
+- E2EVerifier runs typecheck, lint, i18n:check, check:electron, pnpm test and actual
+  isolated fixtures. It records failures and unavailable platform/runtime tools.
+- Require real Obscura/Qutebrowser transitions and Auth Vault
+  login/logout/rehydration, plus v1 SSE and authenticated HTTPS noVNC mobile
+  qualification before claiming runtime readiness. Mocked checks alone do not
+  establish runtime behavior.
+- Deferred until separately approved: old bugs1.txt Windows/shm/room items,
+  optional selected-upstream-work IDs, browser_batch, package version bump,
+  release publication and any installer/main/package-win synchronization.
+- The 2026-12-03 user instruction authorizes a commit/push after every completed,
+  tested phase, followed by a sub-agent-written master resume prompt. No upstream
+  inspection or sync during this task unless the user changes that instruction.
 ================================================================================
+
+2026-12-03 continuation — Phase 0 security publication
+- Recovered the existing release worktree at e6145dcb0 with implementation edits.
+- Phase 0 security tests: 2 files / 16 tests passed; focused oxlint and diff check
+  passed. This publication contains env/credential hardening and frozen contracts.
+- Pending implementation edits are preserved for audit and later phase commits.
+- Native activation remains blocked: docker, podman, obscura, qutebrowser, adb and
+  Xvfb are absent from this executor. No native/container/mobile readiness claim.
