@@ -1,6 +1,6 @@
 import { app, autoUpdater as nativeAutoUpdater, BrowserWindow, Tray, WebContentsView, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, utilityProcess, nativeTheme } from "electron";
 import { createRequire } from "node:module";
-import { execFileSync } from "node:child_process";
+import { stopUtilityServerProcess } from "./utility-server-stop.mjs";
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -351,31 +351,9 @@ function desktopDataDir() {
 async function stopUtilityServer(proc, timeoutMs = UTILITY_SERVER_STOP_TIMEOUT_MS) {
   if (!proc) return true;
   const exited = utilityServerExits.get(proc);
-  if (!exited) return false;
-  if (process.platform === "win32" && proc.pid) {
-    try {
-      const taskkill = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
-      execFileSync(taskkill, ["/PID", String(proc.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-    } catch {
-      try {
-        execFileSync("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-      } catch {
-      }
-    }
-  }
-  try {
-    proc.kill();
-  } catch {
-  }
-  let timer;
-  return Promise.race([
-    exited.then(() => true),
-    new Promise((resolve) => {
-      timer = setTimeout(() => resolve(false), timeoutMs);
-      timer.unref?.();
-    }),
-  ]).finally(() => clearTimeout(timer));
+  return exited ? stopUtilityServerProcess(proc, exited, { timeoutMs }) : false;
 }
+
 let phoneSecretIdentity = null;
 let desktopRemoteAccess = null;
 let desktopCompanionRelay = null;

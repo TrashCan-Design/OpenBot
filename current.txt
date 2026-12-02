@@ -641,5 +641,15 @@ Track C — Audit, verification and separately approved release work
 - Broker tests passed 102/102; packaged-server smoke passed. Full Electron node
   suite: 1512 passed, 12 skipped, 2 failures in unchanged baseline tests/causes
   (removed rememberCloudHome marker; tmpdir rejected as HOME_OR_ROOT).
-- Full pnpm test is in progress with observed Unix-socket-related failures.
+- Full pnpm test was interrupted (exit 130) after confirmed Unix-socket EPERM
+  and multiple suite failures. This is incomplete and not a passing full suite.
   Native/image/package activation and real Windows/Android remain unqualified.
+
+2026-12-03 continuation — independent Phase 4a shutdown and prompt guidance
+- Electron utility stop requests private-channel graceful shutdown and waits up
+  to 9500 ms before bounded Windows tree termination and process-kill fallback.
+- New helper regressions: 3/3 passed; system-prompt suite: 46/46 passed.
+- Electron syntax: 344 modules passed; real Windows utility behavior unqualified.
+- Guidance describes verified dual routing, visible two-letter Qutebrowser hints,
+  explicit/three-failure Chrome fallback and no uncertain mutation replay.
+- Obscura packaging/native Phase 3 remains blocked by the prerequisite gate.
