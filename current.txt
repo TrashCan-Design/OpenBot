@@ -799,3 +799,16 @@ Track C — Audit, verification and separately approved release work
   New complete unchanged pnpmtest must finish on the published Phase5f snapshot.
 - Evidence docs/verification/upload-contract-2026-12-03.md. Preserve latest
   userfast.txt edit; no version/release/upstream/frozen-scope change authorized.
+
+2026-12-03 Phase5f publication and handoff delivery
+- Phase5f published/refetched f63550aa2a4348cad989360ea8e08882cb2d80fa,
+  tree0908b7831387ae7a8cd2555f7efd3a60208bb956. Normal lint/typecheck4096/i18n
+  hooks passed; no bypass/version/release change. Source checkpoint complete.
+- Dedicated post-push master: docs/handoffs/phase-5f-upload-master-prompt.md.
+  Its fresh run/process/cache/owner ledger supersedes older running8043 text.
+- Exact immutable f635 fullpnpmtest is running as restart-1950-tests/run-f011b5ad92434756bd85df0dcebd7691;
+  no terminal result yet. Complete chat-MCP86case file nowpassed with corrected
+  reaper; other actual failures remain visible and individually unresolved.
+- Separate Phase5g3testfile portable-fixture corrections are uncommitted under
+  assigned builder ownership, independently reviewed before separate publication.
+  Preserve latestfast.txt useredit; native/provider/package/release gates open.
