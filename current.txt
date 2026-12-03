@@ -812,3 +812,29 @@ Track C — Audit, verification and separately approved release work
 - Separate Phase5g3testfile portable-fixture corrections are uncommitted under
   assigned builder ownership, independently reviewed before separate publication.
   Preserve latestfast.txt useredit; native/provider/package/release gates open.
+
+2026-12-03 21:28 UTC limit-recovery checkpoint — Phase5g prepared
+- Same boot and checkout survived credit interruption. Last verified published
+  release remains f63550aa2a4348cad989360ea8e08882cb2d80fa/tree0908b7831387ae7a8cd2555f7efd3a60208bb956.
+  Local5fdocs5f58b4f28bdbf63f5b6ba163550a48e1e52f5f94 is not yet published.
+- Two normal docs-only pushes failed during typecheck with SIGTERM/exit143;
+  cause not established. No hook bypass, force push or success claim.
+- Three Phase5g fixture corrections passed81/81 under normal and nested TMPDIR,
+  zero skips; independent final reviews clear. Production code/guards unchanged.
+  Evidence docs/verification/portable-install-fixtures-2026-12-03.md.
+- Full immutablef635 runf011 remains alive after the limit interruption, same
+  boot/PID/start identities; no terminalresult. Setup-failed group46cases are
+  unexecuted, not capability skips. Complete release gate remains open.
+- Actual nativeVault page-endpoint attempt completed3/4checks; localStorage
+  export failed empty and conversion aborted. Native import cases unexecuted.
+  Raw failures/executableharness retained; no activation/readiness claim.
+- Corrected locale triage: six live mailbox-card keys lack German translations
+  at src/locales/server-lines.test.ts546; zero unusedkeys. Not server pairing or
+  a reason to enable hosted/mailbox/sign-in adapters. Fix remains unimplemented.
+- Restart instructions docs/handoffs/codespace-resume-checkpoint-2026-12-03.md.
+  Preserve userfast.txt; package0.1.144 and all frozen/upstream/security gates.
+- Later strengthened nativeVault diagnostic9e19a3f4 passed2/4, failed both
+  live-origin export and seeded-stale-origin logout deletion, cleanup0/gone.
+  NormalQute page has nonemptybrowserContextId, currentlyfilteredbyVaultcrawl.
+  Previous apparentlogoutpass was insufficient; no isolationfilter removal.
+  Explicitverifiedcontextcontract+independentreview required before runtimeedit.

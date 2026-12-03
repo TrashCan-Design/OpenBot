@@ -321,6 +321,8 @@ desktop routing, cancellation, and computer authority cleanup.
 
 ## Evidence
 
+The [portable engine-install fixture record](portable-install-fixtures-2026-12-03.md) records real subprocess and canonical-path corrections, complete focused executions and remaining full-suite gates.
+
 The [upload and prompt-preview contract record](upload-contract-2026-12-03.md) records exact upload boundaries, assertion-preserving fixture corrections and the second restart's complete-suite limitations.
 
 The [executor recovery record](codespaces-recovery-2026-12-03.md) distinguishes restored facilities, fresh checks, preserved work and the new immutable complete test run from lost temporary evidence.

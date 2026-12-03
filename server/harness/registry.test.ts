@@ -1,6 +1,6 @@
 // A config written by a newer or differently built app must load as an unavailable shadow, never crash the fleet.
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -464,6 +464,7 @@ process.exit(0);
   });
   function addFakeNpm(binDir: string) {
     const npm = join(binDir, "npm");
+    symlinkSync(process.execPath, join(binDir, "node"));
     writeFileSync(npm, FAKE_NPM, { mode: 0o755 });
     chmodSync(npm, 0o755);
     resetPathCacheForTests();

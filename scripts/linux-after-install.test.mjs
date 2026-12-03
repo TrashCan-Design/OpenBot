@@ -360,7 +360,10 @@ describe.skipIf(process.platform !== "linux")("Linux DEB upgrade hook", () => {
   });
 
   it("resolves the test root before applying the temporary-directory boundary", () => {
-    const escaped = path.join(fs.realpathSync(os.tmpdir()), "..", path.relative("/", root));
+    const temporaryRoot = fs.realpathSync(os.tmpdir());
+    const installRoot = fs.realpathSync(root);
+    const escaped = temporaryRoot + path.sep + path.relative(temporaryRoot, installRoot);
+    expect(fs.realpathSync(escaped)).toBe(installRoot);
     const result = runHook(escaped);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("must stay under /tmp");
