@@ -25,11 +25,11 @@ The cloud-home fixture referenced absent rememberCloudHome. It now extracts the 
 | Full lint | Passed, exit 0 |
 | i18n | Passed, exactly 16 catalogs |
 | Full Electron node suite | 1513 passed, 12 skipped, one failed, exit 1 |
-| Electron syntax | Initially failed loader: missing libatk and other Linux runtime libraries; OS setup/rerun pending |
-| Full pnpm test | Not yet rerun in this continuation |
+| Electron syntax | Initial loader failure resolved by supported Ubuntu OS libraries; rerun passed 344 modules, exit 0 |
+| Full pnpm test | Started on the stable extraction snapshot; still running, no completed result |
 | Native/package/platform/mobile acceptance | Unqualified |
 
-The full Electron failure is electron/lend-automatically.node-test.mjs, “a grant kept from before keeps its folders, which Files keeps copies of, and the terminal its account lent, as the menu's switch”: timeout waiting for command answer at line 281. It is an unresolved observation, not attributed to socket denial or declared a baseline failure. The existing twelve skips remain platform-specific; their exact annotations are retained in the full log. No skips were added.
+The full Electron failure is electron/lend-automatically.node-test.mjs, “a grant kept from before keeps its folders, which Files keeps copies of, and the terminal its account lent, as the menu's switch”: timeout waiting for command answer at line 281. It is an unresolved observation, not attributed to socket denial or declared a baseline failure. The isolated lending-file rerun passed 19/19, zero skips, without edits. Exact timeout cause remains unresolved; the shell-PATH probe and result deadline both use five seconds, a candidate requiring further investigation. The existing twelve skips remain platform-specific; their exact annotations are retained in the full log. No skips were added.
 
 The five size-ratchet source files were rechecked byte-identical to e6145dcb0 before subsequent maintenance. Their old failures remain until cohesive extractions pass. No limit changes are authorized.
 
@@ -44,3 +44,17 @@ Raw logs and JSON: /tmp/openbot-resume-evidence/install.log, electron-fixtures-b
 ## Continuing gates
 
 Resolve the new Electron failure individually, rerun syntax after legitimate OS dependencies, complete full applicable tests, and fix ratchets through cohesive extraction. Native provisioning/provider/package activation still requires exact reviewed bytes, licenses and actual hardened Qt/hydration/egress qualification. Preserve upstream deferral, frozen main/installer/package-win scope, version/application IDs, security boundaries and all exclusions in imp_update.txt. Publish tested subsets only to the fork release branch, then assign a subagent to write the next complete handoff.
+
+## Codespaces limitations in the requested format
+
+| Limitation name | Severity | Solvable or not | Description of limitation | Potential solution | Potential bypass and its consequences |
+| --- | --- | --- | --- | --- | --- |
+| Workspace disk headroom | High | Solvable with storage | The 32 GiB workspace had about 3 GiB free after setup; Docker shares this filesystem. | Expand storage or use a suitable build runner. | Disposable archives/logs can use /tmp with about 39 GiB free, but temporary evidence can expire and this does not qualify image/package capacity. |
+| Long serial verification | Medium | Solvable with time/capacity | Historical scheduling weights total about 105 minutes over 363 measured files; actual full chain is pending. | Retain complete logs/status and allow the full run to finish. | Focused runs aid diagnosis; subsets cannot stand for a complete successful pnpm test. |
+| Native prerequisite gap | Critical for activation | Conditional on qualification | Approved Obscura/worker and hardened Qutebrowser/Qt startup, hydration and egress evidence are missing. | Verify exact bytes, provenance, licenses and actual behavior in disposable guests. | Continue independent work; mocks or weakened policy cannot qualify activation. |
+| Windows/Android targets | High | Requires other facilities | This Linux Codespace cannot prove packaged Windows cleanup or actual Android viewer behavior. | Appropriate platform runner and disposable device/emulator. | Injected tests prove logic only; platforms stay unqualified. |
+| Electron shared libraries | High for checker; setup resolved | Yes | Initial checker failed on missing runtime libraries; distro library installation resolved all ldd missing entries. | Rerun the exact Electron check; OS setup logs retain evidence. | Node-only syntax checks would provide narrower evidence; no GUI/native readiness follows. |
+
+Working Unix sockets and real disposable Docker execution replace the prior executor's corresponding blockers. No broker, egress or native prerequisite bypass is permitted. Inherited driver fixture/contract failures are software failures, not Codespaces facility limitations.
+
+The subsequent full run completed its first file: server/index.test.ts reported 322 tests, 41 failures, about 421 seconds. Detailed individual classification remains pending. Several names concern removed Boat behavior, while other retained paths also fail; no blanket environmental/baseline claim is made. Existing packaged-server build/smoke after extraction passed, exit 0.
