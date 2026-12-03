@@ -838,3 +838,21 @@ Track C — Audit, verification and separately approved release work
   NormalQute page has nonemptybrowserContextId, currentlyfilteredbyVaultcrawl.
   Previous apparentlogoutpass was insufficient; no isolationfilter removal.
   Explicitverifiedcontextcontract+independentreview required before runtimeedit.
+
+2026-12-03 continuation — Phase5h German credential resources
+- Six live email-card keys added onlytoGerman, preserving placeholders and16
+  catalogs; source-hashes unchanged per CONTRIBUTING/localization release rule.
+  Production optional email adapter remains absent/403; no activation/sign-in.
+- Baseline37pass1fail; corrected42/42/0skips, i18n16pass. Independent review
+  required post-duplicate adapter/card/resumption/secrecy assertions, builder
+  strengthenedbothflows, full42rerunpassed and independentre-reviewclear.
+  Evidence docs/verification/german-credential-cards-2026-12-03.md.
+- Phase5g committedlocally2c69725363272c0892c0812dd3d9e8593ffc20d4/treec15cd85cdd6d9ed91dfef5764baaefb178c70c7b.
+  Remote remainsf635: four normalpushes failedtypecheck143, latestsignals show
+  externalnamespaceUID61876/PID0; preciseactor/policyunknown, cgroupOOM0. No
+  bypass. Verified Gitbundle/userfastpatch backup retainedprivateworkspace.
+- Native actualrunb649passed4/6: normal/private profile isolation and exact
+  page/attached Target.getTargetInfo proofpass; Vaultlogin/logout2stillfail.
+  Reviewed additive named-context exportscope is frozeninworkingimp_update;
+  nativeowner nowhas auth-vault.ts/test only for implementation+actualrerun.
+  No provider/image/package/platform/release qualification followsfromthis.

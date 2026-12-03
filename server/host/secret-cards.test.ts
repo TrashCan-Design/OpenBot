@@ -192,7 +192,7 @@ describe("Use a saved one on a secret card", () => {
 describe("the mailbox card", () => {
   const PASSWORD = "fake-mailbox-password";
   const ACCOUNT = { address: "me@shop.example", imapHost: "imap.shop.example", smtpHost: "smtp.shop.example", connectedAt: "2026-11-04T00:00:00.000Z" };
-  function mail(options: { refusal?: string; connected?: boolean; sendingProblem?: string; profile?: string; connect?: (request: Record<string, unknown>, reading?: (host: string) => void) => unknown;
+  function mail(options: { language?: string; refusal?: string; connected?: boolean; sendingProblem?: string; profile?: string; connect?: (request: Record<string, unknown>, reading?: (host: string) => void) => unknown;
     account?: Record<string, unknown>; checkOutgoing?: (fields: Record<string, unknown>) => unknown } = {}) {
     const dataDir = mkdtempSync(join(tmpdir(), "omb-secret-cards-"));
     dirs.push(dataDir);
@@ -214,7 +214,7 @@ describe("the mailbox card", () => {
       store: store as never, cfg: {} as never, botLogins: { credentialConfig: (config) => ({ ...config, onePassword: { connected: false } }), linkedSecret: async () => null }, vaultStore: new VaultStore({ dataDir }),
       phoneSecrets: { provide: async () => {}, open: async () => PASSWORD } as never, phoneSecretSubmissions: { has: () => false, run: async (_card: unknown, _op: unknown, work: () => Promise<void>) => work() } as never,
       connectorThread: () => ({ bot, group: undefined }), answerCardNode: (_thread, _id, text) => { resumed.push(text); return true; }, followCard: () => {}, dataDir, providerKeysRefused: false,
-      layerFolder: () => dataDir, turnVm: () => undefined,
+      layerFolder: () => dataDir, turnVm: () => undefined, ...(options.language ? { threadLanguage: () => options.language } : {}),
       email: {
         connect: async (request, reading) => { connects.push(request as never); return (options.connect?.(request as never, reading) ?? { ok: true, account: ACCOUNT, inbox: { messages: 3 }, sending: { ok: true } }) as never; },
         refusal: () => options.refusal, connected: () => options.connected === true, sendingProblem: () => state.sendingProblem, profileAddress: () => options.profile,
@@ -231,6 +231,35 @@ describe("the mailbox card", () => {
   }
   const ask = (fixture: ReturnType<typeof mail>, body: Record<string, unknown> = {}) => fixture.cards.requestCredential(fixture.bot, "t1", { credentialId: "email", ...body });
   const card = (fixture: ReturnType<typeof mail>) => fixture.lines.findLast((line) => line.kind === "secret")!;
+
+  it("asks for mailbox credentials in German without exposing the password", async () => {
+    const fixture = mail({ language: "de" });
+    const reason = "Zum Lesen der Rechnungen.";
+    expect(await ask(fixture, { address: "me@shop.example", reason })).toMatchObject({ status: 201, body: { delivery: "email" } });
+    const message = card(fixture);
+    expect(message.secret).toMatchObject({
+      label: "Verbinde dein Postfach", placeholder: "Postfachpasswort", address: "me@shop.example",
+      description: `${reason} Ledger sieht das Passwort nie.`, reason: `${reason} Ledger sieht das Passwort nie.`,
+    });
+    expect(await fixture.cards.saveEmailSecret("ledger", "t1", message.id, { value: PASSWORD })).toMatchObject({ status: 200, body: { provided: true, resumed: true } });
+    expect(fixture.connects).toEqual([{ address: "me@shop.example", password: PASSWORD }]);
+    expect(fixture.resumed).toHaveLength(1);
+    expect(JSON.stringify([fixture.lines, fixture.resumed])).not.toContain(PASSWORD);
+    expect(await fixture.cards.saveEmailSecret("ledger", "t1", message.id, { value: PASSWORD })).toMatchObject({ status: 409 });
+    expect(fixture.connects).toEqual([{ address: "me@shop.example", password: PASSWORD }]);
+    expect(fixture.checks).toEqual([]);
+    expect(fixture.resumed).toHaveLength(1);
+    expect(fixture.lines.filter((line) => line.kind === "secret").map((line) => line.id)).toEqual([message.id]);
+    expect(JSON.stringify([fixture.lines, fixture.resumed])).not.toContain(PASSWORD);
+  });
+
+  it.each([undefined, "de"] as const)("refuses a mailbox without an adapter for language %s before posting a card", async (language) => {
+    const disabled = fixture(language);
+    expect(await disabled.cards.requestCredential(disabled.bot, "ledger-main", { credentialId: "email", address: "me@shop.example" }))
+      .toEqual({ status: 403, body: { error: "Email can't be connected here." } });
+    expect(disabled.lines).toEqual([]);
+    expect(disabled.resumed).toEqual([]);
+  });
 
   it("is one card, which a phone shows as any secret, naming the address the bot knows", async () => {
     const fixture = mail();
@@ -355,6 +384,31 @@ describe("the mailbox card", () => {
   describe("a mailbox that reads but can't send", () => {
     const problem = "smtp.shop.example didn't answer on 465 or 587.";
     const readOnly = { ...ACCOUNT, smtpHost: undefined, smtpTried: { smtpHost: "smtp.shop.example", smtpPort: 587 }, smtpUsername: "me", sendingProblem: problem };
+
+    it("asks for outgoing credentials in German and keeps the password out of messages", async () => {
+      const fixture = mail({ language: "de", connected: true, sendingProblem: problem, account: readOnly });
+      const reason = "Zum Senden der Rechnung.";
+      expect(await ask(fixture, { address: "me@shop.example", reason })).toMatchObject({ status: 201, body: { delivery: "email", outgoing: true } });
+      const message = card(fixture);
+      expect(message.secret).toMatchObject({
+        label: "Postausgangsserver für me@shop.example", placeholder: "Passwort zum Senden",
+        description: `${reason} ${problem} Gib an, von welchem Server E-Mails gesendet werden. Ledger sieht das Passwort nie.`,
+        reason: `${reason} Gib an, von welchem Server E-Mails gesendet werden. Ledger sieht das Passwort nie.`,
+        emailOutgoing: { smtpHost: "smtp.shop.example", smtpPort: 587, smtpUsername: "me" },
+      });
+      const typed = { smtpHost: "smtp.easy.example", smtpPort: 587, smtpSecurity: "starttls", smtpPassword: PASSWORD };
+      expect(await fixture.cards.saveEmailSecret("ledger", "t1", message.id, typed)).toMatchObject({ status: 200, body: { provided: true, resumed: true } });
+      expect(fixture.checks).toEqual([typed]);
+      expect(fixture.connects).toEqual([]);
+      expect(fixture.resumed).toHaveLength(1);
+      expect(JSON.stringify([fixture.lines, fixture.resumed])).not.toContain(PASSWORD);
+      expect(await fixture.cards.saveEmailSecret("ledger", "t1", message.id, typed)).toMatchObject({ status: 409 });
+      expect(fixture.checks).toEqual([typed]);
+      expect(fixture.connects).toEqual([]);
+      expect(fixture.resumed).toHaveLength(1);
+      expect(fixture.lines.filter((line) => line.kind === "secret").map((line) => line.id)).toEqual([message.id]);
+      expect(JSON.stringify([fixture.lines, fixture.resumed])).not.toContain(PASSWORD);
+    });
 
     it("gets a card for its outgoing server, started from the server it tried, never a password", async () => {
       const fixture = mail({ connected: true, sendingProblem: problem, account: readOnly });
