@@ -321,6 +321,8 @@ desktop routing, cancellation, and computer authority cleanup.
 
 ## Evidence
 
+The [browser view admission record](browser-view-admission-2026-12-03.md) records the lifecycle correction, independent review cycles, executed checks and remaining native verification.
+
 The [index failure triage](index-failure-triage-2026-12-03.md) separates removed-provider fixture conflicts from individually unresolved failures in the ongoing full run.
 
 The [native prerequisite record](native-prerequisites-2026-12-03.md) records measured archive identities and independently reviewed compatibility blockers without native activation.

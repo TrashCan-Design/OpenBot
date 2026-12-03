@@ -682,6 +682,249 @@ describe("authenticated browser viewer relay", () => {
     await opening;
     expect(execute.mock.calls[0]![1]).toEqual(["stream", "status", "--json", "--no-webmcp"]);
   });
+  it("waits for authentication export and native close before admitting a new viewer", async () => {
+    let finishExport!: () => void, closeStarted!: () => void, finishClose!: (closed: boolean) => void;
+    const exporting = new Promise<void>((resolve) => { finishExport = resolve; });
+    const started = new Promise<void>((resolve) => { closeStarted = resolve; });
+    const closeBrowser = vi.fn(() => { closeStarted(); return new Promise<boolean>((resolve) => { finishClose = resolve; }); });
+    runtime = new BrowserRuntime({ closeBrowser }); live = new BrowserLive({ runtime });
+    runtime.onIdleClose(async () => { await exporting; live.closeForSession("profile-a"); });
+    const first = await open(); first.socket.close();
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+    const closing = runtime.closeIfIdle("profile-a", 10);
+    now.mockRestore();
+    execute.mockClear();
+    const opening = open();
+    expect(closeBrowser).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    finishExport(); await started;
+    expect(execute).not.toHaveBeenCalled();
+    finishClose(true);
+    expect(await closing).toBe(true);
+    await opening;
+    expect(execute.mock.calls[0]![1]).toEqual(["stream", "status", "--json", "--no-webmcp"]);
+  });
+  it.each(["revoked", "closed", "error"])("does not admit a viewer %s while an idle close finishes", async (mode) => {
+    let finishClose!: (closed: boolean) => void;
+    runtime = new BrowserRuntime({ closeBrowser: () => new Promise<boolean>((resolve) => { finishClose = resolve; }) });
+    live = new BrowserLive({ runtime });
+    const first = await open(); first.socket.close();
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+    const closing = runtime.closeIfIdle("profile-a", 10);
+    now.mockRestore();
+    execute.mockClear();
+    let current = true;
+    const res = new ResponseFixture();
+    const opening = live.open({ botId: "bot-a", session: "profile-a", owner: "admin-a", isCurrent: () => current,
+      res: res as unknown as ServerResponse, spec: { command: "/trusted/agent-browser", env: { AGENT_BROWSER_SESSION: "profile-a" } } });
+    const rejected = expect(opening).rejects.toThrow("no longer available");
+    if (mode === "revoked") current = false;
+    else res.emit(mode === "closed" ? "close" : "error");
+    if (mode !== "revoked") await rejected;
+    await vi.waitFor(() => expect(finishClose).toBeTypeOf("function"));
+    finishClose(true);
+    expect(await closing).toBe(true);
+    await rejected;
+    expect(execute).not.toHaveBeenCalled();
+    expect(runtime.watched("profile-a")).toBe(false);
+    expect(res.listenerCount("close")).toBe(0);
+    expect(res.listenerCount("error")).toBe(0);
+  });
+  it.each(["all", "bot", "owner"])("cancels pending admission when %s views are closed", async (scope) => {
+    let finishClose!: (closed: boolean) => void;
+    runtime = new BrowserRuntime({ closeBrowser: () => new Promise<boolean>((resolve) => { finishClose = resolve; }) });
+    live = new BrowserLive({ runtime });
+    const first = await open(); first.socket.close();
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+    const closing = runtime.closeIfIdle("profile-a", 10);
+    now.mockRestore();
+    execute.mockClear();
+    const res = new ResponseFixture();
+    const opening = live.open({ botId: "bot-a", session: "profile-a", owner: "admin-a", isCurrent: () => true,
+      res: res as unknown as ServerResponse, spec: { command: "/trusted/agent-browser", env: { AGENT_BROWSER_SESSION: "profile-a" } } });
+    const rejected = expect(opening).rejects.toThrow("no longer available");
+    if (scope === "all") live.closeAll();
+    else if (scope === "bot") live.closeForBot("bot-a");
+    else live.closeForOwner("admin-a");
+    expect(res.writableEnded).toBe(true);
+    await rejected;
+    await vi.waitFor(() => expect(finishClose).toBeTypeOf("function"));
+    finishClose(true);
+    expect(await closing).toBe(true);
+    await rejected;
+    expect(execute).not.toHaveBeenCalled();
+    expect(runtime.watched("profile-a")).toBe(false);
+  });
+  it("enforces the viewer limit after concurrent opens wait for an idle close", async () => {
+    let finishClose!: (closed: boolean) => void;
+    runtime = new BrowserRuntime({ closeBrowser: () => new Promise<boolean>((resolve) => { finishClose = resolve; }) });
+    live = new BrowserLive({ runtime });
+    const first = await open(); first.socket.close();
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+    const closing = runtime.closeIfIdle("profile-a", 10);
+    now.mockRestore();
+    const firstOpening = open(), secondOpening = open();
+    const thirdRejected = expect(open()).rejects.toThrow("Too many");
+    await thirdRejected;
+    await vi.waitFor(() => expect(finishClose).toBeTypeOf("function"));
+    finishClose(true);
+    expect(await closing).toBe(true);
+    await Promise.all([firstOpening, secondOpening, thirdRejected]);
+    expect(runtime.watched("profile-a")).toBe(true);
+    live.closeAll();
+    expect(runtime.watched("profile-a")).toBe(false);
+  });
+  it.each(["all", "bot", "owner"])("keeps %s cancellation active through the settlement handoff", async (scope) => {
+    runtime = new BrowserRuntime(); live = new BrowserLive({ runtime });
+    await runtime.settled("profile-a");
+    let settle!: () => void;
+    const barrier = new Promise<void>((resolve) => { settle = resolve; });
+    vi.spyOn(runtime, "settled").mockReturnValueOnce(barrier);
+    const watch = vi.spyOn(runtime, "watch");
+    const res = new ResponseFixture();
+    const opening = live.open({ botId: "bot-a", session: "profile-a", owner: "admin-a", isCurrent: () => true,
+      res: res as unknown as ServerResponse, spec: { command: "/trusted/agent-browser", env: { AGENT_BROWSER_SESSION: "profile-a" } } });
+    const rejected = expect(opening).rejects.toThrow("no longer available");
+    settle();
+    queueMicrotask(() => {
+      if (scope === "all") live.closeAll();
+      else if (scope === "bot") live.closeForBot("bot-a");
+      else live.closeForOwner("admin-a");
+    });
+    await rejected;
+    expect(watch).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    expect(res.writableEnded).toBe(true);
+    expect(res.listenerCount("close")).toBe(0);
+    expect(res.listenerCount("error")).toBe(0);
+  });
+  it.each(["bot", "owner"])("cancels only matching pending %s admissions", async (scope) => {
+    runtime = new BrowserRuntime(); live = new BrowserLive({ runtime });
+    let settle!: () => void;
+    vi.spyOn(runtime, "settled").mockReturnValueOnce(new Promise<void>((resolve) => { settle = resolve; }));
+    const matching = new ResponseFixture(), other = new ResponseFixture();
+    const options = { session: "profile-a", isCurrent: () => true,
+      spec: { command: "/trusted/agent-browser", env: { AGENT_BROWSER_SESSION: "profile-a" } } };
+    const rejected = expect(live.open({ ...options, botId: "bot-a", owner: "admin-a", res: matching as unknown as ServerResponse })).rejects.toThrow("no longer available");
+    const opening = live.open({ ...options, botId: scope === "bot" ? "bot-b" : "bot-a", owner: scope === "owner" ? "admin-b" : "admin-a", res: other as unknown as ServerResponse });
+    if (scope === "bot") live.closeForBot("bot-a");
+    else live.closeForOwner("admin-a");
+    await rejected;
+    expect(matching.writableEnded).toBe(true);
+    expect(other.writableEnded).toBe(false);
+    expect(execute).not.toHaveBeenCalled();
+    settle();
+    await opening;
+    expect(runtime.watched("profile-a")).toBe(true);
+    live.closeAll();
+    expect(runtime.watched("profile-a")).toBe(false);
+  });
+  it.each(["throw", "reject"])("cleans a %s from settlement before accepting another viewer", async (mode) => {
+    runtime = new BrowserRuntime(); live = new BrowserLive({ runtime });
+    vi.spyOn(runtime, "settled").mockImplementationOnce(() => {
+      if (mode === "throw") throw new Error("settlement failed");
+      return Promise.reject(new Error("settlement failed"));
+    });
+    await expect(open()).rejects.toThrow("settlement failed");
+    expect(runtime.watched("profile-a")).toBe(false);
+    expect(execute).not.toHaveBeenCalled();
+    await open();
+    expect(runtime.watched("profile-a")).toBe(true);
+  });
+  it("refuses a backend identity that changed while admission waited", async () => {
+    runtime = new BrowserRuntime(); live = new BrowserLive({ runtime });
+    let settle!: () => void;
+    vi.spyOn(runtime, "settled").mockReturnValueOnce(new Promise<void>((resolve) => { settle = resolve; }));
+    const res = new ResponseFixture();
+    const opening = live.open({ botId: "bot-a", session: "profile-a", owner: "admin-a", isCurrent: () => true,
+      res: res as unknown as ServerResponse, spec: { command: "/trusted/native", env: { AGENT_BROWSER_SESSION: "profile-a", AGENT_BROWSER_NAMESPACE: "obscura" } } });
+    const rejected = expect(opening).rejects.toThrow("launch settings changed");
+    runtime.watch("profile-a", { command: "/trusted/native", env: { AGENT_BROWSER_SESSION: "profile-a", AGENT_BROWSER_NAMESPACE: "qutebrowser" } })();
+    settle();
+    await rejected;
+    expect(execute).not.toHaveBeenCalled();
+    expect(runtime.watched("profile-a")).toBe(false);
+    expect(res.listenerCount("close")).toBe(0);
+    expect(res.listenerCount("error")).toBe(0);
+  });
+  it("settles cancelled opens promptly and shares one close observation across request churn", async () => {
+    let finishClose!: (closed: boolean) => void;
+    runtime = new BrowserRuntime({ closeBrowser: () => new Promise<boolean>((resolve) => { finishClose = resolve; }) });
+    live = new BrowserLive({ runtime });
+    const first = await open(); first.socket.close();
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+    const closing = runtime.closeIfIdle("profile-a", 10);
+    now.mockRestore();
+    await vi.waitFor(() => expect(finishClose).toBeTypeOf("function"));
+    const settled = vi.spyOn(runtime, "settled");
+    execute.mockClear();
+    for (let index = 0; index < 64; index++) {
+      const res = new ResponseFixture();
+      const opening = live.open({ botId: "bot-a", session: "profile-a", owner: "admin-a", isCurrent: () => true,
+        res: res as unknown as ServerResponse, spec: { command: "/trusted/agent-browser", env: { AGENT_BROWSER_SESSION: "profile-a" } } });
+      const rejected = expect(opening).rejects.toThrow("no longer available");
+      res.emit(index % 2 ? "error" : "close");
+      await rejected;
+      expect(res.listenerCount("close")).toBe(0);
+      expect(res.listenerCount("error")).toBe(0);
+    }
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(execute).not.toHaveBeenCalled();
+    expect(runtime.watched("profile-a")).toBe(false);
+    finishClose(true);
+    expect(await closing).toBe(true);
+    await open();
+    expect(runtime.watched("profile-a")).toBe(true);
+  });
+  it("bounds outstanding close observations across cancelled sessions", async () => {
+    const finishes = new Map<string, (closed: boolean) => void>();
+    runtime = new BrowserRuntime({ closeBrowser: (session) => new Promise<boolean>((resolve) => { finishes.set(session, resolve); }) });
+    live = new BrowserLive({ runtime });
+    for (let index = 0; index < 8; index++) {
+      const first = await open({ session: `profile-${index}` }); first.socket.close();
+    }
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+    const closings = Array.from({ length: 8 }, (_, index) => runtime.closeIfIdle(`profile-${index}`, 10));
+    now.mockRestore();
+    await vi.waitFor(() => expect(finishes.size).toBe(8));
+    for (let index = 0; index < 8; index++) {
+      const res = new ResponseFixture();
+      const opening = live.open({ botId: "bot-a", session: `profile-${index}`, owner: "admin-a", isCurrent: () => true,
+        res: res as unknown as ServerResponse, spec: { command: "/trusted/agent-browser", env: { AGENT_BROWSER_SESSION: `profile-${index}` } } });
+      const rejected = expect(opening).rejects.toThrow("no longer available");
+      res.emit("close");
+      await rejected;
+    }
+    await expect(open({ session: "profile-next" })).rejects.toThrow("Too many");
+    for (const finish of finishes.values()) finish(true);
+    expect(await Promise.all(closings)).toEqual(Array(8).fill(true));
+    await open({ session: "profile-next" });
+    expect(runtime.watched("profile-next")).toBe(true);
+  });
+  it("releases a cancelled pending viewer's admission slot before the close finishes", async () => {
+    let finishClose!: (closed: boolean) => void;
+    runtime = new BrowserRuntime({ closeBrowser: () => new Promise<boolean>((resolve) => { finishClose = resolve; }) });
+    live = new BrowserLive({ runtime });
+    const first = await open(); first.socket.close();
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+    const closing = runtime.closeIfIdle("profile-a", 10);
+    now.mockRestore();
+    const res = new ResponseFixture();
+    const cancelled = live.open({ botId: "bot-a", session: "profile-a", owner: "admin-a", isCurrent: () => true,
+      res: res as unknown as ServerResponse, spec: { command: "/trusted/agent-browser", env: { AGENT_BROWSER_SESSION: "profile-a" } } });
+    const cancelledRejected = expect(cancelled).rejects.toThrow("no longer available");
+    const pending = open();
+    await expect(open()).rejects.toThrow("Too many");
+    res.emit("close");
+    const replacement = open();
+    await expect(open()).rejects.toThrow("Too many");
+    await vi.waitFor(() => expect(finishClose).toBeTypeOf("function"));
+    finishClose(true);
+    expect(await closing).toBe(true);
+    await Promise.all([cancelledRejected, pending, replacement]);
+    live.closeAll();
+    expect(runtime.watched("profile-a")).toBe(false);
+  });
   it("still requires restart when a held modifier has not been released after a chord", async () => {
     runtime = new BrowserRuntime(); live = new BrowserLive({ runtime });
     const a = await open(); await a.action({ type: "take" });

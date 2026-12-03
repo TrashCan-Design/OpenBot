@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { promisify } from "node:util";
 import type { PageSize } from "./browser-page-size.ts";
+import { BrowserViewAdmission } from "./browser-view-admission.ts";
 import { attachesToChrome, browserRuntimeEnv, type BrowserRuntime } from "./browser-runtime.ts";
 import { requestedSize } from "./browser/viewers/viewport.ts";
 import { closeBrowserSession } from "./browser-engine.ts";
@@ -310,6 +311,7 @@ export interface BrowserLiveDevTools {
 export class BrowserLive {
   private readonly runtime: BrowserRuntime;
   private readonly viewers = new Map<string, Viewer>();
+  private readonly admissions: BrowserViewAdmission<Viewer>;
   /** By browser session: the person's view their hold is used from. Their other views watch it; any may take it over. */
   private readonly drivers = new Map<string, string>();
   private readonly left = new Map<string, Left>();
@@ -322,6 +324,9 @@ export class BrowserLive {
   private order = 0;
   constructor({ runtime, devTools, holdLimits = HOLD_LIMITS }: { runtime: BrowserRuntime; devTools?: BrowserLiveDevTools; holdLimits?: HoldLimits }) {
     this.runtime = runtime;
+    this.admissions = new BrowserViewAdmission((session) => runtime.settled(session),
+      () => new BrowserLiveError("This browser view is no longer available.", 409),
+      () => new BrowserLiveError("Too many browser views are open. Close another browser panel first.", 429));
     this.devTools = devTools;
     this.holdLimits = holdLimits;
     runtime.onIdleClose((session) => this.asleep(session));
@@ -772,18 +777,22 @@ export class BrowserLive {
   }
 
   async open(options: OpenOptions): Promise<void> {
-    // The view this panel had before its stream dropped, if the server still has it open, never comes back.
-    const replaced = options.resume ? this.viewers.get(options.resume) : undefined;
-    if (replaced && replaced.owner === options.owner && replaced.botId === options.botId) this.close(replaced, true, true);
-    if (this.viewers.size >= 8 || [...this.viewers.values()].filter((v) => v.session === options.session).length >= 2) {
-      throw new BrowserLiveError("Too many browser views are open. Close another browser panel first.", 429);
-    }
     const viewer: Viewer = { ...options, id: randomUUID(), person: options.person ?? options.owner, closed: false, blocked: false, pendingActions: 0, restarting: false, pressedKeys: new Map(), pressedButtons: new Set(), pointer: { x: 0, y: 0 }, unacked: new Map(), waiting: false, abort: new AbortController(), unwatch: () => {} };
     if (!this.current(viewer)) throw new BrowserLiveError("This browser view is no longer available.", 409);
-    // A view that opens while another holds the browser leaves the holder's page as it is.
-    if (options.size && !this.runtime.heldBy(options.session)) viewer.requested = { ...options.size, order: ++this.order };
-    viewer.unwatch = this.runtime.watch(viewer.session, viewer.spec);
-    this.viewers.set(viewer.id, viewer);
+    const previous = options.resume ? this.viewers.get(options.resume) : undefined;
+    this.admissions.check(this.viewers.values(), options.session, previous?.owner === options.owner && previous.botId === options.botId ? previous : undefined);
+    const release = await this.admissions.wait(viewer);
+    try {
+      if (!this.current(viewer)) throw new BrowserLiveError("This browser view is no longer available.", 409);
+      // The view this panel had before its stream dropped, if the server still has it open, never comes back.
+      const replaced = options.resume ? this.viewers.get(options.resume) : undefined;
+      if (replaced && replaced.owner === options.owner && replaced.botId === options.botId) this.close(replaced, true, true);
+      this.admissions.check(this.viewers.values(), options.session, viewer);
+      // A view that opens while another holds the browser leaves the holder's page as it is.
+      if (options.size && !this.runtime.heldBy(options.session)) viewer.requested = { ...options.size, order: ++this.order };
+      viewer.unwatch = this.runtime.watch(viewer.session, viewer.spec);
+      this.viewers.set(viewer.id, viewer);
+    } finally { release(); }
     if (this.ownedBy(viewer)) this.clock(viewer.session).watched(true);
     options.res.once("close", () => this.close(viewer, true, true));
     options.res.once("error", () => this.close(viewer, true, true));
@@ -973,13 +982,14 @@ export class BrowserLive {
     }
   }
 
-  closeForSession(session: string): void { this.closeWhere((viewer) => viewer.session === session); }
+  closeForSession(session: string): void { this.closeWhere((viewer) => viewer.session === session, false); }
   closeForOwner(owner: string): void { this.closeWhere((viewer) => viewer.owner === owner); }
   closeForBot(botId: string): void { this.closeWhere((viewer) => viewer.botId === botId); }
   closeAll(): void { this.closeWhere(() => true); }
 
   /** Closed on purpose: a hold none of its person's views still has ends now, a dropped view's included. */
-  private closeWhere(match: (viewer: Viewer) => boolean): void {
+  private closeWhere(match: (viewer: Viewer) => boolean, cancelPending = true): void {
+    if (cancelPending) this.admissions.closeWhere(match);
     for (const viewer of this.viewers.values()) if (match(viewer)) this.close(viewer);
     for (const { viewer } of this.left.values()) {
       if (match(viewer) && !this.viewsOf(viewer.session, viewer.person).length) this.end(viewer.session, viewer.person);

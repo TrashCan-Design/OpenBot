@@ -722,3 +722,25 @@ Track C — Audit, verification and separately approved release work
   idle close, now refused by the correct runtime closing guard. Fix is assigned
   ONLY in isolated /tmp/openbot-browser-idle-fix-9cd80f613; root full-run source
   remains unchanged. Guard removal or test weakening is not an acceptable fix.
+
+2026-12-03 continued verification — Phase5d viewer admission
+- Prior full run ended without final summary/recoverable exit; no Vitest runner
+  remains. Partial failures include index41,OpenAItools9,delta3,browser-live1,
+  direct-coordination3. OOMevents0; termination cause unestablished. No fullpass.
+- Viewer admission correction completed independent review/correction cycles,
+  preserving runtime closing guards, auth/spec checks and bounded cancellation.
+  Three source/test files transferred from isolated worktree after review.
+  Five focused suites270 passed; final root viewer/ratchet139 passed. Type/lint/
+  i18n passed; actual isolated fake turn completed once and launcher cleanup0.
+- Evidence docs/verification/browser-view-admission-2026-12-03.md. Native viewer
+  qualification remains open: existing real native smoke retained and correctly
+  refuses this container host's sandbox environment; no bypass.
+- Rootless private Podman/VFS now passed28 actual security/resource assertions.
+  Exact approved XFCE base acquired there without changing Docker. Native CLI,
+  Qt/storage/egress/provider/package/platform acceptance remain separately gated.
+- Two corrected driver fixture files remain ONLY in isolated worktree awaiting
+  their separate publication; independent review clear, focused130 passed and
+  related658 plus corrected-startup E2E1 passed separately. Not partofPhase5d.
+- Latest user requires complete functional tests, retained executable tests for
+  unavailable environments, iterative independent review and honest separation
+  of executed versus pending native/platform proof. No placeholders/fakeready.
