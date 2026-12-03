@@ -58,3 +58,21 @@ Resolve the new Electron failure individually, rerun syntax after legitimate OS 
 Working Unix sockets and real disposable Docker execution replace the prior executor's corresponding blockers. No broker, egress or native prerequisite bypass is permitted. Inherited driver fixture/contract failures are software failures, not Codespaces facility limitations.
 
 The subsequent full run completed its first file: server/index.test.ts reported 322 tests, 41 failures, about 421 seconds. Detailed individual classification remains pending. Several names concern removed Boat behavior, while other retained paths also fail; no blanket environmental/baseline claim is made. Existing packaged-server build/smoke after extraction passed, exit 0.
+
+## Phase 5c — cohesive size-ratchet extractions
+
+Five inherited violations were reduced through unchanged-body module extraction, preserving public exports and existing thresholds. Container image constants, wheel pins and the Dockerfile builder moved to server/container-image.ts; ACP image/reasoning helpers to separate leaf modules; OpenAI delivered-message replay to server/drivers/openai-chat-replay.ts; routine clones to server/routine-clone.ts; skill wire interfaces to shared/skills-wire.ts with public type reexports. No native installation, pin change, image bump or policy activation occurred. Independent agents reviewed each builder's caller/callee and exact moved bodies without findings. No tests/assertions or ratchet limits changed.
+
+| Original file | Resulting lines | Existing limit |
+| --- | --- | --- |
+| server/container-computer.ts | 1160 | 1225 |
+| server/drivers/acp/core.ts | 1753 | 1755 |
+| server/drivers/openai-chat.ts | 977 | 1000 |
+| server/routines.ts | 1557 | 1570 |
+| shared/wire.ts | 992 | 1000 |
+
+Container/VPS and size ratchet: three files, 148 passed, one skipped, exit 0. The skip is the real local Pillow JPEG conversion test; local Python Pillow is absent. Fake transfer validation and PNG fallback tests passed. Routine and final size-ratchet run: two files, 196 passed, exit 0. Packaged-server build/smoke passed, exit 0, including all 13 spawned proxy paths, packaged CLI/MCP/backup worker/container launcher/desktop entry/enterprise discovery. Counts overlap.
+
+Seven driver suites completed 479 passes and 11 failures (two failed files/five passed), exit 1. All eleven failing identities reproduced against an archived pre-extraction 5d380bfcb tree with existing dependencies: tools suite 112 passed/9 failed; safety-floor suite 5 passed/2 failed. Six assertions use stale permission names versus canonical mcp__server__tool; three expect a single request despite bounded transient retries; two Cerebras cases expect forbidden vision/browser behavior. No extraction-specific regression was identified, but those failures remain open. Do not enable Cerebras vision or weaken assertions to make them green.
+
+Evidence: container-ratchet.log, routine-ratchet-final.log, driver-ratchet.log, driver-baseline-tools.log, driver-baseline-safety.log, packaged-server-ratchet.log under the evidence directory above. Full pnpm test continues on this stable source snapshot; early index failures mean the release gate remains open regardless of this maintenance subset.
