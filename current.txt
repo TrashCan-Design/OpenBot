@@ -744,3 +744,13 @@ Track C — Audit, verification and separately approved release work
 - Latest user requires complete functional tests, retained executable tests for
   unavailable environments, iterative independent review and honest separation
   of executed versus pending native/platform proof. No placeholders/fakeready.
+
+2026-12-03 Phase5e — driver fixture contract correction
+- Two independently reviewed test-only corrections preserve canonical permission
+  identity, bounded transient retry/no-replay contracts and Cerebras text-only
+  capability. No runtime/provider policy or dependency pin changed.
+- Builder and final root two-suite checks130 passed,0skips. Related658passed;
+  isolated server E2E initially failed on viewer strip-only syntax and was rerun
+  alone after owner fix:1passed,0skips. This is not a retroactively green oldrun.
+- Evidence docs/verification/driver-fixtures-2026-12-03.md. Completefullchain and
+  actual native/model/platform acceptance remain open; no fakepassedresults.
