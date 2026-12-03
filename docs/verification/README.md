@@ -321,6 +321,10 @@ desktop routing, cancellation, and computer authority cleanup.
 
 ## Evidence
 
+The [dual-browser foundation record](dual-browser-foundation-2026-12-03.md) preserves the earlier guarded implementation evidence and open native gates.
+
+The [Codespaces continuation record](codespaces-resume-2026-12-03.md) records fixture corrections, executor capabilities and remaining qualification gates.
+
 The [persistence responsiveness benchmark](persistence-performance.md) measures
 synthetic message/log bursts and history scans, with isolated chat, visibility
 and packaged-worker checks. It is not a production capacity qualification.

@@ -194,12 +194,14 @@ test("signing out forgets the machine", async t => {
   assert.equal(f.client.homeTarget(), null);
 });
 
-test("main lists the machine from verified states only, and connects without a dialog", async () => {
+test("main refuses hosted connection without an existing client and preserves explicit connection behavior", async () => {
   const source = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-  const start = source.indexOf("function rememberCloudHome("), end = source.indexOf("async function forgetEnvironment(", start);
+  const start = source.indexOf("async function connectCloudHome("), end = source.indexOf("function activatePlace(", start);
+  const ensureStart = source.indexOf("function ensureCloudAccount("), ensureEnd = source.indexOf("\n}\n", ensureStart) + 3;
   assert.ok(start > 0 && end > start);
+  assert.ok(ensureStart > 0 && ensureEnd > ensureStart);
   const persisted = [], navigated = [], dialogs = [], probes = [];
-  let client, look = null;
+  const look = null;
   const context = vm.createContext({
     environmentsState: { environments: [], activeId: environments.LOCAL_ID },
     persistEnvironments: next => { persisted.push(next); context.environmentsState = next; },
@@ -207,25 +209,19 @@ test("main lists the machine from verified states only, and connects without a d
     randomUUID: () => "cloud-home-id", slog: () => {}, Date: { now: () => NOW }, AbortSignal: { timeout: ms => ({ timeoutMs: ms }) },
     session: { defaultSession: { fetch: async (url, init) => { probes.push([url, init.credentials, init.signal.timeoutMs]); return { ok: false, json: async () => ({}) }; } } },
     dialog: { showMessageBox: async () => { dialogs.push(1); return { response: 1 }; } },
-    ensureCloudAccount: () => client,
+    cloudAccount: null,
   });
-  vm.runInContext(`${source.slice(start, end)}; this.rememberCloudHome = rememberCloudHome; this.connectCloudHome = connectCloudHome; this.activateCloud = activateCloud;`, context);
-  context.rememberCloudHome({ status: "unavailable", machine: { status: "ready", origin } });
-  context.rememberCloudHome({ status: "signed-out" });
-  assert.deepEqual(persisted, []);
-  look = { name: "Studio", color: "purple" };
-  context.rememberCloudHome({ status: "connected", machine: { status: "ready", origin } });
-  context.rememberCloudHome({ status: "connected", machine: { status: "ready", origin } });
-  assert.equal(persisted.length, 1);
+  vm.runInContext(`${source.slice(ensureStart, ensureEnd)}; ${source.slice(start, end)}; this.connectCloudHome = connectCloudHome; this.activateCloud = activateCloud;`, context);
+  context.homeWindow = { openCloud: async () => { assert.fail("hosted connection must refuse before opening a window"); } };
+  await assert.rejects(context.connectCloudHome(), /Hosted Cloud is unavailable in OpenBot/);
+  await assert.rejects(context.connectCloudHome("phone"), /Hosted Cloud is unavailable in OpenBot/);
+  assert.deepEqual([persisted, navigated, probes, dialogs], [[], [], [], []]);
   assert.equal(context.environmentsState.activeId, environments.LOCAL_ID);
-  assert.deepEqual([context.environmentsState.environments[0].name, context.environmentsState.environments[0].color], ["Studio", "purple"], "listed as named while it was set up");
-  context.environmentsState = { environments: [], activeId: environments.LOCAL_ID }; look = null;
+  assert.deepEqual(context.environmentsState.environments, []);
 
-  // Every open goes through the home window (home-window.mjs), which looks nothing up before the Admin says ready.
   const opened = [], state = { status: "connected" };
   let done = 0, refuse = false;
-  client = { state: () => state, checkoutDone: () => done++ };
-  context.cloudAccount = client;
+  context.cloudAccount = { state: () => state, checkoutDone: () => done++ };
   context.homeWindow = { openCloud: async (open) => { opened.push(open); if (refuse) throw new Error("My Cloud is not ready to connect yet."); } };
   assert.equal(await context.connectCloudHome(), state, "the renderer gets the sign-in's state back, as before");
   await context.connectCloudHome("phone");
