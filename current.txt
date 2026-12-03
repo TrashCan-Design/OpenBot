@@ -678,3 +678,47 @@ Track C — Audit, verification and separately approved release work
 - All still-blocked native/provider/image/package/real-platform work is ordered
   in the final master prompt. Continue after legitimate prerequisites exist;
   preserve the fail-closed gates and publication/version/frozen-branch rules.
+
+
+2026-12-03 Codespaces continuation — Phase 5b and 5c (release gate OPEN)
+- Actual checkout /workspaces/OpenBot safely fast-forwarded from clean e6145dcb0
+  to explicit fork release tip71fed9aa. Upstream inspection remains deferred.
+- Phase5b Electron fixture corrections published5d380bfcb08833206c79ecba9c76ea8e4d028cb6,
+  tree6f22a228dba717c8a3c4adc327115cdf1772a149; docs deliveryc9122b55dd13d10189260a63dfccddd03a897fdb.
+  Independent review passed; focused50+shared-drive6 passed. Full Electron1513
+  passed,12 skipped,1 lending timeout; isolated lending19 passed, cause unresolved.
+- Phase5c unchanged-body helper/type extractions published9cd80f613ebf355df75f5f670d963699529fffd7,
+  tree0ccb970abdd581929d980e9e8f25903077fc147a. Five inherited size violations
+  resolved without raising caps or changing assertions. Independent reviews passed.
+  Container/VPS/ratchet148 passed,1 missing-Pillow skip; routine/ratchet196 passed.
+  Driver479 passed,11 failed; all11 reproduced against pre-extraction archive.
+  Existing packaged-server build/smoke passed; normal push gates passed.
+- Legitimate Unix socket and disposable hardened BusyBox execution now work;
+  Docker29.9.2-2,SQLite3.53.4,socat1.8.0.0 present. Node24.22.2,pnpm10.33.0.
+  Frozen install passed without lockfile changes. Supported OS libraries fixed
+  Electron loader failures; syntax checker passed344 modules. Workspace disk
+  approximately3GiB free; native/Windows/Android targets remain unqualified.
+- Fresh isolated fake conversation completed once, exact launcher cleanup0.
+  No live profiles/accounts/app data used. See current Codespaces verification.
+- Full pnpm test is RUNNING on stable extraction sources, not passed; partial
+  index322 tests/41fail and openai-chat-tools121/9fail. Many stale Boat setup
+  expectations and other individually catalogued software failures need correction.
+  Do not attribute all failures to Codespaces or enable banned features.
+- Native v0.2.8 archive bytes/layout/staticELF verified independently in private
+  /tmp, not executed or installed. CDP isolated-world/cookie-scope source issues,
+  unsafe MCP import semantics, provenance/license/runtime/Qt/egress qualification
+  still block activation. No runtime pin/provider/layer/package change occurred.
+- Evidence: docs/verification/codespaces-resume-2026-12-03.md and
+  docs/verification/native-prerequisites-2026-12-03.md. Latest completed handoff:
+  docs/handoffs/phase-5c-ratchet-master-prompt.md.
+- User requests limitations as: name, severity, solvable or not, description,
+  potential solution, potential bypass and its consequences. Preserve this format.
+- Package0.1.144,main/installer/package-win frozen,all native/security/version
+  gates and deferred scope unchanged. Continue eligible work and actual full-run
+  triage without repeated implementation/push approval or fabricated readiness.
+
+- Subsequent partial full-run results: delta-context47/3fail and browser-live119/1fail.
+  Browser viewer regression reproduced: watch admission happens before awaiting
+  idle close, now refused by the correct runtime closing guard. Fix is assigned
+  ONLY in isolated /tmp/openbot-browser-idle-fix-9cd80f613; root full-run source
+  remains unchanged. Guard removal or test weakening is not an acceptable fix.

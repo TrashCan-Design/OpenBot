@@ -321,6 +321,10 @@ desktop routing, cancellation, and computer authority cleanup.
 
 ## Evidence
 
+The [index failure triage](index-failure-triage-2026-12-03.md) separates removed-provider fixture conflicts from individually unresolved failures in the ongoing full run.
+
+The [native prerequisite record](native-prerequisites-2026-12-03.md) records measured archive identities and independently reviewed compatibility blockers without native activation.
+
 The [dual-browser foundation record](dual-browser-foundation-2026-12-03.md) preserves the earlier guarded implementation evidence and open native gates.
 
 The [Codespaces continuation record](codespaces-resume-2026-12-03.md) records fixture corrections, executor capabilities and remaining qualification gates.
