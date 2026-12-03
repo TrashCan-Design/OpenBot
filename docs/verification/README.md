@@ -321,6 +321,8 @@ desktop routing, cancellation, and computer authority cleanup.
 
 ## Evidence
 
+The [upload and prompt-preview contract record](upload-contract-2026-12-03.md) records exact upload boundaries, assertion-preserving fixture corrections and the second restart's complete-suite limitations.
+
 The [executor recovery record](codespaces-recovery-2026-12-03.md) distinguishes restored facilities, fresh checks, preserved work and the new immutable complete test run from lost temporary evidence.
 
 The [driver fixture contract record](driver-fixtures-2026-12-03.md) records canonical permission identities, bounded retries and text-only capability tests with exact execution limits.

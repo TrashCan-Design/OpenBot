@@ -778,3 +778,24 @@ Track C — Audit, verification and separately approved release work
 - Latest user priority: restore environment and finish unfinished tests before
   further application changes. Preserve pending upload/persona corrections and
   unrelated fast.txt edits. No native/provider/image/package/version activation.
+
+2026-12-03 second restart and Phase5f upload/preview contract correction
+- Documentation delivery published ead0ef17371adf8aa0968757923f373f185e3d36,
+  tree8ed0c6f144bdccae11c028b44e7ccafc7064ef2f. Application remains atPhase5e
+  until the separately reviewed Phase5f correction below is published.
+- Second restart invalidated oldrun8043 processes and/tmp assets. Durable logs
+  retained175file summaries/23failingfiles, no finalresult; exitunknown/incomplete.
+  Old running-state handoff text is historical. New actual runner identities
+  must be verified; never signal oldboot PIDs or call partial progress passed.
+- Fresh exactQt/XFCE32checks passed; native diagnostics111/120 with9retained
+  failures, cleanup0. Reviewed private297356604byteassetcache retained to avoid
+  repeated downloads. Native provider/image/package/platform gates remain open.
+- Phase5f preserves100MiB limits, corrects refusal copy/oversize fixtures and
+  persona byte expectation, adds5realFS boundary cases. Bytewise Buffer equality
+  retains fullcontent/length and yielded assertion while fixing measured matcher
+  overhead. Independent final4file/caller reviewclear;25upload+6selectedAPI pass.
+- Full-test harness PIDreuse/zombie issues corrected/re-reviewed externally;
+  14harness checks pass, actual3helpercases nowpass, oldfailedcommands retained.
+  New complete unchanged pnpmtest must finish on the published Phase5f snapshot.
+- Evidence docs/verification/upload-contract-2026-12-03.md. Preserve latest
+  userfast.txt edit; no version/release/upstream/frozen-scope change authorized.
