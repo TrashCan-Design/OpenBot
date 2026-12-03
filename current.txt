@@ -754,3 +754,27 @@ Track C — Audit, verification and separately approved release work
   alone after owner fix:1passed,0skips. This is not a retroactively green oldrun.
 - Evidence docs/verification/driver-fixtures-2026-12-03.md. Completefullchain and
   actual native/model/platform acceptance remain open; no fakepassedresults.
+
+2026-12-03 executor recovery and Phase5d/5e handoff delivery
+- Verified published release2345a53362825ca29ceb104334d0f74e9b526428,
+  treee19d8c5ab7f609363ad7815d1df8fda3dccd4a84, package0.1.144. Application
+  implementation through Phase5e is already published; do not redo it.
+- Saved dedicated subagent prompts docs/handoffs/phase-5d-viewer-master-prompt.md
+  and docs/handoffs/phase-5e-driver-master-prompt.md. The latter supersedes old
+  pending-Phase5e and temporary-resource availability statements after restart.
+- Chat instructions/committed history survived. Prior/tmp evidence, artifacts,
+  native graph, unfinished test processes and uncommitted harnesses disappeared.
+  The old complete test attempt stays incomplete, final exit unknown.
+- Fresh restoration/evidence: docs/verification/codespaces-recovery-2026-12-03.md.
+  Pinned dependency restoration, broker102, container/VPS148 including real JPEG,
+  Electron1514passed/12skipped/0failed and syntax344 completed successfully.
+  These separate checks do not make the complete test chain green.
+- New full pnpm test is running on an immutable detached2345/e19 snapshot with
+  private durable logs/exit status. Index38 and delta2failures observed; do not interrupt
+  or infer a final result from partial progress. Native qualification continues.
+- Actual patched Qt/Qutebrowser XFCE fixture32checks passed under prescribed
+  caps/display; independent source/evidence/visibleAA-AB review cleared this
+  subset. Native authentication/egress/transport/packaging gates remain open.
+- Latest user priority: restore environment and finish unfinished tests before
+  further application changes. Preserve pending upload/persona corrections and
+  unrelated fast.txt edits. No native/provider/image/package/version activation.
