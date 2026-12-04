@@ -321,6 +321,8 @@ desktop routing, cancellation, and computer authority cleanup.
 
 ## Evidence
 
+The [4 December executor and native component record](codespaces-recovery-2026-12-04.md) records verified publication, real native failures/successes, restored resources, current test-run limits and remaining activation gates.
+
 The [German credential-card record](german-credential-cards-2026-12-03.md) records the missing-resource correction, duplicate-dispatch review cycle and focused verification with publication limits.
 
 The [portable engine-install fixture record](portable-install-fixtures-2026-12-03.md) records real subprocess and canonical-path corrections, complete focused executions and remaining full-suite gates.

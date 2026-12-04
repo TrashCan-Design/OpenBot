@@ -856,3 +856,23 @@ Track C — Audit, verification and separately approved release work
   Reviewed additive named-context exportscope is frozeninworkingimp_update;
   nativeowner nowhas auth-vault.ts/test only for implementation+actualrerun.
   No provider/image/package/platform/release qualification followsfromthis.
+
+2026-12-04 recovery, publication and dedicated handoff delivery
+- Fresh4CPU/16GB executor passed legitimate sockets and disposable Docker;
+  normal lint/typecheck4096/i18n push completed and explicit fork refetch
+  verified41390799c7840b52c54f7a1c75cf659e0b7d4a0b/tree d807032ee20b45dc230062b3f62ab7f30a94c8be.
+  Portable fixtures2c697 and German resources4139 are published, not pending.
+- Dedicated post-push subagent masters phase-5g-portable-install-master-prompt
+  and phase-5h-german-resources-master-prompt are saved with a fresh root
+  addendum. This docs delivery does not recursively create another phase.
+- Actual TLSu4 component17/17, private Qute transport12/12 and52 peer/child
+  transport cases passed. Native ordinary19/20 remains failed (typed getter
+  hostOnly missing); guarded persisted-state alternative is under construction.
+  Named-profile Vault changes are separately pending source review/publication.
+- Full immutable4139 pnpmtest run22e7f6c continues with real failures; no final
+  green chain. Oldf635 restart-lost run remains incomplete/exitunknown.
+- Six distinct workers assigned in two waves under root+3 concurrency ceiling;
+  ownership, actual native results, test/retention limits and unfinished work:
+  docs/verification/codespaces-recovery-2026-12-04.md and newest5g/5haddenda.
+- Preserve userfast.txt; package0.1.144/layer7/upstream deferral/frozen branches
+  and workflow/auth-CDP-claim gates remain. No native product/release claim.
