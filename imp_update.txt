@@ -14,28 +14,24 @@ The user explicitly deferred OpenMausBot upstream inspection/synchronization: do
 not fetch, inspect, merge or port that upstream until separately instructed.
 Reading the existing docs/upstream-sync.md is historical context only.
 
-The user authorized committing and pushing each completed, tested phase to
-release/0.1.145 on 2026-12-03 (Asia/Kolkata). After each push, a sub-agent must
-write a complete, detailed resume prompt with user constraints, exact progress,
-verification evidence, blockers and ordered next steps. Continue independent
-authorized work without waiting for another approval. main, codex/windows-installer, and
+The user authorized committing and pushing each completed, tested slice to
+release/0.1.145. The later final.txt revision removes mandatory post-push master
+prompt generation and fixed serialized waves. Continue independent authorized
+work with exclusive file ownership and as much parallelism as the executor allows.
+The latest user instruction authorizes implementing final.txt. main, codex/windows-installer, and
 .github/workflows/package-win.yml remain untouched. No release/version bump,
 browser_batch, Windows vendor rebuild, or deferred bugs1.txt backlog work is
 included. package.json stays 0.1.144; preserve com.openmausbot.app and
 com.openmausbot.companion application IDs and legacy read compatibility.
 
-Wave 1: SpecArchitect owns this file and current.txt; SecurityGuard owns only
-server/bot-box/env.ts, server/credential-env.ts and their tests. The parent starts
-Wave 2 only after these contracts are frozen and environment tests pass.
-Wave 2: VaultCdpEngineer owns auth-vault.ts and its test; RoutingLifecycleEngineer
-owns config/router/runtime/lifecycle files, stopUtilityServer and system prompt;
-ContainerOpsEngineer owns container/VPS/deploy/browser preparation; and
-RoutesIntegrationEngineer owns host/viewer/turn route hooks. Each worker must
-announce an interface mismatch rather than editing another worker's files.
-Any new helper or test file outside an assigned lock must be assigned by the
-coordinator before writing it. Do not relax line/route ratchets to fit changes.
-Wave 3: independent read-only adversarial audit; corrections return to owners.
-Wave 4: verification after the audit; reuse a finished worker for E2EVerifier.
+Assign existing modules and a few cohesive additions to non-overlapping owners;
+report interface mismatches before changing another owner's file. Respect real
+native/security prerequisites without artificial whole-project wave gates.
+Each completed slice receives one comprehensive independent review by the
+highest-capability available model with high reasoning. Fix findings and repeat
+that gate until clean. Record exact source/test/exit evidence in existing reports.
+The recovery /workspaces floor is 1 GB (1,000,000,000 bytes), plus actual pending
+write/extraction budgets and inode checks. New Android noVNC relay work is deferred.
 Mocked tests, document updates and compilation do not establish runtime readiness.
 
 2. NON-NEGOTIABLE SECURITY AND COMPATIBILITY
@@ -95,6 +91,9 @@ export function resolveIntelligentBackend(input: {
 }): BrowserBackend;
 export function getThreadBrowserState(threadId: string): Readonly<ThreadBrowserState> | undefined;
 export function recordQutebrowserOutcome(threadId: string, ok: boolean): BrowserBackend;
+export interface BrowserFallbackNotice { readonly message: string }
+export function pendingBrowserFallbackNotice(threadId: string): BrowserFallbackNotice | null;
+export function recordBrowserFallbackDelivery(threadId: string, notice: BrowserFallbackNotice | null): BrowserBackend;
 export function evictThreadStates(now?: number): void;
 export function consumeBrowserFallbackNotice(threadId: string): string | null;
 export function sanitizeEnvForObscura(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
@@ -110,14 +109,24 @@ Rules:
 - With an installed provider, Qutebrowser unavailability is an actual bounded
   readiness/startup failure to attempt/record, NOT permission for immediate
   Chrome. Initial attempt plus two retries means THREE real safe attempts total.
-  Only after failure three persist backend=chrome,pinned=true and publish a
-  user-visible notice before Chrome is dispatched. An entirely missing provider
+  After failure three retain the pending decision with backend=qutebrowser.
+  Deliver the user-visible notice, recheck live ownership, and only then persist
+  backend=chrome,pinned=true before any Chrome spec/preparation/dispatch.
+  Missing/failed delivery leaves Chrome unpinned and retries only delivery;
+  do not fabricate another failure or replay a page action. This supersedes the
+  earlier persist-pin-before-notice order. An entirely missing provider
   is a prerequisite blocker and must not fabricate attempts or mutate routing
   state; explicit user/operator Chrome selection remains permitted.
 - Retry readiness/startup probes only while no page mutation was dispatched.
   A timed-out/disconnected mutation stays uncertain; check its outcome or require
   recovery before any repeat. Do not execute that mutation three times.
-- recordQutebrowserOutcome success resets consecutive infrastructure failures.
+- recordQutebrowserOutcome success resets consecutive infrastructure failures and
+  clears an undelivered pending notice; recording failure never itself pins Chrome.
+  recordBrowserFallbackDelivery is host-only after awaited delivery and a live
+  ownership check in the same continuation, and requires the exact pending notice
+  object, not just the three-failure count. A success invalidates that notice;
+  a later three-failure cycle needs its own delivered receipt. Delivery retries
+  retain the same immutable notice identity until recovery/expiry/confirmation.
   A selector error, HTTP 404, refusal, human takeover or cancellation is not an
   infrastructure failure. Startup, transport and crashed-backend failures count.
 - resolveIntelligentBackend is selection, not an implicit failure counter. Each
@@ -437,8 +446,9 @@ verified capability report, not a bypass for preparation. A readiness failure
 cleans up all partial startup resources before retry; resolve has already closed
 all of its own probe resources. A failed resolve/retire must preserve the old
 backend and must never start or teardown an unrelated same-context browser.
-After failure three, persist Chrome and await the user-visible notice before
-ANY Chrome spec/preparation/dispatch. Missing notification delivery fails closed.
+After failure three, await the user-visible notice and recheck live ownership
+before pinning Chrome or ANY Chrome spec/preparation/dispatch. Missing notification
+delivery fails closed without pinning Chrome; retry delivery without new probes.
 The parent owns notification wiring; console logging alone does not constitute
 user-visible delivery. available/export/hydrate/teardown signatures are unchanged.
 

@@ -1,0 +1,550 @@
+OPENBOT — CONSOLIDATED REMAINING-WORK PLAN
+Plan revision: 2026-12-04 UTC
+Repository: TrashCan-Design/OpenBot | Branch: release/0.1.145
+Verified starting HEAD: 66ecadcd0c82d90fc3f6e5c0e8a15ae8cc0a3a04
+Starting tree: f077bf21ce469e85e5b4b5525aadf2ec5c1ecc72
+Package remains 0.1.144; managed native image remains layer 7 until qualified.
+
+Implementation continuation: the user subsequently authorized executing this plan.
+The planning-only editing restrictions below describe the earlier revision task;
+implementation now proceeds within the stated scopes and security invariants.
+
+1. AUTHORITY, SCOPE AND EXECUTION STYLE
+
+This is a plan-only revision. Change final.txt only; do not modify application,
+recovery-script or test code, install components, launch tests, commit or push now.
+Notify the user when planning/review is complete and wait for implementation
+instructions. Future changes described here are not implemented by this revision.
+
+Read current.txt for the latest ledger, imp_update.txt for the frozen security and
+lifecycle contracts, and integrate.txt only as historical integration context.
+Use actual source and retained evidence to resolve dated inventory claims. The
+latest explicit user revision controls these changes to the previous plan:
+- The /workspaces free-space floor becomes 1 GB = 1,000,000,000 bytes. This is a
+  deliberate policy change, not permission to remove other disk/inode checks.
+- Three real qualifying failures must lead to delivered notice BEFORE Chrome is
+  pinned. This supersedes the older persist-pin-then-notify contract; failed notice
+  delivery leaves fallback unpinned and blocks every Chrome preparation/dispatch.
+- Use parallel independent work without a fixed project agent count or serialized
+  wave gates. Delegate as broadly as the actual executor supports; its physical
+  tool limits still apply. Give every edited file exactly one owner at a time.
+- Prefer existing modules and a few cohesive additions. Do not prescribe dozens
+  of helper files, internal signatures, custom registries or new meta-harnesses.
+- Replace mandatory multi-cycle audits with one independent high-tier review gate
+  per completed plan/slice; fix any findings and repeat that gate until clean.
+- Remove mandatory post-push master-prompt regeneration. Keep concise durable
+  source/test/result records in the existing ledger and verification reports.
+- Finish the existing Android changes; defer a NEW Android authenticated noVNC
+  relay and its owned-viewer work. Its compatibility gap remains explicit.
+
+The user has authorized future implementation/publication in prior instructions,
+but this turn authorizes only the revised plan. Later completed/tested slices may
+still be pushed to the fork release branch under the existing exact-ref workflow;
+there is no new version, tag, installer or release authorization.
+
+2. STARTING POSITION AND WORK TO PRESERVE
+
+Published foundations are already present: environment credential filtering,
+container/VPS JPEG parity, encrypted transactional Vault and named-context export,
+private owned CDP transport, pinned routing, guarded retirement, viewer/host seams,
+Linux cleanup helpers, graceful Electron shutdown, and baseline fixture/size fixes.
+Preserve these; do not repeat completed foundations or old baseline fixes.
+
+The current image builder is server/container-image.ts, imported/re-exported by
+server/container-computer.ts. The production host still has no concrete native
+DualBrowserProvider. Runtime still constructs BrowserClient for ordinary client
+connections. A transport interface, installed binary or successful unit test does
+not establish a ready native provider, installed image or package.
+
+Key published checkpoint: 6dffb6e6269943b38bfcb937ac78c0b2cbbaa17c corrected
+lexical-recipient FIFO ordering and passed its exact 229-case focused run. HEAD
+66ecadcd0 is the later documentation descendant. Preserve the earlier failed
+candidate evidence rather than reporting it as a green publication.
+
+Protect all current uncommitted work: 17 Android files, user-owned fast.txt,
+untracked native-state source/tests and the recovery script/tests. Capture hashes
+before editing, preserve unrelated changes and stage intended files explicitly.
+Do not reset, clean, overwrite or fold unrelated work into a publication.
+
+Saved results, not new runs in this revision:
+- Android core: 875/875 tests, 79 classes, no skips; independently reviewed.
+- Android app: 1188/1188 tests, 143 classes, no skips. APK/device/noVNC not qualified.
+- Latest native-state: 90 unit cases passed; latest real-binary qualification and
+  final independent clearance remain pending. Older 13 native passes belong to
+  an earlier source hash and do not qualify the latest source.
+- Recovery script: 28/28 tests, no skips, owner and independent runs; focused lint
+  and size checks passed. Those results apply to its existing pre-revision code.
+- Full pnpm chain: interrupted, no completed green result. Last retained monitor
+  recorded 904 file summaries, 323 failed assertions, 41 setup-unexecuted cases,
+  264 raw skips, and no terminal result. 32 declared artifacts lack retention
+  confirmation. These are partial observations, not a final suite summary.
+
+Evidence entry points:
+  docs/handoffs/phase-2b-native-transport-master-prompt.md
+  docs/verification/README.md
+  docs/verification/named-profile-vault-transport-2026-12-04.md
+  docs/verification/android-pairing-viewer-core-2026-12-04.md
+Exact retained evidence locations (relative paths below the durable directory
+/workspaces/.openbot-verification):
+- Android core875: recovery-20261204-android-pairing/result.json and
+  recovery-20261204-android-independent/review-final.json.
+- Android app1188: recovery-credits-resume-android-sdk/FINAL-CHECKPOINT.json;
+  its owned_app_source_hashes/attempts identify the tested files and actual run.
+- Native90 units: recovery-20261204-native-provider/RESUME-EXECUTION-CHRONOLOGY.json
+  plus openbot-native-resume-final90.json.gz in that same directory. The separate
+  resume-final-checkpoint.json records an older real13-case native run, not current
+  native qualification. Current source SHA256 is
+  b9ff3907dd971a59f8e9bb89dc39ac3a4b3922ce11ccad1eeae13b72ea7d1fa6.
+- Recovery28: /tmp/openbot-codespace-recover-tests-final.log is TEMPORARY and records
+  28pass/0fail/0skip for script SHA256
+  b8f273246fc63cab18feb7dedcacd14b7836442dbc803bc2b13673696a07ed53.
+  Current test-file SHA256 is
+  9b6e6a6c079d76f05b726ab56144a705d6d066b03ec4b3de826a63c9f4469fff.
+  That file hash is a current source identity; the log itself prints the script
+  hash. The prior independent28-case run is attested in this conversation; do not
+  invent a second durable log/receipt. The neighboring *-tests.log is an older
+  26-case run. None of these passes verifies a future 1 GB change.
+Match source hashes to actual receipts; a path, current hash or historical account
+alone does not qualify another source revision. Preserve meaningful existing
+evidence through the established reports when later implementing; no new harness
+or evidence copy is performed by this plan-only revision.
+
+3. FINISH IN-FLIGHT ANDROID AND NATIVE-STATE WORK
+
+Android: preserve the existing Client.kt, Connection.kt, Session.kt and app/test
+changes. They include safe token/registry reads, route-bound replacement bearer,
+winning-endpoint identity checks, redirect refusal, strict relative viewer URL
+resolution, discovery cleanup, 100 MiB sharing boundaries and fixture alignment.
+
+First reproduce the direct NsdDiscovery late-callback case. Invoke the captured
+DiscoveryListener.onServiceFound AFTER terminal cleanup/cancellation and exercise
+reentrant resolver completion during cleanup on pre-34 and 34+ paths. Assert no
+new resolver/retry/registration, resource reacquisition or late state emission;
+locks/listeners release once. Do not repeat the already-passing queued-backoff
+hypothesis as if it were the missing negative. Fix only demonstrated defects,
+run affected tests and relevant core/app integration checks, then commit the
+reviewed Android subset cleanly without native-state or fast.txt changes.
+
+Do not begin a new Android noVNC relay, ViewerHandle or browser lifecycle redesign.
+Relative HTTPS URL normalization does not authenticate Custom Tabs HTTP/assets/WS.
+Companion :8810 must continue refusing Origin before bearer authentication. Retain
+strict wire URLs and auth rules, document the outstanding gap, and avoid claiming
+Android noVNC readiness. Native browser v1 SSE compatibility is a separate scope.
+
+Native-state: qualify server/browser/native-state.ts and native-state.test.ts
+against the real pinned Obscura pair on their current hashes. Preserve private
+ACL/FD-anchored fresh target-only state, exact cookie/storage validation, immutable
+key/callback capture, bounded monotonic budgets and owned cleanup. Malformed/absent
+acknowledgment is uncertain, explicit refusal is distinct, and non-string identity
+values must not pass through coercion. A success acknowledgment alone is not proof
+that state flushed or the intended profile received it.
+
+Separate physical-generation guards from a caller's short-lived operation guard.
+The original prepare-turn token must not invalidate a still-owned channel when
+that turn finishes; later export/idle/shutdown need fresh valid lifecycle authority.
+Conversely, a newer turn/profile/guest/connection must invalidate stale queued work.
+Initialization readback compares initial target auth; do not reuse that assertion
+as an export primitive after a website legitimately changes its login state.
+
+Acceptance: exact-hash unit tests plus real native state injection/flush/readback,
+TLS cookie cases, stale generation/cancellation/timeout and file replacement/ACL
+failures; independent review clear. Preserve old failures and classify unsupported
+native behavior honestly. Publishing this component does not activate a provider.
+
+4. A — LEAN RESTART RECOVERY
+
+Primary files: scripts/codespace-recover.mjs and its existing test file. Refine the
+existing tool; do not introduce another setup framework, daemon manager or runner.
+
+The current script still uses a 1.5 GiB reserve. A future implementation must change
+the /workspaces policy, reports/help and tests consistently to 1,000,000,000 bytes.
+This revision does not edit that constant or claim the new floor was tested. Budget
+actual additional downloads/extraction as well as the floor; retain inode checks
+and sufficient space on /tmp or any filesystem receiving runtime data. Never
+silently delete user files, failed evidence or unowned caches to make room.
+
+Keep status/plan observational; explicit restore chooses a dependency closure.
+Reuse valid Node 24.22.2, pnpm 10.33.0, surviving project dependencies and verified
+JDK. Preserve pnpm-lock.yaml; build only approved required dependencies and verify
+actual tool behavior rather than equating require.resolve with complete setup.
+
+For the existing 29-asset native cache, reuse the 25 valid assets and restore only
+these four missing pinned originals; rehash before use:
+- Obscura 0.2.8 Linux x64 archive.
+- PyQt6 6.12.1 wheel.
+- PyQt6 Qt6 6.12.1 runtime wheel.
+- PyQt6 WebEngine Qt6 6.140.0-1 runtime wheel.
+Other genuinely missing selected-scope prerequisites use their reviewed official
+pins. Do not reinstall valid tools or promote unverified mirror/cache content.
+Verify exact size/hash, safe archive layout, extracted identities and complete
+promotion; no traversal, escaping links or mixed engine/worker versions.
+
+Retain durable private receipts outside /tmp and revalidate actual resources on
+this boot. A reboot invalidates vanished runtimes; a new shell/login normally
+needs only credential-free activation of verified existing tool locations. Generate
+safely quoted exports; no credential/account restoration, secret environment copy,
+login automation or forced Codespace restart. Keep explicit SDK accepted-license
+preflight; do not guess license bytes or accept new terms automatically.
+
+Keep private permissions/ACLs, exclusive restore ownership, interrupted-state
+accounting, real AF_UNIX checks and exact child/container ownership. Unknown old
+native cleanup may require an isolated new runtime; unknown dependency descendants
+must block another mutation of shared node_modules. Never replay an uncertain
+installer or signal remembered PIDs after reboot. Use existing container services
+safely; do not expose or reconfigure a default daemon to bypass limitations.
+
+Current entry points (inspect --help before use):
+  node scripts/codespace-recover.mjs status
+  node scripts/codespace-recover.mjs plan --profile all
+  node scripts/codespace-recover.mjs restore --profile all --license-file <accepted-file>
+  node scripts/codespace-recover.mjs env --profile all
+Source its reviewed, credential-free output in the required shell. The commands
+do not prove app/native readiness. No restore is requested during this plan revision.
+
+Acceptance: existing functional tests extended for the new floor's boundary and
+per-step budgets, safe activation/reuse, interrupted restore, corrupt assets and
+owned cleanup; selected real restoration separately recorded. No native/download/
+container outcome is substituted by a simulated success in these tests.
+
+5. B — PINNED RELEASE DATA, INSTALLATION AND BINARY RESOLUTION
+
+Extend server/browser-bundle-release.ts as the existing source of bundle identity;
+keep related preparation/resolution logic cohesive with the provider rather than
+creating separate release, path, manifest and license mini-modules by default.
+Extend scripts/prepare-browser.mjs, scripts/after-pack.mjs, existing bundle/package
+smokes and third_party/browser notice inventory together. Reuse existing staging,
+exact-spec/file inventory, hashes and atomic replacement checks. Stay within file
+ratchets; extract a cohesive responsibility only when justified by real size/design.
+
+Retained Obscura 0.2.8 Linux x64 identity:
+  archive: 72,326,697 bytes
+  SHA256: f651a7f478affbc386d2b1a64b8583893b7d81760fb00de7b1ce75a7f8c244ec
+  engine: 5d12335cce2dcee0d70c890210108f71d1ff283fd6698f772d3a796bc448807c
+  worker: 89eb5d3e4edb2e8ac048972e31bd2cbeaf753341a1e3491f7ff7f173e0e38179
+Both executables are dynamically linked ELF x86-64; verify actual layout, architecture,
+worker relationship, versions and applicable notices. No fabricated pins or assumed
+static linking. Fetch required bytes from official/appropriate GitHub releases,
+PyPI and signed distribution repositories using the reviewed identity chain.
+
+Retain Qute 3.7.0, loaded Qt 6.12.1 and exact reviewed QtWebEngine dependencies;
+loaded Qt and build-header versions differ, so do not infer compatibility from one
+version string. Install reviewed NSS/Brotli backports into the actual intended image.
+Prior private NSS u4 TLS-overlay passes do not remediate base-installed NSS u3.
+NSS/Brotli numeric version strings alone do not identify Debian security revisions.
+Missing signed artifact attestation remains a documented provenance limitation,
+not an invented new gate after the accepted contextual release review.
+
+Extend versioned bundle manifests to cover engine+worker, required dependency/
+license inventory and target-specific identities while preserving existing Chrome/
+agent-browser components. Resolve exact packaged resources or explicit verified
+standalone install locations; an incomplete pair fails closed with no ambient PATH
+fallback. A known Linux x64 pin does not authorize other architectures/platforms.
+Check final packaged layout and executable behavior, not just file existence.
+
+Extend existing deploy/install.sh and deploy/update.sh only where the selected
+execution namespace needs installation. Host installation cannot supply a guest
+binary. Preserve update flock, rollback, EXIT/interrupt traps and child FD hygiene;
+promote complete verified pairs and retain the previous installation on failure.
+No runtime binary self-updater. Assemble real required notices/font/source obligations;
+a conservative dependency list is not an exact linked SBOM or a blanket license claim.
+
+Acceptance: corrupt/missing/wrong worker, layout/architecture/version/hash/notice
+failures; interrupted staging/update and lock/FD cases; real installed image and
+packaged startup with complete pair discovery. Keep Windows/macOS/ARM qualification
+open until their actual approved assets/runners exist; never synthesize their pins.
+
+6. C — COHESIVE NATIVE RUNTIME, ISOLATION AND PROVIDER
+
+Use existing server/browser/auth-vault.ts, browser-dual-transport.ts,
+host/dual-browser.ts, browser-runtime.ts, browser/engines.ts and transition/lifecycle
+code. A small number of cohesive native provider/adapter modules is reasonable;
+choose their boundaries during implementation from actual coupling and ratchets.
+Do not create a file per guard, identity, capability, lease or error by default.
+Internal signatures are left to the implementing owners; required boundaries follow.
+
+Authority and profile isolation
+- Bind every sensitive operation to trusted bot, audience, thread/session, physical
+  guest/profile/connection generation, current claim/owner and bounded deadline.
+  A copied context, frozen object or model-supplied identifier is not authority.
+  Recheck after queueing and across sensitive awaits, immediately before commit,
+  dispatch, retirement or release. No mutable ambient current-bot/authority shortcut.
+- Keep team/default Vault/key compatibility. Member/room need separate canonical
+  private recipient roots and domain-separated bot+audience keys; directory names
+  alone do not prevent ciphertext substitution. Missing private state never falls
+  back to the team Vault. Guest profiles load/persist no ordinary saved auth.
+- Preserve full transaction locking, lexical FIFO before canonical resolution,
+  private atomic files, ENOENT-only absence, readable-empty logout deletion and
+  unreadable-origin preservation. Match cookie tuples/values/security, not names.
+- Preserve scoped named-context Qute export: exact original endpoint/page/context,
+  verified attached sessions, bounded inventory, cleanup on original transport and
+  synchronous pre-rename authority. A dispatched rename cannot be claimed rolled back.
+- Refuse configured shared dual profiles before routing/notice/retirement/startup
+  until a reviewed cross-bot recipient/ACL contract exists. Preserve ordinary
+  Chrome/agent-browser shared-profile semantics; do not silently privatize sharing.
+
+Native client and tools
+- Attach runtime to the exact already-prepared native generation; dual namespaces
+  must never fall through to legacy BrowserClient/Chrome launch or guessed endpoints.
+  Preserve ordinary legacy/Chrome behavior. Protect automatic URL/observation/
+  snapshot/recovery calls, viewport/relay paths and human takeover as well as model RPC.
+- Whitelist actual native MCP tools, arguments, results and flat schemas. Obscura's
+  browser_* protocol is not agent-browser with renamed methods. Native el.click,
+  append-value typing, raw key events, single-value selects and page-world eval
+  do not implement every Chrome input/actionability/isolated-world guarantee.
+- Advertise only real semantics. Route unsupported interactive requirements to a
+  qualified backend BEFORE dispatch, or give an explicit capability refusal.
+  After switching, invalidate old refs/coordinates and obtain fresh authorized
+  targets; never pass native refs directly to Qute or repeat a dispatched action.
+- Track refs by generation/tab/document epoch. Parse control positions instead of
+  rewriting arbitrary page text. Account for partial effects: tab creation followed
+  by failed navigation is not a safely replayable no-op. Fixed observation reads
+  are distinct from model eval worlds. Do not expose host auth/cookie/storage/raw
+  diagnostic tools or add compound batching to paper over missing native features.
+- Native completion must be explicit: a URL read cannot inherit legacy serialized
+  daemon completion guarantees. A timeout/disconnect/cancel after dispatch remains
+  uncertain until verified completion or safe owned recovery; never automatically
+  replay it. Late old replies cannot clear replacement-generation uncertainty.
+
+Guest provisioning and private channels
+- Extend server/container-image.ts, container-computer.ts and vps-computer.ts.
+  Preserve pinned xfce-cua base, DISPLAY=:1, hardened capability policy, no public
+  CDP and no COPY in the stdin-built Dockerfile. Install pinned tools inline;
+  bump layer 7 to 8 only with the actual qualified implementation.
+- Mount private bot/audience Qute profiles outside bot-writable workspaces. Local
+  inspect currently accepts one workspace bind; VPS currently accepts no mounts.
+  Update BOTH to exact authorized mount allowlists, never a generic mount relaxation.
+  Remote bind sources belong to the verified VPS host, not the desktop host.
+- Allocate loopback CDP ports in the guest namespace during preparation. A free
+  host port is not evidence of a free guest port. Bind actual listener/executable/
+  profile/container identity; handle collisions only before action dispatch.
+- Use verified exec/SSH socat streams without public port mappings or secret argv.
+  Existing transport already owns/bounds a supplied Duplex; add actual discovery/
+  launch/identity binding, not a replacement transport abstraction.
+- Qute raw export stays host-only. Obscura uses the qualified native target-only
+  state path or the unchanged strict hydration capability if actually compatible.
+  Never broaden omb-cdp, inject global Cookie headers or use page-world secret
+  injection to bypass known native CDP/isolated-world incompatibilities.
+
+Provider and retirement
+- Preserve pure resolve -> old export/retirement -> exact prepare -> live validation
+  -> connect/dispatch. Resolve leaves no probe resources, reservations or startup.
+  Failed/busy/uncertain old retirement prevents new preparation. Clean partial
+  startup only for that exact attempt; stale cleanup cannot touch its replacement.
+- Missing provider fails before state/notice/retirement/startup. Explicit Chrome is
+  still permitted. An installed provider needs THREE actual bounded safe Qute
+  infrastructure failures, counted once each. Retain the threshold decision while
+  notice delivery is pending; only after delivered user-visible notice and a live
+  ownership recheck may Chrome be pinned and any Chrome spec/preparation/dispatch
+  occur. Missing/failed delivery leaves fallback unpinned and dispatch forbidden;
+  retry delivery without inventing extra failures or replaying a page action.
+  This intentionally revises the existing pin-before-notice ordering; reconcile
+  the frozen contract and tests when implementing, without changing them now.
+  Selector/404/cancellation/refusal/takeover are not infrastructure failures;
+  success resets the consecutive count. Logging is not notice delivery.
+- Serialize export with incompatible model/human work, reuse existing closing
+  ownership without rejecting/reacquiring its own barrier, and avoid recursive
+  session-lock deadlock through retirement listeners. Repeated export/close must
+  carry the same physical lease with fresh appropriate operation authority.
+- Viewer-close/control release, turn completion, idle and shutdown use current
+  authorized contexts. A finished/revoked turn is not shutdown authority; an old
+  viewer's IDs are not a replacement viewer's lease. Await export before normal
+  destructive close; export failure preserves the old browser.
+- Teardown runs inside the verified guest under the global 8-second browser budget:
+  TERM, wait <=3 seconds, exact Cookies WAL checkpoint, then only still-owned
+  surviving process/tree termination. Missing DB may skip; missing sqlite3 with
+  an existing DB is an error. Use captured process ownership safe against PID reuse;
+  a check-then-numeric-kill race or host signal to a guest PID is not safe cleanup.
+  Close only owned tunnels/profiles; never delete a shared computer for one bot.
+
+Acceptance: actual binary startup/tool/ref semantics; concurrent bot/member/room
+isolation; real Qute export and fresh native hydration; canceled/stale/replaced
+contexts; partial startup and port/mount/channel failures; safe retirement without
+recursive lock deadlock; actual three-failure/notifier order; no uncertain replay;
+identity-safe bounded checkpoint/cleanup. Units supplement rather than replace
+real binary, SQLite, network and container evidence.
+
+7. D — HOST INTEGRATION, NETWORK/TLS, V1 VIEWER AND TRUTHFUL UI
+
+Wire the verified provider into server/host/browser.ts and production
+createBrowserHost in server/index.ts. Extend existing host/route modules rather
+than adding new monolithic route bodies. Reuse real /computer/viewer-close and
+/computer/control release paths; /computer/leave does not exist. Keep the internal
+MCP thread/session capability invariant and actual direct/room prompt routing.
+
+Contain traffic for both native browser and worker using existing egress policy;
+verify actual documents/resources/fetch/XHR/WebSocket/worker requests, redirects,
+private/metadata destinations and direct-fallback refusal. Unsupported network
+behavior remains explicit. CDP is not the person's-own-Chrome egress exception.
+Preserve credential allowlists and Obscura proxy/Chrome-flag sanitization.
+
+Run a complete private-CA synthetic journey on actual pinned runtimes:
+login -> Qute export -> fresh target-only native hydration -> authenticated read ->
+logout/empty-origin export -> restart -> absence of resurrected auth. Include
+multi-tab normal/private exclusion, bot/audience separation, unknown vs empty
+storage and cookie domain/path/prefix/Secure/HttpOnly/SameSite/session/expiry rules.
+Test invalid trust and actual installed NSS/Brotli behavior; no TLS-ignore, HTTP-only
+substitute for Secure cookies, false flush acknowledgment or name-only verification.
+Retain cookies/localStorage transfer scope; sessionStorage/IndexedDB/service-worker
+state is not implemented and cannot be advertised as universally migrated login.
+
+Extend server/browser-live.ts and browser/engines.ts with a genuine native v1
+viewer adapter, reusing existing SSE/action routes. Remove legacy CLI/relay/viewport
+assumptions from native paths; capture size is not viewport resizing. Qualify native
+frames, input/ownership, reconnect/revocation, backpressure and stale-state refusal.
+Human desktop input remains CUA. Keep v2 WebSocket/file chooser/upload/download
+Chrome-only unless separately implemented and proven; do not imply native parity.
+
+Update existing UI/status paths coherently:
+  server/host/browser.ts and existing config/browser routes
+  src/state/config-status.ts and src/lib/feature-flags.ts
+  src/components/BrowserSettingsRows.tsx, BrowserPanel.tsx and relevant ComputerPanel checks
+Separate configured selection, installed capability, readiness outcome, actual
+session backend and supported viewer/actions. Pure status reads must not start a
+browser, mutate routing or count failures. An agent-browser binary does not prove
+dual readiness. A Chrome fallback inside dual needs the actual session capability,
+not workspace engine===chrome, to select its viewer protocol. Never expose private
+audience profiles/URLs/backend details through global summary. Preserve My Chrome,
+non-admin views, busy/uncertain refusal and stale asynchronous-response protection.
+Use existing 16 catalogs only; language presence is not full translation coverage.
+
+Acceptance: isolated host/conversation flow plus real native v1 renderer and
+synthetic auth/egress/TLS journey; missing/partial prerequisites reported truthfully;
+authorized session status and no cross-audience leaks; unchanged Chrome v1/v2/files
+and existing legacy regression coverage. Android noVNC remains deferred/unqualified.
+
+8. OWNERSHIP, PARALLEL DELIVERY AND INDEPENDENT REVIEW
+
+Start independent eligible work together after implementation is authorized.
+Suggested responsibility groups, not mandatory process waves or one-file classes:
+- In-flight Android owner and native-state owner, each protecting existing edits.
+- Recovery owner for the existing script/tests and scoped restoration.
+- Release/provisioning owner for bundle data/image/deploy/private guest setup.
+- Runtime/provider owner for native adaptation, authority/isolation and lifecycle.
+- Host/UI/viewer owner for production wiring, readiness and native v1 integration.
+Split or combine these groups to fit actual work. Explicitly assign shared files
+before editing; transfer ownership for integration instead of concurrent writers.
+Use existing modules first; any new module must have a cohesive reason and owner.
+Avoid more abstraction or testing infrastructure than the product actually needs.
+
+Parallel work must respect REAL dependencies: no ready provider before verified
+native prerequisites, no new backend before old retirement, no package activation
+with unknown pins, no truthful readiness claim before real startup. These are
+technical/security dependencies, not blanket serialized approval/wave gates.
+Missing platform resources do not prevent independent eligible Linux/library/test
+work; retain complete tests awaiting their appropriate environment.
+
+Review gate for this plan and every later completed implementation slice:
+Delegate one comprehensive independent review to the highest-capability available
+higher-tier model with high thinking (e.g. available GPT-6.2-astra/high). Review
+actual source/callers, scope, failure boundaries and meaningful evidence, not only
+matching test expectations. Correct findings with the owning implementer and run
+that review again until clean. Do not require three ceremonial audit rounds or a
+new master prompt after each push. Report actual reviewer model/effort and any
+unavailability; never claim a model participated when it did not.
+
+9. VERIFICATION, EVIDENCE AND PUBLICATION
+
+Use existing tests/fixtures and the existing recovery tool; no mandatory new
+meta-harness. Add focused functional regressions where behavior changes. Record
+commit/tree or dirty-source hashes, exact command/tool/facility, terminal exit,
+failures/skips/unreached stages and cleanup in existing linked verification docs.
+Units/protocol peers are unit evidence only: zero mock results may stand in for
+actual Obscura 0.2.8, network, TLS, SQLite, container or platform proof. Retain
+complete real integration tests that cannot currently run; mark them awaiting
+verification. Never weaken assertions/lint/typecheck/ratchets, add sleeps to hide
+races, lower unrelated safety checks or report an interrupted run as passed.
+
+Diagnose the unfinished chain case by case: application defect, stale fixture,
+real unavailable facility, legitimate platform skip, setup-unexecuted or unresolved.
+Do not blanket-dismiss failures as environmental. Preserve red runs and missing
+artifact accounting. Run affected meaningful checks first, then complete the
+integrated required checks without repeatedly redoing unchanged long passes:
+  NODE_OPTIONS=--max-old-space-size=4096 pnpm typecheck
+  pnpm lint
+  pnpm i18n:check
+  pnpm check:electron
+  affected suites and file-size/route/verification-document ratchets
+  pnpm test
+pnpm test is Vitest && broker:test && test:electron && test:packaged-server. Preserve
+its real exit; later separately passed stages do not make a failed chain green.
+
+For server/conversation acceptance follow docs/verification/README.md: foreground
+node --experimental-strip-types scripts/control-omb.ts launch; use its newly printed
+URL explicitly for doctor/bots/run/wait/messages; retain actual action/results and
+Ctrl-C the exact launcher for cleanup. Use disposable homes/profiles/accounts only,
+never the user's live app or ~/.openbot. UI/package/device tests need their proper
+actual fixtures; headless control does not establish those behaviors.
+
+For a future completed/tested slice, review explicit staged scope and hashes,
+secret/banned/frozen-path/version checks and normal hooks. Recheck expected fork
+release head, commit intended files, push only HEAD:refs/heads/release/0.1.145,
+then refetch that explicit fork ref without tags and verify SHA/tree. Preserve
+concurrent changes; never force-push/reset published history. Keep concise updated
+ledger/evidence and remaining limitations. Mandatory post-push master-prompt
+regeneration is removed. This plan revision itself is not committed or pushed.
+
+10. LIMITATIONS AND NON-NEGOTIABLE RESTRICTIONS
+
+Name | Severity | Solvable? | Description | Potential solution | Bypass/consequences
+Storage | High | Yes | Last recorded /workspaces free space about 862 MB, still
+below the NEW 1 GB floor | increase capacity or account for/remove only owned
+regenerable duplicates | /tmp suits disposable runtime but not durable evidence;
+changing the floor does not create space or authorize unowned cleanup.
+Restart loss | High | Yes | /tmp native/SDK/Gradle/private graph/processes vanished |
+reuse pinned cache and restore missing selected scope, activate on new login |
+stale paths/PIDs and old successful receipts are not current readiness.
+Accepted SDK license | High for Android execution | Genuine accepted file/decision |
+only its hash receipt survives | supply the exact accepted file before downloads |
+no automatic acceptance/guessed reconstruction; source/test plans may proceed.
+Installed TLS backports | High/security | Yes | private loader overlay was tested,
+installed image remains unremediated | install/retest reviewed NSS/Brotli packages |
+TLS-ignore or treating overlay proof as distributed-image proof is unacceptable.
+Windows/macOS/KVM | High for target qualification | External runner/permissions |
+Linux cannot prove native package/IPC; KVM access/device unqualified | approved
+actual runners/device | units/compile are not platform acceptance; retain tests.
+Android authenticated noVNC | Deferred compatibility gap | Later scoped work |
+Custom Tabs bearer/Origin path is not solved by URL normalization | separately
+implement/review a secure owned viewer flow when requested | never put paired
+bearer in URL/JS/cookies or weaken Companion Origin checks to imply readiness.
+Full suite | High/release | Diagnose individually | interrupted/red with missing
+terminal result/artifacts | focused corrections then complete actual chain |
+exclusions, fabricated summaries or discarded failures cannot close the gate.
+
+The native image/provider/package prerequisites and external target qualifications
+remain open until supported by actual evidence. Preserve working code and tests
+while continuing independent eligible work; do not replace functionality with a
+fake-ready adapter or claim deferred work is complete.
+
+Only release/0.1.145 in TrashCan-Design/OpenBot. Upstream inspection/sync remains
+deferred despite the routine AGENTS daily instruction. Keep main,
+codex/windows-installer and .github/workflows/package-win.yml untouched. Package
+stays 0.1.144; no automatic release/tag/installer synchronization or application-ID
+migration. Preserve legacy compatibility, com.openmausbot.app,
+com.openmausbot.companion and the existing 16 locale catalogs.
+
+No restoration of banned vendor hosting/Boat/Cloud accounts/billing/Relay/hosted
+Admin/SMTP sign-in/default telemetry/meeting bots/ModelGo/Kiro/default managed
+Composio/gcloud or BOAT_CI. No Helium/Ungoogled/Lightpanda/Steel/browser-use/
+Playwright MCP/DevTools MCP/browserless/sharp/Python asyncio bridge/non-CUA desktop
+input/privileged app container/Wayland bypass. Preserve Linux --no-overlay,
+SquashFS checks, run_steps/run_script ban, deferred browser_batch, flat MCP schemas
+and Groq/Cerebras text-only restrictions. No runtime binary self-updater, unverified
+pins, arbitrary packaged PATH fallback, stdin Dockerfile COPY, deferred Windows
+vendor rebuild, unsigned publisherName or generated dist-server commits.
+
+No public Docker/VNC/CDP/harness/Codespaces ports, wildcard remote origins, fixed
+Qute 9223, colon-suffixed sessions, shell:true, credential logs/argv/blanket env,
+proxy bypass, raw export privilege in model hydration, global Cookie headers or
+omb-cdp policy broadening. Preserve broker/egress/claim/owner/audience/secret-hold/
+result-scrub gates and Companion Origin-before-token behavior. Never delete shared
+computers or replay uncertain mutations. Release readiness requires closed applicable
+product/full-suite gates; deferred Android noVNC and unqualified platforms must remain
+explicit limitations, never implied supported parity.
+
+11. PLANNING DELIVERY RECORD
+
+Only final.txt is changed by this revision. Recovery's 1 GB policy is planned,
+not yet implemented; existing recovery/native/Android code and its evidence are
+preserved. No application tests or environmental restoration run for this prose
+revision. Complete the independent high-tier review, report its actual outcome,
+then notify the user and wait for the next instruction.

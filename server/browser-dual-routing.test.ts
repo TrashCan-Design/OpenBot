@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { browserEngineConfigSchema, browserEngineKind } from "./browser/config.ts";
-import { consumeBrowserFallbackNotice, dualBrowserIdleMs, evictThreadStates, getThreadBrowserState, recordQutebrowserOutcome, resolveIntelligentBackend, retainThreadBrowserState, sanitizeEnvForObscura } from "./browser-dual-routing.ts";
+import { consumeBrowserFallbackNotice, dualBrowserIdleMs, evictThreadStates, getThreadBrowserState, pendingBrowserFallbackNotice, recordBrowserFallbackDelivery, recordQutebrowserOutcome, resolveIntelligentBackend, retainThreadBrowserState, sanitizeEnvForObscura } from "./browser-dual-routing.ts";
 
 const input = { threadId: "route", promptText: "read the page", hasActiveViewer: false, obscuraAvailable: true, quteAvailable: true };
 afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); evictThreadStates(Date.now() + 2 * 24 * 60 * 60_000); });
@@ -12,11 +12,48 @@ describe("dual browser routing", () => {
     expect(recordQutebrowserOutcome("route", false)).toBe("qutebrowser");
     expect(recordQutebrowserOutcome("route", false)).toBe("qutebrowser");
     expect(consumeBrowserFallbackNotice("route")).toBeNull();
-    expect(recordQutebrowserOutcome("route", false)).toBe("chrome");
+    expect(recordQutebrowserOutcome("route", false)).toBe("qutebrowser");
+    expect(getThreadBrowserState("route")).toMatchObject({ backend: "qutebrowser", quteFailures: 3 });
     expect(consumeBrowserFallbackNotice("route")).toMatch(/three infrastructure attempts/);
     expect(consumeBrowserFallbackNotice("route")).toBeNull();
+    expect(resolveIntelligentBackend(input)).toBe("qutebrowser");
+    const notice = pendingBrowserFallbackNotice("route");
+    expect(notice?.message).toMatch(/three infrastructure attempts/);
+    expect(recordBrowserFallbackDelivery("route", notice)).toBe("chrome");
+    expect(pendingBrowserFallbackNotice("route")).toBeNull();
     expect(resolveIntelligentBackend(input)).toBe("chrome");
     expect(recordQutebrowserOutcome("route", true)).toBe("chrome");
+  });
+
+  it("refuses fallback delivery without three failures and clears pending notice after recovery", () => {
+    expect(() => recordBrowserFallbackDelivery("route", null)).toThrow("no longer pending");
+    resolveIntelligentBackend(input);
+    for (let attempt = 0; attempt < 2; attempt++) recordQutebrowserOutcome("route", false);
+    expect(() => recordBrowserFallbackDelivery("route", null)).toThrow("no longer pending");
+    recordQutebrowserOutcome("route", false);
+    expect(pendingBrowserFallbackNotice("route")).not.toBeNull();
+    recordQutebrowserOutcome("route", true);
+    expect(pendingBrowserFallbackNotice("route")).toBeNull();
+    expect(consumeBrowserFallbackNotice("route")).toBeNull();
+    expect(() => recordBrowserFallbackDelivery("route", null)).toThrow("no longer pending");
+    expect(getThreadBrowserState("route")).toMatchObject({ backend: "qutebrowser", quteFailures: 0 });
+  });
+
+  it("binds delivery to the exact pending decision and keeps its identity through retries", () => {
+    resolveIntelligentBackend(input);
+    for (let attempt = 0; attempt < 3; attempt++) recordQutebrowserOutcome("route", false);
+    const notice = pendingBrowserFallbackNotice("route");
+    expect(notice).not.toBeNull();
+    expect(Object.isFrozen(notice)).toBe(true);
+    expect(() => recordBrowserFallbackDelivery("route", { message: notice?.message ?? "" })).toThrow("no longer pending");
+    recordQutebrowserOutcome("route", false);
+    expect(pendingBrowserFallbackNotice("route")).toBe(notice);
+    recordQutebrowserOutcome("route", true);
+    for (let attempt = 0; attempt < 3; attempt++) recordQutebrowserOutcome("route", false);
+    const replacement = pendingBrowserFallbackNotice("route");
+    expect(replacement).not.toBe(notice);
+    expect(() => recordBrowserFallbackDelivery("route", notice)).toThrow("no longer pending");
+    expect(recordBrowserFallbackDelivery("route", replacement)).toBe("chrome");
   });
 
   it("preserves escalation across empty prompt calls and explicit Obscura text", () => {

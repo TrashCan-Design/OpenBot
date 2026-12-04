@@ -7,10 +7,13 @@ export interface ThreadBrowserState {
   updatedAt: number;
 }
 
+export interface BrowserFallbackNotice { readonly message: string }
+
 const TTL_MS = 24 * 60 * 60_000;
 const MAX_STATES = 500;
+const FALLBACK_NOTICE = "Qutebrowser failed three infrastructure attempts. Switching to Chrome will reset browser references.";
 const states = new Map<string, ThreadBrowserState>();
-const notices = new Map<string, string>();
+const notices = new Map<string, { notice: BrowserFallbackNotice; consumed: boolean }>();
 const retained = new Map<string, number>();
 const EXPLICIT_CHROME = /\b(?:use|with|in|via|open\s+in|switch\s+to)\s+(?:google\s+)?chrome\b/i;
 const NEEDS_GUI = /\b(?:qutebrowser|gui\s*browser|open\s+gui|log\s*in|sign\s*in|sign\s*up|2fa|otp|captcha|checkout|buy|purchase|book|reserve|fill\s+(?:out|in)|interact|upload|attach|submit\s+form|show\s+me|open\s+(?:it|on\s+screen|desktop)|drag\s+and\s+drop)\b/i;
@@ -62,6 +65,7 @@ export function resolveIntelligentBackend(input: {
 }): BrowserBackend {
   const state = getThreadBrowserState(input.threadId);
   if (explicitlySelectsChrome(input.promptText)) {
+    notices.delete(input.threadId);
     return setState(input.threadId, "chrome", state?.quteFailures ?? 0, true);
   }
   if (state?.pinned) return state.backend;
@@ -72,17 +76,32 @@ export function resolveIntelligentBackend(input: {
 export function recordQutebrowserOutcome(threadId: string, ok: boolean): BrowserBackend {
   const state = getThreadBrowserState(threadId);
   if (state?.backend === "chrome") return "chrome";
-  const failures = ok ? 0 : (state?.quteFailures ?? 0) + 1;
-  const backend = failures >= 3 ? "chrome" : "qutebrowser";
-  setState(threadId, backend, failures, true);
-  if (backend === "chrome") notices.set(threadId, "Qutebrowser failed three infrastructure attempts. Continuing with Chrome; browser references have been reset.");
-  return backend;
+  const failures = ok ? 0 : Math.min(3, (state?.quteFailures ?? 0) + 1);
+  setState(threadId, "qutebrowser", failures, true);
+  if (failures >= 3) {
+    if (!notices.has(threadId)) notices.set(threadId, { notice: Object.freeze({ message: FALLBACK_NOTICE }), consumed: false });
+  } else notices.delete(threadId);
+  return "qutebrowser";
+}
+
+export function pendingBrowserFallbackNotice(threadId: string): BrowserFallbackNotice | null {
+  const state = getThreadBrowserState(threadId);
+  return state?.backend === "qutebrowser" && state.quteFailures >= 3 ? notices.get(threadId)?.notice ?? null : null;
+}
+
+/** The host calls this only after awaiting notice delivery and rechecking live ownership. */
+export function recordBrowserFallbackDelivery(threadId: string, notice: BrowserFallbackNotice | null): BrowserBackend {
+  const state = getThreadBrowserState(threadId);
+  if (!state || !notice || pendingBrowserFallbackNotice(threadId) !== notice) throw new Error("Browser fallback is no longer pending.");
+  notices.delete(threadId);
+  return setState(threadId, "chrome", state.quteFailures, true);
 }
 
 export function consumeBrowserFallbackNotice(threadId: string): string | null {
-  const notice = notices.get(threadId) ?? null;
-  notices.delete(threadId);
-  return notice;
+  const entry = notices.get(threadId);
+  if (!entry || entry.consumed) return null;
+  entry.consumed = true;
+  return entry.notice.message;
 }
 
 /** Chromium launch arguments are not a portable Obscura network policy. */

@@ -947,3 +947,43 @@ Track C — Audit, verification and separately approved release work
 - Newrecoveryagents: nativecorrections, test/storageverification, handoffwriter.
   Atleast3further specialists followinwaves underroot+3concurrencyceiling.
   Upstream/frozen/version/security restrictions unchanged; continueunfinished.
+
+2026-12-04 final.txt implementation resumed — current instructions
+- User authorized implementing revised final.txt, integrating existing work rather
+  than replacing it. Preserve the 17 Android edits, native-state and user fast.txt.
+- Parallel exclusive owners: recovery script/tools; Android discovery completion;
+  native-state qualification. Root owns fallback ordering/contracts/integration.
+- Latest workflow supersedes the historical gated waves/post-push master prompts:
+  highest-capability/high-reasoning review per slice, fixes/re-review until clear,
+  concise existing verification evidence and exact-ref publication.
+- Recovery floor is decimal 1GB plus real write/extraction/inode budgets. User
+  explicitly authorized Android SDK license acceptance for this build/test setup.
+- Explicit fork release fetch matches HEAD66ecadcd0/treef077bf21; package0.1.144.
+  Root observed no old test/native workloads, same boot3056be64; Node24.22.2 and
+  pnpm10.33.0 survived. No upstream fetch/inspection or frozen branch changes.
+- Updated fallback contract: three actual failures -> delivered notice -> live
+  ownership check -> Chrome pin, then Chrome spec/dispatch. Failed delivery keeps
+  fallback pending, without fake extra failures or uncertain mutation replay.
+- Three deterministic ordering regressions failed on the pre-fix host; corrected
+  routing/dual-host/browser focused run87/87passed,0skipped. Independent high-tier
+  review and broad checks remain pending; no native readiness claim.
+- User-requested initialization actually launched via codespace-recover restore
+  --profile all with an explicitly accepted license. Verified regenerable cache
+  duplicates privately copied/verified before eviction; free space rose~1.29GB.
+  Source, installed dependencies, user data and retained evidence were preserved.
+  Runtime/tool/native/device restoration results must be recorded after real exit.
+- Android authenticated noVNC relay remains explicitly deferred. Production
+  provider/image/native bundles/platform qualification and full suite remain open.
+
+2026-12-04 fallback delivery slice — review and checks complete
+- Latestsource routing30a472c75 /hostcd69b9923 passes90focusedtests/0skips;
+  fulltypecheck4096exit0, focusedlint0 andthree ratchetfiles9casesexit0.
+- High-tierindependentreview corrected/reproduced thepost-notifier microtaskguard
+  gapand oldreceipt/newdecision race; exactpendingnotice identity nowrequired,
+  finalcallerownershipcheckimmediatelyprecedes Chrome pin. Reviewclear.
+- Actualisolatedcontrolfixture21796doctor/bots/onefake-engineconversation
+  settled/completed; exactforegroundlauncherSIGINTexit0. No nativeproofimplied.
+- Conciseevidence/update in docs/verification/codespaces-recovery-2026-12-04.md;
+  durablecompressedreports/actionresults undercoordinator/fallback-delivery.
+- Recovery/Android/native-state workremainsseparatelyowned; nootherdirtywork
+  belongsinthefallbackpublication. Native/provider/fullchaingatesremainopen.

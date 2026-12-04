@@ -1,18 +1,23 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { createDualBrowserHost, DualBrowserUnavailableError, qutebrowserInfrastructureFailure, type DualBrowserContext, type DualBrowserProvider } from "./dual-browser.ts";
+import { createDualBrowserHost, DualBrowserUnavailableError, qutebrowserInfrastructureFailure, type DualBrowserContext, type DualBrowserHostOptions, type DualBrowserProvider } from "./dual-browser.ts";
 import { TransportError, type BrowserSpawnSpec } from "../browser-runtime.ts";
 
 const context = (): DualBrowserContext => ({ session: `bot-${randomUUID()}`, botId: "fixture", threadId: randomUUID(), dataDir: "/fixture" });
 const spec = (ctx: DualBrowserContext, backend = "qutebrowser"): BrowserSpawnSpec => ({ command: "fixture-browser", args: ["mcp"], env: { AGENT_BROWSER_SESSION: ctx.session, AGENT_BROWSER_NAMESPACE: backend } });
 const chrome = (): BrowserSpawnSpec => ({ command: "omb-cdp", args: ["fixture-profile"], env: {} });
-function fixture(overrides: Partial<DualBrowserProvider> = {}, notify = vi.fn(async () => {})) {
+function fixture(overrides: Partial<DualBrowserProvider> = {}, notify: DualBrowserHostOptions["notify"] = vi.fn(async () => {})) {
   const provider: DualBrowserProvider = { available: () => true, resolve: async (backend, ctx) => spec(ctx, backend), prepare: vi.fn(async () => {}),
     export: vi.fn(async () => {}), hydrate: async () => ({ hydratedCookies: 0 }), teardown: vi.fn(async () => {}), ...overrides };
   const retire = vi.fn(async () => {}), closeViewers = vi.fn();
   return { provider, retire, notify, host: createDualBrowserHost({ provider, retire, closeViewers, notify }) };
 }
 const input = (promptText = "show me the browser") => ({ promptText, watched: false, current: () => {}, chrome });
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(ready => { resolve = ready; });
+  return { promise, resolve };
+}
 
 describe("dual browser host boundaries", () => {
   it("does not hydrate a canceled request after waiting for another preparation", async () => {
@@ -116,9 +121,77 @@ describe("dual browser host boundaries", () => {
     const ctx = context(), notify = vi.fn().mockRejectedValueOnce(new Error("delivery unavailable")).mockResolvedValue(undefined);
     const f = fixture({ prepare: async () => { throw new DualBrowserUnavailableError("qutebrowser", "not installed"); } }, notify);
     await expect(f.host.prepare(ctx, input())).rejects.toThrow("delivery unavailable");
+    expect(f.host.state(ctx.threadId)).toMatchObject({ backend: "qutebrowser", quteFailures: 3 });
     expect(f.retire).toHaveBeenCalledTimes(3);
     expect((await f.host.prepare(ctx, input("")).then(result => result.command))).toBe("omb-cdp");
     expect(notify).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps fallback unpinned until delivery finishes and then prepares Chrome once", async () => {
+    const arrived = deferred(), delivered = deferred();
+    const ctx = context(), chooseChrome = vi.fn(chrome);
+    const prepare = vi.fn(async () => { throw new DualBrowserUnavailableError("qutebrowser", "startup unavailable"); });
+    const f = fixture({ prepare }, vi.fn(async () => { arrived.resolve(); await delivered.promise; }));
+    const pending = f.host.prepare(ctx, { ...input(), chrome: chooseChrome });
+    await arrived.promise;
+    expect(f.host.state(ctx.threadId)).toMatchObject({ backend: "qutebrowser", quteFailures: 3 });
+    expect(prepare).toHaveBeenCalledTimes(3);
+    expect(chooseChrome).not.toHaveBeenCalled();
+    delivered.resolve();
+    expect((await pending).command).toBe("omb-cdp");
+    expect(f.host.state(ctx.threadId)).toMatchObject({ backend: "chrome", quteFailures: 3, pinned: true });
+    expect(chooseChrome).toHaveBeenCalledTimes(1);
+    expect((await f.host.prepare(ctx, { ...input(""), chrome: chooseChrome })).command).toBe("omb-cdp");
+    expect(f.notify).toHaveBeenCalledTimes(1);
+    expect(prepare).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not pin or prepare Chrome if ownership expires during successful delivery", async () => {
+    const ctx = context(), chooseChrome = vi.fn(chrome);
+    let current = true;
+    const prepare = vi.fn(async () => { throw new DualBrowserUnavailableError("qutebrowser", "startup unavailable"); });
+    const f = fixture({ prepare }, vi.fn(async () => { current = false; }));
+    await expect(f.host.prepare(ctx, { ...input(), chrome: chooseChrome,
+      current: () => { if (!current) throw new Error("canceled"); },
+    })).rejects.toThrow("canceled");
+    expect(f.host.state(ctx.threadId)).toMatchObject({ backend: "qutebrowser", quteFailures: 3 });
+    expect(chooseChrome).not.toHaveBeenCalled();
+    expect(prepare).toHaveBeenCalledTimes(3);
+  });
+
+  it("rechecks ownership in the continuation that pins Chrome after notification", async () => {
+    const ctx = context(), chooseChrome = vi.fn(chrome);
+    let live = true;
+    const f = fixture({ resolve: async () => { throw new DualBrowserUnavailableError("qutebrowser", "startup unavailable"); } },
+      vi.fn(() => { queueMicrotask(() => queueMicrotask(() => { live = false; })); }));
+    await expect(f.host.prepare(ctx, { ...input(), chrome: chooseChrome,
+      current: () => { if (!live) throw new Error("ownership expired"); },
+    })).rejects.toThrow("ownership expired");
+    expect(f.host.state(ctx.threadId)).toMatchObject({ backend: "qutebrowser", quteFailures: 3 });
+    expect(chooseChrome).not.toHaveBeenCalled();
+    expect(f.retire).not.toHaveBeenCalled();
+  });
+
+  it("does not let an older notice receipt pin a new fallback decision after recovery", async () => {
+    const ctx = context(), chooseChrome = vi.fn(chrome);
+    const arrived = deferred(), delivered = deferred();
+    const f = fixture({}, vi.fn(async () => { arrived.resolve(); await delivered.promise; }));
+    await f.host.prepare(ctx, input());
+    for (let attempt = 0; attempt < 3; attempt++) f.host.outcome(ctx.session, new TransportError("connection lost"));
+    const pending = f.host.prepare(ctx, { ...input(), chrome: chooseChrome });
+    const refused = expect(pending).rejects.toThrow("no longer pending");
+    await arrived.promise;
+    f.host.outcome(ctx.session);
+    expect(f.host.state(ctx.threadId)?.quteFailures).toBe(0);
+    for (let attempt = 0; attempt < 3; attempt++) f.host.outcome(ctx.session, new TransportError("new connection lost"));
+    delivered.resolve();
+    await refused;
+    expect(f.host.state(ctx.threadId)).toMatchObject({ backend: "qutebrowser", quteFailures: 3 });
+    expect(chooseChrome).not.toHaveBeenCalled();
+    expect(f.notify).toHaveBeenCalledTimes(1);
+    expect((await f.host.prepare(ctx, { ...input(), chrome: chooseChrome })).command).toBe("omb-cdp");
+    expect(f.notify).toHaveBeenCalledTimes(2);
+    expect(chooseChrome).toHaveBeenCalledTimes(1);
   });
 
   it("does not retry policy refusal or cancellation as infrastructure failure", async () => {

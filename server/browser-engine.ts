@@ -22,7 +22,7 @@ import {
   type AgentBrowserReleaseAsset,
 } from "./browser-engine-release.ts";
 
-export { resolveIntelligentBackend, getThreadBrowserState, recordQutebrowserOutcome, evictThreadStates, consumeBrowserFallbackNotice, sanitizeEnvForObscura, retainThreadBrowserState, type BrowserBackend, type ThreadBrowserState } from "./browser-dual-routing.ts";
+export { resolveIntelligentBackend, getThreadBrowserState, recordQutebrowserOutcome, pendingBrowserFallbackNotice, recordBrowserFallbackDelivery, evictThreadStates, consumeBrowserFallbackNotice, sanitizeEnvForObscura, retainThreadBrowserState, type BrowserBackend, type ThreadBrowserState, type BrowserFallbackNotice } from "./browser-dual-routing.ts";
 
 const ENGINE_DIR = "tools/agent-browser";
 const KEY_FILE = "browser-engine-key";

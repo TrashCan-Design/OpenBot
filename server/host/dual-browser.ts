@@ -1,7 +1,7 @@
 import { TransportError, type BrowserSpawnSpec } from "../browser-runtime.ts";
 import { explicitlySelectsChrome } from "../browser-dual-routing.ts";
 import {
-  consumeBrowserFallbackNotice, getThreadBrowserState, recordQutebrowserOutcome,
+  getThreadBrowserState, recordQutebrowserOutcome, pendingBrowserFallbackNotice, recordBrowserFallbackDelivery,
   resolveIntelligentBackend, retainThreadBrowserState, sanitizeEnvForObscura,
 } from "../browser-engine.ts";
 
@@ -40,7 +40,6 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
   const active = new Map<string, ActiveBrowser>();
   const incomplete = new Map<string, DualBrowserContext>();
   const pending = new Map<string, Promise<void>>();
-  const notices = new Map<string, { message: string; delivered: boolean; at: number }>();
   const locked = async <T>(session: string, run: () => Promise<T>): Promise<T> => {
     const previous = pending.get(session) ?? Promise.resolve();
     let release!: () => void;
@@ -69,20 +68,14 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
     await options.provider!.teardown(context);
     if (incomplete.get(session) === context) incomplete.delete(session);
   };
-  async function notifyBeforeChrome(threadId: string, current: () => void): Promise<void> {
-    const now = Date.now();
-    for (const [id, value] of notices) if (now - value.at >= 24 * 60 * 60_000) notices.delete(id);
-    const state = getThreadBrowserState(threadId), previous = notices.get(threadId);
-    const notice = previous?.message ?? consumeBrowserFallbackNotice(threadId) ?? (state && state.quteFailures >= 3
-      ? "Qutebrowser failed three infrastructure attempts. Continuing with Chrome; browser references have been reset." : null);
-    if (!notice || previous?.delivered) return;
-    if (!notices.has(threadId) && notices.size >= 500) notices.delete(notices.keys().next().value!);
-    notices.set(threadId, { message: notice, delivered: false, at: now });
+  async function notifyBeforeChrome(threadId: string, current: () => void) {
+    const notice = pendingBrowserFallbackNotice(threadId);
+    if (!notice) throw new Error("Browser fallback is no longer pending.");
     if (!options.notify) throw new Error("Chrome fallback requires a user-visible notification.");
     current();
-    await options.notify(threadId, notice);
+    await options.notify(threadId, notice.message);
     current();
-    notices.set(threadId, { message: notice, delivered: true, at: Date.now() });
+    return notice;
   }
   return {
     async prepare(context: DualBrowserContext, input: { promptText: string; watched: boolean; current(): void; chrome(): BrowserSpawnSpec }): Promise<BrowserSpawnSpec> {
@@ -104,8 +97,12 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
             obscuraAvailable: options.provider?.available("obscura", context) ?? false, quteAvailable: options.provider?.available("qutebrowser", context) ?? false });
           for (;;) {
             input.current();
+            if (backend === "qutebrowser" && pendingBrowserFallbackNotice(context.threadId)) {
+              const notice = await notifyBeforeChrome(context.threadId, input.current);
+              input.current();
+              backend = recordBrowserFallbackDelivery(context.threadId, notice);
+            }
             if (backend === "chrome") {
-              await notifyBeforeChrome(context.threadId, input.current);
               const spec = input.chrome();
               await options.retire(context.session, spec, input.current);
               input.current();
