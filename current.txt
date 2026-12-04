@@ -891,3 +891,26 @@ Track C — Audit, verification and separately approved release work
 - Evidence docs/verification/named-profile-vault-transport-2026-12-04.md.
   Native-state and Android changes remain separately owned/unpublished.
   Production provider/image/package/platform/release gates remain open.
+
+2026-12-04 Phase2b exact-commit publication HOLD
+- Docs333aebfbb7dc15ab03f5c294cbb75102011a59f7/tree3b60e3a0d1c4948fc0d6e2d943a5cbd468103ccd
+  pushed with normalhooks and explicitly refetched.
+- Candidate98c43d8b2b796db61c6b422a4f20a673b1ff80cf remainedLOCAL: clean
+  exact-commit221case run220passed/1failed/0skipped before anypush.
+  Concurrent20writes expected19 but got3 after asynccanonical queue reordering.
+  Root adds shared lexicalrecipientFIFO beforecanonical resolution, retaining
+  canonical wholetransactionlock/alias isolation; independent owner writes
+  deterministic realfilesystem scheduling regressions and reviews correction.
+  No assertion weakening, retry-only acceptance or environmental dismissal.
+
+2026-12-04 Phase2b FIFO correction independently verified
+- Shared lexical-recipient FIFO beforecanonical resolution nowpreserves sameinput
+  save/load/export invocationorder; canonical alias transactionlock staysintact,
+  unrelated bots/directories progress independently and failedadmission releases.
+- Corrected91/91Vault cases,0skips,lint0; SAMEtests onold98candidate deterministically
+  fail3delayed-admission regressions (88pass/3fail). Original19lastwriteassertion
+  unchanged; scheduling wrapper delegates every filesystemresult toactualFS.
+- Independent source/test rereviewclear; freshactual Qute12/12 oncorrectedhash
+  with exactguest/tunnel cleanup0/gone/sourceunchanged. Isolated controlfixture
+  doctor/bots/onefakeconversation completed/exit0 and exactlauncherSIGINTexit0.
+  Newcleancommit focused verification and normalpushhooks stillrequired.

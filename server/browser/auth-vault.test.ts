@@ -1,14 +1,25 @@
 import { existsSync, readdirSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { chmod, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { exportFromQutebrowserCdp, hydrateObscuraForUrl, loadEncryptedVault, ObscuraHydrationCdp, requiresEscalation, saveEncryptedVault, SHARED_BROWSER_UA, validateBrowserAuthVault, type BotAuthVault, type QutebrowserCdpClient, type QutebrowserExportScope, type VaultCookie } from "./auth-vault.ts";
 
+const resolutionSchedule = vi.hoisted((): { before?: (path: unknown) => Promise<void> | undefined } => ({}));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, realpath: new Proxy(actual.realpath, {
+    apply(target, receiver, args) {
+      const barrier = resolutionSchedule.before?.(args[0]);
+      return barrier ? barrier.then(() => Reflect.apply(target, receiver, args)) : Reflect.apply(target, receiver, args);
+    },
+  }) };
+});
+
 const roots: string[] = [];
-afterEach(async () => { await Promise.all(roots.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))); });
+afterEach(async () => { resolutionSchedule.before = undefined; await Promise.all(roots.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))); });
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "openbot-auth-vault-"));
   roots.push(directory);
@@ -183,6 +194,65 @@ describe("encrypted Auth Vault transactions", () => {
     expect((await readdir(join(f.directory, "auth-vault"))).every((name) => name.endsWith(".enc"))).toBe(true);
   });
 
+  it.each(["save", "load", "export"] as const)("keeps a delayed %s ahead of later same-recipient operations before canonical resolution", async (operation) => {
+    const f = await fixture();
+    await saveEncryptedVault(f.directory, f.botId, f.key, vault({ updatedAt: 0, localStorageByOrigin: { "https://example.com": { prior: "token" } } }));
+    let release!: () => void, entered!: () => void, resolutions = 0;
+    const blocked = new Promise<void>((done) => { release = done; }), started = new Promise<void>((done) => { entered = done; });
+    resolutionSchedule.before = (path) => {
+      if (path === f.directory && ++resolutions === 1) { entered(); return blocked; }
+    };
+    const browser = qute([], [{ id: "logout", url: "https://example.com", entries: {} }]);
+    const first = operation === "save" ? saveEncryptedVault(f.directory, f.botId, f.key, vault({ updatedAt: 1 })) :
+      operation === "load" ? loadEncryptedVault(f.directory, f.botId, f.key) : exportFromQutebrowserCdp(browser.client, f.directory, f.botId, f.key);
+    await started;
+    const second = saveEncryptedVault(f.directory, f.botId, f.key, vault({ updatedAt: 2 }));
+    const last = loadEncryptedVault(f.directory, f.botId, f.key);
+    const admittedBeforeRelease = resolutions;
+    try {
+      release();
+      const [initial, , final] = await Promise.all([first, second, last]);
+      expect(admittedBeforeRelease).toBe(1);
+      if (operation === "load") expect(initial).toMatchObject({ updatedAt: 0, localStorageByOrigin: { "https://example.com": { prior: "token" } } });
+      if (operation === "export") expect(initial).toMatchObject({ cookies: [], localStorageByOrigin: {} });
+      expect(final).toEqual(vault({ updatedAt: 2, cookies: [cookie({ hostOnly: true })] }));
+      expect(await readdir(join(f.directory, "auth-vault"))).toHaveLength(1);
+      expect((await readdir(join(f.directory, "auth-vault"))).some((name) => name.endsWith(".tmp"))).toBe(false);
+    } finally { release(); await Promise.allSettled([first, second, last]); }
+  });
+
+  it.each(["bot", "directory"] as const)("allows another %s to finish while one recipient's actual canonical resolution is held", async (separation) => {
+    const f = await fixture(), other = separation === "directory" ? await fixture() : { ...f, botId: "other-bot" };
+    let release!: () => void, entered!: () => void, held = false;
+    const blocked = new Promise<void>((done) => { release = done; }), started = new Promise<void>((done) => { entered = done; });
+    resolutionSchedule.before = (path) => {
+      if (path === f.directory && !held) { held = true; entered(); return blocked; }
+    };
+    const pending = saveEncryptedVault(f.directory, f.botId, f.key, vault({ updatedAt: 1 }));
+    await started;
+    try {
+      await saveEncryptedVault(other.directory, other.botId, other.key, vault({ updatedAt: 2 }));
+      expect((await loadEncryptedVault(other.directory, other.botId, other.key))?.updatedAt).toBe(2);
+    } finally { release(); await pending; }
+    expect((await loadEncryptedVault(f.directory, f.botId, f.key))?.updatedAt).toBe(1);
+    if (separation === "bot") expect(await readdir(join(f.directory, "auth-vault"))).toHaveLength(2);
+  });
+
+  it.each(["save", "load", "export"] as const)("releases %s admission after real ENOTDIR and recovers the exact same recipient", async (operation) => {
+    const f = await fixture(), parent = join(f.directory, "blocked-parent"), directory = join(parent, "child");
+    await writeFile(parent, "not a directory");
+    const browser = qute();
+    const failed = operation === "save" ? saveEncryptedVault(directory, f.botId, f.key, vault()) :
+      operation === "load" ? loadEncryptedVault(directory, f.botId, f.key) : exportFromQutebrowserCdp(browser.client, directory, f.botId, f.key);
+    await expect(failed).rejects.toMatchObject({ code: "ENOTDIR" });
+    expect(browser.calls).toEqual([]);
+    await rm(parent);
+    await mkdir(directory, { recursive: true });
+    await saveEncryptedVault(directory, f.botId, f.key, vault({ updatedAt: 3 }));
+    expect((await loadEncryptedVault(directory, f.botId, f.key))?.updatedAt).toBe(3);
+    expect((await readdir(join(directory, "auth-vault"))).every((name) => name.endsWith(".enc"))).toBe(true);
+  });
+
   it("releases failed transactions so a later export can finish", async () => {
     const f = await fixture();
     await expect(exportFromQutebrowserCdp(qute([{ malformed: true }]).client, f.directory, f.botId, f.key)).rejects.toThrow();
@@ -192,7 +262,8 @@ describe("encrypted Auth Vault transactions", () => {
   });
 
   it("locks the full export transaction, including equivalent data directory aliases", async () => {
-    const f = await fixture();
+    const f = await fixture(), aliasRoot = await fixture(), alias = join(aliasRoot.directory, "alias");
+    await symlink(f.directory, alias, "junction");
     let release!: () => void, entered!: () => void;
     const blocked = new Promise<void>((done) => { release = done; });
     const started = new Promise<void>((done) => { entered = done; });
@@ -202,7 +273,7 @@ describe("encrypted Auth Vault transactions", () => {
     const exporting = exportFromQutebrowserCdp(first.client, f.directory, f.botId, f.key);
     await started;
     const second = qute([], [{ id: "1", url: "https://example.com", entries: {} }]);
-    const clearing = exportFromQutebrowserCdp(second.client, join(f.directory, "."), f.botId, f.key);
+    const clearing = exportFromQutebrowserCdp(second.client, alias, f.botId, f.key);
     await new Promise<void>((done) => setImmediate(done));
     expect(second.calls).toHaveLength(0);
     release(); await exporting; await clearing;
@@ -386,20 +457,27 @@ describe("verified named Qutebrowser export scope", () => {
     const blocked = new Promise<void>((done) => { release = done; }), started = new Promise<void>((done) => { entered = done; }), send = first.client.send;
     first.client.send = async (...args) => { if (args[0] === "Network.getAllCookies") { entered(); await blocked; } return send(...args); };
     const saving = exportFromQutebrowserCdp(first.client, f.directory, f.botId, f.key); await started;
-    let admitted!: () => void, authorityChecks = 0;
-    const canonicalRecipientAdmitted = new Promise<void>((done) => { admitted = done; });
-    const scope = { ...exportScope(f), revoked: false, assertCurrent() { if (this.revoked) throw new Error("revoked audience"); if (++authorityChecks === 4) admitted(); } };
+    const scope = { ...exportScope(f), revoked: false, assertCurrent() { if (this.revoked) throw new Error("revoked audience"); } };
     const pending = exportFromQutebrowserCdp(second.client, f.directory, f.botId, f.key, scope);
     const refused = expect(pending).rejects.toThrow(/authority/);
-    await canonicalRecipientAdmitted;
-    await new Promise<void>((done) => setImmediate(done));
-    expect(authorityChecks).toBe(4);
-    scope.revoked = true; scope.assertCurrent = () => {}; scope.botId = "another-bot"; scope.targetId = "foreign";
-    release(); await saving;
-    await refused;
-    expect(second.calls).toEqual([]);
-    expect((await loadEncryptedVault(f.directory, f.botId, f.key))?.cookies).toEqual([cookie({ hostOnly: true })]);
-    expect(await readdir(join(f.directory, "auth-vault"))).toHaveLength(1);
+    let settled = false;
+    void pending.then(() => { settled = true; }, () => { settled = true; });
+    try {
+      await new Promise<void>((done) => setImmediate(done));
+      expect(settled).toBe(false);
+      expect(second.calls).toEqual([]);
+      scope.revoked = true; scope.assertCurrent = () => {}; scope.botId = "another-bot"; scope.targetId = "foreign";
+      release();
+      const saved = await saving;
+      const committed = await readFile(await vaultPath(f.directory));
+      await refused;
+      expect(second.calls).toEqual([]);
+      expect(await loadEncryptedVault(f.directory, f.botId, f.key)).toEqual(saved);
+      expect(saved.cookies).toEqual([cookie({ hostOnly: true })]);
+      expect(await readFile(await vaultPath(f.directory))).toEqual(committed);
+      expect(await readdir(join(f.directory, "auth-vault"))).toHaveLength(1);
+      expect((await readdir(join(f.directory, "auth-vault"))).some((name) => name.endsWith(".tmp"))).toBe(false);
+    } finally { release(); await Promise.allSettled([saving, pending, refused]); }
   });
 
   it("captures valid scope scalars before awaiting canonical-directory resolution", async () => {

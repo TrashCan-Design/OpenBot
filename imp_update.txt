@@ -281,6 +281,13 @@ the previous Vault intact. Detach every acquired session on the original pinned
 connection even when its owner validator has expired; never transparently
 reconnect cleanup to a replacement connection.
 
+Same lexical data-directory/bot operations must enter a shared FIFO admission
+queue before asynchronous canonical resolution, across save/load/export. Retain
+a separate canonical-recipient full-transaction queue so aliases cannot race.
+Different lexical aliases are ordered by canonical admission; no universal
+invocation ordering across aliases is claimed. Release both queues on errors;
+do not serialize unrelated bots globally or cache mutable symlink resolution.
+
 Add a synchronous commit assertion immediately before atomic rename dispatch,
 preserving unique private temp creation, cleanup and full transaction locking.
 Do not claim rollback/cancellation of an already-dispatched atomic rename. The

@@ -44,6 +44,7 @@ const STORAGE_WORLD = "openbot_auth_vault";
 const MAX_VAULT_BYTES = 16 * 1024 * 1024;
 const MAX_TABS = 64;
 const queues = new Map<string, Promise<void>>();
+const admissions = new Map<string, Promise<void>>();
 const hydratedClients = new WeakSet<QutebrowserCdpClient>();
 const safeCookieText = (value: string) => [...value].every((character) => character.charCodeAt(0) > 32 && character.charCodeAt(0) !== 127 && character !== ";");
 const cookieSchema = z.object({
@@ -129,15 +130,20 @@ async function vaultFile(dataDir: string, botId: string): Promise<string> {
   return join(await canonicalDirectory(dataDir), "auth-vault", name);
 }
 
-async function serialized<T>(file: string, work: () => Promise<T>): Promise<T> {
-  const previous = queues.get(file) ?? Promise.resolve();
+async function serialized<T>(file: string, work: () => Promise<T>, pending = queues): Promise<T> {
+  const previous = pending.get(file) ?? Promise.resolve();
   let release!: () => void;
   const next = new Promise<void>((done) => { release = done; });
   const tail = previous.then(() => next);
-  queues.set(file, tail);
+  pending.set(file, tail);
   await previous;
   try { return await work(); }
-  finally { release(); if (queues.get(file) === tail) queues.delete(file); }
+  finally { release(); if (pending.get(file) === tail) pending.delete(file); }
+}
+
+function recipientAdmission<T>(dataDir: string, botId: string, work: (directory: string) => Promise<T>): Promise<T> {
+  const name = vaultName(botId), directory = resolve(dataDir);
+  return serialized(JSON.stringify([directory, name]), () => work(directory), admissions);
 }
 
 async function readVault(file: string, key: Buffer): Promise<BotAuthVault | null> {
@@ -187,13 +193,19 @@ async function writeVault(file: string, key: Buffer, value: BotAuthVault, assert
 }
 
 export async function saveEncryptedVault(dataDir: string, botId: string, key32: Buffer, vault: BotAuthVault): Promise<void> {
-  const key = keyBytes(key32), file = await vaultFile(dataDir, botId);
-  await serialized(file, async () => { await readVault(file, key); await writeVault(file, key, vault); });
+  const key = keyBytes(key32);
+  return recipientAdmission(dataDir, botId, async (directory) => {
+    const file = await vaultFile(directory, botId);
+    return serialized(file, async () => { await readVault(file, key); await writeVault(file, key, vault); });
+  });
 }
 
 export async function loadEncryptedVault(dataDir: string, botId: string, key32: Buffer): Promise<BotAuthVault | null> {
-  const key = keyBytes(key32), file = await vaultFile(dataDir, botId);
-  return serialized(file, () => readVault(file, key));
+  const key = keyBytes(key32);
+  return recipientAdmission(dataDir, botId, async (directory) => {
+    const file = await vaultFile(directory, botId);
+    return serialized(file, () => readVault(file, key));
+  });
 }
 
 function storageSource(origin: string, entries: Record<string, string>): string {
@@ -411,34 +423,37 @@ export async function exportFromQutebrowserCdp(client: QutebrowserCdpClient, dat
   const scoped = scope === undefined ? undefined : new ScopedQutebrowserExport(client, scope);
   const key = keyBytes(key32), name = vaultName(botId);
   if (scoped && scoped.botId !== botId) throw new ExportScopeError("Qutebrowser export recipient changed.");
-  const directory = await canonicalDirectory(dataDir);
-  scoped?.assertCurrent();
-  if (scoped && await canonicalDirectory(scoped.dataDir) !== directory) throw new ExportScopeError("Qutebrowser export recipient changed.");
-  scoped?.assertCurrent();
-  const file = join(directory, "auth-vault", name);
-  scoped?.assertCurrent();
-  return serialized(file, async () => {
+  return recipientAdmission(dataDir, botId, async (inputDirectory) => {
     scoped?.assertCurrent();
-    const existing = await readVault(file, key);
+    const directory = await canonicalDirectory(inputDirectory);
     scoped?.assertCurrent();
-    await scoped?.identity();
-    const inventory = scoped ? await scoped.send("Network.getAllCookies") : await client.send("Network.getAllCookies");
-    await scoped?.identity();
-    if (!Array.isArray(inventory.cookies) || inventory.cookies.length > 10000) throw new Error("Invalid Auth Vault cookie inventory.");
-    const cookies = inventory.cookies.map((value) => {
-      const row = value as Record<string, unknown>;
-      if (!row || typeof row !== "object" || row.partitionKey !== undefined || row.partitionKeyOpaque || row.browserContextId !== undefined) throw new Error("Unsupported Auth Vault cookie context.");
-      return validCookie({ name: row.name, value: row.value, domain: row.domain, path: row.path ?? "/", expires: row.session === true ? 0 : row.expires, httpOnly: row.httpOnly, secure: row.secure, sameSite: row.sameSite, hostOnly: row.hostOnly });
-    }).filter((cookie) => cookie.expires <= 0 || cookie.expires > Date.now() / 1000);
-    const localStorageByOrigin = { ...existing?.localStorageByOrigin };
-    for (const [origin, entries] of scoped ? await scoped.storage() : await crawlAllLocalStorage(client)) {
-      if (Object.keys(entries).length === 0) delete localStorageByOrigin[origin];
-      else localStorageByOrigin[origin] = entries;
-    }
-    if (scoped) { await scoped.pages(); await scoped.identity(); }
-    const vault: BotAuthVault = { version: 1, updatedAt: Date.now(), cookies, localStorageByOrigin };
-    await writeVault(file, key, vault, scoped?.assertCurrent, scoped ? async () => { await scoped.pages(); await scoped.identity(); } : undefined);
-    return vault;
+    if (scoped && await canonicalDirectory(scoped.dataDir) !== directory) throw new ExportScopeError("Qutebrowser export recipient changed.");
+    scoped?.assertCurrent();
+    const file = join(directory, "auth-vault", name);
+    scoped?.assertCurrent();
+    return serialized(file, async () => {
+      scoped?.assertCurrent();
+      const existing = await readVault(file, key);
+      scoped?.assertCurrent();
+      await scoped?.identity();
+      const inventory = scoped ? await scoped.send("Network.getAllCookies") : await client.send("Network.getAllCookies");
+      await scoped?.identity();
+      if (!Array.isArray(inventory.cookies) || inventory.cookies.length > 10000) throw new Error("Invalid Auth Vault cookie inventory.");
+      const cookies = inventory.cookies.map((value) => {
+        const row = value as Record<string, unknown>;
+        if (!row || typeof row !== "object" || row.partitionKey !== undefined || row.partitionKeyOpaque || row.browserContextId !== undefined) throw new Error("Unsupported Auth Vault cookie context.");
+        return validCookie({ name: row.name, value: row.value, domain: row.domain, path: row.path ?? "/", expires: row.session === true ? 0 : row.expires, httpOnly: row.httpOnly, secure: row.secure, sameSite: row.sameSite, hostOnly: row.hostOnly });
+      }).filter((cookie) => cookie.expires <= 0 || cookie.expires > Date.now() / 1000);
+      const localStorageByOrigin = { ...existing?.localStorageByOrigin };
+      for (const [origin, entries] of scoped ? await scoped.storage() : await crawlAllLocalStorage(client)) {
+        if (Object.keys(entries).length === 0) delete localStorageByOrigin[origin];
+        else localStorageByOrigin[origin] = entries;
+      }
+      if (scoped) { await scoped.pages(); await scoped.identity(); }
+      const vault: BotAuthVault = { version: 1, updatedAt: Date.now(), cookies, localStorageByOrigin };
+      await writeVault(file, key, vault, scoped?.assertCurrent, scoped ? async () => { await scoped.pages(); await scoped.identity(); } : undefined);
+      return vault;
+    });
   });
 }
 
