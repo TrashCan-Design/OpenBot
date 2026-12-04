@@ -47,3 +47,11 @@ The actual isolated control fixture also passed doctor, bot listing and one fake
 Run pnpm exec vitest run with server/browser/auth-vault.test.ts, server/browser-dual-transport.test.ts, server/host/browser.test.ts, server/host/dual-browser.test.ts and the file-size/index-route/verification-docs tests. Use NODE_OPTIONS=--max-old-space-size=4096 for typecheck; normal publication lint/typecheck/i18n hooks remain required. The current immutable4139 full pnpm test is separate, already failing and still incomplete; later && stages cannot be inferred passed.
 
 The actual Obscura native MCP protocol differs from agent_browser_* and needs a complete typed bridge. A secure persisted-state adapter is separately under construction; it is not included as a fake ready provider here. Concrete production provider/authority, guest profiles/ephemeral ports/private tunnel launch/teardown, pinned install/update/image8, complete native manifest/license staging and platform smoke, actual Android/noVNC and Windows shutdown qualification remain unfinished. No ambient PATH substitution, invented engine flag, unsafe isolation/egress bypass, version/release change or upstream synchronization is authorized.
+
+## Verified publication
+
+The corrected subset was published and explicitly refetched at **6dffb6e6269943b38bfcb937ac78c0b2cbbaa17c**, tree **10ab55d3bf0f990ed00f973607da11182f8a5cc5**, on release/0.1.145. The final clean exact-commit seven-file execution passed **229/229,zero failures/skips,exit0**. Normal lint/typecheck4096/i18n hooks passed; no bypass or force update was used. Candidate98 was not published as the branch tip after its failed execution; it is now an ancestor of the corrected published commit.
+
+The subsequent credit stop ended the agents but preserved the boot, workspace and original full test/retention processes. That full run still targets its immutable4139 source and remains separate from this focused publication; no whole-chain success is claimed.
+
+Dedicated post-push continuation: [complete Phase2b master prompt](../handoffs/phase-2b-native-transport-master-prompt.md).

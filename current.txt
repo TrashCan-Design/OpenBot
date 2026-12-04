@@ -914,3 +914,36 @@ Track C — Audit, verification and separately approved release work
   with exactguest/tunnel cleanup0/gone/sourceunchanged. Isolated controlfixture
   doctor/bots/onefakeconversation completed/exit0 and exactlauncherSIGINTexit0.
   Newcleancommit focused verification and normalpushhooks stillrequired.
+
+2026-12-04 Phase2b corrected publication verified
+- Normal cleancommit229/229focusedchecks and lint/typecheck4096/i18n hooks
+  passed. Forkrelease refetch verified6dffb6e6269943b38bfcb937ac78c0b2cbbaa17c,
+  tree10ab55d3bf0f990ed00f973607da11182f8a5cc5. Earlier98candidate failure
+  wasfixed beforetransmission; failedexecutions remainpreserved.
+- Dedicatedpostpush writer owns phase-2b-native-transport-master-prompt.md.
+  Native-state remainsseparateunpublished workunder4required auditcorrections,
+  despite39unit/11namednative checks; no nativeactivation/readiness claim.
+
+2026-12-04 Androidcore pairing/viewer subset readyforpublication
+- Full875/875cases79classes0skips/exit0; independentexacthash/XML rereviewclear.
+  SafeReadResult/unknownregistry handling, routeboundreplacementbearer,
+  winnerboundID preservation, redirectrefusal and strictrelativeviewerURLs.
+  ActualTLS requests/finalregistry and priorfailures retained.
+- Rootadditional appOnboardingScene fifthargument fixturealignment is
+  implementedbutNOTcompiled/executed incore875; appSDK37/device acceptance
+  and authenticatedCustomTabs/noVNC relayremainopen. No auth/Originweakening.
+- Evidence docs/verification/android-pairing-viewer-core-2026-12-04.md.
+  Package0.1.144/layer7/upstream/frozenworkflow/versionrelease rulesunchanged.
+
+2026-12-04 creditstop recovery (sameboot, no environmentrestart)
+- Verified6dffb6e6269943b38bfcb937ac78c0b2cbbaa17c/tree10ab55d3 bothlocal
+  andforkremote, userfastSHAunchanged. Creditsstoppedagents; originalfulltest
+  runner13554/pnpm13571/Vitest13586/monitor17249 remainedalive, norestart.
+- Newer nativeownerreceipts survived:41unit/12actual checks saved15:06-07
+  afterauditrepairs; exacthash/coveragecheck andindependentreaudit stillneeded.
+  Do notrestoreold39/11snapshot orrepeatvalidsetup blindly.
+- Appunitattempt completedexit1/zeroexecuted: SDKlocationmissing. Core875
+  passedalready; additionalappfixtureargalignment remainsunpublished/pending.
+- Newrecoveryagents: nativecorrections, test/storageverification, handoffwriter.
+  Atleast3further specialists followinwaves underroot+3concurrencyceiling.
+  Upstream/frozen/version/security restrictions unchanged; continueunfinished.

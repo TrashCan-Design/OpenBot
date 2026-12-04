@@ -321,6 +321,8 @@ desktop routing, cancellation, and computer authority cleanup.
 
 ## Evidence
 
+The [Android pairing and viewer URL core record](android-pairing-viewer-core-2026-12-04.md) records exhaustive credential handling, route-bound pairing, complete875-case core execution and remaining app/device/noVNC work.
+
 The [named-profile Vault and private transport record](named-profile-vault-transport-2026-12-04.md) records exact context export, independent correction cycles, real byte-channel/native checks and remaining provider gates.
 
 The [4 December executor and native component record](codespaces-recovery-2026-12-04.md) records verified publication, real native failures/successes, restored resources, current test-run limits and remaining activation gates.
