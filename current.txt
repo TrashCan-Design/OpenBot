@@ -876,3 +876,18 @@ Track C — Audit, verification and separately approved release work
   docs/verification/codespaces-recovery-2026-12-04.md and newest5g/5haddenda.
 - Preserve userfast.txt; package0.1.144/layer7/upstream deferral/frozen branches
   and workflow/auth-CDP-claim gates remain. No native product/release claim.
+
+2026-12-04 Phase2b named-profile Vault/private transport subset
+- Optional verified named-context Qute export preserves default context isolation,
+  captures original authority/transport and proves target/context before secrets
+  and after temporary I/O before commit. Strict shared validator exported for
+  native consumers without granting authority or altering validation semantics.
+- Private owned Duplex transport adds bounded actual CDP framing/cleanup and
+  generation invalidation; no endpoint discovery, launcher or ready provider.
+- Independent iterative corrections/reviews clear exact hashes. Vault/host/dual
+  plus two ratchets162passed, transport52passed, actual Qute exec/socat12/12,
+  lostattach5/5 and stable server typecheck0. Native ordinary19/20 staysfailed
+  due strict typed-getterhostOnly; full immutable4139 suite stillnotgreen.
+- Evidence docs/verification/named-profile-vault-transport-2026-12-04.md.
+  Native-state and Android changes remain separately owned/unpublished.
+  Production provider/image/package/platform/release gates remain open.

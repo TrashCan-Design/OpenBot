@@ -217,7 +217,14 @@ export interface BotAuthVault {
 export const SHARED_BROWSER_UA: string;
 export function saveEncryptedVault(dataDir: string, botId: string, key32: Buffer, vault: BotAuthVault): Promise<void>;
 export function loadEncryptedVault(dataDir: string, botId: string, key32: Buffer): Promise<BotAuthVault | null>;
-export function exportFromQutebrowserCdp(client: QutebrowserCdpClient, dataDir: string, botId: string, key32: Buffer): Promise<BotAuthVault>;
+export interface QutebrowserExportScope {
+  readonly botId: string;
+  readonly dataDir: string;
+  readonly targetId: string;
+  readonly browserContextId: string;
+  readonly assertCurrent: () => void;
+}
+export function exportFromQutebrowserCdp(client: QutebrowserCdpClient, dataDir: string, botId: string, key32: Buffer, scope?: QutebrowserExportScope): Promise<BotAuthVault>;
 export function hydrateObscuraForUrl(client: ObscuraHydrationCdp, targetUrl: string, dataDir: string, botId: string, key32: Buffer): Promise<{ hydratedCookies: number; requiresEscalation?: true }>;
 export function requiresEscalation(statusCode: number, finalUrl: string): boolean;
 ```
@@ -228,6 +235,69 @@ Use this unrestricted export capability only on the verified Qutebrowser
 loopback connection. It may call Network.getAllCookies, Target.getTargets /
 attachToTarget / detachFromTarget, and Runtime.evaluate on attached page sessions.
 Never pass its raw transport into Obscura's model-facing execution path.
+
+2026-12-03 verified-context amendment (additive library scope, no native activation):
+The pinned normal Qt profile reports a nonempty browserContextId. Real normal/
+private same-origin probes prove distinct cookie/storage profiles and matching
+page/attached-session Target.getTargetInfo({}) identities. The old blanket page
+context filter loses normal localStorage and cannot clear stale logout state.
+Do not remove that isolation filter or hide/normalize context IDs.
+
+An optional host-only QutebrowserExportScope authorizes one verified named
+profile. Its targetId and browserContextId are required nonempty bounded opaque
+CDP identities. Capture immutable field values and the synchronous validator
+before the first await/queue; validate again inside the canonical recipient's
+serialized transaction. Compare scope.botId and canonical scope.dataDir against
+actual export arguments before any CDP read or recipient write. Host binding
+must also verify physical guest/profile/endpoint/connection generation, logical
+session/thread, resource claim and audience. Scope metadata alone is not proof
+of that physical binding; the concrete provider remains unimplemented.
+
+Without scope, retain default-context-only page selection. Add a strict refusal
+for cookie records carrying browserContextId in both modes; prior raw export
+silently discarded that field, so this is a new security guard. Existing
+partitioned-cookie refusals and all value/domain/path/session/security validation
+remain. Do not invent a Network.getAllCookies browserContextId parameter.
+
+Scoped raw Qutebrowser export may additionally call Target.getTargetInfo({}).
+Call it without targetId on the actual page connection before/after cookie
+acquisition to prove that endpoint's exact page target/context; a browser-level
+endpoint or reconnected/rebound generation fails. The actual normal/private
+probe demonstrates Network.getAllCookies is page-profile scoped on this pin.
+No new command or export scope belongs in ObscuraHydrationCdp, model-facing
+execution or omb-cdp policy. No page-world/global Cookie fallback is permitted.
+
+Inventory must contain exactly one expected page anchor/context. Bound all page
+targets to64 before context filtering; reject malformed/ambiguous scoped target
+identity. Crawl only exact matching context IDs. After attach, capture the
+returned sessionId inside try/finally BEFORE a post-await validator can throw;
+verify Target.getTargetInfo({}) through that top-level sessionId before reading
+storage and after the read. Validate target/context, original endpoint and live
+caller around sensitive awaits and before commit. Original origin equality and
+deterministic empty-wins/unknown-preservation rules remain. Missing/rebound
+anchor, wrong attachment, revoked/stale owner, unsupported identity command or
+failed detach is fatal and must escape the ordinary unreadable-tab catch; leave
+the previous Vault intact. Detach every acquired session on the original pinned
+connection even when its owner validator has expired; never transparently
+reconnect cleanup to a replacement connection.
+
+Add a synchronous commit assertion immediately before atomic rename dispatch,
+preserving unique private temp creation, cleanup and full transaction locking.
+Do not claim rollback/cancellation of an already-dispatched atomic rename. The
+provider transition/action barrier and post-export generation/claim rechecks
+must still prevent destructive stale retirement. An asynchronous validator is
+not a synchronous authorization decision and must fail closed.
+
+Required coverage includes legacy behavior; actual Qt login/export and seeded
+stale-origin logout deletion; real same-origin normal/private exclusion;
+recipient bot/directory mismatch and canonical aliases; malformed/missing/
+duplicate anchor and >64 total pages; mismatched/rebound endpoint/attachment;
+stale queued ownership/connection and cancellation across sensitive awaits;
+attachment cleanup even after cancellation/detach errors; origin changes versus
+unreadable/empty state; pre-rename refusal/no stale commit or temp leak; and the
+new cookie-context refusal. Preserve previous failed native results. HTTP-only
+fixtures do not qualify TLS/Secure/__Host behavior. This amendment does not
+qualify a native provider, hydration path, production egress, package or platform.
 
 First verify whether the pinned Obscura version supports native safe cookie and
 storage injection. Prefer that native path if it meets all isolation requirements.

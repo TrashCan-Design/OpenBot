@@ -11,6 +11,15 @@ export interface QutebrowserCdpClient {
   send(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<Record<string, unknown>>;
 }
 
+/** Host-only authority for one verified named Qutebrowser profile and recipient. */
+export interface QutebrowserExportScope {
+  readonly botId: string;
+  readonly dataDir: string;
+  readonly targetId: string;
+  readonly browserContextId: string;
+  readonly assertCurrent: () => void;
+}
+
 export interface VaultCookie {
   name: string;
   value: string;
@@ -82,7 +91,8 @@ function validCookie(value: unknown): VaultCookie {
   return { ...cookie, domain: `${hostOnly(cookie) ? "" : "."}${host}`, hostOnly: hostOnly(cookie) };
 }
 
-function validVault(value: unknown): BotAuthVault {
+/** Validates and copies untrusted cookie/storage records without granting browser authority. */
+export function validateBrowserAuthVault(value: unknown): BotAuthVault {
   const vault = vaultSchema.parse(value);
   for (const origin of Object.keys(vault.localStorageByOrigin)) if (webUrl(origin).origin !== origin) throw new Error("Invalid Auth Vault storage origin.");
   return { ...vault, cookies: vault.cookies.map(validCookie) };
@@ -109,9 +119,14 @@ async function canonicalDirectory(directory: string): Promise<string> {
   }
 }
 
-async function vaultFile(dataDir: string, botId: string): Promise<string> {
+function vaultName(botId: string): string {
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(botId)) throw new Error("Invalid Auth Vault bot identity.");
-  return join(await canonicalDirectory(dataDir), "auth-vault", `${createHash("sha256").update(botId).digest("hex")}.state.json.enc`);
+  return `${createHash("sha256").update(botId).digest("hex")}.state.json.enc`;
+}
+
+async function vaultFile(dataDir: string, botId: string): Promise<string> {
+  const name = vaultName(botId);
+  return join(await canonicalDirectory(dataDir), "auth-vault", name);
 }
 
 async function serialized<T>(file: string, work: () => Promise<T>): Promise<T> {
@@ -135,26 +150,39 @@ async function readVault(file: string, key: Buffer): Promise<BotAuthVault | null
     const raw = await handle.readFile();
     const decipher = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12));
     decipher.setAuthTag(raw.subarray(12, 28));
-    return validVault(JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8")));
+    return validateBrowserAuthVault(JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8")));
   } finally { await handle.close(); }
 }
 
-async function writeVault(file: string, key: Buffer, value: BotAuthVault): Promise<void> {
-  const plaintext = Buffer.from(JSON.stringify(validVault(value)));
+async function writeVault(file: string, key: Buffer, value: BotAuthVault, assertCurrent?: () => void, beforeCommit?: () => Promise<void>): Promise<void> {
+  const plaintext = Buffer.from(JSON.stringify(validateBrowserAuthVault(value)));
   if (plaintext.length + 28 > MAX_VAULT_BYTES) throw new Error("Auth Vault is too large.");
   const directory = dirname(file);
+  assertCurrent?.();
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+  assertCurrent?.();
   const directoryStat = await fs.lstat(directory);
+  assertCurrent?.();
   if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) throw new Error("Auth Vault directory must be private and real.");
   await fs.chmod(directory, 0o700);
+  assertCurrent?.();
   const iv = randomBytes(12), cipher = createCipheriv("aes-256-gcm", key, iv);
   const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
   try {
     const handle = await fs.open(temporary, "wx", 0o600);
-    try { await handle.writeFile(Buffer.concat([iv, cipher.getAuthTag(), encrypted])); await handle.sync(); }
+    try {
+      assertCurrent?.();
+      await handle.writeFile(Buffer.concat([iv, cipher.getAuthTag(), encrypted]));
+      assertCurrent?.();
+      await handle.sync();
+      assertCurrent?.();
+    }
     finally { await handle.close(); }
+    if (beforeCommit) await beforeCommit();
+    assertCurrent?.();
     await fs.rename(temporary, file);
+    assertCurrent?.();
   } finally { await fs.rm(temporary, { force: true }); }
 }
 
@@ -267,24 +295,149 @@ async function crawlAllLocalStorage(client: QutebrowserCdpClient): Promise<Map<s
   return result;
 }
 
-export async function exportFromQutebrowserCdp(client: QutebrowserCdpClient, dataDir: string, botId: string, key32: Buffer): Promise<BotAuthVault> {
-  const key = keyBytes(key32), file = await vaultFile(dataDir, botId);
+class ExportScopeError extends Error {}
+const cdpIdentity = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 256 && !/\s/u.test(value) && [...value].every((character) => character.charCodeAt(0) > 32 && character.charCodeAt(0) !== 127);
+type ExportPage = { targetId: string; type: "page"; url: string; browserContextId?: string };
+
+class ScopedQutebrowserExport {
+  readonly botId: string;
+  readonly dataDir: string;
+  readonly targetId: string;
+  readonly browserContextId: string;
+  readonly #validator: () => unknown;
+  readonly #send: QutebrowserCdpClient["send"];
+
+  constructor(client: QutebrowserCdpClient, scope: QutebrowserExportScope) {
+    const { botId, dataDir, targetId, browserContextId, assertCurrent } = scope;
+    if (typeof botId !== "string" || typeof dataDir !== "string" || !dataDir || !cdpIdentity(targetId) || !cdpIdentity(browserContextId) || typeof assertCurrent !== "function") throw new ExportScopeError("Invalid Qutebrowser export scope.");
+    this.botId = botId; this.dataDir = dataDir; this.targetId = targetId; this.browserContextId = browserContextId;
+    this.#validator = assertCurrent.bind(scope);
+    this.#send = client.send.bind(client);
+    this.assertCurrent();
+  }
+
+  assertCurrent = (): void => {
+    try {
+      const result = this.#validator();
+      if (result !== undefined) {
+        // An async validator must not leave a rejected promise unobserved.
+        void Promise.resolve(result).catch(() => undefined);
+        throw new ExportScopeError("Qutebrowser export requires synchronous authority.");
+      }
+    } catch (error) {
+      if (error instanceof ExportScopeError) throw error;
+      throw new ExportScopeError("Qutebrowser export authority expired.");
+    }
+  };
+
+  async send(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<Record<string, unknown>> {
+    this.assertCurrent();
+    try { return await this.#send(method, params, sessionId); }
+    finally { this.assertCurrent(); }
+  }
+
+  async identity(targetId = this.targetId, sessionId?: string): Promise<void> {
+    let reply;
+    try { reply = await this.send("Target.getTargetInfo", {}, sessionId); }
+    catch { throw new ExportScopeError("Qutebrowser export identity proof failed."); }
+    const info = reply.targetInfo as Record<string, unknown> | undefined;
+    if (!info || info.type !== "page" || info.targetId !== targetId || info.browserContextId !== this.browserContextId) throw new ExportScopeError("Qutebrowser export context changed.");
+  }
+
+  async pages(): Promise<ExportPage[]> {
+    const { targetInfos } = await this.send("Target.getTargets");
+    if (!Array.isArray(targetInfos)) throw new ExportScopeError("Invalid Qutebrowser export inventory.");
+    const pages: ExportPage[] = [], ids = new Set<string>();
+    for (const raw of targetInfos) {
+      if (!raw || typeof raw !== "object" || typeof raw.type !== "string") throw new ExportScopeError("Invalid Qutebrowser export inventory.");
+      if (raw.type !== "page") continue;
+      if (pages.length >= MAX_TABS) throw new ExportScopeError("Too many Auth Vault browser tabs.");
+      if (!cdpIdentity(raw.targetId) || typeof raw.url !== "string" || (raw.browserContextId !== undefined && !cdpIdentity(raw.browserContextId)) || ids.has(raw.targetId)) throw new ExportScopeError("Invalid Qutebrowser export page identity.");
+      ids.add(raw.targetId); pages.push(raw as ExportPage);
+    }
+    if (!pages.some((page) => page.targetId === this.targetId && page.browserContextId === this.browserContextId)) throw new ExportScopeError("Qutebrowser export anchor disappeared.");
+    return pages.filter((page) => page.browserContextId === this.browserContextId).sort((a, b) => a.targetId.localeCompare(b.targetId));
+  }
+
+  async detach(sessionId: string): Promise<void> {
+    try { await this.#send("Target.detachFromTarget", { sessionId }); }
+    catch { throw new ExportScopeError("Qutebrowser export detach failed."); }
+    this.assertCurrent();
+  }
+
+  async storage(): Promise<Map<string, Record<string, string>>> {
+    const result = new Map<string, Record<string, string>>();
+    for (const target of await this.pages()) {
+      await this.identity();
+      let origin: string;
+      try { origin = webUrl(target.url).origin; } catch { continue; }
+      let sessionId: string | undefined;
+      try {
+        this.assertCurrent();
+        let attached;
+        try { attached = await this.#send("Target.attachToTarget", { targetId: target.targetId, flatten: true }); }
+        catch {
+          this.assertCurrent();
+          await this.identity();
+          if (target.targetId === this.targetId) throw new ExportScopeError("Qutebrowser export anchor attachment failed.");
+          continue;
+        }
+        if (cdpIdentity(attached.sessionId)) sessionId = attached.sessionId;
+        this.assertCurrent();
+        if (!sessionId) throw new ExportScopeError("Invalid Qutebrowser export page session.");
+        await this.identity(target.targetId, sessionId);
+        let evaluated;
+        try { evaluated = await this.send("Runtime.evaluate", { expression: pageStorageExpression, returnByValue: true }, sessionId); }
+        catch (error) { if (error instanceof ExportScopeError) throw error; }
+        await this.identity(target.targetId, sessionId);
+        if (!evaluated?.exceptionDetails) {
+          const parsed = z.object({ result: z.object({ value: z.object({ origin: z.string(), entries: storageSchema }) }) }).safeParse(evaluated);
+          if (parsed.success && parsed.data.result.value.origin === origin && Object.keys(result.get(origin) ?? { unknown: "" }).length > 0) result.set(origin, parsed.data.result.value.entries);
+        }
+      } catch (error) {
+        if (error instanceof ExportScopeError) throw error;
+        this.assertCurrent();
+        throw new ExportScopeError("Qutebrowser export attachment failed.");
+      } finally {
+        if (sessionId) await this.detach(sessionId);
+      }
+      await this.identity();
+    }
+    return result;
+  }
+}
+
+export async function exportFromQutebrowserCdp(client: QutebrowserCdpClient, dataDir: string, botId: string, key32: Buffer, scope?: QutebrowserExportScope): Promise<BotAuthVault> {
+  const scoped = scope === undefined ? undefined : new ScopedQutebrowserExport(client, scope);
+  const key = keyBytes(key32), name = vaultName(botId);
+  if (scoped && scoped.botId !== botId) throw new ExportScopeError("Qutebrowser export recipient changed.");
+  const directory = await canonicalDirectory(dataDir);
+  scoped?.assertCurrent();
+  if (scoped && await canonicalDirectory(scoped.dataDir) !== directory) throw new ExportScopeError("Qutebrowser export recipient changed.");
+  scoped?.assertCurrent();
+  const file = join(directory, "auth-vault", name);
+  scoped?.assertCurrent();
   return serialized(file, async () => {
+    scoped?.assertCurrent();
     const existing = await readVault(file, key);
-    const inventory = await client.send("Network.getAllCookies");
+    scoped?.assertCurrent();
+    await scoped?.identity();
+    const inventory = scoped ? await scoped.send("Network.getAllCookies") : await client.send("Network.getAllCookies");
+    await scoped?.identity();
     if (!Array.isArray(inventory.cookies) || inventory.cookies.length > 10000) throw new Error("Invalid Auth Vault cookie inventory.");
     const cookies = inventory.cookies.map((value) => {
       const row = value as Record<string, unknown>;
-      if (!row || typeof row !== "object" || row.partitionKey !== undefined || row.partitionKeyOpaque) throw new Error("Unsupported Auth Vault cookie context.");
+      if (!row || typeof row !== "object" || row.partitionKey !== undefined || row.partitionKeyOpaque || row.browserContextId !== undefined) throw new Error("Unsupported Auth Vault cookie context.");
       return validCookie({ name: row.name, value: row.value, domain: row.domain, path: row.path ?? "/", expires: row.session === true ? 0 : row.expires, httpOnly: row.httpOnly, secure: row.secure, sameSite: row.sameSite, hostOnly: row.hostOnly });
     }).filter((cookie) => cookie.expires <= 0 || cookie.expires > Date.now() / 1000);
     const localStorageByOrigin = { ...existing?.localStorageByOrigin };
-    for (const [origin, entries] of await crawlAllLocalStorage(client)) {
+    for (const [origin, entries] of scoped ? await scoped.storage() : await crawlAllLocalStorage(client)) {
       if (Object.keys(entries).length === 0) delete localStorageByOrigin[origin];
       else localStorageByOrigin[origin] = entries;
     }
+    if (scoped) { await scoped.pages(); await scoped.identity(); }
     const vault: BotAuthVault = { version: 1, updatedAt: Date.now(), cookies, localStorageByOrigin };
-    await writeVault(file, key, vault);
+    await writeVault(file, key, vault, scoped?.assertCurrent, scoped ? async () => { await scoped.pages(); await scoped.identity(); } : undefined);
     return vault;
   });
 }
