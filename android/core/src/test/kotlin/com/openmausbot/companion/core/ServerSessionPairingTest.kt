@@ -148,14 +148,20 @@ class ServerSessionPairingTest {
         val saved = assertNotNull(Connection.parse("https://mini.example")).copy(id = "saved-computer")
         Fixture(saved = saved).use { fixture ->
             fixture.session.awaitRestored()
+            fixture.tokens.values[saved.id] = "private-desktop-token"
             fixture.tokens.readIds.clear()
             fixture.tokens.readFailure = IOException("private secure-storage diagnostic")
 
             fixture.session.pair(fixture.invite, "server-repair")
 
             assertTrue(fixture.tokens.readIds.isEmpty())
-            assertEquals(saved.id, fixture.store.saved?.id)
-            assertEquals(mapOf(saved.id to "omb_sess_fixture"), fixture.tokens.values)
+            val pairedServer = assertNotNull(fixture.store.saved)
+            assertNotEquals(saved.id, pairedServer.id)
+            assertEquals("env-fixture", pairedServer.serverEnvironmentId)
+            assertEquals(mapOf(
+                saved.id to "private-desktop-token",
+                pairedServer.id to "omb_sess_fixture",
+            ), fixture.tokens.values)
             val post = fixture.requests.single { it.url.encodedPath == "/api/auth/pair" }
             val body = CompanionJson.parseToJsonElement(Buffer().also { post.body!!.writeTo(it) }.readUtf8()).jsonObject
             assertNull(post.header("Authorization"))
