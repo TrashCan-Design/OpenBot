@@ -449,7 +449,9 @@ class SessionInviteLifecycleTest {
         onboardingStore = InMemoryOnboardingStore(),
         deviceNameProvider = { "Pixel" },
         clientFactory = { connection, token -> CompanionClient(connection, token) },
-        pairFn = pairOutcomeFn,
+        pairFn = { connection, credential, deviceName, requestId, _ ->
+            pairOutcomeFn(connection, credential, deviceName, requestId)
+        },
         eventsFn = { _, _, _ -> events() },
         hydrateFn = { _, _ -> Fleet(emptyList(), emptyList()) },
         metadataFn = { throw APIError.Status(404) },

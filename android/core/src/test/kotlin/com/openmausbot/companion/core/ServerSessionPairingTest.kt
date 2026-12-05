@@ -10,6 +10,9 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.*
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
+import java.util.concurrent.TimeUnit
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
@@ -37,6 +40,127 @@ class ServerSessionPairingTest {
             assertNull(body["cookie"])
             assertEquals("/.well-known/openbot/environment", fixture.requests.first().url.encodedPath)
             assertTrue(fixture.requests.none { it.url.encodedPath == "/api/pair" })
+        }
+    }
+
+    @Test
+    fun anUnrelatedHttpsWinnerNeverReceivesOrOverwritesTheSavedComputersToken() = runBlocking<Unit> {
+        val certificate = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+        val serverCertificates = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+        val clientCertificates = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+        okhttp3.mockwebserver.MockWebServer().use { trusted ->
+            okhttp3.mockwebserver.MockWebServer().use { other ->
+                trusted.useHttps(serverCertificates.sslSocketFactory(), false)
+                other.useHttps(serverCertificates.sslSocketFactory(), false)
+                trusted.start()
+                other.start()
+                val trustedRoute = assertNotNull(CompanionEndpoint.create(
+                    trusted.url("/").toString(), CompanionEndpointKind.HOSTED, 100,
+                ))
+                val otherRoute = assertNotNull(CompanionEndpoint.create(
+                    other.url("/").toString(), CompanionEndpointKind.HOSTED, 0,
+                ))
+                val saved = assertNotNull(Connection.parse(trustedRoute.url)).copy(id = "saved-computer", name = "A")
+                var persisted = ConnectionRegistry(listOf(saved), saved.id)
+                val connections = object : ConnectionStore {
+                    override suspend fun load() = persisted.activeConnection
+                    override suspend fun save(connection: Connection) { error("registry write required") }
+                    override suspend fun clear() { error("registry must not be cleared") }
+                    override suspend fun loadRegistry() = ConnectionRegistryRestore(persisted, false)
+                    override suspend fun saveRegistry(registry: ConnectionRegistry) { persisted = registry }
+                }
+                val tokens = Tokens().apply { values[saved.id] = "private-computer-a-token" }
+                trusted.enqueue(okhttp3.mockwebserver.MockResponse().setBody("""{"app":"openbot"}"""))
+                other.enqueue(okhttp3.mockwebserver.MockResponse().setBody("""{"app":"openbot"}"""))
+                other.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(201).setBody(
+                    CompanionJson.encodeToString(PairResponse(
+                        "computer-b-token", PairedDevice("b", "Pixel", 1.0, 1.0), "B",
+                        endpoints = listOf(otherRoute, trustedRoute),
+                    )),
+                ))
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                val http = OkHttpClient.Builder()
+                    .sslSocketFactory(clientCertificates.sslSocketFactory(), clientCertificates.trustManager).build()
+                val session = Session(
+                    scope, connections, tokens, InMemoryOnboardingStore(), { "Pixel" }, httpClient = http,
+                    eventsFn = { _, _, _ -> flow { awaitCancellation() } },
+                    hydrateFn = { _, _ -> Fleet(emptyList(), emptyList()) },
+                    metadataFn = { throw APIError.Status(404) },
+                )
+                try {
+                    session.awaitRestored()
+                    session.pair(saved.copy(
+                        host = otherRoute.host, port = otherRoute.port, activeEndpoint = otherRoute,
+                        endpoints = listOf(otherRoute, trustedRoute),
+                    ), "123456", "bound-to-winning-computer")
+
+                    assertEquals(2, persisted.connections.size)
+                    assertEquals(saved, persisted.connection(saved.id))
+                    val added = assertNotNull(session.connection.value)
+                    assertNotEquals(saved.id, added.id)
+                    assertEquals(otherRoute, added.activeEndpoint)
+                    assertEquals(added.id, persisted.activeConnectionId)
+                    assertEquals(mapOf(saved.id to "private-computer-a-token", added.id to "computer-b-token"), tokens.values)
+                    val health = assertNotNull(other.takeRequest(5, TimeUnit.SECONDS))
+                    val post = assertNotNull(other.takeRequest(5, TimeUnit.SECONDS))
+                    assertEquals("/api/health", health.path)
+                    assertEquals("/api/pair", post.path)
+                    val raw = post.body.readUtf8()
+                    val body = CompanionJson.parseToJsonElement(raw).jsonObject
+                    assertNull(body["replacesToken"])
+                    assertFalse(raw.contains("private-computer-a-token"))
+                    assertNull(post.getHeader("Authorization"))
+                    assertEquals("bound-to-winning-computer", body["pairRequestId"]?.jsonPrimitive?.content)
+                } finally {
+                    session.disconnect()
+                    scope.cancel()
+                    http.connectionPool.evictAll()
+                    http.dispatcher.executorService.shutdown()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun serverIdentityChangingDuringRedemptionNeverCommitsTheReturnedBearer() = runBlocking<Unit> {
+        Fixture { request ->
+            if (request.url.encodedPath == "/api/auth/pair") {
+                200 to """{"token":"untrusted-bearer","session":{"id":"s1","label":"Pixel","scopes":["client"]},"environment":{"environmentId":"different-server","label":"changed"}}"""
+            } else null
+        }.use { fixture ->
+            val error = assertFailsWith<IllegalStateException> {
+                fixture.session.pair(fixture.invite, "identity-change")
+            }
+            assertEquals("The server changed while pairing. Scan a new code and try again.", error.message)
+            assertNull(fixture.store.saved)
+            assertTrue(fixture.tokens.values.isEmpty())
+            assertEquals(0, fixture.streamStarts)
+            assertEquals(
+                listOf("/.well-known/openbot/environment", "/api/auth/pair"),
+                fixture.requests.map { it.url.encodedPath },
+            )
+            assertTrue(fixture.requests.all { it.header("Authorization") == null })
+        }
+    }
+
+    @Test
+    fun serverPairingDoesNotSendOrReadADesktopReplacementBearer() = runBlocking<Unit> {
+        val saved = assertNotNull(Connection.parse("https://mini.example")).copy(id = "saved-computer")
+        Fixture(saved = saved).use { fixture ->
+            fixture.session.awaitRestored()
+            fixture.tokens.readIds.clear()
+            fixture.tokens.readFailure = IOException("private secure-storage diagnostic")
+
+            fixture.session.pair(fixture.invite, "server-repair")
+
+            assertTrue(fixture.tokens.readIds.isEmpty())
+            assertEquals(saved.id, fixture.store.saved?.id)
+            assertEquals(mapOf(saved.id to "omb_sess_fixture"), fixture.tokens.values)
+            val post = fixture.requests.single { it.url.encodedPath == "/api/auth/pair" }
+            val body = CompanionJson.parseToJsonElement(Buffer().also { post.body!!.writeTo(it) }.readUtf8()).jsonObject
+            assertNull(post.header("Authorization"))
+            assertNull(body["replacesToken"])
+            assertEquals("server-repair", body["attemptId"]?.jsonPrimitive?.content)
         }
     }
 
@@ -277,9 +401,14 @@ class ServerSessionPairingTest {
     }
     private class Tokens : TokenStore {
         val values = mutableMapOf<String, String>()
+        val readIds = mutableListOf<String>()
+        var readFailure: Exception? = null
         override suspend fun save(connectionId: String, token: String) { values[connectionId] = token }
-        override suspend fun read(connectionId: String): TokenStore.ReadResult =
-            values[connectionId]?.let { TokenStore.ReadResult.Found(it) } ?: TokenStore.ReadResult.Missing
+        override suspend fun read(connectionId: String): TokenStore.ReadResult {
+            readIds += connectionId
+            readFailure?.let { throw it }
+            return values[connectionId]?.let { TokenStore.ReadResult.Found(it) } ?: TokenStore.ReadResult.Missing
+        }
         override suspend fun remove(connectionId: String) { values.remove(connectionId) }
     }
 }

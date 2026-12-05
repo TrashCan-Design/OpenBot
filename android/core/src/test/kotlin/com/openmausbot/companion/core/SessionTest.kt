@@ -16,6 +16,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
@@ -258,10 +260,8 @@ class SessionTest {
         assertEquals("Miguel's computer", stored.name)
     }
 
-    // Only a local winner narrows consent. When hosted HTTPS redeems a Tailscale QR, the
-    // tailnet the person chose stays a fallback, exactly as a single-route invite always kept it.
     @Test
-    fun aProtectedWinnerKeepsTheRouteTheInviteSelected() = runTest {
+    fun aProtectedWinnerPinsConsentToHttpsAndExcludesCleartextFallback() = runTest {
         val connections = FakeConnectionStore()
         val tailnet = assertNotNull(
             CompanionEndpoint.create("http://mac.tail1234.ts.net:8810", CompanionEndpointKind.TAILNET, 0),
@@ -294,8 +294,12 @@ class SessionTest {
         advanceUntilIdle()
 
         val stored = assertNotNull(connections.saved)
-        assertEquals(setOf(CompanionEndpointKind.TAILNET, CompanionEndpointKind.HOSTED), stored.allowedRouteKinds)
-        assertEquals(listOf(tailnet.url, hosted.url), stored.endpoints.orEmpty().map { it.url })
+        assertEquals(setOf(CompanionEndpointKind.HOSTED), stored.allowedRouteKinds)
+        assertEquals(listOf(hosted.url), stored.endpoints.orEmpty().map { it.url })
+        assertEquals(listOf(hosted.url), stored.automaticEndpoints.map { it.url })
+        assertEquals(hosted, stored.activeEndpoint)
+        assertEquals(hosted.url, stored.pairingConsentOrigin)
+        assertFalse(stored.allowsEndpoint(tailnet))
     }
 
     @Test
@@ -1117,6 +1121,382 @@ class SessionTest {
         assertEquals(2, persisted.connections.size)
         assertEquals("other", persisted.activeConnection?.name)
         assertEquals("other", session.connection.value?.name)
+    }
+
+    @Test
+    fun failedRegistryReadNeverRedeemsOrOverwritesAndRecoveryRetainsExistingComputers() = runTest {
+        val saved = Connection(id = "saved", name = "Mac", host = "192.168.1.2", port = 8810)
+        val inner = FakeConnectionStore(saved)
+        var unavailable = true
+        var writes = 0
+        val connections = object : ConnectionStore by inner {
+            override suspend fun loadRegistry(): ConnectionRegistryRestore {
+                if (unavailable) throw IllegalStateException("registry is unreadable")
+                return inner.loadRegistry()
+            }
+            override suspend fun saveRegistry(registry: ConnectionRegistry) {
+                writes++
+                inner.saveRegistry(registry)
+            }
+        }
+        val tokens = FakeTokenStore().apply { this.saved[saved.id] = "old-token" }
+        val requests = mutableListOf<String>()
+        val session = session(
+            connectionStore = connections,
+            tokenStore = tokens,
+            pairReplacementFn = { invited, _, _, requestId, replacesToken ->
+                assertNull(replacesToken)
+                requests += requestId
+                PairingOutcome(PairResponse("new-token", PairedDevice("d2", "Pixel", 1.0, 1.0), "Other"), invited)
+            },
+            events = { _, _ -> flow { awaitCancellation() } },
+        )
+        session.awaitRestored()
+        assertEquals(Session.RestoreState.Pending, session.restoreState.value)
+        val qr = "omb_pair_" + "e".repeat(43)
+        session.receivePairingURL("openmausbot://pair?address=192.168.1.99:8810&token=$qr")
+        val invite = assertNotNull(session.pairingInvite.value)
+        repeat(2) {
+            val error = assertFailsWith<APIError.Transport> { session.pair(invite, "registry-retry") }
+            assertEquals(Session.STORAGE_UNAVAILABLE_MESSAGE, error.message)
+            assertEquals(Session.STORAGE_UNAVAILABLE_MESSAGE, session.actionError)
+            assertTrue(requests.isEmpty())
+            assertEquals(0, writes)
+            assertEquals(saved, inner.saved)
+            assertEquals(mapOf(saved.id to "old-token"), tokens.saved)
+            assertEquals(invite, session.pairingInvite.value)
+        }
+
+        unavailable = false
+        session.pair(invite, "registry-retry")
+
+        assertEquals(listOf("registry-retry"), requests)
+        val persisted = inner.loadRegistry().registry
+        assertEquals(2, persisted.connections.size)
+        assertEquals(saved, persisted.connection(saved.id))
+        assertEquals("old-token", tokens.saved[saved.id])
+        assertEquals("new-token", tokens.saved[assertNotNull(session.connection.value).id])
+        assertEquals(Session.RestoreState.Ready, session.restoreState.value)
+    }
+
+    @Test
+    fun knownRegistryWithLockedActiveTokenCanAddADifferentComputerWithoutReadingItsToken() = runTest {
+        val saved = Connection(id = "saved", name = "Mac", host = "192.168.1.2", port = 8810)
+        val connections = FakeConnectionStore(saved)
+        val inner = FakeTokenStore().apply {
+            this.saved[saved.id] = "locked-token"
+            unavailable[saved.id] = TokenStore.ReadResult.Unavailable(locked = true, message = "locked")
+        }
+        var reads = 0
+        val tokens = object : TokenStore by inner {
+            override suspend fun read(connectionId: String): TokenStore.ReadResult {
+                reads++
+                return inner.read(connectionId)
+            }
+        }
+        var pairCalls = 0
+        val session = session(
+            connectionStore = connections,
+            tokenStore = tokens,
+            pairReplacementFn = { invited, _, _, _, replacesToken ->
+                pairCalls++
+                assertNull(replacesToken)
+                PairingOutcome(PairResponse("other-token", PairedDevice("d2", "Pixel", 1.0, 1.0), "Other"), invited)
+            },
+            events = { _, _ -> flow { awaitCancellation() } },
+        )
+        session.awaitRestored()
+        assertEquals(Session.RestoreState.Pending, session.restoreState.value)
+        assertEquals(1, reads)
+        session.pair(Connection(name = "Other", host = "192.168.1.99", port = 8810), "123456")
+
+        assertEquals(1, reads)
+        assertEquals(1, pairCalls)
+        assertEquals(2, connections.loadRegistry().registry.connections.size)
+        assertEquals(saved, connections.loadRegistry().registry.connection(saved.id))
+        assertEquals("locked-token", inner.saved[saved.id])
+        assertEquals("other-token", inner.saved[assertNotNull(session.connection.value).id])
+        assertEquals(Session.RestoreState.Ready, session.restoreState.value)
+    }
+
+    @Test
+    fun replacementUsesOnlyTheMatchedRoutesTokenAndKeepsItsSavedIdentity() = runTest {
+        val saved = Connection(id = "saved", name = "Mac", host = "192.168.1.2", port = 8810)
+        val connections = FakeConnectionStore(saved)
+        val tokens = FakeTokenStore().apply { this.saved[saved.id] = "existing-device-token" }
+        val requests = mutableListOf<Pair<String, String?>>()
+        val session = session(
+            connectionStore = connections,
+            tokenStore = tokens,
+            pairReplacementFn = { invited, _, _, requestId, replacesToken ->
+                requests += requestId to replacesToken?.tokenFor(saved)
+                assertNull(replacesToken?.tokenFor(assertNotNull(Connection.parse("https://unrelated.example:9443"))))
+                assertFalse(replacesToken.toString().contains("existing-device-token"))
+                PairingOutcome(
+                    PairResponse("replacement-device-token", PairedDevice("d2", "Pixel", 1.0, 1.0), "Mac"),
+                    invited,
+                )
+            },
+            events = { _, _ -> flow { awaitCancellation() } },
+        )
+        session.awaitRestored()
+        session.pair(saved.copy(id = "untrusted-invite-id"), "123456", "replacement-request")
+
+        assertEquals(listOf<Pair<String, String?>>("replacement-request" to "existing-device-token"), requests)
+        assertEquals(saved.id, session.connection.value?.id)
+        assertEquals(listOf(saved.id), connections.loadRegistry().registry.connections.map { it.id })
+        assertEquals(mapOf(saved.id to "replacement-device-token"), tokens.saved)
+        assertFalse(CompanionJson.encodeToString(connections.loadRegistry().registry).contains("device-token"))
+    }
+
+    @Test
+    fun replacementAndSavedIdentityShareCanonicalHttpsAuthorityMatching() = runTest {
+        val saved = assertNotNull(Connection.parse("https://COMPUTER.example:443/")).copy(id = "saved")
+        val invited = assertNotNull(Connection.parse("https://computer.example")).copy(id = "invite")
+        val connections = FakeConnectionStore(saved)
+        val tokens = FakeTokenStore().apply { this.saved[saved.id] = "old-token" }
+        var calls = 0
+        val session = session(
+            connectionStore = connections,
+            tokenStore = tokens,
+            pairReplacementFn = { actual, _, _, _, replacement ->
+                assertEquals("old-token", assertNotNull(replacement).tokenFor(actual))
+                calls++
+                PairingOutcome(PairResponse("new-token", PairedDevice("d2", "Pixel", 1.0, 1.0), "Mac"), actual)
+            },
+            events = { _, _ -> flow { awaitCancellation() } },
+        )
+        session.awaitRestored()
+        session.pair(invited, "123456")
+
+        assertEquals(1, calls)
+        assertEquals(saved.id, session.connection.value?.id)
+        assertEquals(1, connections.loadRegistry().registry.connections.size)
+        assertEquals(mapOf(saved.id to "new-token"), tokens.saved)
+    }
+
+    @Test
+    fun matchingInviteIdOnADifferentRouteDoesNotExposeTheSavedToken() = runTest {
+        val saved = Connection(id = "saved", name = "Mac", host = "192.168.1.2", port = 8810)
+        val tokens = FakeTokenStore().apply { this.saved[saved.id] = "private-existing-token" }
+        var paired = false
+        val session = session(
+            connectionStore = FakeConnectionStore(saved),
+            tokenStore = tokens,
+            pairReplacementFn = { invited, _, _, _, replacesToken ->
+                assertNull(replacesToken)
+                paired = true
+                throw PairingRouteError(listOf(invited.displayAddress))
+            },
+        )
+        session.awaitRestored()
+
+        assertFailsWith<PairingRouteError> {
+            session.pair(saved.copy(host = "192.168.1.99"), "123456")
+        }
+        assertTrue(paired)
+        assertEquals(saved, session.connection.value)
+        assertEquals(mapOf(saved.id to "private-existing-token"), tokens.saved)
+    }
+
+    @Test
+    fun genuinelyMissingReplacementTokenAllowsPairingWithoutClaimingToReplaceIt() = runTest {
+        val saved = Connection(id = "saved", name = "Mac", host = "192.168.1.2", port = 8810)
+        val tokens = FakeTokenStore().apply { this.saved[saved.id] = "old-token" }
+        val connections = FakeConnectionStore(saved)
+        var calls = 0
+        val session = session(
+            connectionStore = connections,
+            tokenStore = tokens,
+            pairReplacementFn = { invited, _, _, _, replacesToken ->
+                assertNull(replacesToken)
+                calls++
+                PairingOutcome(PairResponse("new-token", PairedDevice("d2", "Pixel", 1.0, 1.0), "Mac"), invited)
+            },
+            events = { _, _ -> flow { awaitCancellation() } },
+        )
+        session.awaitRestored()
+        tokens.saved.remove(saved.id)
+        session.pair(saved.copy(id = "new-invite-id"), "123456")
+
+        assertEquals(1, calls)
+        assertEquals(saved.id, session.connection.value?.id)
+        assertEquals(mapOf(saved.id to "new-token"), tokens.saved)
+        assertEquals(1, connections.loadRegistry().registry.connections.size)
+    }
+
+    @Test
+    fun unreadableReplacementTokenStopsBeforeRedemptionAndPreservesQrForRetry() = runTest {
+        for (locked in listOf(true, false)) {
+            val saved = Connection(id = "saved-$locked", name = "Mac", host = "192.168.1.2", port = 8810)
+            val connections = FakeConnectionStore(saved)
+            val tokens = FakeTokenStore().apply { this.saved[saved.id] = "old-token" }
+            val requestIds = mutableListOf<String>()
+            val qr = "omb_pair_" + (if (locked) "a" else "b").repeat(43)
+            val session = session(
+                connectionStore = connections,
+                tokenStore = tokens,
+                pairReplacementFn = { invited, seenCredential, _, requestId, replacesToken ->
+                    assertEquals(qr, seenCredential)
+                    assertEquals("old-token", replacesToken?.tokenFor(saved))
+                    requestIds += requestId
+                    PairingOutcome(PairResponse("new-token", PairedDevice("d2", "Pixel", 1.0, 1.0), "Mac"), invited)
+                },
+                events = { _, _ -> flow { awaitCancellation() } },
+            )
+            session.awaitRestored()
+            session.receivePairingURL("openmausbot://pair?address=192.168.1.2:8810&token=$qr")
+            tokens.unavailable[saved.id] = TokenStore.ReadResult.Unavailable(locked, "private-token-detail")
+
+            val error = assertFailsWith<APIError.Transport> {
+                session.pair(assertNotNull(session.pairingInvite.value), "same-request-$locked")
+            }
+            val expected = if (locked) "Unlock this phone, then try pairing again." else Session.STORAGE_UNAVAILABLE_MESSAGE
+            assertEquals(expected, error.message)
+            assertEquals(expected, session.actionError)
+            assertTrue(requestIds.isEmpty())
+            assertEquals(saved, session.connection.value)
+            assertEquals(saved, connections.saved)
+            assertEquals(mapOf(saved.id to "old-token"), tokens.saved)
+            assertEquals(qr, session.pairingInvite.value?.credential)
+
+            tokens.unavailable.remove(saved.id)
+            session.pair(assertNotNull(session.pairingInvite.value), "same-request-$locked")
+            assertEquals(listOf("same-request-$locked"), requestIds)
+            assertEquals(mapOf(saved.id to "new-token"), tokens.saved)
+            assertEquals(saved.id, session.connection.value?.id)
+        }
+    }
+
+    @Test
+    fun thrownReplacementReadIsSanitizedAndRemainsRetryable() = runTest {
+        val saved = Connection(id = "saved", name = "Mac", host = "192.168.1.2", port = 8810)
+        val inner = FakeTokenStore().apply { this.saved[saved.id] = "old-token" }
+        var failRead = false
+        val tokens = object : TokenStore by inner {
+            override suspend fun read(connectionId: String): TokenStore.ReadResult {
+                if (failRead) throw IllegalStateException("secret-token-and-keystore-detail")
+                return inner.read(connectionId)
+            }
+        }
+        var calls = 0
+        val session = session(
+            connectionStore = FakeConnectionStore(saved),
+            tokenStore = tokens,
+            pairReplacementFn = { invited, _, _, requestId, replacesToken ->
+                assertEquals("retry-read", requestId)
+                assertEquals("old-token", replacesToken?.tokenFor(saved))
+                calls++
+                PairingOutcome(PairResponse("new-token", PairedDevice("d2", "Pixel", 1.0, 1.0), "Mac"), invited)
+            },
+            events = { _, _ -> flow { awaitCancellation() } },
+        )
+        session.awaitRestored()
+        failRead = true
+        val qr = "omb_pair_" + "c".repeat(43)
+        val error = assertFailsWith<APIError.Transport> { session.pair(saved, qr, "retry-read") }
+        assertEquals(Session.STORAGE_UNAVAILABLE_MESSAGE, error.message)
+        assertEquals(Session.STORAGE_UNAVAILABLE_MESSAGE, session.actionError)
+        assertEquals(0, calls)
+        assertEquals(saved, session.connection.value)
+        assertEquals(mapOf(saved.id to "old-token"), inner.saved)
+
+        failRead = false
+        session.pair(saved, qr, "retry-read")
+        assertEquals(1, calls)
+        assertEquals(mapOf(saved.id to "new-token"), inner.saved)
+    }
+
+    @Test
+    fun cancelledReplacementReadCannotRedeemOrOverwriteAndTheSameQrCanRetry() = runTest {
+        val saved = Connection(id = "saved", name = "Mac", host = "192.168.1.2", port = 8810)
+        val inner = FakeTokenStore().apply { this.saved[saved.id] = "old-token" }
+        val readStarted = CompletableDeferred<Unit>()
+        var blockRead = false
+        val tokens = object : TokenStore by inner {
+            override suspend fun read(connectionId: String): TokenStore.ReadResult {
+                if (blockRead) {
+                    readStarted.complete(Unit)
+                    awaitCancellation()
+                }
+                return inner.read(connectionId)
+            }
+        }
+        var calls = 0
+        val session = session(
+            connectionStore = FakeConnectionStore(saved),
+            tokenStore = tokens,
+            pairReplacementFn = { invited, _, _, requestId, replacesToken ->
+                assertEquals("cancelled-read-retry", requestId)
+                assertEquals("old-token", replacesToken?.tokenFor(saved))
+                calls++
+                PairingOutcome(PairResponse("new-token", PairedDevice("d2", "Pixel", 1.0, 1.0), "Mac"), invited)
+            },
+            events = { _, _ -> flow { awaitCancellation() } },
+        )
+        session.awaitRestored()
+        val qr = "omb_pair_" + "d".repeat(43)
+        blockRead = true
+        val attempt = launch { session.pair(saved, qr, "cancelled-read-retry") }
+        readStarted.await()
+        attempt.cancel()
+        attempt.join()
+        assertTrue(attempt.isCancelled)
+        assertEquals(0, calls)
+        assertEquals(saved, session.connection.value)
+        assertEquals(mapOf(saved.id to "old-token"), inner.saved)
+        assertNull(session.actionError)
+
+        blockRead = false
+        session.pair(saved, qr, "cancelled-read-retry")
+        assertEquals(1, calls)
+        assertEquals(mapOf(saved.id to "new-token"), inner.saved)
+    }
+
+    @Test
+    fun cancellationAfterANonCancellableReadDiscardsItsResultBeforePairing() = runTest {
+        for (result in listOf(
+            TokenStore.ReadResult.Found("old-token"),
+            TokenStore.ReadResult.Unavailable(locked = true, message = "locked"),
+        )) {
+            val saved = Connection(id = "saved", name = "Mac", host = "192.168.1.2", port = 8810)
+            val inner = FakeTokenStore().apply { this.saved[saved.id] = "old-token" }
+            val readStarted = CompletableDeferred<Unit>()
+            val releaseRead = CompletableDeferred<Unit>()
+            var blockRead = false
+            val tokens = object : TokenStore by inner {
+                override suspend fun read(connectionId: String): TokenStore.ReadResult {
+                    if (!blockRead) return inner.read(connectionId)
+                    return withContext(NonCancellable) {
+                        readStarted.complete(Unit)
+                        releaseRead.await()
+                        result
+                    }
+                }
+            }
+            var calls = 0
+            val session = session(
+                connectionStore = FakeConnectionStore(saved),
+                tokenStore = tokens,
+                pairReplacementFn = { _, _, _, _, _ ->
+                    calls++
+                    error("cancelled lookup must not dispatch pairing")
+                },
+            )
+            session.awaitRestored()
+            blockRead = true
+            val attempt = launch { session.pair(saved, "123456", "cancelled-lookup") }
+            readStarted.await()
+            attempt.cancel()
+            releaseRead.complete(Unit)
+            attempt.join()
+
+            assertTrue(attempt.isCancelled)
+            assertEquals(0, calls)
+            assertEquals(saved, session.connection.value)
+            assertEquals(mapOf(saved.id to "old-token"), inner.saved)
+            assertNull(session.actionError)
+        }
     }
 
     @Test
@@ -2137,7 +2517,7 @@ class SessionTest {
             deviceNameProvider = { "Pixel" },
             notificationSink = RecordingNotifications(),
             clientFactory = { connection, token -> CompanionClient(connection, token) },
-            pairFn = { _, _, _, _ -> error("pair not expected") },
+            pairFn = { _, _, _, _, _ -> error("pair not expected") },
             eventsFn = { _, _, _ ->
                 opens++
                 flow { throw APIError.Status(401, "revoked") }
@@ -2163,6 +2543,10 @@ class SessionTest {
             { connection, credential, deviceName, _ ->
                 PairingOutcome(pairFn(connection, credential, deviceName), connection)
             },
+        pairReplacementFn: suspend (Connection, String, String, String, PairingReplacement?) -> PairingOutcome =
+            { connection, credential, deviceName, requestId, _ ->
+                pairOutcomeFn(connection, credential, deviceName, requestId)
+            },
         events: (String?, Boolean) -> Flow<StreamFrame> = { _, _ -> emptyFlow() },
         hydrate: suspend () -> Fleet = { Fleet(emptyList(), emptyList()) },
         notifications: NotificationSink = RecordingNotifications(),
@@ -2179,7 +2563,7 @@ class SessionTest {
         deviceNameProvider = { "Pixel" },
         notificationSink = notifications,
         clientFactory = clientFactory,
-        pairFn = pairOutcomeFn,
+        pairFn = pairReplacementFn,
         eventsFn = { _, since, screens -> events(since, screens) },
         hydrateFn = { _, _ -> hydrate() },
         metadataFn = metadata,

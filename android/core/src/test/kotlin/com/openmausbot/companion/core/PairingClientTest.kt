@@ -175,7 +175,7 @@ class PairingClientTest {
             CREDENTIAL,
             "Pixel",
             requestId,
-            stub.client,
+            client = stub.client,
         )
 
         assertEquals(tailnet, outcome.connection.activeEndpoint)
@@ -225,7 +225,7 @@ class PairingClientTest {
             CREDENTIAL,
             "Pixel",
             requestId,
-            stub.client,
+            client = stub.client,
         )
 
         assertEquals(tailnet, outcome.connection.activeEndpoint)
@@ -255,7 +255,7 @@ class PairingClientTest {
                 CREDENTIAL,
                 "Pixel",
                 requestId,
-                stub.client,
+                client = stub.client,
             )
         }
         val outcome = CompanionClient.pairFirstReachable(
@@ -263,7 +263,7 @@ class PairingClientTest {
             CREDENTIAL,
             "Pixel",
             requestId,
-            stub.client,
+            client = stub.client,
         )
 
         assertEquals("omb_device", outcome.response.token)

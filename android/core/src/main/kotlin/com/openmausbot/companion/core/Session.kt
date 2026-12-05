@@ -47,7 +47,7 @@ class Session(
     private val clientFactory: (Connection, String?) -> CompanionClient = { connection, token ->
         CompanionClient(connection, token, httpClient)
     },
-    private val pairFn: suspend (Connection, String, String, String, String?) -> PairingOutcome =
+    private val pairFn: suspend (Connection, String, String, String, PairingReplacement?) -> PairingOutcome =
         { connection, credential, deviceName, pairRequestId, replacesToken ->
             CompanionClient.pairFirstReachable(
                 connection = connection,
@@ -137,6 +137,7 @@ class Session(
     val pairingRequested: StateFlow<Boolean> = _pairingRequested.asStateFlow()
 
     private var registry = ConnectionRegistry()
+    private var registryLoaded = false
     private var client: CompanionClient? = null
 
     /**
@@ -225,6 +226,13 @@ class Session(
     ) {
         awaitRestored()
         gate.withLock {
+            if (!registryLoaded) {
+                restoreLocked()
+                if (!registryLoaded) {
+                    _actionError.value = STORAGE_UNAVAILABLE_MESSAGE
+                    throw APIError.Transport(STORAGE_UNAVAILABLE_MESSAGE)
+                }
+            }
             if (pairingInFlight) throw PairingInProgressException()
             // An unsafe address has not submitted the code. Let the user correct it and retry.
             if (PairingInvite.normalizedServerCode(credential) != null) connection.requireServerTransport()
@@ -247,8 +255,14 @@ class Session(
                 } else {
                     connection
                 }
+                val replacesToken = if (PairingInvite.normalizedServerCode(credential) == null) {
+                    replacementToken(invited)
+                } else {
+                    null
+                }
+                currentCoroutineContext().ensureActive()
                 val (pairedConnection, pairedToken) = try {
-                    redeemPairing(invited, credential, deviceName, pairRequestId)
+                    redeemPairing(invited, credential, deviceName, pairRequestId, replacesToken)
                 } catch (error: Throwable) {
                     if (error is kotlinx.coroutines.CancellationException) throw error
                     // Nothing authoritative was heard, or the credential never left the phone:
@@ -264,7 +278,12 @@ class Session(
                 var stored = pairedConnection
                 val winner = stored.activeEndpoint
                     ?: CompanionEndpoint.direct(stored.host, stored.port, priority = 10_000)
-                registry.matchingConnection(stored)?.let { existing -> stored = stored.copy(id = existing.id) }
+                val existing = matchingSavedConnection(listOfNotNull(winner))
+                stored = stored.copy(
+                    id = existing?.id
+                        ?: stored.id.takeUnless { registry.connection(it) != null }
+                        ?: UUID.randomUUID().toString(),
+                )
                 val firstPairing = registry.connections.isEmpty()
                 val updatedRegistry = registry.upsert(stored)
 
@@ -306,11 +325,43 @@ class Session(
         connect()
     }
 
+    private fun matchingSavedConnection(routes: List<CompanionEndpoint>): Connection? =
+        registry.connections.firstOrNull { saved ->
+            saved.orderedEndpoints.any { known -> routes.any { PairingReplacement.sameRoute(known, it) } }
+        }
+
+    private suspend fun replacementToken(invited: Connection): PairingReplacement? {
+        val existing = matchingSavedConnection(invited.pairingEndpoints) ?: return null
+        val stored = try {
+            tokenStore.read(existing.id)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            _actionError.value = STORAGE_UNAVAILABLE_MESSAGE
+            throw APIError.Transport(STORAGE_UNAVAILABLE_MESSAGE)
+        }
+        currentCoroutineContext().ensureActive()
+        return when (stored) {
+            is TokenStore.ReadResult.Found -> PairingReplacement.fromSavedConnection(existing, stored.token)
+            TokenStore.ReadResult.Missing -> null
+            is TokenStore.ReadResult.Unavailable -> {
+                val message = if (stored.locked) {
+                    "Unlock this phone, then try pairing again."
+                } else {
+                    STORAGE_UNAVAILABLE_MESSAGE
+                }
+                _actionError.value = message
+                throw APIError.Transport(message)
+            }
+        }
+    }
+
     private suspend fun redeemPairing(
         invited: Connection,
         credential: String,
         deviceName: String,
         requestId: String,
+        replacesToken: PairingReplacement?,
     ): Pair<Connection, String> {
         val serverCode = PairingInvite.normalizedServerCode(credential)
         if (serverCode != null) {
@@ -332,7 +383,6 @@ class Session(
                 serverScopes = paired.session.scopes,
             ) to paired.token
         }
-        val replacesToken = registry.matchingConnection(invited)?.let { tokenStore.read(it.id) }
         val outcome = pairFn(invited, credential, deviceName, requestId, replacesToken)
         val paired = outcome.response
         val winner = outcome.connection.activeEndpoint
@@ -737,6 +787,7 @@ class Session(
     private suspend fun restoreFromStoresLocked() {
         val restoredRegistry = connectionStore.loadRegistry()
         registry = restoredRegistry.registry.normalized()
+        registryLoaded = true
         _connections.value = registry.connections
         if (restoredRegistry.migratedLegacyConnection) {
             // The old record is still intact until a v1 write succeeds. A

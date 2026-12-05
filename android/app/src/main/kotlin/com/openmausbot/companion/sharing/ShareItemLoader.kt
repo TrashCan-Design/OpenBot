@@ -123,7 +123,12 @@ object ShareItemLoader {
                     val copied = copyUri(resolver, intent, uri, inbox, kind)
                     attachmentBytes += copied.bytes
                     if (attachmentBytes > SharePolicy.MAXIMUM_TOTAL_ATTACHMENT_BYTES) {
-                        throw ShareLoadException(SharePolicy.tooLarge("Those files together", 50))
+                        throw ShareLoadException(
+                            SharePolicy.tooLarge(
+                                "Those files together",
+                                SharePolicy.MAXIMUM_TOTAL_ATTACHMENT_BYTES / (1_024 * 1_024),
+                            ),
+                        )
                     }
                     attachments += copied
                 }
