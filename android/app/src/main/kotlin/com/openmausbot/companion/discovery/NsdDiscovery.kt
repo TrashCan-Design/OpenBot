@@ -455,10 +455,9 @@ internal fun browseDiscoveryFlow(
 @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
 internal class ServiceInfoResolver(
     private val unregister: (NsdManager.ServiceInfoCallback) -> Unit,
-) {
     private val registered: MutableSet<NsdManager.ServiceInfoCallback> =
-        Collections.newSetFromMap(ConcurrentHashMap())
-
+        Collections.newSetFromMap(ConcurrentHashMap()),
+) {
     /** Test / diagnostics: registrations still listening. */
     val outstanding: Int get() = registered.size
 
@@ -512,9 +511,7 @@ internal class ServiceInfoResolver(
 
     /** Release every registration still listening — the browse is closing. */
     fun stopAll() {
-        val pending = registered.toList()
-        registered.clear()
-        pending.forEach { runCatching { unregister(it) } }
+        registered.toList().forEach(::release)
     }
 
     private fun release(callback: NsdManager.ServiceInfoCallback) {

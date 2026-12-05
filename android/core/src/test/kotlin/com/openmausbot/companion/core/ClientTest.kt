@@ -197,6 +197,26 @@ class ClientTest {
     }
 
     @Test
+    fun cloudDesktopJoinRejectsRedirectsWithoutContactingAnotherServer() = runBlocking {
+        MockWebServer().use { other ->
+            other.start()
+            other.enqueue(json("""{"joinUrl":"https://desktop.example/session/fresh"}"""))
+            for (status in listOf(302, 307, 308)) {
+                server.enqueue(MockResponse().setResponseCode(status).setHeader("Location", other.url("/redirected")))
+
+                val error = assertFailsWith<APIError.Status> { client.cloudDesktop("b1") }
+
+                assertEquals(status, error.code)
+                val request = assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                assertEquals("POST", request.method)
+                assertEquals("/api/bots/b1/computer/join", request.path)
+                assertEquals("Bearer device-token", request.getHeader("Authorization"))
+                assertEquals(0, other.requestCount)
+            }
+        }
+    }
+
+    @Test
     fun cloudDesktopNormalizesRelayResponseOverTheAuthenticatedTlsConnection() = runBlocking {
         val certificate = HeldCertificate.Builder().addSubjectAlternativeName("companion.example").build()
         val serverCertificates = HandshakeCertificates.Builder().heldCertificate(certificate).build()

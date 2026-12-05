@@ -5,6 +5,9 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -1092,6 +1095,67 @@ class NsdDiscoveryLifecycleTest {
         serviceName = "openbot-lifecycle"
         serviceType = NsdDiscovery.SERVICE_TYPE
         port = 8810
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class NsdResolverReleaseRaceTest {
+    @Test
+    fun callbackBetweenCleanupSnapshotAndRemovalCannotUnregisterTwice() {
+        val backing = ConcurrentHashMap.newKeySet<NsdManager.ServiceInfoCallback>()
+        val armed = AtomicBoolean()
+        val completedInSnapshot = AtomicBoolean()
+        val executor = Executors.newSingleThreadExecutor()
+        val callbacks = mutableListOf<NsdManager.ServiceInfoCallback>()
+        val unregistered = CopyOnWriteArrayList<NsdManager.ServiceInfoCallback>()
+        val answers = CopyOnWriteArrayList<NsdServiceInfo>()
+        val info = NsdServiceInfo().apply {
+            serviceName = "openbot-snapshot-race"
+            serviceType = NsdDiscovery.SERVICE_TYPE
+            port = 8810
+        }
+        val registered = object : AbstractMutableSet<NsdManager.ServiceInfoCallback>() {
+            override val size: Int get() = backing.size
+            override fun add(element: NsdManager.ServiceInfoCallback): Boolean = backing.add(element)
+            override fun remove(element: NsdManager.ServiceInfoCallback): Boolean = backing.remove(element)
+            override fun iterator(): MutableIterator<NsdManager.ServiceInfoCallback> {
+                val iterator = backing.iterator()
+                return object : MutableIterator<NsdManager.ServiceInfoCallback> {
+                    override fun next(): NsdManager.ServiceInfoCallback = iterator.next()
+                    override fun remove() = iterator.remove()
+                    override fun hasNext(): Boolean {
+                        val hasNext = iterator.hasNext()
+                        if (!hasNext && armed.compareAndSet(true, false)) {
+                            executor.submit { callbacks.first().onServiceUpdated(info) }.get(5, TimeUnit.SECONDS)
+                            completedInSnapshot.set(true)
+                        }
+                        return hasNext
+                    }
+                }
+            }
+        }
+        val resolver = ServiceInfoResolver(unregister = { unregistered += it }, registered = registered)
+        repeat(2) {
+            resolver.resolve(register = { callbacks += it }, onResolved = { answer ->
+                if (answer != null) answers += answer
+            })
+        }
+        try {
+            armed.set(true)
+            resolver.stopAll()
+            assertTrue(completedInSnapshot.get())
+            assertEquals(1, answers.size)
+            assertEquals(0, resolver.outstanding)
+            assertEquals(2, unregistered.size)
+            callbacks.forEach { callback -> assertEquals(1, unregistered.count { it === callback }) }
+            resolver.stopAll()
+            callbacks.forEach { it.onServiceUpdated(info) }
+            assertEquals(2, unregistered.size)
+            callbacks.forEach { callback -> assertEquals(1, unregistered.count { it === callback }) }
+        } finally {
+            executor.shutdownNow()
+        }
     }
 }
 

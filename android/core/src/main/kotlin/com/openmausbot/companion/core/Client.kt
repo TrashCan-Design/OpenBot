@@ -13,6 +13,8 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
@@ -929,7 +931,8 @@ class CompanionClient(
     }
 
     suspend fun cloudDesktop(botId: String): CloudDesktopSession {
-        val body = send<JsonObject>(makeRequest("POST", "/api/bots/${segment(botId)}/computer/join"))
+        val joinClient = actionClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        val body = send<JsonObject>(makeRequest("POST", "/api/bots/${segment(botId)}/computer/join"), joinClient)
         return try {
             val raw = body["joinUrl"] as? JsonPrimitive
             if (raw == null || !raw.isString) throw SerializationException("Missing cloud desktop URL")
@@ -1413,6 +1416,7 @@ class CompanionClient(
             pairRequestId: String = UUID.randomUUID().toString(),
             replacesToken: PairingReplacement? = null,
             client: OkHttpClient = OkHttpClient(),
+            replacementForRoute: suspend (Connection) -> PairingReplacement? = { replacesToken },
         ): PairingOutcome {
             val endpoints = connection.pairingEndpoints
             val attemptedRoutes = endpoints.map(CompanionEndpoint::url)
@@ -1425,13 +1429,15 @@ class CompanionClient(
                 val winnerIndex = firstHealthy(remaining, client, failures)
                     ?: throw unreachable()
                 val (route, winner) = remaining.removeAt(winnerIndex)
+                val replacement = replacementForRoute(winner)
+                currentCoroutineContext().ensureActive()
                 try {
                     val response = pair(
                         connection = winner,
                         credential = credential,
                         deviceName = deviceName,
                         pairRequestId = pairRequestId,
-                        replacesToken = replacesToken,
+                        replacesToken = replacement,
                         client = client,
                     )
                     return PairingOutcome(response, winner)

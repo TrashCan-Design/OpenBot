@@ -2,6 +2,7 @@ package com.openmausbot.companion.core
 
 import java.net.ConnectException
 import java.net.UnknownHostException
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -34,6 +35,12 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 
@@ -1217,6 +1224,117 @@ class SessionTest {
         assertEquals("locked-token", inner.saved[saved.id])
         assertEquals("other-token", inner.saved[assertNotNull(session.connection.value).id])
         assertEquals(Session.RestoreState.Ready, session.restoreState.value)
+    }
+
+    @Test
+    fun desktopPairingDoesNotReadOrReplaceAServerSessionOnTheSameOrigin() = runTest {
+        val desktop = assertNotNull(Connection.parse("https://computer.example"))
+        val savedServer = desktop.copy(id = "server-session", serverEnvironmentId = "server-environment")
+        val connections = FakeConnectionStore(savedServer)
+        val inner = FakeTokenStore().apply { saved[savedServer.id] = "private-account-token" }
+        val reads = mutableListOf<String>()
+        val tokens = object : TokenStore by inner {
+            override suspend fun read(connectionId: String): TokenStore.ReadResult {
+                reads += connectionId
+                return inner.read(connectionId)
+            }
+        }
+        val session = session(
+            connectionStore = connections,
+            tokenStore = tokens,
+            pairReplacementFn = { invited, _, _, _, replacement ->
+                assertNull(replacement)
+                PairingOutcome(PairResponse("desktop-token", PairedDevice("d2", "Pixel", 1.0, 1.0), "Mac"), invited)
+            },
+            events = { _, _ -> flow { awaitCancellation() } },
+        )
+        session.awaitRestored()
+        reads.clear()
+
+        session.pair(desktop, "123456")
+
+        assertTrue(reads.isEmpty())
+        val registry = connections.loadRegistry().registry
+        assertEquals(2, registry.connections.size)
+        assertEquals(savedServer, registry.connection(savedServer.id))
+        assertEquals("private-account-token", inner.saved[savedServer.id])
+        val paired = assertNotNull(session.connection.value)
+        assertFalse(paired.pairedWithServer)
+        assertTrue(paired.id != savedServer.id)
+        assertEquals("desktop-token", inner.saved[paired.id])
+    }
+
+    @Test
+    fun eachHealthyPairingRouteReadsOnlyItsOwnSavedTokenImmediatelyBeforePost() = runTest {
+        for (retryA in listOf(false, true)) {
+            val routeA = assertNotNull(CompanionEndpoint.create("http://192.168.1.1:8810", CompanionEndpointKind.LAN, 0))
+            val routeB = assertNotNull(CompanionEndpoint.create("http://192.168.1.2:8810", CompanionEndpointKind.LAN, 1))
+            val savedA = Connection(id = "saved-A", name = "A", host = routeA.host, port = routeA.port, activeEndpoint = routeA)
+            val savedB = Connection(id = "saved-B", name = "B", host = routeB.host, port = routeB.port, activeEndpoint = routeB)
+            val connections = FakeConnectionStore().apply {
+                saveRegistry(ConnectionRegistry.restoring(listOf(savedA, savedB), savedA.id))
+            }
+            val inner = FakeTokenStore().apply {
+                saved[savedA.id] = "token-A"
+                saved[savedB.id] = "token-B"
+                if (!retryA) unavailable[savedA.id] = TokenStore.ReadResult.Unavailable(true, "locked")
+            }
+            val operations = CopyOnWriteArrayList<String>()
+            val tokens = object : TokenStore by inner {
+                override suspend fun read(connectionId: String): TokenStore.ReadResult {
+                    operations += "read:$connectionId"
+                    return inner.read(connectionId)
+                }
+            }
+            val posts = CopyOnWriteArrayList<Pair<String, Map<String, String>>>()
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                val isA = request.url.host == routeA.host
+                val isHealth = request.url.encodedPath == "/api/health"
+                val status = if (isA && (!isHealth || !retryA)) 502 else 200
+                if (!isHealth) {
+                    val body = okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+                    val fields = CompanionJson.parseToJsonElement(body).jsonObject
+                        .mapValues { it.value.jsonPrimitive.content }
+                    posts += request.url.host to fields
+                    operations += "post:${request.url.host}"
+                }
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(status).message("fixture")
+                    .body((if (isHealth) """{"app":"openbot"}""" else
+                        """{"token":"new-B-token","device":{"id":"d2","name":"Pixel","createdAt":1.0,"lastSeenAt":1.0},"serverName":"B"}""")
+                        .toResponseBody()).build()
+            }.build()
+            val session = Session(
+                scope = backgroundScope,
+                connectionStore = connections,
+                tokenStore = tokens,
+                onboardingStore = InMemoryOnboardingStore(),
+                deviceNameProvider = { "Pixel" },
+                httpClient = http,
+                eventsFn = { _, _, _ -> flow { awaitCancellation() } },
+                hydrateFn = { _, _ -> Fleet(emptyList(), emptyList()) },
+                metadataFn = { throw APIError.Status(404) },
+            )
+            session.awaitRestored()
+            operations.clear()
+            val invite = savedA.copy(id = "invite", endpoints = listOf(routeA, routeB))
+                .establishingRoutePolicyFromInvite(everyLocalRoute = true)
+
+            session.pair(invite, "123456", "same-request")
+
+            assertEquals(if (retryA) listOf(
+                "read:saved-A", "post:${routeA.host}", "read:saved-B", "post:${routeB.host}",
+            ) else listOf("read:saved-B", "post:${routeB.host}"), operations.toList())
+            assertEquals(if (retryA) listOf(routeA.host, routeB.host) else listOf(routeB.host), posts.map { it.first })
+            posts.forEach { (host, fields) ->
+                assertEquals(if (host == routeA.host) "token-A" else "token-B", fields["replacesToken"])
+                assertEquals("same-request", fields["pairRequestId"])
+            }
+            assertEquals(savedB.id, session.connection.value?.id)
+            assertEquals(savedA, connections.loadRegistry().registry.connection(savedA.id))
+            assertEquals("token-A", inner.saved[savedA.id])
+            assertEquals("new-B-token", inner.saved[savedB.id])
+        }
     }
 
     @Test
@@ -2563,7 +2681,9 @@ class SessionTest {
         deviceNameProvider = { "Pixel" },
         notificationSink = notifications,
         clientFactory = clientFactory,
-        pairFn = pairReplacementFn,
+        pairFn = { connection, credential, deviceName, requestId, replacementForRoute ->
+            pairReplacementFn(connection, credential, deviceName, requestId, replacementForRoute(connection))
+        },
         eventsFn = { _, since, screens -> events(since, screens) },
         hydrateFn = { _, _ -> hydrate() },
         metadataFn = metadata,
