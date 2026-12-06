@@ -38,10 +38,10 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], application = OpenMausApp::class)
 @OptIn(ExperimentalCoroutinesApi::class)
 class DesktopViewerServiceTest {
-    private val app: OpenMausApp get() = RuntimeEnvironment.getApplication()
+    private val app: OpenMausApp get() = RuntimeEnvironment.getApplication() as OpenMausApp
 
     @Test fun nullOrStaleRestartNeverResurrectsADesktopOrForegroundNotification() {
         val controller = Robolectric.buildService(DesktopViewerService::class.java).create()
