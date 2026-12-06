@@ -195,7 +195,10 @@ android {
             // Composition tests render real frames, and the conversation screen
             // in particular drives enough of them that the Gradle default heap
             // runs out before the swipe being tested can land.
-            all { test -> test.maxHeapSize = "2g" }
+            all { test ->
+                test.maxHeapSize = "2g"
+                test.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+            }
         }
     }
 }
