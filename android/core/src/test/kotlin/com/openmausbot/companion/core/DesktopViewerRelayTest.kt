@@ -68,6 +68,43 @@ class DesktopViewerRelayTest {
         }
     }
 
+    @Test fun nativeCrossSiteDocumentNavigationRequiresTheExactCapabilityAndCannotFetchResourcesOrUpgrade() = runBlocking {
+        MockWebServer().use { upstream ->
+            upstream.start()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val handle = handle(upstream)
+            val relay = DesktopViewerRelay(handle, scope)
+            try {
+                val url = relay.start()
+                val host = "127.0.0.1:${url.port}"
+                val prefix = url.path.removeSuffix("vnc.html")
+                fun request(path: String, mode: String, destination: String, requestHost: String = host, extra: String = ""): Int =
+                    Socket("127.0.0.1", url.port).use { socket ->
+                        socket.soTimeout = 2000
+                        socket.getOutputStream().write(("GET $path HTTP/1.1\r\nHost: $requestHost\r\n" +
+                            "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: $mode\r\nSec-Fetch-Dest: $destination\r\n$extra\r\n").toByteArray())
+                        socket.getInputStream().bufferedReader().readLine().split(' ')[1].toInt()
+                    }
+                upstream.enqueue(MockResponse().setBody("trusted-page"))
+                assertEquals(200, request(url.path, "navigate", "document"))
+                assertEquals("/vps-viewer/$id/vnc.html", assertNotNull(upstream.takeRequest(2, TimeUnit.SECONDS)).path)
+                assertEquals(403, request(url.path, "navigate", "document", requestHost = "outside.example"))
+                assertEquals(403, request(url.path, "navigate", "document", extra = "Origin: https://outside.example\r\n"))
+                assertEquals(404, request("/wrong-capability/vnc.html", "navigate", "document"))
+                assertEquals(403, request("${url.path}?other=1", "navigate", "document"))
+                assertEquals(403, request(url.path, "navigate", "document", extra = "Content-Length: 1\r\n"))
+                assertEquals(403, request(url.path, "navigate", "document", extra = "Transfer-Encoding: chunked\r\n"))
+                assertEquals(403, request(url.path, "navigate", "iframe"))
+                assertEquals(403, request(url.path, "cors", "document"))
+                assertEquals(403, request("${prefix}metadata", "navigate", "document"))
+                assertEquals(403, request("${prefix}core/rfb.js", "no-cors", "script"))
+                assertEquals(403, request("${prefix}websockify", "websocket", "empty", extra = "Origin: http://$host\r\n"))
+                assertEquals(403, request(url.path, "navigate", "document", extra = "Upgrade: websocket\r\n"))
+                assertEquals(1, upstream.requestCount)
+            } finally { relay.close(); handle.close(); scope.cancel() }
+        }
+    }
+
     @Test fun upstreamRedirectNeverContactsAnotherServer() = runBlocking {
         MockWebServer().use { upstream -> MockWebServer().use { outside ->
             upstream.start(); outside.start()

@@ -96,7 +96,6 @@ class DesktopViewerRelay(
         }
         if (headers["host"] != "127.0.0.1:${server.localPort}" ||
             headers["origin"]?.let { it != origin } == true ||
-            headers["sec-fetch-site"] == "cross-site" ||
             headers.containsKey("transfer-encoding") || headers["content-length"]?.let { it != "0" } == true) {
             return refuse(output, 403)
         }
@@ -104,6 +103,9 @@ class DesktopViewerRelay(
         val prefix = "/$capability/"
         if (!first[1].startsWith(prefix)) return refuse(output, 404)
         val resource = first[1].removePrefix(prefix)
+        val documentNavigation = resource == "vnc.html" && headers["sec-fetch-mode"] == "navigate" &&
+            headers["sec-fetch-dest"] == "document" && !headers.containsKey("upgrade")
+        if (headers["sec-fetch-site"] == "cross-site" && !documentNavigation) return refuse(output, 403)
         if (resource == "websockify") return upgrade(socket, input, output, headers)
         if (headers.containsKey("upgrade")) return refuse(output, 400)
         val call = try { handle.resource(resource) } catch (_: Exception) { return refuse(output, 404) }
