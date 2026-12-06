@@ -2,6 +2,7 @@ package com.openmausbot.companion.core
 
 import java.net.URI
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -136,9 +137,14 @@ class Session(
     /** Pairing may be opened while the current computer stays live. */
     val pairingRequested: StateFlow<Boolean> = _pairingRequested.asStateFlow()
 
+    private val desktopViewers = ConcurrentHashMap.newKeySet<ViewerHandle>()
     private var registry = ConnectionRegistry()
     private var registryLoaded = false
-    private var client: CompanionClient? = null
+    @Volatile private var client: CompanionClient? = null
+        set(value) {
+            if (field !== value) desktopViewers.toList().forEach { it.invalidate() }
+            field = value
+        }
 
     /**
      * A browser-live transport on the route the session is already using.
@@ -147,7 +153,7 @@ class Session(
      * this and nothing else, and handing out the client would let any caller
      * reach every route the companion has.
      */
-    fun browserLive(): BrowserLiveTransport? = client?.browserLive()
+    fun browserLive(threadId: String? = null): BrowserLiveTransport? = client?.browserLive(threadId)
     private var token: String? = null
     private var rotation = CandidateRotation(emptyList())
     private var streamJob: Job? = null
@@ -700,6 +706,7 @@ class Session(
     }
 
     private fun stopActiveRuntimeLocked() {
+        desktopViewers.toList().forEach { it.invalidate() }
         attachmentDownloads.clear()
         streamGeneration += 1
         streamJob?.cancel()
@@ -1776,6 +1783,27 @@ class Session(
             is Chat.BotChat -> interrupt(chat.bot)
             is Chat.RoomChat -> perform { it.interruptRoom(chat.room.id, chat.room.threadId) }
         }
+    }
+
+    suspend fun openDesktopViewer(forBot: Bot): ViewerHandle {
+        val source = client ?: throw APIError.Transport("This computer is offline.")
+        val connectionId = _connection.value?.id
+        val selected = _state.value.bot(forBot.id)?.forTask(forBot.threadId)
+            ?: throw APIError.Transport("This conversation is no longer available.")
+        val target = selected.desktopViewerTarget
+            ?: throw APIError.Transport("This computer does not offer a supported desktop viewer.")
+        val current = { client === source && _connection.value?.id == connectionId &&
+            _status.value !is Status.Unauthorized && _state.value.bot(forBot.id)?.forTask(forBot.threadId)?.let {
+                it.desktopViewerTarget == target
+            } == true }
+        val handle = source.desktopViewer(forBot.id, forBot.threadId, target == DesktopViewerTarget.LOCAL_VM, current)
+        desktopViewers.add(handle)
+        handle.onInvalidated {
+            desktopViewers.remove(handle)
+            scope.launch { runCatching { handle.close() } }
+        }
+        if (!current()) { handle.close(); throw APIError.Transport("The computer changed while the desktop was opening.") }
+        return handle
     }
 
     suspend fun cloudDesktop(forBot: Bot): URI {

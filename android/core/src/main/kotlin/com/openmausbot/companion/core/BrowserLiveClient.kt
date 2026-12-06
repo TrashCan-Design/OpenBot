@@ -204,12 +204,13 @@ class BrowserLiveTransport internal constructor(
     private val streamClient: OkHttpClient,
     private val actionClient: OkHttpClient,
     private val verifyConnection: suspend () -> Unit = {},
+    private val threadId: String? = null,
 ) {
     private val jsonMedia = "application/json".toMediaType()
 
     private fun request(path: String): Request.Builder =
         Request.Builder()
-            .url(base.newBuilder().encodedPath(path).build())
+            .url(base.newBuilder().encodedPath(path).apply { threadId?.let { addQueryParameter("threadId", it) } }.build())
             .apply { token?.let { header("Authorization", "Bearer $it") } }
 
     /**

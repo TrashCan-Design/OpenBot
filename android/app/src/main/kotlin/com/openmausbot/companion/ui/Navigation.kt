@@ -39,11 +39,11 @@ sealed interface Destination {
     data object ConnectedApps : Destination
 
     /** A bot's computer, watch-only. Addressed by bot id for the same reason. */
-    data class Computer(val botId: String) : Destination
+    data class Computer(val botId: String, val threadId: String? = null) : Destination
 
     /** A bot's browser, watched and driven. Separate from [Computer] because
      * driving is a different capability from watching, granted per device. */
-    data class Browser(val botId: String) : Destination
+    data class Browser(val botId: String, val threadId: String? = null) : Destination
 
     /**
      * A bot's read-only "What this bot does" — who it is, what it does, what it
@@ -150,7 +150,9 @@ class CompanionNavigator(initial: List<Destination> = listOf(Destination.Roster)
         private const val CONNECTED_APPS = "connected-apps"
         private const val THREAD = "thread:"
         private const val COMPUTER = "computer:"
+        private const val COMPUTER_TASK = "computer-task:"
         private const val BROWSER = "browser:"
+        private const val BROWSER_TASK = "browser-task:"
         private const val OVERVIEW = "overview:"
         private const val BOT_CHAT = "botchat:"
         private const val ROOM_CHAT = "roomchat:"
@@ -163,8 +165,8 @@ class CompanionNavigator(initial: List<Destination> = listOf(Destination.Roster)
                 Destination.Calendar -> CALENDAR
                 Destination.ConnectedApps -> CONNECTED_APPS
                 is Destination.Thread -> THREAD + it.threadId
-                is Destination.Computer -> COMPUTER + it.botId
-                is Destination.Browser -> BROWSER + it.botId
+                is Destination.Computer -> it.threadId?.let { thread -> COMPUTER_TASK + join(it.botId, thread) } ?: (COMPUTER + it.botId)
+                is Destination.Browser -> it.threadId?.let { thread -> BROWSER_TASK + join(it.botId, thread) } ?: (BROWSER + it.botId)
                 is Destination.Overview -> OVERVIEW + it.botId
                 is Destination.Chat -> when (val target = it.target) {
                     is ChatTarget.Bot -> BOT_CHAT + join(target.botId, target.threadId)
@@ -181,6 +183,8 @@ class CompanionNavigator(initial: List<Destination> = listOf(Destination.Roster)
                 it == CALENDAR -> Destination.Calendar
                 it == CONNECTED_APPS -> Destination.ConnectedApps
                 it.startsWith(THREAD) -> Destination.Thread(it.removePrefix(THREAD))
+                it.startsWith(COMPUTER_TASK) -> split(it.removePrefix(COMPUTER_TASK))?.let { (bot, thread) -> Destination.Computer(bot, thread) }
+                it.startsWith(BROWSER_TASK) -> split(it.removePrefix(BROWSER_TASK))?.let { (bot, thread) -> Destination.Browser(bot, thread) }
                 it.startsWith(COMPUTER) -> Destination.Computer(it.removePrefix(COMPUTER))
                 it.startsWith(BROWSER) -> Destination.Browser(it.removePrefix(BROWSER))
                 it.startsWith(OVERVIEW) -> Destination.Overview(it.removePrefix(OVERVIEW))

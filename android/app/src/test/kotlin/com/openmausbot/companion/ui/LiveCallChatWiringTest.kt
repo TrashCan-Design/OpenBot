@@ -325,7 +325,7 @@ class LiveCallChatWiringTest {
             destination = Destination.Chat(ChatTarget.Bot(target.id, target.threadId)),
             onResolved = {},
             onBack = {},
-            onOpenComputer = {},
+            onOpenComputer = { _, _ -> },
             onOpenOverview = {},
         )
     }

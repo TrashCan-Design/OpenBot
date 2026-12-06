@@ -73,6 +73,7 @@ import com.openmausbot.companion.core.RemotePoint
 import com.openmausbot.companion.core.ViewTransform
 import com.openmausbot.companion.core.ViewportMapping
 import com.openmausbot.companion.core.bytes
+import com.openmausbot.companion.core.forTask
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -81,13 +82,13 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 @Composable
-fun BrowserControlScreen(botId: String, onBack: () -> Unit) {
+fun BrowserControlScreen(botId: String, onBack: () -> Unit, threadId: String? = null) {
     val environment = LocalCompanion.current
     val session = environment.session
     val scope = rememberCoroutineScope()
     val state by session.state.collectAsState()
 
-    val bot = remember(state, botId) { state.bot(botId) }
+    val bot = remember(state, botId, threadId) { state.bot(botId)?.let { it.forTask(threadId ?: it.threadId) } }
     if (bot == null) {
         LaunchedEffect(botId) { onBack() }
         return
@@ -131,7 +132,7 @@ fun BrowserControlScreen(botId: String, onBack: () -> Unit) {
     // Bumped by Try again. The stream never restarts on its own, so without
     // this a failure left the screen dead until the person backed out.
     var attempt by remember { mutableStateOf(0) }
-    val transport = remember(botId, attempt, foreground) { session.browserLive() }
+    val transport = remember(botId, threadId, attempt, foreground) { session.browserLive(threadId) }
     var streamEnded by remember { mutableStateOf(false) }
 
     // One stream for as long as the screen is up. Reconnection is not handled

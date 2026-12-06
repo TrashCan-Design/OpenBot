@@ -224,7 +224,7 @@ class BackSwipeTest {
                     destination = destination,
                     onResolved = {},
                     onBack = navigator::pop,
-                    onOpenComputer = {},
+                    onOpenComputer = { _, _ -> },
                     onOpenOverview = {},
                     retainsDraft = navigator::retainsChatDraft,
                 )
@@ -264,7 +264,7 @@ class BackSwipeTest {
                     destination = destination,
                     onResolved = {},
                     onBack = navigator::pop,
-                    onOpenComputer = {},
+                    onOpenComputer = { _, _ -> },
                     onOpenOverview = {},
                     retainsDraft = navigator::retainsChatDraft,
                 )

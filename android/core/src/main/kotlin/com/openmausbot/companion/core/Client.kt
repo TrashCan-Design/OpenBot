@@ -15,6 +15,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
@@ -29,8 +32,11 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
+import okhttp3.CookieJar
 import okhttp3.Callback
 import okhttp3.Dns
 import okhttp3.Headers
@@ -269,9 +275,9 @@ class CompanionClient(
      * scoped-IPv6 DNS and the streaming timeouts that took real work to get
      * right — a second copy of that setup would drift.
      */
-    fun browserLive(): BrowserLiveTransport? {
+    fun browserLive(threadId: String? = null): BrowserLiveTransport? {
         val base = endpoint?.baseUrl ?: return null
-        return BrowserLiveTransport(base, token, streamingClient, actionClient, ::ensureServerIdentity)
+        return BrowserLiveTransport(base, token, streamingClient, actionClient, ::ensureServerIdentity, threadId)
     }
 
     /**
@@ -942,6 +948,75 @@ class CompanionClient(
             )))
         } catch (error: SerializationException) {
             throw APIError.Transport("The computer sent something this app couldn't read.", error)
+        }
+    }
+
+    internal suspend fun desktopViewer(
+        botId: String,
+        threadId: String,
+        localVm: Boolean,
+        current: () -> Boolean,
+    ): ViewerHandle {
+        val lease = UUID.randomUUID().toString()
+        val query = listOf("threadId" to threadId)
+        val desktopClient = actionClient.newBuilder().followRedirects(false).followSslRedirects(false).cookieJar(CookieJar.NO_COOKIES).build()
+        var viewerId: String? = null
+        var leaseRequested = false
+        suspend fun control(action: String): JsonObject = send(makeRequest("POST", "/api/bots/${segment(botId)}/computer/control", query,
+            body = jsonBody("action" to action, "controlLeaseId" to lease)), desktopClient)
+        suspend fun cleanup() {
+            try {
+                viewerId?.let { id ->
+                    send<JsonObject>(makeRequest("POST", "/api/bots/${segment(botId)}/computer/viewer-close",
+                        query + ("viewerId" to id), body = jsonBody()), desktopClient)
+                }
+            } finally { control("release") }
+        }
+        fun requireCurrent() {
+            if (!current()) throw APIError.Transport("The computer changed while the desktop was opening.")
+        }
+        try {
+            currentCoroutineContext().ensureActive()
+            requireCurrent()
+            leaseRequested = true
+            val owned = control("take")["owned"]?.jsonPrimitive?.takeUnless { it.isString }?.booleanOrNull == true
+            if (!owned) throw APIError.Status(409, "Another viewer holds this computer.")
+            currentCoroutineContext().ensureActive()
+            requireCurrent()
+            val renewed = control("renew")["owned"]?.jsonPrimitive?.takeUnless { it.isString }?.booleanOrNull == true
+            if (!renewed) throw APIError.Status(409, "The desktop control lease expired before joining.")
+            currentCoroutineContext().ensureActive()
+            requireCurrent()
+            val surface = if (localVm) "local-computer" else "computer"
+            val body = send<JsonObject>(makeRequest("POST", "/api/bots/${segment(botId)}/$surface/join",
+                query + ("controlLeaseId" to lease), body = jsonBody()), desktopClient)
+            viewerId = runCatching { body["viewer"]?.jsonObject?.get("id")?.jsonPrimitive?.content }.getOrNull()
+                ?.takeIf { Regex("[A-Za-z0-9_-]{32}").matches(it) }
+            val destination = try { ViewerHandle.destination(body) }
+                catch (error: Exception) { throw APIError.Transport("The computer sent an invalid desktop viewer.", error) }
+            if (destination is ViewerHandle.Destination.Relay && endpoint?.baseUrl?.scheme != "https") {
+                throw APIError.Transport("Authenticated desktop viewing requires HTTPS on the paired computer.")
+            }
+            currentCoroutineContext().ensureActive()
+            requireCurrent()
+            return ViewerHandle(botId, threadId, connection.id, lease, destination, current,
+                request = { path ->
+                    runBlocking { ensureServerIdentity() }
+                    requireCurrent()
+                    desktopClient.newCall(makeRequest("GET", path))
+                },
+                connect = { path, listener ->
+                    runBlocking { ensureServerIdentity() }
+                    requireCurrent()
+                    desktopClient.newWebSocket(makeRequest("GET", path), listener)
+                },
+                cleanup = { cleanup() }, leaseHolds = {
+                    ensureServerIdentity()
+                    current() && control("renew")["owned"]?.jsonPrimitive?.takeUnless { it.isString }?.booleanOrNull == true
+                })
+        } catch (error: Throwable) {
+            if (leaseRequested) withContext(NonCancellable) { runCatching { cleanup() } }
+            throw error
         }
     }
 

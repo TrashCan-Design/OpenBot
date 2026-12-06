@@ -1,6 +1,7 @@
 package com.openmausbot.companion.ui
 
 import kotlin.test.Test
+import kotlinx.serialization.decodeFromString
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -12,52 +13,29 @@ import kotlin.test.assertTrue
 class ComputerPolicyTest {
 
     @Test
-    fun `only a cloud bot offers the live desktop`() {
-        assertTrue(ComputerPolicy.showsCloudDesktop(bot(id = "b").copy(computer = "cloud")))
-        // Local VM and "this Mac" show the preview and no join button (§10).
-        assertFalse(ComputerPolicy.showsCloudDesktop(bot(id = "b").copy(computer = "local")))
-        assertFalse(ComputerPolicy.showsCloudDesktop(bot(id = "b").copy(computer = "mac")))
-        assertFalse(ComputerPolicy.showsCloudDesktop(bot(id = "b").copy(computer = null)))
+    fun `local containers and VPS desktops are available while unsupported providers stay hidden`() {
+        assertTrue(ComputerPolicy.supportsDesktop(bot(id = "b").copy(computer = "vm")))
+        assertTrue(ComputerPolicy.supportsDesktop(bot(id = "b").copy(computer = "cloud", cloudBackend = "vps")))
+        for (unsupported in listOf(
+            bot(id = "b").copy(computer = "local"),
+            bot(id = "b").copy(computer = "mac"),
+            bot(id = "b").copy(computer = null),
+            bot(id = "b").copy(computer = "cloud", cloudBackend = null),
+            bot(id = "b").copy(computer = "cloud", cloudBackend = "fly"),
+        )) assertFalse(ComputerPolicy.supportsDesktop(unsupported))
     }
 
     @Test
-    fun `a VPS-backed cloud bot gets no button, because the server would refuse`() {
-        assertFalse(
-            ComputerPolicy.showsCloudDesktop(
-                bot(id = "b").copy(computer = "cloud", cloudBackend = "vps"),
-            ),
-        )
-    }
-
-    @Test
-    fun `an older harness that never sends cloudBackend keeps the button`() {
-        assertTrue(
-            ComputerPolicy.showsCloudDesktop(
-                bot(id = "b").copy(computer = "cloud", cloudBackend = null),
-            ),
-        )
-    }
-
-    @Test
-    fun `a non-vps backend keeps the button`() {
-        assertTrue(
-            ComputerPolicy.showsCloudDesktop(
-                bot(id = "b").copy(computer = "cloud", cloudBackend = "fly"),
-            ),
-        )
-    }
-
-    /**
-     * The note tells the person where to switch VNC on, so it has to name the
-     * section the desktop has: Phone (`ios/App/ComputerView.swift:89`).
-     */
-    @Test
-    fun `the VNC note names the desktop section that exists`() {
-        assertEquals(
-            "Interactive VNC session. Access must be enabled for this phone in the computer's " +
-                "Phone settings.",
-            ComputerPolicy.VNC_NOTE,
-        )
+    fun `wire task surface wins over the profiles physical host`() {
+        val vm = com.openmausbot.companion.core.CompanionJson.decodeFromString<com.openmausbot.companion.core.BotTask>(
+            """{"threadId":"selected-vm","title":"VM","createdAt":1,"surface":"vm"}""")
+        val remote = com.openmausbot.companion.core.CompanionJson.decodeFromString<com.openmausbot.companion.core.BotTask>(
+            """{"threadId":"selected-vps","title":"VPS","createdAt":1,"surface":"cloud"}""")
+        val profile = bot(id = "wire").copy(computer = "local", cloudBackend = "vps", tasks = listOf(vm, remote))
+        assertFalse(ComputerPolicy.supportsDesktop(profile))
+        assertTrue(ComputerPolicy.supportsDesktop(profile.copy(threadId = "selected-vm")))
+        assertTrue(ComputerPolicy.supportsDesktop(profile.copy(threadId = "selected-vps")))
+        assertFalse(ComputerPolicy.supportsDesktop(profile.copy(threadId = "selected-vm", computer = "off")))
     }
 
     @Test

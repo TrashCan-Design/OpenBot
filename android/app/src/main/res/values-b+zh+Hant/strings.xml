@@ -909,4 +909,13 @@
     <string name="mobile_1_minute_62957ecf">1 分鐘</string>
     <string name="mobile_minutes_count">%1$d 分鐘</string>
     <string name="mobile_chief_of_staff_ab970bed">幕僚長</string>
+    <string name="desktop_viewer_notification_title">桌面檢視器</string>
+    <string name="desktop_viewer_notification_text">已開啟配對電腦。停止即可中斷連線。</string>
+    <string name="desktop_viewer_stop">停止桌面檢視器</string>
+    <string name="desktop_viewer_notifications_required">請先啟用通知，以便應用程式在背景執行時您仍可停止桌面連線。</string>
+    <string name="desktop_viewer_failed">無法開啟桌面檢視器。</string>
+    <string name="desktop_viewer_confirm_title">開啟即時桌面？</string>
+    <string name="desktop_viewer_confirm_message">這將允許此手機完全控制電腦，包括其中已登入的帳戶。</string>
+    <string name="desktop_viewer_access_note">請在電腦的遠端存取設定中為此手機啟用互動式桌面存取。</string>
+    <string name="desktop_viewer_open">開啟即時桌面</string>
 </resources>

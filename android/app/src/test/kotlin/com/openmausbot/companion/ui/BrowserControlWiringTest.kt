@@ -37,6 +37,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -54,11 +55,12 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class BrowserControlWiringTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
-    private val fixture = bot()
+    private val fixture = bot().copy(tasks = listOf(com.openmausbot.companion.core.BotTask("selected-task", "Selected", 1.0)))
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     private val executor = Executors.newCachedThreadPool()
     private val streams = ConcurrentHashMap<String, HttpExchange>()
     private val actions = ConcurrentLinkedQueue<JsonObject>()
+    private val requests = ConcurrentLinkedQueue<java.net.URI>()
     private val releases = AtomicInteger()
     private val resumedReady = CountDownLatch(1)
     @Volatile private var owner: String? = null
@@ -74,6 +76,7 @@ class BrowserControlWiringTest {
     @Test fun watchingTakingTouchTypingHandbackAndLeavingUseTheExactViewer() {
         server.executor = executor
         server.createContext("/") { exchange ->
+            requests += exchange.requestURI
             if (exchange.requestMethod == "GET" && exchange.requestURI.path.endsWith("/browser/live")) {
                 val viewer = "viewer-${streams.size}-${System.nanoTime()}"
                 streams[viewer] = exchange
@@ -112,7 +115,7 @@ class BrowserControlWiringTest {
             CompositionLocalProvider(LocalCompanion provides scene.environment) {
                 CompanionTheme(darkTheme = false) {
                     val state by scene.session.state.collectAsState()
-                    if (shown && state.bot(fixture.id) != null) BrowserControlScreen(fixture.id, onBack = {})
+                    if (shown && state.bot(fixture.id) != null) BrowserControlScreen(fixture.id, onBack = {}, threadId = "selected-task")
                 }
             }
         }
@@ -149,6 +152,7 @@ class BrowserControlWiringTest {
         compose.waitUntil(5_000) { releases.get() == 3 }
         assertEquals(takenViewer, actions.last { it["type"]?.jsonPrimitive?.content == "release" }["viewerId"])
         assertTrue(actions.all { it["viewerId"] != null })
+        assertTrue(requests.filter { it.path.contains("/browser/") }.all { it.rawQuery == "threadId=selected-task" })
     }
 
     @Test fun obscuraFramesStayReadOnlyEvenWhenAControlMessageClaimsOwnership() {
@@ -180,7 +184,7 @@ class BrowserControlWiringTest {
             CompositionLocalProvider(LocalCompanion provides scene.environment) {
                 CompanionTheme(darkTheme = false) {
                     val state by scene.session.state.collectAsState()
-                    if (state.bot(fixture.id) != null) BrowserControlScreen(fixture.id, onBack = {})
+                    if (state.bot(fixture.id) != null) BrowserControlScreen(fixture.id, onBack = {}, threadId = "selected-task")
                 }
             }
         }
@@ -193,6 +197,70 @@ class BrowserControlWiringTest {
         compose.runOnIdle {
             assertTrue(actions.none { it["type"]?.jsonPrimitive?.content in setOf("take", "navigate", "input_mouse", "input_keyboard") })
         }
+    }
+
+    @Test fun removedSelectedTaskNeverFallsBackToTheBotsDefaultBrowser() {
+        val backs = AtomicInteger()
+        val opened = AtomicInteger()
+        server.executor = executor
+        server.createContext("/") { exchange ->
+            if (exchange.requestURI.path.contains("/browser/")) opened.incrementAndGet()
+            exchange.sendResponseHeaders(404, -1)
+            exchange.close()
+        }
+        server.start()
+        scene = WiringScene(
+            connection = Connection(name = "Fixture", host = "127.0.0.1", port = server.address.port),
+            fleet = Fleet(listOf(fixture), emptyList()),
+            events = { flow { emit(StreamFrame(Frame.Hello(cursor = "fixture:1", resumed = false), seq = 1)); awaitCancellation() } },
+        )
+        compose.setContent {
+            CompositionLocalProvider(LocalCompanion provides scene.environment) {
+                val state by scene.session.state.collectAsState()
+                if (state.bot(fixture.id) != null) BrowserControlScreen(fixture.id, onBack = { backs.incrementAndGet() }, threadId = "deleted-task")
+            }
+        }
+        compose.runOnIdle { scene.session.connect() }
+        compose.waitUntil(5000) { backs.get() > 0 }
+        compose.onNodeWithText("Take control").assertDoesNotExist()
+        assertEquals(0, opened.get())
+    }
+
+    @Test fun wireVmAndVpsTaskPinsOfferTheDesktopWhilePhysicalAndRemovedTasksDoNot() {
+        val profile = com.openmausbot.companion.core.CompanionJson.decodeFromString<com.openmausbot.companion.core.Bot>("""{
+            "id":"wire-bot","threadId":"physical-task","name":"Fixture","title":"","description":"",
+            "notifications":true,"color":"green","unread":false,"modelSelection":{"instanceId":"i","model":"m"},
+            "createdAt":1,"computer":"local","cloudBackend":"vps",
+            "tasks":[{"threadId":"physical-task","title":"Host","createdAt":1,"surface":"local"},
+                     {"threadId":"vm-task","title":"VM","createdAt":1,"surface":"vm"},
+                     {"threadId":"vps-task","title":"VPS","createdAt":1,"surface":"cloud"}]
+        }""")
+        val backs = AtomicInteger()
+        server.executor = executor
+        server.createContext("/") { exchange -> exchange.sendResponseHeaders(404, -1); exchange.close() }
+        server.start()
+        scene = WiringScene(
+            connection = Connection(name = "Fixture", host = "127.0.0.1", port = server.address.port),
+            fleet = Fleet(listOf(profile), emptyList()),
+            events = { flow { emit(StreamFrame(Frame.Hello(cursor = "fixture:1", resumed = false), seq = 1)); awaitCancellation() } },
+        )
+        var selected by mutableStateOf("vm-task")
+        compose.setContent {
+            CompositionLocalProvider(LocalCompanion provides scene.environment) {
+                val state by scene.session.state.collectAsState()
+                if (state.bot(profile.id) != null) ComputerScreen(profile.id, onBack = { backs.incrementAndGet() }, threadId = selected)
+            }
+        }
+        compose.runOnIdle { scene.session.connect() }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Open live desktop").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Open live desktop").assertIsEnabled()
+        compose.runOnIdle { selected = "physical-task" }
+        compose.onNodeWithText("Open live desktop").assertDoesNotExist()
+        compose.runOnIdle { selected = "vps-task" }
+        compose.onNodeWithText("Open live desktop").assertIsEnabled()
+        compose.runOnIdle { selected = "removed-task" }
+        compose.waitUntil(5000) { backs.get() > 0 }
+        compose.onNodeWithText("Open live desktop").assertDoesNotExist()
     }
 
     private fun takeControl() {

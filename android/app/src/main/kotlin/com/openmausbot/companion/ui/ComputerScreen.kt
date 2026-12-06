@@ -1,6 +1,7 @@
 package com.openmausbot.companion.ui
 
 import com.openmausbot.companion.R
+import com.openmausbot.companion.core.forTask
 
 import androidx.compose.ui.res.stringResource
 
@@ -59,13 +60,13 @@ import kotlinx.coroutines.launch
  * for the composable's lifetime.
  */
 @Composable
-fun ComputerScreen(botId: String, onBack: () -> Unit, onOpenBrowser: (String) -> Unit = {}) {
+fun ComputerScreen(botId: String, onBack: () -> Unit, onOpenBrowser: (String) -> Unit = {}, threadId: String? = null) {
     val environment = LocalCompanion.current
     val session = environment.session
     val scope = rememberCoroutineScope()
     val state by session.state.collectAsState()
 
-    val bot = remember(state, botId) { state.bot(botId) }
+    val bot = remember(state, botId, threadId) { state.bot(botId)?.let { it.forTask(threadId ?: it.threadId) } }
     if (bot == null) {
         LaunchedEffect(botId) { onBack() }
         return
@@ -87,7 +88,7 @@ fun ComputerScreen(botId: String, onBack: () -> Unit, onOpenBrowser: (String) ->
     var opening by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
 
-    val frame = state.screens[botId]
+    val frame = state.screens[botId].takeIf { state.bot(botId)?.threadId == bot.threadId }
     val image: ImageBitmap? = remember(frame) {
         frame?.data
             ?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }
@@ -156,7 +157,7 @@ fun ComputerScreen(botId: String, onBack: () -> Unit, onOpenBrowser: (String) ->
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (!ComputerPolicy.showsCloudDesktop(bot)) {
+            if (!ComputerPolicy.supportsDesktop(bot)) {
                 OutlinedButton(
                     onClick = { onOpenBrowser(botId) },
                     modifier = Modifier.fillMaxWidth(),
@@ -164,7 +165,7 @@ fun ComputerScreen(botId: String, onBack: () -> Unit, onOpenBrowser: (String) ->
             }
         }
 
-        if (ComputerPolicy.showsCloudDesktop(bot)) {
+        if (ComputerPolicy.supportsDesktop(bot)) {
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -197,11 +198,11 @@ fun ComputerScreen(botId: String, onBack: () -> Unit, onOpenBrowser: (String) ->
                             strokeWidth = 2.dp,
                         )
                     } else {
-                        Text(localizedMobileCopy(ComputerPolicy.OPEN_DESKTOP))
+                        Text(stringResource(R.string.desktop_viewer_open))
                     }
                 }
                 Text(
-                    text = localizedMobileCopy(ComputerPolicy.VNC_NOTE),
+                    text = stringResource(R.string.desktop_viewer_access_note),
                     fontSize = 12.sp,
                     color = Color.White.copy(alpha = 0.6f),
                     textAlign = TextAlign.Center,
@@ -213,8 +214,8 @@ fun ComputerScreen(botId: String, onBack: () -> Unit, onOpenBrowser: (String) ->
     if (confirming) {
         AlertDialog(
             onDismissRequest = { confirming = false },
-            title = { Text(localizedMobileCopy(ComputerPolicy.CONFIRM_TITLE)) },
-            text = { Text(localizedMobileCopy(ComputerPolicy.CONFIRM_MESSAGE)) },
+            title = { Text(stringResource(R.string.desktop_viewer_confirm_title)) },
+            text = { Text(stringResource(R.string.desktop_viewer_confirm_message)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -223,10 +224,7 @@ fun ComputerScreen(botId: String, onBack: () -> Unit, onOpenBrowser: (String) ->
                         failure = null
                         scope.launch {
                             try {
-                                // Minted per join, handed straight to the browser
-                                // and kept nowhere: no field, no saved state, no
-                                // log. The next join asks the harness again.
-                                failure = environment.openCloudDesktop(session.cloudDesktop(bot))
+                                failure = environment.openDesktop(bot)
                             } catch (error: Throwable) {
                                 if (error is kotlinx.coroutines.CancellationException) throw error
                                 failure = error.message ?: CLOUD_DESKTOP_FAILED

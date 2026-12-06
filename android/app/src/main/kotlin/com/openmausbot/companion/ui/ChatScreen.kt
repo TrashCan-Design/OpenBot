@@ -167,7 +167,7 @@ fun ChatScreen(
     destination: Destination.Conversation,
     onResolved: (ChatTarget) -> Unit,
     onBack: () -> Unit,
-    onOpenComputer: (String) -> Unit,
+    onOpenComputer: (String, String) -> Unit,
     onOpenOverview: (String) -> Unit,
     /**
      * True while this conversation is still on the navigator stack (including
@@ -232,7 +232,7 @@ private fun LoadedChat(
     chat: Chat,
     state: CompanionState,
     onBack: () -> Unit,
-    onOpenComputer: (String) -> Unit,
+    onOpenComputer: (String, String) -> Unit,
     onOpenOverview: (String) -> Unit,
     retainsDraft: (chatId: String) -> Boolean,
     onSelectTask: (ChatTarget) -> Unit,
@@ -745,7 +745,7 @@ private fun LoadedChat(
                 // Computer is pushed, but stop here too so capture ends before
                 // the navigation frame, not only on dispose.
                 dictation.stop()
-                if (bot != null) onOpenComputer(bot.id)
+                if (bot != null) onOpenComputer(bot.id, bot.threadId)
             }
             ChatActionId.SETTINGS -> if (bot != null) showingProfile = true
             ChatActionId.SHARE_MARKDOWN -> share(scope, environment, threadId, ShareFormat.MARKDOWN)
@@ -870,7 +870,7 @@ private fun LoadedChat(
                 // only on dispose.
                 dictation.stop()
                 clearDraft()
-                if (bot != null) onOpenComputer(bot.id)
+                if (bot != null) onOpenComputer(bot.id, bot.threadId)
             }
 
             SlashEffect.OpenTasks -> {
@@ -1073,7 +1073,7 @@ private fun LoadedChat(
                     },
                     onWatchComputer = {
                         dictation.stop()
-                        if (bot != null) onOpenComputer(bot.id)
+                        if (bot != null) onOpenComputer(bot.id, bot.threadId)
                     },
                     onCall = {
                         if (bot != null) {

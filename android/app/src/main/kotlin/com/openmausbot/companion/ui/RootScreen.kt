@@ -399,7 +399,7 @@ private fun PairedScreen(
                         navigator.selectTask(destination, target)
                     },
                     onBack = navigator::pop,
-                    onOpenComputer = { navigator.push(Destination.Computer(it)) },
+                    onOpenComputer = { botId, threadId -> navigator.push(Destination.Computer(botId, threadId)) },
                     onOpenOverview = { navigator.push(Destination.Overview(it)) },
                     // Push Computer keeps the chat under the top; pop to roster does not.
                     retainsDraft = navigator::retainsChatDraft,
@@ -407,11 +407,13 @@ private fun PairedScreen(
                 )
                 is Destination.Computer -> ComputerScreen(
                     botId = destination.botId,
+                    threadId = destination.threadId,
                     onBack = navigator::pop,
-                    onOpenBrowser = { navigator.push(Destination.Browser(it)) },
+                    onOpenBrowser = { navigator.push(Destination.Browser(it, destination.threadId)) },
                 )
                 is Destination.Browser -> BrowserControlScreen(
                     botId = destination.botId,
+                    threadId = destination.threadId,
                     onBack = navigator::pop,
                 )
                 is Destination.Overview -> BotOverviewScreen(

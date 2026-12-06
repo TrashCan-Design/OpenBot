@@ -19,7 +19,6 @@ import androidx.core.content.ContextCompat
 import com.openmausbot.companion.dictation.SpeechDictation
 import com.openmausbot.companion.lifecycle.AlwaysOnConnectionService
 import com.openmausbot.companion.notifications.notificationTarget
-import com.openmausbot.companion.browser.CloudDesktopBrowser
 import com.openmausbot.companion.sharing.TranscriptSharing
 import com.openmausbot.companion.storage.ChatPreferences
 import android.os.PowerManager
@@ -165,7 +164,6 @@ class MainActivity : ComponentActivity() {
         chatDrafts = ChatDraftHolder()
 
         val sharing = TranscriptSharing(this)
-        val browser = CloudDesktopBrowser(this)
 
         val environment = CompanionEnvironment(
             session = app.session,
@@ -185,7 +183,7 @@ class MainActivity : ComponentActivity() {
             requestPermissions = { permissions -> permissionRequests.request(permissions) },
             openAppSettings = ::openAppSettings,
             shareTranscript = sharing::share,
-            openCloudDesktop = browser::open,
+            openDesktop = { bot -> app.desktopViewers.open(this) { app.session.openDesktopViewer(bot) } },
             shareInbox = app.shareInbox,
             alwaysOnEnabled = app.alwaysOn.enabled,
             onToggleAlwaysOn = ::toggleAlwaysOn,

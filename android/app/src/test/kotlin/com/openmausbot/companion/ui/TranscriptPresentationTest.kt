@@ -285,7 +285,7 @@ class TranscriptPresentationTest {
                     val state by scene.session.state.collectAsState()
                     if (state.bot(fixture.id) != null) ChatScreen(
                         Destination.Chat(Chat.BotChat(fixture).target),
-                        onResolved = {}, onBack = {}, onOpenComputer = {}, onOpenOverview = {},
+                        onResolved = {}, onBack = {}, onOpenComputer = { _, _ -> }, onOpenOverview = {},
                     )
                 }
             }

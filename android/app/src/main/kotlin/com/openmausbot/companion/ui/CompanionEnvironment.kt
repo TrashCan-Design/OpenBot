@@ -133,8 +133,7 @@ class CompanionEnvironment(
     val openAppSettings: () -> Unit,
     /** Hands an exported transcript to the share sheet; null on success. */
     val shareTranscript: (ExportedTranscript, ShareFormat) -> String?,
-    /** Opens a freshly minted cloud-desktop URL in Custom Tabs; null on success. */
-    val openCloudDesktop: (URI) -> String?,
+    val openDesktop: suspend (com.openmausbot.companion.core.Bot) -> String?,
     /** Inbound share copied off the sending app's Intent. */
     val shareInbox: ShareInbox,
     /** Whether [com.openmausbot.companion.lifecycle.AlwaysOnConnectionService] is enabled. */

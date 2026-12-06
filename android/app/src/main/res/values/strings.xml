@@ -910,4 +910,13 @@
     <string name="mobile_1_minute_62957ecf">1 minute</string>
     <string name="mobile_minutes_count">%1$d minutes</string>
     <string name="mobile_chief_of_staff_ab970bed">Chief of Staff</string>
+    <string name="desktop_viewer_notification_title">Desktop viewer</string>
+    <string name="desktop_viewer_notification_text">Your paired computer is open. Stop to disconnect.</string>
+    <string name="desktop_viewer_stop">Stop desktop viewer</string>
+    <string name="desktop_viewer_notifications_required">Enable notifications before opening the desktop so you can stop it while this app is in the background.</string>
+    <string name="desktop_viewer_failed">Could not open the desktop viewer.</string>
+    <string name="desktop_viewer_confirm_title">Open live desktop?</string>
+    <string name="desktop_viewer_confirm_message">This gives this phone full control of the computer, including anything signed in inside it.</string>
+    <string name="desktop_viewer_access_note">Interactive desktop access must be enabled for this phone in Remote access settings on the computer.</string>
+    <string name="desktop_viewer_open">Open live desktop</string>
 </resources>

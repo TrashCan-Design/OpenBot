@@ -1,6 +1,7 @@
 package com.openmausbot.companion
 
 import android.app.Application
+import com.openmausbot.companion.browser.DesktopViewerLauncher
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.openmausbot.companion.audio.LiveCallManager
 import com.openmausbot.companion.audio.VoicePreviewPlayer
@@ -64,6 +65,8 @@ class OpenMausApp : Application() {
         private set
     lateinit var shareInbox: ShareInbox
         private set
+    lateinit var desktopViewers: DesktopViewerLauncher
+        private set
     lateinit var alwaysOn: AlwaysOnPreferences
         private set
 
@@ -91,6 +94,7 @@ class OpenMausApp : Application() {
             },
             notificationSink = notifications,
         )
+        desktopViewers = DesktopViewerLauncher(this, appScope)
         avatars = AvatarImageStore(fetch = session::avatarData)
         // Live calls hold media across screens, and end when the process
         // leaves the foreground — not when a rotation recreates the Activity —

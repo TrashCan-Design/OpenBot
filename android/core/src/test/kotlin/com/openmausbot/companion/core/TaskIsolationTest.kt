@@ -47,6 +47,32 @@ class TaskIsolationTest {
     }
 
     @Test
+    fun wireSurfacesSelectVirtualDesktopsWithoutTreatingThePhysicalHostAsAVm() {
+        val profile = CompanionJson.decodeFromString<Bot>("""{
+            "id":"wire-bot","threadId":"physical","name":"Fixture","title":"","description":"",
+            "notifications":true,"color":"green","unread":false,"modelSelection":{"instanceId":"i","model":"m"},
+            "createdAt":1,"computer":"local","cloudBackend":"vps",
+            "tasks":[{"threadId":"physical","title":"Host","createdAt":1,"surface":"local"},
+                     {"threadId":"virtual","title":"VM","createdAt":1,"surface":"vm"},
+                     {"threadId":"remote","title":"VPS","createdAt":1,"surface":"cloud"},
+                     {"threadId":"browser","title":"Browser","createdAt":1,"surface":"browser"},
+                     {"threadId":"unknown","title":"Future","createdAt":1,"surface":"future"}]
+        }""")
+        assertEquals("vm", profile.tasks!!.single { it.threadId == "virtual" }.surface)
+        assertNull(profile.forTask("physical")!!.desktopViewerTarget)
+        assertEquals("vm", profile.forTask("virtual")!!.computer)
+        assertEquals(DesktopViewerTarget.LOCAL_VM, profile.forTask("virtual")!!.desktopViewerTarget)
+        assertEquals(DesktopViewerTarget.VPS, profile.forTask("remote")!!.desktopViewerTarget)
+        assertNull(profile.forTask("browser")!!.desktopViewerTarget)
+        assertNull(profile.forTask("unknown")!!.desktopViewerTarget)
+        assertNull(profile.forTask("missing"))
+        assertEquals("local", profile.computer)
+        assertNull(profile.copy(computer = "off").forTask("virtual")!!.desktopViewerTarget)
+        val legacy = CompanionJson.decodeFromString<BotTask>("""{"threadId":"virtual","title":"VM","createdAt":1}""")
+        assertEquals(DesktopViewerTarget.LOCAL_VM, profile.copy(computer = "vm", tasks = listOf(legacy)).forTask("virtual")!!.desktopViewerTarget)
+    }
+
+    @Test
     fun routineExecutionMarkerPreservesDirectNavigationAndPendingApprovals() {
         val execution = CompanionJson.decodeFromString<BotTask>(
             """{"threadId":"run-thread","title":"Brief","createdAt":3,"routineRunId":"run-1","busy":true,"activity":"waiting-on-you","approvalMode":"ask"}""",
