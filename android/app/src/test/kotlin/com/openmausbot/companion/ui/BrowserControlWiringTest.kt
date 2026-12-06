@@ -259,6 +259,7 @@ class BrowserControlWiringTest {
         compose.runOnIdle { selected = "vps-task" }
         compose.onNodeWithText("Open live desktop").assertIsEnabled()
         compose.runOnIdle { selected = "removed-task" }
+        compose.waitForIdle()
         compose.waitUntil(5000) { backs.get() > 0 }
         compose.onNodeWithText("Open live desktop").assertDoesNotExist()
     }
