@@ -1,3 +1,5 @@
+import { withQutebrowserAdmission } from "./host/native-browser.ts";
+import { nativeViewerCommandSpec, nativeViewerFrames, prepareNativeViewerSpec } from "./browser-live-native.ts";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
@@ -23,7 +25,6 @@ const COMMAND_TIMEOUT_MS = 30_000;
 const STATUS_PROBE_MS = 10_000;
 const BUSY_RETRY_MS = [1_000, 2_000, 5_000];
 const BUSY_LIMIT_MS = 10 * 60_000;
-// agent-browser's native press resolver supplies the virtual key codes and Enter/Tab text its raw input_keyboard relay omits.
 const DISCRETE_KEYS = new Set(["Backspace", "Enter", "Tab", "Escape", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
 const RESTART_NEEDED = "A browser action was interrupted. Choose Restart browser… in the browser menu before continuing.";
 const restartedNote = (keepsSignIns: boolean) => `The page stopped responding, so the browser was restarted. ${keepsSignIns ? "Your sign-ins are kept; open" : "It is a temporary browser, so its sign-ins are gone; open"} the page again.`;
@@ -212,8 +213,7 @@ export function parseBrowserLiveAction(value: unknown): Action {
   if (body.type === "back" || body.type === "forward" || body.type === "reload") return { type: "command", args: [body.type] };
   if (body.type === "navigate" || body.type === "tab-new") {
     if (body.type === "tab-new" && body.url === undefined) return { type: "command", args: ["tab", "new"] };
-    // eslint-disable-next-line no-control-regex -- Reject control characters before URL parsing normalizes them.
-    if (!text(body.url, 8192) || !body.url || /[\u0000-\u0020\u007f\\]/u.test(body.url)) throw invalid();
+    if (!text(body.url, 8192) || !body.url || [...body.url].some((char) => char.charCodeAt(0) <= 32 || char.charCodeAt(0) === 127 || char === "\\")) throw invalid();
     let url: URL;
     try { url = new URL(body.url); } catch { throw invalid(); }
     if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.username || url.password) throw invalid();
@@ -248,12 +248,15 @@ export function parseBrowserLiveAction(value: unknown): Action {
   throw invalid();
 }
 
-interface OpenOptions {
+type ViewerSpec = { command: string; args?: readonly string[]; env?: NodeJS.ProcessEnv };
+type PrepareNative = (current: () => void) => Promise<import("./browser-runtime.ts").BrowserSpawnSpec>;
+interface OpenBase {
   botId: string;
   session: string;
-  spec: { command: string; args?: readonly string[]; env?: NodeJS.ProcessEnv };
   /** The session the view was opened with, or local-owner. */
   owner: string;
+  restartNative?: (current: () => void) => Promise<void>;
+  handoffPrepared?: (spec: ViewerSpec, current: () => void) => Promise<boolean>;
   /** The person watching: whose hold this view shares. Their account's key; the owner when there is none. */
   person?: string;
   isCurrent: () => boolean;
@@ -263,10 +266,13 @@ interface OpenOptions {
   /** The panel's size in CSS pixels, which the page fills from the start. */
   size?: PageSize | null;
 }
-interface Viewer extends OpenOptions {
+type OpenOptions = OpenBase & ({ spec: ViewerSpec; prepareNative?: PrepareNative } | { spec?: undefined; prepareNative: PrepareNative });
+interface Viewer extends Omit<OpenOptions, "spec"> {
+  spec: ViewerSpec;
   id: string;
   person: string;
   socket?: WebSocket;
+  nativeFrames?: ReturnType<typeof nativeViewerFrames>;
   closed: boolean;
   blocked: boolean;
   heartbeat?: NodeJS.Timeout;
@@ -363,7 +369,6 @@ export class BrowserLive {
    * `controlling` when it is the view their hold is used from and their input runs now. */
   private control(session: string): void {
     const holder = this.runtime.heldBy(session) ?? null;
-    // A hold that ended, whichever way, leaves nothing behind for the next one.
     if (holder === null) this.forgetHold(session);
     for (const viewer of this.viewers.values()) {
       if (viewer.session !== session) continue;
@@ -376,7 +381,6 @@ export class BrowserLive {
         const pending = viewer.pendingFrame; viewer.pendingFrame = undefined;
         this.frame(viewer, pending);
       }
-      // Like its frames, the page's question is withheld from views while another person holds the browser.
       const dialog = hidden ? null : this.dialogs.get(session)?.watch.dialog ?? null;
       this.send(viewer, { type: "control", held: holder !== null, owned: holder !== null && !hidden, controlling: this.controlling(viewer), ...(dialog ? { dialog } : {}) });
       if (!hidden && viewer.hiddenFrame) {
@@ -394,7 +398,6 @@ export class BrowserLive {
       try { this.sendSocket(viewer, { type: "ack", seq: frame.seq }); } catch { this.close(viewer); }
       return;
     }
-    // ACKs can arrive before the SSE transport drains: keep the newest frame rather than wait for an ACK the viewer cannot send.
     if (viewer.blocked) { viewer.pendingFrame = frame; return; }
     viewer.pendingFrame = undefined;
     viewer.unacked.set(frame.seq as number, Date.now());
@@ -404,14 +407,12 @@ export class BrowserLive {
     try { this.release(viewer); } catch { this.close(viewer); }
   }
 
-  /** Lets upstream send its next frame while the view has room for it. */
   private release(viewer: Viewer): void {
     if (viewer.frameSeq === undefined || viewer.unacked.size >= FRAME_WINDOW) return;
     this.sendSocket(viewer, { type: "ack", seq: viewer.frameSeq });
     viewer.frameSeq = undefined;
   }
 
-  /** The view rendered `seq`, and every frame sent before it. */
   private rendered(viewer: Viewer, seq: number): void {
     if (!viewer.unacked.has(seq)) return;
     for (const sent of viewer.unacked.keys()) {
@@ -422,6 +423,7 @@ export class BrowserLive {
   }
 
   private sendSocket(viewer: Viewer, message: ObjectValue): void {
+    if (viewer.nativeFrames && message.type === "ack") { viewer.nativeFrames.ack(Number(message.seq)); return; }
     if (viewer.socket?.readyState !== WebSocket.OPEN || viewer.socket.bufferedAmount > 64 * 1024) {
       throw new BrowserLiveError("The browser connection closed. Reopen the browser panel.", 409);
     }
@@ -437,7 +439,7 @@ export class BrowserLive {
     this.viewers.delete(viewer.id);
     if (viewer.requested) this.fit(viewer.session);
     clearTimeout(viewer.heartbeat); clearTimeout(viewer.drainTimer);
-    viewer.socket?.close();
+    viewer.socket?.close(); viewer.nativeFrames?.close();
     viewer.hiddenFrame = undefined; viewer.pendingFrame = undefined; viewer.unacked.clear();
     this.unwatchDialogs(viewer);
     if (!viewer.restarting) this.leave(viewer, dropped);
@@ -448,19 +450,16 @@ export class BrowserLive {
     this.control(viewer.session);
   }
 
-  /** The page fills the panel of the view that asked last, once the bot's running call ends; with no view left, the bot's next call gives it the standard size. */
   private fit(session: string, fresh = false): void {
     const latest = [...this.viewers.values()].filter((viewer) => viewer.session === session && viewer.requested)
       .sort((a, b) => b.requested!.order - a.requested!.order)[0]?.requested;
     void this.runtime.pageSizes.resize(session, latest ? { width: latest.width, height: latest.height } : null, fresh).catch(() => undefined);
   }
 
-  /** Its person holds the browser, from this view or another of theirs. */
   private ownedBy(viewer: Viewer): boolean {
     return this.runtime.heldBy(viewer.session) === viewer.person;
   }
 
-  /** It is the view its person's hold is used from, and their input runs now. */
   private controlling(viewer: Viewer): boolean {
     return this.drivers.get(viewer.session) === viewer.id && this.runtime.canControl(viewer.session, viewer.person);
   }
@@ -481,11 +480,6 @@ export class BrowserLive {
     return clock;
   }
 
-  /**
-   * A view of the person holding the browser went. What it pressed is let go once its input on the way has run. If its
-   * stream dropped while it was still theirs, the hold carries on in their other views, or waits the grace for their next
-   * one. A view closed on purpose, or no longer theirs (signed out, switched away), ends a hold no view of theirs has.
-   */
   private leave(viewer: Viewer, dropped: boolean): void {
     const session = viewer.session;
     const used = this.drivers.get(session) === viewer.id;
@@ -510,7 +504,6 @@ export class BrowserLive {
     this.clock(session).watched(open);
   }
 
-  /** The person's hold ends as a hand-back does, once what their view that dropped pressed is let go. */
   private end(session: string, person: string): void {
     const left = this.left.get(session);
     const finish = () => {
@@ -528,8 +521,6 @@ export class BrowserLive {
     this.clocks.get(session)?.stop();
   }
 
-  /** Its person holds the browser and none of their views uses it: this one carries on with their hold, but never before
-   * what the view they used pressed is let go, nor replays that view's input. */
   private async carryOn(viewer: Viewer): Promise<void> {
     const session = viewer.session;
     const free = () => this.ownedBy(viewer) && !this.viewers.has(this.drivers.get(session) ?? "");
@@ -561,32 +552,35 @@ export class BrowserLive {
   }
 
   private abandonPressedInput(viewer: Viewer): void {
-    // A disconnect may lose the matching key-up/mouse-up; an agent must never inherit held input.
     if (viewer.pressedKeys.size || viewer.pressedButtons.size) this.runtime.abandonHumanInput(viewer.session, viewer.person);
   }
 
+  private admitted<T>(viewer: Viewer, run: (spec: import("./browser-runtime.ts").BrowserSpawnSpec, guard: () => void) => Promise<T>, releasing = false, settleAfterClose = false): Promise<T> {
+    const spec = { ...viewer.spec, args: [...viewer.spec.args ?? []], env: viewer.spec.env ?? {} };
+    let dispatched = false;
+    return withQutebrowserAdmission(spec, () => { if (!(releasing || settleAfterClose && dispatched ? viewer.isCurrent() : this.current(viewer))) throw new BrowserLiveError("This browser view closed.", 409); }, async guard => { guard(); dispatched = true; const result = await run(nativeViewerCommandSpec(spec), guard); guard(); return result; });
+  }
   private async command(viewer: Viewer, args: string[], timeout = COMMAND_TIMEOUT_MS, person = false): Promise<ObjectValue> {
     if (!this.current(viewer)) throw new BrowserLiveError("This browser view is no longer available.", 409);
-    const env = browserRuntimeEnv({ ...viewer.spec.env, AGENT_BROWSER_SESSION: viewer.session });
     try {
-      const { stdout } = await execute(viewer.spec.command, [...args, "--json", "--no-webmcp"], {
-        env, timeout, killSignal: "SIGKILL", maxBuffer: 1024 * 1024, encoding: "utf8", windowsHide: true,
-        signal: viewer.abort.signal,
-      });
-      if (!this.current(viewer)) throw new Error("stale viewer");
-      const result = object(JSON.parse(stdout));
-      const data = object(result?.data);
-      if (result?.success !== true || !data) {
-        // The engine's own error stays internal (logged, never sent).
+      const reply = await this.admitted<{ data: ObjectValue } | { error: Error }>(viewer, async (commandSpec, guard) => {
+        const { stdout } = await execute(commandSpec.command, [...args, "--json", "--no-webmcp"], {
+          env: browserRuntimeEnv({ ...commandSpec.env, AGENT_BROWSER_SESSION: viewer.session }), timeout, killSignal: "SIGKILL", maxBuffer: 1024 * 1024, encoding: "utf8", windowsHide: true, signal: viewer.abort.signal,
+        }).catch((error: unknown) => { if (engineAnsweredFailure(error)) return { stdout: (error as { stdout: string }).stdout }; throw error; });
+        guard();
+        const result = object(JSON.parse(stdout)), data = object(result?.data);
+        if (result?.success === true && data) return { data };
         const detail = [result?.error, result?.message].filter((part): part is string => typeof part === "string").join(" ");
-        throw Object.assign(new Error(detail ? `browser command failed: ${detail}` : "browser command failed"), { stdout });
-      }
-      return data;
+        const error = Object.assign(new Error(detail ? `browser command failed: ${detail}` : "browser command failed"), { stdout });
+        if (result?.success === false) return { error };
+        throw error;
+      });
+      if ("error" in reply) throw reply.error;
+      return reply.data;
     } catch (error) {
       if (timedOut(error)) throw new BrowserBusyError();
       console.warn("browser-live:", error);
       if (browserLaunchFailure(error)) {
-        // A daemon holding a launch config Chrome cannot satisfy here (headed, no display) fails every command until killed, so discard the session once.
         this.resetSession(viewer, "a failed browser launch");
         throw new BrowserLiveError("The browser could not start on this server. Reconnect to retry with a fresh browser session.", 503);
       }
@@ -595,11 +589,17 @@ export class BrowserLive {
     }
   }
 
-  /** Discards the session's daemon once; connecting waits for it, then starts a fresh one. */
+  private async closeBrowser(viewer: Viewer): Promise<boolean> {
+    if (["obscura", "qutebrowser"].includes(viewer.spec.env?.AGENT_BROWSER_NAMESPACE ?? "")) {
+      if (!viewer.restartNative) throw new Error("Native restart authority is unavailable.");
+      await viewer.restartNative(() => { if (!this.current(viewer)) throw new Error("Stale native viewer."); }); return true;
+    }
+    return closeBrowserSession(viewer.spec.command, browserRuntimeEnv({ ...viewer.spec.env, AGENT_BROWSER_SESSION: viewer.session }));
+  }
+
   private resetSession(viewer: Viewer, why: string): void {
     if (this.sessionResets.has(viewer.session)) return;
-    const env = browserRuntimeEnv({ ...viewer.spec.env, AGENT_BROWSER_SESSION: viewer.session });
-    const reset = closeBrowserSession(viewer.spec.command, env).then((closed) => {
+    const reset = this.closeBrowser(viewer).then((closed) => {
       if (closed) console.warn(`browser-live: reset ${viewer.session} after ${why}; reconnecting starts a fresh session`);
       else console.warn(`browser-live: reset of ${viewer.session} after ${why} did not finish; the next command retries it`);
       return closed;
@@ -609,7 +609,6 @@ export class BrowserLive {
   }
 
   private async connect(viewer: Viewer): Promise<number> {
-    // Wait out a reset or idle close in progress, so the probe meets a fresh daemon; checked on every attempt.
     const resetting = this.sessionResets.get(viewer.session);
     if (resetting) await resetting;
     await this.runtime.settled(viewer.session);
@@ -619,7 +618,6 @@ export class BrowserLive {
     let status: ObjectValue;
     try { status = await this.command(viewer, ["stream", "status"], STATUS_PROBE_MS); }
     catch (error) {
-      // Only a bot call or a person's action can hold the engine past this read; with neither, it has hung.
       if (!(error instanceof BrowserBusyError) || this.runtime.working(viewer.session)) throw error;
       this.resetSession(viewer, "a status read the browser never answered");
       throw new BrowserUnresponsiveError();
@@ -632,7 +630,6 @@ export class BrowserLive {
       }
     }
     const port = browserStreamPort(status);
-    // `open` without a URL is an idempotent launch, never navigation away from the bot's page.
     if (status.connected !== true) await this.command(viewer, ["open"]);
     await this.runtime.launched(viewer.session, viewer.spec);
     return port;
@@ -672,12 +669,10 @@ export class BrowserLive {
     const key = String(fields.code || fields.key);
     const shortcut = Number(fields.modifiers) > 0 && !["Alt", "Control", "Meta", "Shift"].includes(String(fields.key))
       && !(fields.modifiers === 8 && text(fields.key, 64) && [...fields.key].length === 1);
-    // press already released the key: match raw held keys, not keyUp modifiers, which may have changed or be zero after blur.
     if (type === "input_keyboard" && eventType === "keyUp" && !viewer.pressedKeys.has(key)) return;
     if (type === "input_mouse") command = { action: "input_mouse", type: eventType, ...fields };
     else if (eventType === "char") command = { action: "keyboard", subaction: "insertText", text: fields.text };
     else if (eventType === "keyDown" && (shortcut || DISCRETE_KEYS.has(String(fields.key)))) {
-      // press resolves virtual key codes, text and modifiers, and acknowledges the whole key-down/up pair before hand-back.
       const modifiers = fields.modifiers as number;
       const chord = [[1, "Alt"], [2, "Control"], [4, "Meta"], [8, "Shift"]] as const;
       command = { action: "press", key: [...chord.filter(([bit]) => modifiers & bit).map(([, key]) => key), fields.key].join("+") };
@@ -708,24 +703,28 @@ export class BrowserLive {
    * event the daemon refused had no effect, and a release may repeat, so each is sent once more; a press is two events. Chrome
    * holds an input that opened the page's own question until it is answered, then delivers it. */
   private async sendInput(viewer: Viewer, port: number, command: ObjectValue, releases: boolean): Promise<boolean> {
-    const send = () => relay(port, command, INPUT_RELAY).then((answer) => answer.success);
-    const watch = this.dialogs.get(viewer.session)?.watch;
-    const before = watch?.opened ?? 0;
-    const asked = () => !!watch && (watch.dialog !== null || watch.opened !== before);
-    const answered = async () => { await watch!.settled(viewer.abort.signal); return !viewer.abort.signal.aborted; };
-    try {
-      if (await send()) return true;
-      if (asked()) return await answered();
-      if (command.action !== "press" && await send()) return true;
-    } catch {
-      if (asked()) return await answered();
-      if (!await this.ended(port)) return false;
-      if (!releases) throw new BrowserSlowActionError();
-      return send().catch(() => false);
-    }
-    // A press is a key-down and key-up in one command: refused, its key may still be down.
-    if (releases || command.action === "press") return false;
-    throw new BrowserInputRefusedError();
+    const result = await this.admitted(viewer, async (_spec, guard) => {
+      const send = async () => { guard(); const answer = await relay(port, command, INPUT_RELAY); guard(); return answer.success; };
+      const watch = this.dialogs.get(viewer.session)?.watch;
+      const before = watch?.opened ?? 0;
+      const asked = () => !!watch && (watch.dialog !== null || watch.opened !== before);
+      const answered = async () => { await watch!.settled(viewer.abort.signal); guard(); if (viewer.abort.signal.aborted) throw new BrowserInputUnconfirmedError(); return true; };
+      try {
+        if (await send()) return true;
+        if (asked()) return await answered();
+        if (command.action !== "press" && await send()) return true;
+      } catch (error) {
+        if (asked()) return await answered();
+        guard(); const ended = await this.ended(port); guard();
+        if (!ended) throw new BrowserInputUnconfirmedError();
+        if (!releases) throw error instanceof BrowserInputUnconfirmedError ? error : new BrowserSlowActionError();
+        if (await send().catch(() => false)) return true;
+      }
+      if (releases || command.action === "press") throw new BrowserInputUnconfirmedError();
+      return false;
+    }, releases, true);
+    if (!result) throw new BrowserInputRefusedError();
+    return true;
   }
 
   private async watchDialogs(viewer: Viewer): Promise<void> {
@@ -754,14 +753,12 @@ export class BrowserLive {
     this.dialogs.delete(viewer.session);
   }
 
-  /** The person's browser stopped answering an input: restarted for them, on the same profile, and every view reconnects. */
   private async restartUnresponsive(viewer: Viewer): Promise<boolean> {
     if (viewer.restarting) return false;
     viewer.restarting = true;
     try {
       await this.runtime.restart(viewer.session, viewer.person, async () => {
-        const env = browserRuntimeEnv({ ...viewer.spec.env, AGENT_BROWSER_SESSION: viewer.session });
-        if (!await closeBrowserSession(viewer.spec.command, env)) throw new Error("browser close failed");
+        if (!await this.closeBrowser(viewer)) throw new Error("browser close failed");
       });
       const note = { type: "error", retryable: true, message: restartedNote(viewer.spec.env?.AGENT_BROWSER_RESTORE_SAVE !== "never") };
       for (const other of this.viewers.values()) if (other.session === viewer.session) this.send(other, note);
@@ -771,25 +768,27 @@ export class BrowserLive {
     finally { viewer.restarting = false; if (viewer.closed) this.runtime.release(viewer.session, viewer.person); this.control(viewer.session); }
   }
 
-  /** The daemon runs one command per session at a time, so an answer to a read sent after an unanswered command proves it ended. */
   private ended(port: number): Promise<boolean> {
     return relay(port, { action: "stream_status" }, ENDED_PROBE).then((answer) => answer.success, () => false);
   }
-
   async open(options: OpenOptions): Promise<void> {
-    const viewer: Viewer = { ...options, id: randomUUID(), person: options.person ?? options.owner, closed: false, blocked: false, pendingActions: 0, restarting: false, pressedKeys: new Map(), pressedButtons: new Set(), pointer: { x: 0, y: 0 }, unacked: new Map(), waiting: false, abort: new AbortController(), unwatch: () => {} };
+    let preparedSpec = options.spec;
+    const viewer: Viewer = { ...options, get spec() { if (!preparedSpec) throw new BrowserLiveError("This browser has not been prepared.", 503); return preparedSpec; }, set spec(value: ViewerSpec) { preparedSpec = value; }, id: randomUUID(), person: options.person ?? options.owner, closed: false, blocked: false, pendingActions: 0, restarting: false, pressedKeys: new Map(), pressedButtons: new Set(), pointer: { x: 0, y: 0 }, unacked: new Map(), waiting: false, abort: new AbortController(), unwatch: () => {} };
     if (!this.current(viewer)) throw new BrowserLiveError("This browser view is no longer available.", 409);
     const previous = options.resume ? this.viewers.get(options.resume) : undefined;
     this.admissions.check(this.viewers.values(), options.session, previous?.owner === options.owner && previous.botId === options.botId ? previous : undefined);
     const release = await this.admissions.wait(viewer);
     try {
       if (!this.current(viewer)) throw new BrowserLiveError("This browser view is no longer available.", 409);
-      // The view this panel had before its stream dropped, if the server still has it open, never comes back.
       const replaced = options.resume ? this.viewers.get(options.resume) : undefined;
       if (replaced && replaced.owner === options.owner && replaced.botId === options.botId) this.close(replaced, true, true);
       this.admissions.check(this.viewers.values(), options.session, viewer);
-      // A view that opens while another holds the browser leaves the holder's page as it is.
       if (options.size && !this.runtime.heldBy(options.session)) viewer.requested = { ...options.size, order: ++this.order };
+      if (options.prepareNative) {
+        const spec = await prepareNativeViewerSpec(options.prepareNative, { current: () => { if (!this.current(viewer)) throw new BrowserLiveError("This browser view closed.", 409); }, started: () => this.startEvents(viewer), waiting: () => this.send(viewer, BROWSER_WAITING), failed: () => { this.send(viewer, { type: "error", retryable: true, message: "The browser could not be prepared. Reopen the browser panel." }); this.close(viewer); }, signal: viewer.abort.signal, response: viewer.res });
+        if (!spec) return; viewer.spec = spec;
+      }
+      if (options.handoffPrepared && await options.handoffPrepared(viewer.spec, () => { if (!this.current(viewer)) throw new BrowserLiveError("This browser view closed.", 409); })) return;
       viewer.unwatch = this.runtime.watch(viewer.session, viewer.spec);
       this.viewers.set(viewer.id, viewer);
     } finally { release(); }
@@ -797,20 +796,27 @@ export class BrowserLive {
     options.res.once("close", () => this.close(viewer, true, true));
     options.res.once("error", () => this.close(viewer, true, true));
     try {
-      const port = await this.connectWhenFree(viewer);
+      const native = viewer.spec.env?.AGENT_BROWSER_NAMESPACE === "obscura";
+      const port = native ? undefined : await this.connectWhenFree(viewer);
       if (!this.current(viewer)) throw new BrowserLiveError("This browser view is no longer available.", 409);
-      // Before its frames flow: the person's next view carries on with their hold, after a dropped stream or a reopened app.
       await this.carryOn(viewer);
       if (!this.current(viewer)) throw new BrowserLiveError("This browser view is no longer available.", 409);
       viewer.port = port;
       this.fit(viewer.session, true);
       await this.watchDialogs(viewer);
       if (!this.current(viewer)) throw new BrowserLiveError("This browser view is no longer available.", 409);
+      if (native) {
+        viewer.heartbeat = setInterval(() => { this.control(viewer.session); this.send(viewer, { type: "heartbeat" }); }, HEARTBEAT_MS); viewer.heartbeat.unref();
+        this.startEvents(viewer); viewer.waiting = false;
+        this.send(viewer, { type: "ready", viewerId: viewer.id, inputBatch: INPUT_BATCH_LIMIT, backend: "obscura", readOnly: true });
+        viewer.nativeFrames = nativeViewerFrames({ ...viewer.spec, args: [...viewer.spec.args ?? []], env: viewer.spec.env ?? {} }, () => { if (!this.current(viewer)) throw new Error("Stale native viewer."); }, (message) => this.frame(viewer, message), () => { this.send(viewer, { type: "error", retryable: true, message: "The native browser view disconnected." }); this.close(viewer); });
+        this.control(viewer.session); return;
+      }
       const socket = new WebSocket(`ws://127.0.0.1:${port}/?pacing=ack&maxFps=15`);
       viewer.socket = socket;
       this.startEvents(viewer);
       viewer.waiting = false;
-      this.send(viewer, { type: "ready", viewerId: viewer.id, inputBatch: INPUT_BATCH_LIMIT });
+      this.send(viewer, { type: "ready", viewerId: viewer.id, inputBatch: INPUT_BATCH_LIMIT, backend: viewer.spec.env?.AGENT_BROWSER_NAMESPACE === "qutebrowser" ? "qutebrowser" : "chrome" });
       this.control(viewer.session);
       socket.addEventListener("message", (event) => {
         if (!this.current(viewer)) { this.close(viewer, true, true); return; }
@@ -826,7 +832,6 @@ export class BrowserLive {
       });
       socket.addEventListener("error", () => { if (!viewer.restarting) { this.send(viewer, { type: "error", retryable: true, message: "The browser stream disconnected." }); this.close(viewer); } });
       socket.addEventListener("close", () => { if (!viewer.restarting) this.close(viewer); });
-      // Handlers go on before awaiting the upgrade: upstream sends its cached status, tabs and first frame right after opening.
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => reject(new BrowserLiveError("The browser stream did not connect. Reopen the browser panel.", 503)), 10_000);
         const failed = () => { clearTimeout(timer); reject(new BrowserLiveError("The browser stream did not connect. Reopen the browser panel.", 503)); };
@@ -860,7 +865,6 @@ export class BrowserLive {
     const viewer = this.viewers.get(viewerId);
     if (!viewer || viewer.botId !== botId || viewer.owner !== owner || !this.current(viewer)) {
       if (viewer && viewer.botId === botId && viewer.owner === owner) this.close(viewer, true, true);
-      // A hand-back sent as its own stream dropped still hands back.
       const left = [...this.left.values()].find((entry) => entry.viewer.id === viewerId);
       if (left && left.viewer.botId === botId && left.viewer.owner === owner && object(body)?.type === "release") {
         this.end(left.viewer.session, left.viewer.person);
@@ -875,8 +879,7 @@ export class BrowserLive {
       try {
         const restarting = this.runtime.restart(viewer.session, viewer.person, async () => {
           if (!this.current(viewer)) throw new Error("stale viewer");
-          const env = browserRuntimeEnv({ ...viewer.spec.env, AGENT_BROWSER_SESSION: viewer.session });
-          if (!await closeBrowserSession(viewer.spec.command, env)) throw new Error("browser close failed");
+          if (!await this.closeBrowser(viewer)) throw new Error("browser close failed");
         });
         this.control(viewer.session);
         await restarting;
@@ -897,18 +900,16 @@ export class BrowserLive {
       }
       return { ok: true };
     }
-    // Any view of the person hands their hold back, whichever of their views it is used from.
     if (action.type === "release") {
       this.end(viewer.session, viewer.person);
       return { ok: true };
     }
     if (action.type === "take") {
+      if (viewer.nativeFrames) throw new BrowserLiveError("Interactive browser control requires Qutebrowser. Reopen the browser panel.", 409);
       try {
         const taking = this.runtime.take(viewer.session, viewer.person);
         this.control(viewer.session);
-        // The bot's own action finished first, so input aimed before the grant may no longer fit the page.
         const waited = await taking;
-        // Taken over from another view of theirs: what that view pressed is let go first, and never replayed here.
         const before = this.viewers.get(this.drivers.get(viewer.session) ?? "");
         if (before && before !== viewer) await this.releaseHeld(before);
         await this.left.get(viewer.session)?.settled;
@@ -923,6 +924,7 @@ export class BrowserLive {
       } catch { throw this.refusal(viewer, "Another browser view or bot action is using this browser. Try again shortly."); }
       finally { this.control(viewer.session); }
     }
+    if (viewer.nativeFrames && !["release", "ack", "resize"].includes(action.type)) throw new BrowserLiveError("Interactive browser control requires Qutebrowser. Reopen the browser after switching to the interactive backend.", 409);
     if (!this.controlling(viewer)) throw this.refusal(viewer, "Browser control changed. Try again.");
     this.clock(viewer.session).used();
     if (action.type === "dialog") {
@@ -973,7 +975,6 @@ export class BrowserLive {
     if (person) this.end(session, person);
   }
 
-  /** Every view of a browser about to close unused stops, while its stream still answers. */
   private asleep(session: string): void {
     for (const viewer of this.viewers.values()) {
       if (viewer.session !== session) continue;

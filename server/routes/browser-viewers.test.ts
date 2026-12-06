@@ -61,6 +61,9 @@ interface Fixture {
   checked: Audience[];
   /** The last v1 view's check that it still shows the browser it opened on. */
   isCurrent: () => boolean;
+  native?: Pick<Parameters<BrowserViewerRouteDeps["viewers"]["open"]>[0], "prepareNative" | "restartNative">;
+  nativeCurrent?: () => void;
+  nativeThread?: string;
   dataDir: string;
 }
 
@@ -72,11 +75,15 @@ afterEach(async () => {
   for (const folder of folders.splice(0)) await removeTempDir(folder);
 });
 
-async function serve({ attach, current = () => true, download, audience = () => "team" }: {
+async function serve({ attach, current = () => true, download, audience = () => "team", native, beforeBrowser, authorize, cold = false }: {
   attach?: (options: ViewerOptions, push: (output: ViewerOutput) => void) => Promise<Viewer>;
   current?: () => boolean;
   download?: (id: string) => Download | undefined;
   audience?: (threadId: string | null) => Audience | null;
+  native?: Pick<Parameters<BrowserViewerRouteDeps["viewers"]["open"]>[0], "prepareNative" | "restartNative">;
+  beforeBrowser?: () => Promise<void>;
+  authorize?: BrowserViewerRouteDeps["authorize"];
+  cold?: boolean;
 } = {}): Promise<Fixture> {
   const fixture = { origin: "", attachments: [], inputs: [], answers: [], pickerChecks: 0, resumes: [], people: [], sizes: [], opened: [], checked: [], dataDir: mkdtempSync(join(tmpdir(), "omb-browser-viewers-")) } as unknown as Fixture;
   folders.push(fixture.dataDir);
@@ -101,6 +108,7 @@ async function serve({ attach, current = () => true, download, audience = () => 
         fixture.people.push(options.person);
         fixture.sizes.push(options.size);
         fixture.isCurrent = options.isCurrent;
+        fixture.native = { prepareNative: options.prepareNative, restartNative: options.restartNative };
         options.res.writeHead(204).end();
       },
       action: async () => ({ ok: true }),
@@ -119,11 +127,15 @@ async function serve({ attach, current = () => true, download, audience = () => 
       download: (_browser, id) => download?.(id),
     },
     audience: (_auth, threadId) => audience(threadId),
-    browser: async (botId, opened) => {
+    browser: async (botId, opened, check, threadId) => {
       fixture.opened.push(opened);
-      return botId === "pepper" ? { botId, session: "bot-pepper", spec: { command: "omb-cdp", args: ["bot:pepper"], env: {} } } : { status: 404, error: "no such bot" };
+      fixture.nativeCurrent = () => check("bot-pepper"); fixture.nativeThread = threadId;
+      if (native) check("bot-pepper");
+      await beforeBrowser?.();
+      if (native) check("bot-pepper");
+      return botId === "pepper" ? { botId, session: "bot-pepper", ...(!cold ? { spec: { command: "omb-cdp", args: ["bot:pepper"], env: {} } } : {}), ...native } : { status: 404, error: "no such bot" };
     },
-    authorize: async () => null,
+    authorize: authorize ?? (async () => null),
     current: (_botId, _session, _auth, checked) => { fixture.checked.push(checked); return current(); },
     restartRefusal: () => null,
   };
@@ -320,6 +332,56 @@ describe("the v2 stream", () => {
 });
 
 describe("the v1 live view", () => {
+  it("passes a cold native intent to v1 admission without preparing it during route discovery", async () => {
+    const prepareNative = vi.fn(async () => ({ command: "openbot-qutebrowser-native", args: ["connection"], env: {} }));
+    const fixture = await serve({ cold: true, native: { prepareNative } });
+    expect((await fetch(`http://${fixture.origin}/api/bots/pepper/browser/live`)).status).toBe(204);
+    expect(fixture.native?.prepareNative).toBe(prepareNative);
+    expect(prepareNative).not.toHaveBeenCalled();
+    expect((await fetch(`http://${fixture.origin}/api/bots/pepper/browser/download/file`)).status).toBe(409);
+    expect(fixture.answers).toEqual([]);
+    expect(fixture.pickerChecks).toBe(0);
+  });
+  it("refuses a cold intent without a native preparation capability", async () => {
+    const fixture = await serve({ cold: true });
+    expect((await fetch(`http://${fixture.origin}/api/bots/pepper/browser/live`)).status).toBe(503);
+    expect(fixture.resumes).toEqual([]);
+  });
+  it("rejects unavailable workspace access before native discovery or startup", async () => {
+    const prepareNative = vi.fn(async () => ({ command: "openbot-qutebrowser-native", args: ["connection"], env: {} }));
+    const fixture = await serve({ native: { prepareNative }, authorize: async () => ({ status: 403, error: "forbidden" }) });
+    expect((await fetch(`http://${fixture.origin}/api/bots/pepper/browser/live`)).status).toBe(403);
+    expect(fixture.opened).toEqual([]);
+    expect(fixture.resumes).toEqual([]);
+    expect(prepareNative).not.toHaveBeenCalled();
+  });
+
+  it("defers native preparation to viewer admission and binds it to the requested conversation", async () => {
+    const prepareNative = vi.fn(async () => ({ command: "openbot-qutebrowser-native", args: ["connection"], env: {} }));
+    const restartNative = vi.fn(async () => {});
+    const fixture = await serve({ native: { prepareNative, restartNative } });
+    expect((await fetch(`http://${fixture.origin}/api/bots/pepper/browser/live?threadId=private-thread`)).status).toBe(204);
+    expect(fixture.nativeThread).toBe("private-thread");
+    expect(fixture.native).toEqual({ prepareNative, restartNative });
+    expect(prepareNative).not.toHaveBeenCalled();
+    expect(restartNative).not.toHaveBeenCalled();
+    expect(() => fixture.nativeCurrent!()).toThrow(/session changed/);
+  });
+
+  it("refuses a native plan whose authorization expired while its bounded probe awaited", async () => {
+    let current = true;
+    let enter!: () => void, release!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const prepareNative = vi.fn(async () => ({ command: "openbot-qutebrowser-native", args: ["connection"], env: {} }));
+    const fixture = await serve({ current: () => current, native: { prepareNative }, beforeBrowser: async () => { enter(); await pending; } });
+    const response = fetch(`http://${fixture.origin}/api/bots/pepper/browser/live?threadId=private-thread`);
+    await entered; current = false; release();
+    expect((await response).status).toBe(409);
+    expect(fixture.resumes).toEqual([]);
+    expect(prepareNative).not.toHaveBeenCalled();
+  });
+
   it("passes on the view a reconnecting panel had, and the person watching, whose hold every view of theirs shares", async () => {
     const fixture = await serve();
     expect((await fetch(`http://${fixture.origin}/api/bots/pepper/browser/live?resume=old-viewer`)).status).toBe(204);

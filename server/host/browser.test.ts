@@ -108,6 +108,76 @@ describe("dual browser host caller authorization", () => {
     export: async () => {}, hydrate: async () => ({ hydratedCookies: 0 }), teardown: async () => {},
   });
   const freshTurn = () => ({ threadId: randomUUID(), generation: randomUUID() });
+
+  it("plans an operator-selected cold Chrome viewer without probing native prerequisites", async () => {
+    const provider = dual(), resolve = vi.fn(provider.resolve); provider.resolve = resolve;
+    const { host } = setup("dual", { dualBrowser: provider, claimBrowser: () => true });
+    const previous = process.env.OPENBOT_BROWSER_ENGINE;
+    try {
+      process.env.OPENBOT_BROWSER_ENGINE = "chrome";
+      const browser = await host.browserViewerSpec("scout", undefined, "team", () => {}, freshTurn().threadId);
+      expect(browser?.spec?.command).toBe("omb-cdp"); expect(resolve).not.toHaveBeenCalled();
+    } finally { if (previous === undefined) delete process.env.OPENBOT_BROWSER_ENGINE; else process.env.OPENBOT_BROWSER_ENGINE = previous; }
+  });
+
+  it("returns cold native viewer intent without any fallible native resolution", async () => {
+    const provider = dual(), resolve = vi.fn(async () => { throw new Error("native infrastructure unavailable"); }); provider.resolve = resolve;
+    const { host } = setup("dual", { dualBrowser: provider });
+    expect(await host.browserViewerSpec("scout", undefined, "team", () => {}, freshTurn().threadId)).toMatchObject({ spec: undefined, nativePending: true });
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it("refuses shared native profiles before routing, claiming or probing for both agents and viewers", async () => {
+    const provider = dual(), resolve = vi.fn(provider.resolve); provider.resolve = resolve;
+    const claimBrowser = vi.fn(() => true), { host, active } = setup("dual", { dualBrowser: provider, claimBrowser });
+    const t = freshTurn(); active.set(t.threadId, t.generation);
+    await expect(host.browserIntegration("scout", "work", t)).rejects.toThrow("Shared browser profiles require Chrome");
+    await expect(host.browserViewerSpec("scout", "work", "team", () => {}, t.threadId)).rejects.toThrow("Shared browser profiles require Chrome");
+    await expect(host.prepareBrowserViewer("scout", "work", "team", () => {}, t.threadId)).rejects.toThrow("Shared browser profiles require Chrome");
+    expect(resolve).not.toHaveBeenCalled(); expect(claimBrowser).not.toHaveBeenCalled();
+  });
+
+  it("purges a temporary native recipient even without a retained native spec", async () => {
+    const provider = dual(), purge = vi.fn(async (_context, current: () => void) => current()); provider.purge = purge;
+    const { host } = setup("dual", { dualBrowser: provider });
+    const session = host.currentBrowserSession("scout", "guest");
+    await host.forgetTemporaryBrowser("scout");
+    expect(purge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ session, botId: "scout" }), expect.any(Function));
+  });
+
+  it("purges retained shared native profile recipients even when no native runtime is active", async () => {
+    const provider = dual(), purge = vi.fn(async (_context, current: () => void) => current()); provider.purge = purge;
+    const { host } = setup("dual", { dualBrowser: provider });
+    await host.eraseDeletedBrowser({ type: "openmausbot:browser-profile-deleted", requestId: randomUUID(), partitionId: "p-work" });
+    expect(purge).toHaveBeenCalledWith(expect.objectContaining({ session: "p-work", botId: "scout" }), expect.any(Function));
+  });
+
+  it("permits a finished task's browser to retire before the next authorized task starts", async () => {
+    let holder: TurnOwner | undefined;
+    const provider = dual(), prepare = vi.fn(provider.prepare); provider.prepare = prepare;
+    const { host, active } = setup("dual", { dualBrowser: provider, holder: () => holder, claimBrowser: owner => { holder = owner; return true; } });
+    const first = freshTurn(), next = freshTurn(); active.set(first.threadId, first.generation);
+    await host.browserIntegration("scout", undefined, first, "team", { promptText: "read this page" });
+    active.set(next.threadId, next.generation);
+    await expect(host.browserIntegration("scout", undefined, next, "team", { promptText: "read this page" })).rejects.toThrow("no longer owns");
+    active.delete(first.threadId); holder = undefined;
+    await host.browserIntegration("scout", undefined, next, "team", { promptText: "read this page" });
+    expect(prepare).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps an uncertain exact generation reachable for guarded recovery and viewer restart", async () => {
+    const provider = dual(), prepare = vi.fn(provider.prepare); provider.prepare = prepare;
+    const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => true });
+    const t = freshTurn(); active.set(t.threadId, t.generation);
+    const first = await host.browserIntegration("scout", undefined, t, "team", { promptText: "read this page" });
+    const interrupted = vi.spyOn(BrowserRuntime.prototype, "interrupted").mockReturnValue(true);
+    try {
+      const recovery = await host.browserIntegration("scout", undefined, t, "team", { promptText: "show me the browser" });
+      expect(recovery?.spec).toEqual(first?.spec);
+      expect((await host.prepareBrowserViewer("scout", undefined, "team", () => {}))?.spec).toEqual(first?.spec);
+      expect(prepare).toHaveBeenCalledTimes(1);
+    } finally { interrupted.mockRestore(); }
+  });
   function captureRuntime() {
     const runtimes: BrowserRuntime[] = [];
     const original = BrowserRuntime.prototype.retireForEngineSwitch;

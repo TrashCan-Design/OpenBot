@@ -57,7 +57,8 @@ export function BuiltInBrowserRow() {
 /** browserEngine.engine: the bots' browsers run on OpenBot's own Chrome driver instead of agent-browser. */
 export function NewBrowserSettings() {
   const { state, dispatch } = useStore();
-  const on = state.config?.browserEngine?.engine === "chrome";
+  const engine = state.config?.browserEngine;
+  const on = engine?.engine === "chrome";
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -93,6 +94,7 @@ export function NewBrowserSettings() {
           className="disabled:cursor-wait disabled:opacity-50"
         />
       </div>
+      {engine?.engine === "dual" ? <p className="mt-2 text-[12px] text-ink-secondary" role="status">{[engine.native?.obscura.available ? "Obscura 0.2.8" : engine.native?.obscura.missing.join(", "), engine.native?.qutebrowser.available ? "Qutebrowser" : engine.native?.qutebrowser.missing.join(", ")].filter(Boolean).join(" · ") || engine.reason}</p> : null}
       {error ? <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p> : null}
     </div>
   );

@@ -1,0 +1,163 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, mkdir, rm, lstat, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { createHash } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { vpsBrowserProfileMount, vpsBrowserProfileSshArgs, prepareVpsBrowserProfileProgram, prepareLocalBrowserProfile, discoverGuestBrowserProfilesProgram, purgeGuestBrowserProfileProgram, retainedBrowserProfilesExist, retainedBrowserProfileProbeProgram } from "./vps-browser-profile.ts";
+const run = promisify(execFile);
+
+describe("remote native profile planning", () => {
+  it("requires an explicit remote base and never substitutes the server's local data root", () => {
+    expect(vpsBrowserProfileMount({}, "bot")).toBeNull();
+    expect(vpsBrowserProfileMount({ vps: { browserDataDir: "/remote/private" } }, "openbot-shared-desktop:seat")).toBeNull();
+    const mount = vpsBrowserProfileMount({ vps: { browserDataDir: "/remote/private" } }, "bot")!;
+    expect(mount.source).toMatch(/^\/remote\/private\/qutebrowser-profiles\/[a-f0-9]{64}$/);
+    expect(mount.destination).toMatch(/^\/home\/cua\/.local\/share\/openbot-qute\/[a-f0-9]{64}$/);
+    expect(vpsBrowserProfileMount({ vps: { browserDataDir: "/remote/other" } }, "bot")!.source).not.toBe(mount.source);
+  });
+  it("constructs one quoted SSH protocol command and rejects alias, base and mount escape attempts", () => {
+    const base = "/remote/private", mount = vpsBrowserProfileMount({ vps: { browserDataDir: base } }, "bot")!;
+    const args = vpsBrowserProfileSshArgs("fixture-vps", base, mount.source, "/fixture/ssh-config");
+    expect(args.slice(0, 2)).toEqual(["-F", "/fixture/ssh-config"]);
+    expect(args.at(-2)).toBe("fixture-vps");
+    expect(args.at(-1)).toContain("python3 -I -c '");
+    expect(args.at(-1)).toContain(`'${mount.source}'`);
+    for (const alias of ["-oProxyCommand=id", "host;id", "ssh://host"]) expect(() => vpsBrowserProfileSshArgs(alias, base, mount.source)).toThrow();
+    for (const source of [base, `${mount.source}/../foreign`, `/foreign/qutebrowser-profiles/${"a".repeat(64)}`]) expect(() => vpsBrowserProfileSshArgs("host", base, source)).toThrow();
+  });
+});
+
+it("prepares the actual private filesystem and named guest ACL without widening other access", async () => {
+  const base = await mkdtemp(join(tmpdir(), "openbot-vps-profile-"));
+  try {
+    const mount = vpsBrowserProfileMount({ vps: { browserDataDir: base } }, "fixture")!;
+    const first = JSON.parse((await run("python3", ["-I", "-c", prepareVpsBrowserProfileProgram, base, mount.source])).stdout);
+    const identity = await lstat(mount.source);
+    expect(first).toEqual({ source: mount.source, owner: process.getuid!() });
+    await run("python3", ["-I", "-c", prepareVpsBrowserProfileProgram, base, mount.source]);
+    expect((await lstat(mount.source)).ino).toBe(identity.ino);
+    const acl = (await run("/usr/bin/getfacl", ["-cpn", mount.source])).stdout;
+    expect(acl).toContain("user:1000:rwx"); expect(acl).toContain("default:user:1000:rwx"); expect(acl).toContain("other::---");
+    expect((await lstat(base)).mode & 0o077).toBe(0);
+  } finally { await rm(base, { recursive: true, force: true }); }
+});
+
+it("refuses symlinked or accessible remote roots before creating a profile", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "openbot-vps-unsafe-"));
+  try {
+    const actual = join(directory, "actual"), link = join(directory, "link"); await mkdir(actual); await symlink(actual, link);
+    const source = vpsBrowserProfileMount({ vps: { browserDataDir: link } }, "bot")!.source;
+    await expect(run("python3", ["-I", "-c", prepareVpsBrowserProfileProgram, link, source])).rejects.toThrow();
+    const accessible = join(directory, "accessible"); await mkdir(accessible, { mode: 0o755 });
+    await expect(run("python3", ["-I", "-c", prepareVpsBrowserProfileProgram, accessible, vpsBrowserProfileMount({ vps: { browserDataDir: accessible } }, "bot")!.source])).rejects.toThrow();
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+it("refuses local symlinks and foreign roots without changing their permissions", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "openbot-local-private-"));
+  try {
+    const foreign = join(directory, "foreign"), parent = join(directory, "qutebrowser-profiles"), source = join(parent, "a".repeat(64));
+    await mkdir(foreign, { mode: 0o755 }); await mkdir(parent, { mode: 0o700 }); await symlink(foreign, source);
+    const before = await lstat(foreign);
+    await expect(prepareLocalBrowserProfile(source)).rejects.toThrow();
+    expect((await lstat(foreign)).mode).toBe(before.mode);
+    expect((await lstat(source)).isSymbolicLink()).toBe(true);
+    await expect(prepareLocalBrowserProfile(`/usr/qutebrowser-profiles/${"b".repeat(64)}`)).rejects.toThrow();
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+it("keeps a safely owned public data root unchanged while local plaintext profile parents stay private", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "openbot-local-data-root-"));
+  try {
+    const { chmod } = await import("node:fs/promises"); await chmod(directory, 0o755);
+    const source = join(directory, "qutebrowser-profiles", "a".repeat(64));
+    await prepareLocalBrowserProfile(source);
+    expect((await lstat(directory)).mode & 0o777).toBe(0o755);
+    expect((await lstat(join(directory, "qutebrowser-profiles"))).mode & 0o077).toBe(0);
+    expect((await run("/usr/bin/getfacl", ["-cpn", source])).stdout).toContain("other::---");
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+it("discovers retained recipient markers after a restart and purges only the matched profile inode", async () => {
+  const root = await mkdtemp(join(tmpdir(), "openbot-retained-profiles-")), bot = createHash("sha256").update("fixture").digest("hex"), session = "bot-retained-fixture";
+  const profile = join(root, createHash("sha256").update(session).digest("hex"));
+  try {
+    await mkdir(profile, { mode: 0o700 });
+    const { writeFile, readFile } = await import("node:fs/promises");
+    await writeFile(join(profile, ".openbot-profile"), `openbot-qutebrowser-v1\n${bot}\n${session}\nteam\n`, { mode: 0o600 });
+    await writeFile(join(profile, "private-cookie-state"), "authentication", { mode: 0o600 });
+    await writeFile(join(root, "sibling-marker"), "retained", { mode: 0o600 });
+    const profiles = JSON.parse((await run("/usr/bin/python3", ["-I", "-c", discoverGuestBrowserProfilesProgram, root, bot])).stdout);
+    expect(profiles).toHaveLength(1); expect(profiles[0]).toMatchObject({ profile, session, record: null });
+    await expect(run("/usr/bin/python3", ["-I", "-c", discoverGuestBrowserProfilesProgram, root, "f".repeat(64)])).rejects.toThrow();
+    expect(await readFile(join(profile, "private-cookie-state"), "utf8")).toBe("authentication");
+    await expect(run("/usr/bin/python3", ["-I", "-c", purgeGuestBrowserProfileProgram, profile, JSON.stringify({ ...profiles[0], profileInode: profiles[0].profileInode + 1 })])).rejects.toThrow();
+    expect(await readFile(join(profile, "private-cookie-state"), "utf8")).toBe("authentication");
+    await run("/usr/bin/python3", ["-I", "-c", purgeGuestBrowserProfileProgram, profile, JSON.stringify(profiles[0])]);
+    await expect(lstat(profile)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(join(root, "sibling-marker"), "utf8")).toBe("retained");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("proves a missing or empty native recipient before requiring a desktop runtime", async () => {
+  const base = await mkdtemp(join(tmpdir(), "openbot-native-absence-"));
+  const mount = vpsBrowserProfileMount({ vps: { browserDataDir: base } }, "legacy-vps")!;
+  try {
+    expect(await retainedBrowserProfilesExist(mount.source)).toBe(false);
+    await prepareLocalBrowserProfile(mount.source);
+    expect(JSON.parse((await run("python3", ["-I", "-c", retainedBrowserProfileProbeProgram, base, mount.source, "", "remote"])).stdout)).toBe(false);
+    const retained = join(mount.source, createHash("sha256").update("native-session").digest("hex"));
+    await mkdir(retained, { mode: 0o700 });
+    expect(await retainedBrowserProfilesExist(mount.source)).toBe(true);
+    expect(await retainedBrowserProfilesExist(mount.source, "native-session")).toBe(true);
+    expect(await retainedBrowserProfilesExist(mount.source, "sibling-session")).toBe(false);
+    expect(JSON.parse((await run("python3", ["-I", "-c", retainedBrowserProfileProbeProgram, base, mount.source, "", "remote"])).stdout)).toBe(true);
+  } finally { await rm(base, { recursive: true, force: true }); }
+});
+
+it("refuses inaccessible or replaced native paths instead of declaring absence", async () => {
+  const base = await mkdtemp(join(tmpdir(), "openbot-native-unknown-"));
+  const source = vpsBrowserProfileMount({ vps: { browserDataDir: base } }, "fixture")!.source;
+  try {
+    await mkdir(join(base, "qutebrowser-profiles"), { mode: 0o700 });
+    await symlink(join(base, "missing"), source);
+    await expect(retainedBrowserProfilesExist(source)).rejects.toThrow();
+    await rm(source); await prepareLocalBrowserProfile(source);
+    await run("/usr/bin/setfacl", ["-m", "u:65534:rwx", source]);
+    await expect(retainedBrowserProfilesExist(source)).rejects.toThrow();
+  } finally { await rm(base, { recursive: true, force: true }); }
+});
+
+it("discovers only the requested cold session while retaining even an invalid sibling marker", async () => {
+  const root = await mkdtemp(join(tmpdir(), "openbot-session-purge-")), bot = createHash("sha256").update("fixture").digest("hex"), session = "reset-session";
+  const profile = join(root, createHash("sha256").update(session).digest("hex")), sibling = join(root, "b".repeat(64));
+  try {
+    await mkdir(profile, { mode: 0o700 }); await mkdir(sibling, { mode: 0o700 });
+    const { writeFile, readFile } = await import("node:fs/promises");
+    await writeFile(join(profile, ".openbot-profile"), `openbot-qutebrowser-v1\n${bot}\n${session}\nteam\n`, { mode: 0o600 });
+    await writeFile(join(sibling, ".openbot-profile"), "foreign marker", { mode: 0o600 });
+    const found = JSON.parse((await run("python3", ["-I", "-c", discoverGuestBrowserProfilesProgram, root, bot, session])).stdout);
+    expect(found).toHaveLength(1); expect(found[0].session).toBe(session);
+    await run("python3", ["-I", "-c", purgeGuestBrowserProfileProgram, profile, JSON.stringify(found[0])]);
+    expect(await readFile(join(sibling, ".openbot-profile"), "utf8")).toBe("foreign marker");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("normalizes inherited default access before private guest use instead of weakening retained cleanup", async () => {
+  const base = await mkdtemp(join(tmpdir(), "openbot-inherited-profile-acl-"));
+  const source = vpsBrowserProfileMount({ vps: { browserDataDir: base } }, "fixture")!.source;
+  try {
+    await run("/usr/bin/setfacl", ["-m", "d:u::rwx,d:g::r-x,d:o::rw-", base]);
+    await mkdir(source, { recursive: true, mode: 0o700 });
+    const inherited = (await run("/usr/bin/getfacl", ["-cpn", source])).stdout;
+    expect((await lstat(source)).mode & 0o077).toBe(0);
+    expect(inherited).toContain("default:group::r-x"); expect(inherited).toContain("default:other::rw-");
+    await expect(retainedBrowserProfilesExist(source)).rejects.toThrow();
+    await prepareLocalBrowserProfile(source);
+    const prepared = (await run("/usr/bin/getfacl", ["-cpn", source])).stdout;
+    expect(prepared).toContain("default:group::---"); expect(prepared).toContain("default:other::---");
+    expect(await retainedBrowserProfilesExist(source)).toBe(false);
+  } finally { await rm(base, { recursive: true, force: true }); }
+});

@@ -472,6 +472,10 @@ describe("configuration boundaries", () => {
     });
     expect(vpsSshAlias({ vps: { sshAlias: "production-vps" } })).toBe("production-vps");
     expect(vpsSshAlias({ vps: { sshAlias: "-bad" } })).toBeNull();
+    expect(parseConfigPatch({ vps: { browserDataDir: "/home/owner/.openbot" } })).toEqual({ vps: { browserDataDir: "/home/owner/.openbot" } });
+    for (const browserDataDir of ["/", "relative", "/home/../root", "/home/./owner", "/home//owner", "/home/owner/", "/home/owner;id", "/home/owner\n"]) {
+      expect(() => parseConfigPatch({ vps: { browserDataDir } })).toThrow("vps.browserDataDir");
+    }
   });
 
   it("validates browserEngine.attachCdpUrl as a bare CDP port or an http(s)/ws(s) URL, and forwards it only when configured", () => {

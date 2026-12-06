@@ -52,21 +52,24 @@ export function isValidSshAlias(value: unknown): value is string {
   return typeof value === "string" && SSH_ALIAS.test(value);
 }
 
-export function normalizeVpsConfig(raw: unknown): { sshAlias?: string } {
+export function isValidVpsBrowserDataDir(value: unknown): value is string { return typeof value === "string" && value.length <= 1024 && /^\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/.test(value) && value.split("/").every(part => part !== "." && part !== ".."); }
+
+export function normalizeVpsConfig(raw: unknown): { sshAlias?: string; browserDataDir?: string } {
   if (raw === undefined || raw === null) return {};
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new Error("vps must be an object containing an SSH config alias");
-  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("vps must be an object containing an SSH config alias");
   const alias = (raw as Record<string, unknown>).sshAlias;
-  if (alias === undefined || alias === "") return {};
-  if (!isValidSshAlias(alias)) {
+  const browserDataDir = (raw as Record<string, unknown>).browserDataDir;
+  if (browserDataDir !== undefined && !isValidVpsBrowserDataDir(browserDataDir)) throw new Error("vps.browserDataDir must be a canonical absolute private directory on the VPS");
+  if (alias !== undefined && alias !== "" && !isValidSshAlias(alias)) {
     throw new Error("vps.sshAlias must be a simple SSH config alias (letters, numbers, dot, dash, or underscore)");
   }
-  return { sshAlias: alias };
+  return { ...(alias ? { sshAlias: alias as string } : {}), ...(browserDataDir ? { browserDataDir: browserDataDir as string } : {}) };
 }
 
 const vpsConfigSchema = z.object({
   sshAlias: z.string().refine((value) => value === "" || isValidSshAlias(value), { message: "must be a simple SSH config alias" }).optional(),
+  /** Private absolute directory on the remote Docker host for per-bot native browser profiles; never the local server's data directory. */
+  browserDataDir: z.string().refine(isValidVpsBrowserDataDir, { message: "must be a canonical absolute private directory on the VPS" }).optional(),
 });
 const roomConfigSchema = z.object({
   turnTimeoutMinutes: z
@@ -504,7 +507,7 @@ export interface AppConfig extends HelperConfig {
   /** Boat token (ascii.dev renamed Box to Boat); config key "box", env BOX_TOKEN. */
   box?: { token?: string };
   /** A named host from the user's SSH config. Authentication stays with SSH. */
-  vps?: { sshAlias?: string };
+  vps?: { sshAlias?: string; browserDataDir?: string };
   opencodeGo?: { apiKey?: string; providerKeys?: Record<string, string> };
   tts?: { key?: string; fishKey?: string; voice?: string; provider?: "elevenlabs" | "fish" | "system" | "chatterbox" | "xai"; baseUrl?: string; model?: string; fishModel?: FishTtsModel };
   decider?: DeciderConfig;

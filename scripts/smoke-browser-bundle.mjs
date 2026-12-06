@@ -13,6 +13,7 @@ import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { inflateSync } from "node:zlib";
 import { browserBundlePaths, browserBundleSpec } from "../server/browser-bundle-release.ts";
+import { verifyBrowserBundle } from "./prepare-browser.mjs";
 import { executableTarget } from "./prepare-cloudflared.mjs";
 import { WINDOWS_VENDOR_VERSION, verifyVendorCandidate, verifyVendorPatch } from "./build-windows-browser-vendor.mjs";
 
@@ -40,6 +41,8 @@ for (const component of ["engine", "chrome"]) {
 assert((await readdir(paths.licenses)).length > 0, "Missing bundled third-party notices");
 assert((await stat(join(paths.directory, spec.chrome.license))).size > 0, "Missing Chromium license");
 assert((await stat(join(paths.directory, spec.chrome.about))).size > 0, "Missing Chromium notice");
+if (spec.obscura) verifyBrowserBundle(paths.directory, target);
+let nativeClient;
 let enginePath = paths.engine;
 let engineVersionExpected = spec.engine.version;
 if (values["engine-candidate"] !== undefined) {
@@ -296,10 +299,29 @@ try {
   const url = `http://127.0.0.1:${server.address().port}/`;
   // The bundled Chrome browses through the egress gate, as every bot browser does; desktop rules let it reach this
   // local page, like a dev server.
-  const { openGate } = await import("../server/browser/egress/gate.ts");
+  const { openGate, resolveTarget } = await import("../server/browser/egress/gate.ts");
   const { refusalFor } = await import("../server/browser/egress/policy.ts");
   const rules = { host: "desktop", ownPort: () => false, botPort: async () => false, localNetwork: true, allowed: () => false };
-  gate = await openGate({ decide: (target, addresses) => refusalFor(target, addresses, rules) });
+  gate = await openGate({ resolve: (host) => host === "example.com" && spec.obscura ? Promise.resolve([{ address: "127.0.0.1", family: 4 }]) : resolveTarget(host), decide: (target, addresses) => spec.obscura && target.host === "example.com" && target.port === server.address().port ? Promise.resolve(null) : refusalFor(target, addresses, rules) });
+  if (spec.obscura) {
+    phase = "native Obscura bundle";
+    const { createObscuraSession, resolveObscuraBinary } = await import("../server/browser/obscura.ts");
+    assert.equal(resolveObscuraBinary([paths.obscura]), paths.obscura, "Packaged native pair failed qualification");
+    let current = true;
+    const check = () => { assert(current, "Native smoke generation closed"); };
+    nativeClient = createObscuraSession({ binary: paths.obscura, key32: randomBytes(32), env,
+      proxyUrl: `socks5://127.0.0.1:${gate.port}`, aclTools: { setfacl: "/usr/bin/setfacl", getfacl: "/usr/bin/getfacl" },
+      scope: { namespace: "obscura", dataDir, botId: "bundle-native", session: "bundle-native", threadId: "bundle-native", guestId: "bundle-native", connectionId: randomBytes(16).toString("hex"), assertCurrent: check } });
+    const nativeUrl = `http://example.com:${server.address().port}/`;
+    await nativeClient.hydrate(nativeUrl, check);
+    await nativeClient.rpc("tools/call", { name: "agent_browser_open", arguments: { url: nativeUrl } }, 15_000, check);
+    const call = (name) => nativeClient.rpc("tools/call", { name, arguments: {} }, 15_000, check);
+    const read = await call("agent_browser_get_title");
+    assert(JSON.stringify(read).includes(title), "Native bundled browser did not navigate through the gate");
+    const screenshot = await call("agent_browser_screenshot");
+    assert(screenshot.content.some((item) => item.type === "image" && item.mimeType === "image/png" && pngInfo(Buffer.from(item.data, "base64")).bytes > 0), "Native bundled browser returned no PNG");
+    await nativeClient.close(check); current = false; nativeClient = undefined;
+  }
   for (const name of ["alpha", "beta"]) {
     const integration = agentBrowserIntegration({ binaryPath: status.binaryPath,
       session: `openbot-${name[0]}-${randomBytes(4).toString("hex")}`,
@@ -374,7 +396,7 @@ try {
   assert(image?.data, "MCP did not return the screenshot image to the agent");
   const screenshotInfo = pngInfo(await readFile(screenshotPath));
   assert.deepEqual(pngInfo(Buffer.from(image.data, "base64")), screenshotInfo, "MCP image differs from screenshot file");
-  report = { ok: true, target, engineMode: values["engine-candidate"] ? "vendor-candidate" : "packaged", engineVersion, chromeVersion, checks: ["fresh-home auto-discovery", "real MCP cold-start navigation", "title", "input and click", "loopback relay reads, ref box and screenshot", "same-MCP close and reopen", "PNG screenshot after restart", "two-bot cookie and localStorage isolation"], screenshot: screenshotInfo };
+  report = { ok: true, target, engineMode: values["engine-candidate"] ? "vendor-candidate" : "packaged", engineVersion, chromeVersion, checks: ["fresh-home auto-discovery", "real MCP cold-start navigation", "title", "input and click", "loopback relay reads, ref box and screenshot", "same-MCP close and reopen", "PNG screenshot after restart", "two-bot cookie and localStorage isolation", ...(spec.obscura ? ["qualified bundled Obscura navigation and PNG through egress gate"] : [])], screenshot: screenshotInfo };
 } catch (error) {
   failure = error;
   try { await failureDiagnostics(); } catch (diagnosticError) {
@@ -383,6 +405,7 @@ try {
 }
 finally {
   const cleanupErrors = [];
+  try { await nativeClient?.close(); } catch (error) { cleanupErrors.push(error.message); }
   for (const client of clients) {
     try {
       assert(await closeBrowserSession(client.integration.command, { ...env, ...client.integration.env }), "Owned browser daemon did not close");

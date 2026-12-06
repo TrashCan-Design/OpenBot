@@ -147,6 +147,10 @@ export default async function afterPack(context) {
   // must fail here, before signing, rather than silently ship without Chrome.
   if (hasBrowser || context.packager) {
     if (!arch) throw new Error(`Unsupported desktop browser package architecture: ${context.arch}`);
+    if (context.electronPlatformName === "linux" && arch === "x64") {
+      await requireRegularFile(path.join(browserRoot, "obscura"), 0o755);
+      await requireRegularFile(path.join(browserRoot, "obscura-worker"), 0o755);
+    }
     await verifyBrowserBundle(browserRoot, `${context.electronPlatformName}-${arch}`);
   }
   await validateDuckdb(resources, context.electronPlatformName, arch, Boolean(context.packager));

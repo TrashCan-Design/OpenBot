@@ -152,6 +152,31 @@ function run(args: string[], server: Server = {}, kept?: { dir: string }) {
 }
 
 describe.skipIf(!posix)("deploy/install.sh", () => {
+  it("uses the same immutable native installer in fresh installs and updates", () => {
+    const helper = (value: string) => value.match(/install_obscura\(\) \([\s\S]*?\n\)\n/)![0];
+    expect(helper(script)).toBe(helper(readFileSync(join(ROOT, "deploy", "update.sh"), "utf8")));
+    expect(script).toContain("./browser:/opt/openbot-browser:ro");
+    expect(script).toContain("OPENBOT_OBSCURA_BIN: /opt/openbot-browser/obscura-0.2.8/obscura");
+  });
+
+  it("skips unqualified native architectures without downloading a release", () => {
+    const dir = mkdtempSync(join(tmpdir(), "openbot-unqualified-native-")); dirs.push(dir);
+    const result = spawnSync("sh", ["-c", `eval "$(sed -e 's/^main /# main /' "$0")"; install_obscura "$1" file:///unused`, SCRIPT, dir], { encoding: "utf8", env: { PATH: `${stubs}:/usr/bin:/bin`, FAKE_ARCH: "aarch64", OPENBOT_INSTALL_NATIVE_BROWSER: "1" } });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("no verified native release");
+    expect(existsSync(join(dir, "browser", "obscura-0.2.8"))).toBe(false);
+  });
+
+  it("refuses an existing release with changed bytes without replacing it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "openbot-immutable-native-")); dirs.push(dir);
+    const release = join(dir, "browser", "obscura-0.2.8"); mkdirSync(release, { recursive: true });
+    writeFileSync(join(release, "obscura"), "untrusted"); writeFileSync(join(release, "obscura-worker"), "untrusted");
+    const result = spawnSync("sh", ["-c", `eval "$(sed -e 's/^main /# main /' "$0")"; install_obscura "$1" file:///unused`, SCRIPT, dir], { encoding: "utf8", env: { PATH: `${stubs}:/usr/bin:/bin`, FAKE_ARCH: "x86_64" } });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("immutable Obscura release failed verification");
+    expect(readFileSync(join(release, "obscura"), "utf8")).toBe("untrusted");
+  });
+
   it("is plain POSIX sh, as `curl … | sh` runs it", () => {
     expect(spawnSync("sh", ["-n", SCRIPT]).status).toBe(0);
     const dash = spawnSync("dash", ["-n", SCRIPT]);
@@ -587,6 +612,36 @@ esac
     ], { encoding: "utf8" });
     expect(legacyRes.status, legacyRes.stderr).toBe(0);
     expect(readFileSync(join(legacyDir, ".env"), "utf8").trim()).toBe("OMB_IMAGE=ghcr.io/trashcan-design/openbot:v0.1.144");
+  });
+
+  it.each(["custom", "migrate", "failed-swap", "rollback"])("preserves Compose settings during native migration: %s", (mode) => {
+    const dir = mkdtempSync(join(tmpdir(), "openbot-native-compose-")); dirs.push(dir);
+    mkdirSync(join(dir, ".update"));
+    const current = script.match(/write_compose\(\) \{\n  write_file "\$INSTALL_DIR\/compose\.yaml" <<'COMPOSE'\n([\s\S]*?)\nCOMPOSE\n\}/)![1]! + "\n";
+    const old = current.replace("      - ./browser:/opt/openbot-browser:ro\n", "").replace("      OPENBOT_OBSCURA_BIN: /opt/openbot-browser/obscura-0.2.8/obscura\n", "");
+    const original = mode === "custom" ? old.replace("    shm_size: 512m", "    shm_size: 1g").replace("volumes:\n  #", "  custom-service:\n    image: custom:1\n    volumes:\n      - custom-data:/data\nvolumes:\n  custom-data:\n  #") : old;
+    writeFileSync(join(dir, "compose.yaml"), original);
+    const result = spawnSync("bash", ["-c", `
+      cd "$1"
+      DIR="$1"; STATE="$DIR/.update"
+      eval "$(sed -n '/^migrate_installer_native_browser() {/,/^}/p' "$0")"
+      eval "$(sed -n '/^installer_compose() {/,/^}/p' "$0")"
+      eval "$(sed -n '/^restore_env() {/,/^}/p' "$0")"
+      say() { printf '%s\n' "$*"; }
+      failed=no
+      if [ "$2" = failed-swap ]; then
+        mv() { if [ "$2" = compose.yaml ] && [ "$failed" = no ]; then failed=yes; cmp -s compose.yaml "$STATE/compose.yaml.before" || exit 9; return 1; fi; command mv "$@"; }
+      fi
+      if migrate_installer_native_browser; then printf 'migrated\n'; else printf 'swap failed\n'; restore_env; fi
+      if [ "$2" = rollback ]; then restore_env; fi
+    `, UPDATE_SCRIPT, dir, mode], { encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(mode === "migrate" ? current : original);
+    if (mode === "custom") {
+      expect(result.stdout).toContain("custom settings");
+      expect(existsSync(join(dir, ".update", "compose.yaml.before"))).toBe(false);
+    } else expect(readFileSync(join(dir, ".update", "compose.yaml.before"), "utf8")).toBe(original);
+    if (mode === "failed-swap") expect(result.stdout).toContain("swap failed");
   });
 
   it("re-detects SERVICE from omb to openbot after move_installer_layout", () => {

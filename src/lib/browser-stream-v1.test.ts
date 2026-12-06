@@ -39,6 +39,20 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
+describe("native v1 frames", () => {
+  it("reports the actual backend from ready and sizes native PNG frames", () => {
+    const onBackend = vi.fn(), handlers = events();
+    const client = createLiveStreamClient("scout", { ...handlers, onBackend }, vi.fn().mockResolvedValue({}));
+    const source = FixtureEventSource.instances.at(-1)!;
+    source.emit("ready", { viewerId: "native-view", backend: "obscura" });
+    expect(onBackend).toHaveBeenCalledWith("obscura");
+    const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1cAAAAASUVORK5CYII="), (c) => c.charCodeAt(0));
+    source.emit("frame", { seq: 1, format: "png", data: base64(png), metadata: { deviceWidth: 1, deviceHeight: 1 } });
+    expect(handlers.onViewport).toHaveBeenCalledWith({ width: 1, height: 1 });
+    expect(handlers.onFrame).toHaveBeenCalledOnce(); client.stop();
+  });
+});
+
 describe("the v1 view of one conversation's browser", () => {
   it("asks for that conversation's browser on a Team Cloud, and for the bot's own browser elsewhere", () => {
     createLiveStreamClient("scout", events(), vi.fn(), { viewer: "" }, { threadId: "ada-chat" });

@@ -169,3 +169,14 @@ export function scrubBrowserResult(result: unknown, scrub: (text: string) => str
   return Object.fromEntries(Object.entries(record).map(([key, value]) =>
     [key, (binary && key === "data") || key === "blob" ? value : scrubBrowserResult(value, scrub, depth + 1)]));
 }
+
+export function resultChars(result: unknown): number {
+  const content = (result as { content?: unknown } | null)?.content;
+  if (!Array.isArray(content)) return 0;
+  let chars = 0;
+  for (const item of content) {
+    const text = (item as { text?: unknown } | null)?.text;
+    if (typeof text === "string") chars += text.length;
+  }
+  return chars;
+}

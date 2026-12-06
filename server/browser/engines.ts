@@ -283,7 +283,7 @@ export class RuntimeRouter {
 }
 
 type OpenOptions = Parameters<BrowserLive["open"]>[0];
-type SessionSpec = { session: string; spec: { command: string; args?: readonly string[] } };
+type SessionSpec = { session: string; spec?: { command: string; args?: readonly string[] } };
 
 /**
  * BrowserLive's API: a viewer of a new-engine session gets the v1 adapter, every other the agent-browser one. The v2
@@ -303,7 +303,13 @@ export class LiveRouter {
       const { spec: _spec, ...rest } = options;
       return this.#chrome.live.open(rest);
     }
-    return this.#old.open(options);
+    return this.#old.open({ ...options, handoffPrepared: async (spec, current) => {
+      if (!chromeTarget(options.session, spec)) return false;
+      current();
+      const { spec: _spec, prepareNative: _prepare, restartNative: _restart, handoffPrepared: _handoff, ...rest } = options;
+      await this.#chrome.live.open({ ...rest, isCurrent: () => { current(); return options.isCurrent(); } });
+      return true;
+    } });
   }
 
   action(options: { viewerId: string; botId: string; owner: string; body: unknown }): Promise<unknown> {

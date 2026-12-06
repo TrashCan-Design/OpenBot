@@ -2,7 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc.), with OpenBot's routes, its watching viewer's resize and its own messages.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { browserStreamAccess, createPreviewStreamClient, type PreviewStreamControl, type PreviewStreamEvents } from "./browser-stream-client";
+import { browserStreamAccess, createPreviewStreamClient, createPreviewFramePainter, type PreviewStreamControl, type PreviewStreamEvents } from "./browser-stream-client";
 
 class FakeSocket extends EventTarget {
   static readonly OPEN = 1;
@@ -222,5 +222,27 @@ describe("preview stream downloads, uploads and messages", () => {
     expect(FakeSocket.current).not.toBe(first);
     expect(Object.fromEntries(new URL(FakeSocket.current.url).searchParams)).toEqual({ maxWidth: "3024", maxHeight: "1800", width: "1200", height: "900" });
     vi.useRealTimers();
+  });
+});
+
+
+describe("native and Chrome frame painting", () => {
+  it("selects PNG or JPEG from the image bytes and ignores malformed frames", async () => {
+    const drawImage = vi.fn(), close = vi.fn();
+    const decode = vi.fn(async (_image: Blob) => ({ width: 2, height: 1, close }));
+    vi.stubGlobal("createImageBitmap", decode);
+    const canvas = { width: 0, height: 0, getContext: () => ({ drawImage }) } as unknown as HTMLCanvasElement;
+    const painter = createPreviewFramePainter(canvas);
+    painter.paint(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]).buffer);
+    await vi.waitFor(() => expect(drawImage).toHaveBeenCalledOnce());
+    expect((decode.mock.calls[0]![0] as Blob).type).toBe("image/png");
+    await Promise.resolve();
+    painter.paint(new Uint8Array([255, 216, 255]).buffer);
+    await vi.waitFor(() => expect(drawImage).toHaveBeenCalledTimes(2));
+    expect((decode.mock.calls[1]![0] as Blob).type).toBe("image/jpeg");
+    await Promise.resolve();
+    painter.paint(new Uint8Array([1, 2, 3]).buffer);
+    expect(decode).toHaveBeenCalledTimes(2);
+    painter.stop(); expect(close).toHaveBeenCalledTimes(2);
   });
 });

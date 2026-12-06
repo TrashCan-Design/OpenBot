@@ -446,14 +446,14 @@ import { OnePasswordLogins, onePasswordUnavailable, sdkOnePasswordClient, type O
 import { nativeRequire } from "./data/engine.ts";
 import { createFillLoginTurn } from "./host/fill-login-turn.ts";
 import { BotLogins, cardLoginPlace, cardSignInElsewhere, observeSignInPage, type ObservedPage } from "./bot-logins.ts";
-import { relayFrame } from "./browser-relay.ts";
+import { nativePreviewFrame } from "./browser-live-native.ts";
 import { browserEvidence, stepContext } from "./browser-steps.ts";
 import { parseLoginFields, parseTotpField, createLoginRoutes } from "./routes/logins.ts"; import { createVaultRoutes } from "./routes/vault.ts"; import { createSignInVaultChoices } from "./vault/choices.ts";
 import { loginSite } from "../shared/logins.ts";
 import { browserRestartRefusal } from "./browser-live.ts";
 import { browserEngineStatus } from "./browser-engine.ts";
 import { chromeLauncher } from "./browser/chrome/launcher.ts";
-import { createBrowserHost } from "./host/browser.ts";
+import { createBrowserHost, createNativeBrowserProvider, createNativeDesktopAdmission, personHoldsDesktopSeat } from "./host/browser.ts";
 import { createShutdownExit } from "./host/shutdown-exit.ts";
 import { createScreenFrameSource, rememberTurnFrame, type ScreenCapture } from "./screen-frame-source.ts";
 import { screenFrameHash, screenSurfaceForTool, screenTouchingTool, settledFrameIsNews } from "./screen-frame-gate.ts";
@@ -2121,10 +2121,7 @@ const teamComputerTurns = new Map<string, { owner: TurnOwner; computerId: string
 const turnPlaces = new Map<string, { botId: string; place: Surface }>();
 const settlingResourceOwners = new Map<string, string>();
 
-const personHoldsSeat = (seat: string): boolean => {
-  if (seat === `computer:vm:${SHARED_LOCAL_VM_TARGET.key}` && computerControl.snapshot("desktop:local/shared").held) return true;
-  return computerControl.snapshot(seat).held;
-};
+const personHoldsSeat = (seat: string): boolean => personHoldsDesktopSeat(computerControl, SHARED_LOCAL_VM_TARGET.key, seat);
 const parkedSeatTaken = (nodeId: string): boolean => {
   const seat = parkedSeats.get(nodeId);
   return seat !== undefined && (!turnResources.free(seat) || personHoldsSeat(seat));
@@ -2435,9 +2432,9 @@ function cancelDirectTurnDispatch(botId: string, expectedThreadId?: string): Dir
 
 const {
   browserRuntime, browserLive, usedBrowserSessions, browserSweep, temporaryBrowserSessions, exportBrowserForThread, exportBrowserForBot, closeDualBrowsers, hydrateBrowserNavigation,
-  currentBrowserSession, forgetTemporaryBrowser, myChromeAvailable, usesMyChrome, lentChromeSummary, browserSessionSpec, browserIntegration,
-  browserReady, currentBrowserSpec, loginInput, browserSystemPrompt, closeBrowser, browserEngineSwitched, eraseDeletedBrowser, engineSummary, browserSessionsOf, signedInSitesTarget, uploadPaths, eraseAudienceBrowsers,
-} = createBrowserHost({ cfg, authorizeBrowserThread: (botId, threadId) => store.botByThread(threadId)?.id === botId || groupSpeakers.get(threadId)?.botId === botId, claimBrowser: (owner, session) => claimTurnResource(owner, `browser:${session}`), isWatched: (botId) => desktopViewer.hasActiveViewer(botId, store.bot(botId)?.cloudBackend === "vps" ? `vps/${botId}` : viewerTargetId(localVmTargetForStatus(botId))), notifyBrowserFallback: (threadId, text) => { store.appendMessage(threadId, { role: "bot", kind: "text", text }); }, store: () => store, turnResources, activeInternalGenerationByThread, mintInternalCapability, DESKTOP_MANAGED, CLOUD_HOME, PORT, engineMemory, audienceOf: teamHost.browserAudience, ...(CLOUD_TEAM ? { browserBox: (fd: number, ro: readonly string[]) => botBox.browserBox(fd, ro) } : {}), lendRefusal: (turn) => cloudLendingRefusal({ botId: store.botByThread(turn.threadId)?.id ?? "", threadId: turn.threadId, generation: turn.generation }), device: () => deviceLinks.route(CLOUD_HOME_LENDER) ?? sharedComputers.internetAway(CLOUD_HOME_LENDER) ?? { unshared: true as const }, lentChrome: CLOUD_PERSONAL ? { route: () => deviceLinks.chromeRoute(CLOUD_HOME_LENDER), lender: () => sharedComputers.chromeLender(CLOUD_HOME_LENDER) } : undefined });
+  currentBrowserSession, browserViewerSpec, prepareBrowserViewer, restartBrowserViewer, forgetTemporaryBrowser, myChromeAvailable, usesMyChrome, lentChromeSummary, browserSessionSpec, browserIntegration,
+  browserReady, currentBrowserSpec, loginInput, browserSystemPrompt, closeBrowser, browserEngineSwitched, eraseDeletedBrowser, purgeNativeBotBrowsers, engineSummary, browserSessionsOf, signedInSitesTarget, uploadPaths, eraseAudienceBrowsers,
+} = createBrowserHost({ cfg, dualBrowser: createNativeBrowserProvider({ ...createNativeDesktopAdmission({ resources: turnResources, generations: activeInternalGenerationByThread, audienceOf: teamHost.browserAudience, resource: (context) => { const bot = store.bot(context.botId); if (!bot) throw new Error("The browser bot was removed."); return bot.cloudBackend === "vps" ? `computer:vps:${vpsSshAliasForBot(cfg, bot)}:${vpsDesktopOwnerId(bot, vpsSshAliasForBot(cfg, bot))}` : `computer:vm:${localVmTargetForStatus(bot.id, context.threadId).key}`; }, humanHeld: (context, resource) => { const bot = store.bot(context.botId); return !bot || personHoldsSeat(resource) || computerControl.snapshot(botComputerControlKey(bot)).held; }, busy: (context) => { const bot = store.bot(context.botId); if (!bot) return true; if (bot.cloudBackend === "vps") return boatLifecycleBusyBots.has(vpsDesktopOwnerId(bot, vpsSshAliasForBot(cfg, bot))); const target = localVmTargetForStatus(bot.id, context.threadId), lease = localVmLeaseFor(target).current(localVmOwnerBusy), thread = turnResources.holder(`browser:${context.session}`)?.threadId ?? context.threadId; return localVmImageBusy || localVmModeChangeBusy || localVmLifecycleBusy.has(target.key) || Boolean(lease && lease.threadId !== thread); }, boundComputer: (owner) => { const bound = turnComputerResources.get(owner.threadId); return bound?.owner.generation === owner.generation ? bound.resource : undefined; }, bind: (owner, resource) => bindTurnComputer(owner, resource, true) }), cfg, botComputer: (botId) => { const bot = store.bot(botId); return bot?.cloudBackend === "vps" ? "vps" : bot?.computer; }, localTarget: localVmTargetForStatus, vpsAlias: (botId) => { const bot = store.bot(botId); return bot ? vpsSshAliasForBot(cfg, bot) : null; }, vpsMode: (botId) => store.bot(botId)?.vpsDesktopMode ?? "per-bot" }), authorizeBrowserThread: (botId, threadId) => store.botByThread(threadId)?.id === botId || groupSpeakers.get(threadId)?.botId === botId, claimBrowser: (owner, session) => claimTurnResource(owner, `browser:${session}`), isWatched: (botId) => desktopViewer.hasActiveViewer(botId, store.bot(botId)?.cloudBackend === "vps" ? `vps/${botId}` : viewerTargetId(localVmTargetForStatus(botId))), notifyBrowserFallback: (threadId, text) => { store.appendMessage(threadId, { role: "bot", kind: "text", text }); }, store: () => store, turnResources, activeInternalGenerationByThread, mintInternalCapability, DESKTOP_MANAGED, CLOUD_HOME, PORT, engineMemory, audienceOf: teamHost.browserAudience, ...(CLOUD_TEAM ? { browserBox: (fd: number, ro: readonly string[]) => botBox.browserBox(fd, ro) } : {}), lendRefusal: (turn) => cloudLendingRefusal({ botId: store.botByThread(turn.threadId)?.id ?? "", threadId: turn.threadId, generation: turn.generation }), device: () => deviceLinks.route(CLOUD_HOME_LENDER) ?? sharedComputers.internetAway(CLOUD_HOME_LENDER) ?? { unshared: true as const }, lentChrome: CLOUD_PERSONAL ? { route: () => deviceLinks.chromeRoute(CLOUD_HOME_LENDER), lender: () => sharedComputers.chromeLender(CLOUD_HOME_LENDER) } : undefined });
 
 const dataSheets = new DataSheetRegistry({
   broadcast: (frame) => broadcast({ ...frame }),
@@ -8447,7 +8444,7 @@ async function startTurn(
           browserCapture = async () => {
             const owner = turnResourceOwners.get(threadId);
             if (!owner || !claimTurnResource(owner, `browser:${session}`)) throw new Error("another thread is using this browser");
-            return browserRuntime.previewFrame(session, () => relayFrame(spec, session), spec);
+            return browserRuntime.previewFrame(session, () => nativePreviewFrame(spec, session, () => { if (turnResourceOwners.get(threadId)?.generation !== owner.generation || !turnResources.owns(`browser:${session}`, owner)) throw new Error("This browser preview no longer owns its turn."); }), spec);
           };
         }
       }
@@ -9218,6 +9215,10 @@ async function deleteBotWithLifecycle(botId: string, revalidate: () => void = ()
         revalidate();
         const browserCleanupRequest = browserCleanup.prepare("bot", bot.id);
         try {
+          // Invalidate every bot-callable bearer before the first asynchronous teardown step.
+          for (const task of store.tasks(bot.id)) revokeInternalCapabilitiesForThread(task.threadId);
+          await interruptAllDirectThreads(bot.id);
+          await purgeNativeBotBrowsers(bot.id, revalidate);
           for (const instance of ownedBoatComputers) {
             const removed = await boat.deleteManagedBoat(cfg, managedBoatOwners(), instance.boxId, instance.name);
             if (removed.pending) {
@@ -9240,9 +9241,6 @@ async function deleteBotWithLifecycle(botId: string, revalidate: () => void = ()
             localVmIdles.delete(localVmCleanup.target.key);
             localVmLeases.forget(localVmCleanup.target.key);
           }
-          // Invalidate every bot-callable bearer before the first asynchronous teardown step.
-          for (const task of store.tasks(bot.id)) revokeInternalCapabilitiesForThread(task.threadId);
-          await interruptAllDirectThreads(bot.id);
           for (const task of store.tasks(bot.id)) {
             purgeTurnAttachmentsForThread(task.threadId);
             clearTurnDigestState(task.threadId);
@@ -12564,12 +12562,12 @@ ROUTES.push(desktopViewer.route);
 ROUTES.push(createBrowserViewerRoutes({
   upgrades, viewers: browserLive, dataDir: DATA_DIR, person: (auth) => (auth.kind === "session" ? actorKey(auth) : "local-owner"),
   audience: (auth, threadId) => teamHost.viewerBrowserAudience({ threadId, sees: (id) => visibleTo(viewerFor(auth)).thread(id), person: auth.kind === "session" ? actorKey(auth) : null }),
-  browser: async (botId, audience) => {
+  browser: async (botId, audience, assertCurrent, threadId) => {
     const bot = store.bot(botId);
     if (!bot) return { status: 404, error: "no such bot" };
     if (!builtInBrowserEnabled(cfg) || bot.browser === false) return { status: 409, error: "Enable this bot's browser in its profile first." };
-    const browser = await browserIntegration(bot.id, bot.browserProfile, undefined, audience);
-    return browser ? { botId: bot.id, session: browser.session, spec: browser.spec } : { status: 503, error: "Install the browser first." };
+    const native = cfg.browserEngine?.engine === "dual" && !usesMyChrome(bot.browserProfile), current = () => assertCurrent(currentBrowserSession(bot.id, bot.browserProfile, audience)); const browser = native ? await browserViewerSpec(bot.id, bot.browserProfile, audience, current, threadId) : await browserIntegration(bot.id, bot.browserProfile, undefined, audience);
+    return browser ? { botId: bot.id, session: browser.session, spec: browser.spec, ...(native ? { prepareNative: async (live: () => void) => { const prepared = await prepareBrowserViewer(bot.id, bot.browserProfile, audience, () => { current(); live(); }, threadId); if (!prepared || prepared.session !== browser.session) throw new Error("This browser session changed."); return prepared.spec; }, restartNative: (live: () => void) => restartBrowserViewer(browser.session, () => { current(); live(); }) } : {}) } : { status: 503, error: "Install the browser first." };
   },
   authorize: async (req, auth) => !HOSTED_WORKSPACE || auth.kind !== "session" ? null
     : workspaceAccess ? workspaceAccess.authorize(req, auth) : { status: 503, error: "Workspace sign-in is unavailable." },

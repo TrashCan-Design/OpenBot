@@ -4,11 +4,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrowserRuntime } from "./browser-runtime.ts";
 import { HOLD_LIMITS } from "./browser/hold.ts";
 import { BrowserActionFailedError, BrowserLive, browserRestartRefusal, browserStreamPort, normalizeBrowserLiveMessage, parseBrowserLiveAction } from "./browser-live.ts";
+import { TurnResources } from "./turn-resources.ts";
+import { createNativeDesktopAdmission } from "./host/native-browser-admission.ts";
+import type { BrowserSpawnSpec } from "./browser-runtime.ts";
 import type { Cdp, CdpListeners } from "./browser-sites.ts";
 
 const execute = vi.hoisted(() => vi.fn());
 const nativeClose = vi.hoisted(() => vi.fn());
 const nativeInput = vi.fn();
+const nativeBoundary = vi.hoisted(() => ({ run: vi.fn(), transport: { command: "/trusted/agent-browser", args: ["mcp"], env: { AGENT_BROWSER_SESSION: "profile-a", AGENT_BROWSER_NAMESPACE: "qutebrowser" } } }));
+vi.mock("./host/native-browser.ts", async (original) => {
+  const actual = await original<typeof import("./host/native-browser.ts")>();
+  const fixture = (spec: BrowserSpawnSpec) => spec.env.AGENT_BROWSER_NAMESPACE === "qutebrowser" && spec.args[0] === "viewer-fixture";
+  return { ...actual, qutebrowserRuntimeSpec: (spec: BrowserSpawnSpec) => fixture(spec) ? nativeBoundary.transport : actual.qutebrowserRuntimeSpec(spec),
+    withQutebrowserAdmission: (spec: BrowserSpawnSpec, current: () => void, run: (guard: () => void) => Promise<unknown>) => fixture(spec) ? nativeBoundary.run(spec, current, run) : actual.withQutebrowserAdmission(spec, current, run) };
+});
+
 vi.mock("./browser-engine.ts", () => ({ closeBrowserSession: nativeClose }));
 vi.mock("node:child_process", async (original) => {
   const actual = await original<typeof import("node:child_process")>();
@@ -91,15 +102,134 @@ beforeEach(() => {
   nativeInput.mockReset().mockImplementation(async () => Response.json({ success: true, data: { dispatched: true } }));
   nativeClose.mockReset().mockResolvedValue(true);
   execute.mockReset().mockResolvedValue(output(ready));
+  nativeBoundary.run.mockReset();
 });
 afterEach(() => { live.closeAll(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.useRealTimers(); });
 
-async function open({ botId = "bot-a", session = "profile-a", owner = "admin-a", current = () => true, resume, size }: { botId?: string; session?: string; owner?: string; current?: () => boolean; resume?: string; size?: { width: number; height: number } } = {}) {
+async function open({ botId = "bot-a", session = "profile-a", owner = "admin-a", current = () => true, resume, size, prepareNative, handoffPrepared }: { botId?: string; session?: string; owner?: string; current?: () => boolean; resume?: string; size?: { width: number; height: number }; prepareNative?: Parameters<BrowserLive["open"]>[0]["prepareNative"]; handoffPrepared?: Parameters<BrowserLive["open"]>[0]["handoffPrepared"] } = {}) {
   const res = new ResponseFixture();
-  await live.open({ botId, session, owner, isCurrent: current, res: res as unknown as ServerResponse, ...(resume ? { resume } : {}), ...(size ? { size } : {}),
+  await live.open({ botId, session, owner, isCurrent: current, prepareNative, handoffPrepared, res: res as unknown as ServerResponse, ...(resume ? { resume } : {}), ...(size ? { size } : {}),
     spec: { command: "/trusted/agent-browser", args: ["mcp", "--tools", "core"], env: { AGENT_BROWSER_SESSION: session, AGENT_BROWSER_SOCKET_DIR: "/isolated/socket" } } });
   return { res, socket: SocketFixture.instances.at(-1)!, action: (body: unknown) => live.action({ viewerId: res.id, botId, owner, body }) };
 }
+
+describe("native viewer desktop reservations", () => {
+  function desktop() {
+    const resources = new TurnResources(), context = { botId: "bot-a", threadId: "thread-a", session: "profile-a", dataDir: "/fixture" }, key = "computer:vm:bot-fixture";
+    const other = { threadId: "competing-desktop", generation: "other" }, retained: (() => void)[] = [];
+    const admission = createNativeDesktopAdmission({ resources, generations: new Map(), audienceOf: () => "team", resource: () => key, humanHeld: () => false, busy: () => false, boundComputer: () => undefined, bind: async () => { throw new Error("Idle viewers must not claim a turn capability."); } });
+    nativeBoundary.run.mockImplementation(async (_spec: BrowserSpawnSpec, current: () => void, run: (guard: () => void) => Promise<unknown>) => {
+      const release = await admission.guestAdmit(context, current);
+      const guard = () => { current(); admission.guestCurrent(context); };
+      try { guard(); const result = await run(guard); guard(); release?.(); return result; }
+      catch (error) { if (release) retained.push(release); throw error; }
+    });
+    return { resources, key, other, retained, marker: { command: "openbot-qutebrowser-native", args: ["viewer-fixture"], env: { AGENT_BROWSER_SESSION: "profile-a", AGENT_BROWSER_NAMESPACE: "qutebrowser" } } };
+  }
+  it.each(["success", "refused"])("holds a competing desktop claim until a command returns a known %s result", async (outcome) => {
+    const value = desktop(), a = await open({ prepareNative: async () => value.marker }); await a.action({ type: "take" });
+    expect(held.get("profile-a")).toBe("admin-a"); expect(value.resources.holder(value.key)).toBeUndefined();
+    let finish!: () => void;
+    execute.mockImplementationOnce(async () => new Promise((resolve, reject) => { finish = () => outcome === "success" ? resolve(output({ url: "https://example.com/" })) : reject(Object.assign(new Error("refused"), { stdout: JSON.stringify({ success: false, error: "navigation refused" }) })); }));
+    const action = a.action({ type: "navigate", url: "https://example.com/" });
+    const observed = outcome === "success" ? expect(action).resolves.toEqual({ ok: true }) : expect(action).rejects.toBeInstanceOf(BrowserActionFailedError);
+    await vi.waitFor(() => expect(value.resources.holder(value.key)).toBeDefined());
+    expect(value.resources.claim(value.key, value.other)).toBe(false); finish(); await observed;
+    expect(value.retained).toHaveLength(0); expect(value.resources.claim(value.key, value.other)).toBe(true);
+  });
+  it("holds a competing desktop claim through actual input acknowledgement", async () => {
+    const value = desktop(), a = await open({ prepareNative: async () => value.marker }); await a.action({ type: "take" });
+    let finish!: () => void;
+    nativeInput.mockImplementationOnce(async () => new Promise(resolve => { finish = () => resolve(Response.json({ success: true, data: { dispatched: true } })); }));
+    const action = a.action({ type: "input_keyboard", eventType: "char", text: "a" });
+    await vi.waitFor(() => expect(value.resources.holder(value.key)).toBeDefined());
+    expect(value.resources.claim(value.key, value.other)).toBe(false); finish(); await action;
+    expect(value.resources.claim(value.key, value.other)).toBe(true); expect(value.retained).toHaveLength(0);
+  });
+  it("keeps an unanswered command reservation until the captured browser is retired", async () => {
+    const value = desktop(), a = await open({ prepareNative: async () => value.marker }); await a.action({ type: "take" });
+    execute.mockRejectedValueOnce(Object.assign(new Error("command timed out"), { killed: true, signal: "SIGKILL", code: null }));
+    await expect(a.action({ type: "navigate", url: "https://example.com/" })).rejects.toThrow(/slow/);
+    expect(value.retained).toHaveLength(1); expect(value.resources.claim(value.key, value.other)).toBe(false);
+    value.retained.forEach(release => release()); expect(value.resources.claim(value.key, value.other)).toBe(true);
+  });
+  it("keeps an uncertain input reservation until the captured browser is retired", async () => {
+    const value = desktop(), a = await open({ prepareNative: async () => value.marker }); await a.action({ type: "take" });
+    nativeInput.mockRejectedValueOnce(new Error("unconfirmed input transport"));
+    nativeInput.mockResolvedValue(Response.json({ success: false }));
+    await expect(a.action({ type: "input_keyboard", eventType: "char", text: "a" })).rejects.toThrow(/could not confirm/);
+    expect(value.retained).toHaveLength(1); expect(value.resources.claim(value.key, value.other)).toBe(false);
+    value.retained.forEach(release => release()); expect(value.resources.claim(value.key, value.other)).toBe(true);
+  });
+});
+
+describe("cold viewer preparation events", () => {
+  const prepared = { command: "/trusted/prepared-browser", args: [], env: { AGENT_BROWSER_SESSION: "profile-a" } };
+  function options(res: ResponseFixture) { return { botId: "bot-a", session: "profile-a", owner: "admin-a", isCurrent: () => true, res: res as unknown as ServerResponse }; }
+  it("keeps a genuine pending preparation alive and clears its timer after handoff", async () => {
+    vi.useFakeTimers(); const res = new ResponseFixture(); let finish!: () => void;
+    const handoffPrepared = vi.fn(async () => true);
+    const opening = live.open({ ...options(res), handoffPrepared, prepareNative: async () => { await new Promise<void>(resolve => { finish = resolve; }); return prepared; } });
+    await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+    expect(res.events("waiting")).toEqual([{ reason: "busy" }]); expect(execute).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20_000); expect(res.events("waiting")).toHaveLength(3);
+    finish(); await opening; const sent = res.events("waiting").length;
+    await vi.advanceTimersByTimeAsync(20_000); expect(res.events("waiting")).toHaveLength(sent); expect(handoffPrepared).toHaveBeenCalledOnce(); expect(runtime.watch).not.toHaveBeenCalled();
+  });
+  it("clears pending heartbeats immediately when the authenticated stream disconnects", async () => {
+    vi.useFakeTimers(); const res = new ResponseFixture(); let finish!: () => void;
+    const opening = live.open({ ...options(res), prepareNative: async () => { await new Promise<void>(resolve => { finish = resolve; }); return prepared; } });
+    await vi.waitFor(() => expect(finish).toBeTypeOf("function")); res.destroy();
+    const sent = res.chunks.length; await vi.advanceTimersByTimeAsync(20_000); expect(res.chunks).toHaveLength(sent);
+    finish(); await opening; expect(runtime.watch).not.toHaveBeenCalled(); expect(execute).not.toHaveBeenCalled();
+  });
+  it("reports a post-header preparation failure as a sanitized SSE error and stops its timer", async () => {
+    vi.useFakeTimers(); const res = new ResponseFixture();
+    await live.open({ ...options(res), prepareNative: async () => { throw new Error("private directory and credential detail"); } });
+    expect(res.events("error")).toEqual([{ retryable: true, message: "The browser could not be prepared. Reopen the browser panel." }]);
+    expect(res.writableEnded).toBe(true); const sent = res.chunks.length;
+    await vi.advanceTimersByTimeAsync(20_000); expect(res.chunks).toHaveLength(sent); expect(runtime.watch).not.toHaveBeenCalled(); expect(execute).not.toHaveBeenCalled();
+  });
+});
+
+describe("native viewer preparation authority", () => {
+  it("admits a cold viewer without any initial command before preparing its actual session", async () => {
+    const res = new ResponseFixture(); let finish!: () => void;
+    const spec = { command: "/trusted/prepared-browser", args: [], env: { AGENT_BROWSER_SESSION: "profile-a" } };
+    const opening = live.open({ botId: "bot-a", session: "profile-a", owner: "admin-a", isCurrent: () => true, res: res as unknown as ServerResponse, prepareNative: async (current) => { current(); await new Promise<void>(resolve => { finish = resolve; }); current(); return spec; } });
+    await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+    expect(runtime.watch).not.toHaveBeenCalled(); expect(execute).not.toHaveBeenCalled(); finish(); await opening;
+    expect(runtime.watch).toHaveBeenCalledWith("profile-a", spec); expect(execute.mock.calls[0]?.[0]).toBe(spec.command);
+  });
+
+  it("hands the actual prepared Chrome specification off before any legacy watch or CLI launch", async () => {
+    const chrome = { command: "omb-cdp", args: ["bot:a"], env: {} };
+    const handoffPrepared = vi.fn(async (spec, current: () => void) => { current(); expect(spec).toBe(chrome); return true; });
+    await open({ prepareNative: async (current) => { current(); return chrome; }, handoffPrepared });
+    expect(handoffPrepared).toHaveBeenCalledOnce();
+    expect(runtime.watch).not.toHaveBeenCalled(); expect(execute).not.toHaveBeenCalled();
+    expect(SocketFixture.instances).toHaveLength(0);
+  });
+
+  it("prepares only after admission and watches the returned physical specification", async () => {
+    const prepared = { command: "/trusted/prepared-browser", args: [], env: { AGENT_BROWSER_SESSION: "profile-a" } };
+    const prepareNative = vi.fn(async (current: () => void) => { current(); expect(runtime.watch).not.toHaveBeenCalled(); return prepared; });
+    await open({ prepareNative });
+    expect(prepareNative).toHaveBeenCalledOnce();
+    expect(runtime.watch).toHaveBeenCalledWith("profile-a", prepared);
+    expect(execute.mock.calls[0]?.[0]).toBe(prepared.command);
+  });
+
+  it("fences preparation that finishes after viewer authority expires", async () => {
+    let current = true, finish!: () => void;
+    const prepareNative = vi.fn(async () => { await new Promise<void>((resolve) => { finish = resolve; }); return { command: "/trusted/prepared-browser", args: [], env: { AGENT_BROWSER_SESSION: "profile-a" } }; });
+    const opening = open({ prepareNative, current: () => current });
+    await vi.waitFor(() => expect(prepareNative).toHaveBeenCalledOnce());
+    current = false; finish();
+    const result = await opening; expect(result.res.headersSent).toBe(true); expect(result.res.writableEnded).toBe(true);
+    expect(runtime.watch).not.toHaveBeenCalled(); expect(execute).not.toHaveBeenCalled();
+  });
+});
 
 describe("restarting a browser bots are using", () => {
   it("is refused while a busy bot still works in it, and allowed when it waits on the person there or the browser no longer answers", () => {

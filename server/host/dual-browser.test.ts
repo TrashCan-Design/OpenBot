@@ -20,6 +20,29 @@ function deferred() {
 }
 
 describe("dual browser host boundaries", () => {
+  it("exports and retires a completed thread before preparing the same recipient for its next thread", async () => {
+    const events: string[] = [], first = context(), next = { ...first, threadId: randomUUID() };
+    const provider: DualBrowserProvider = { available: () => true, resolve: async (backend, ctx) => spec(ctx, backend), prepare: async (_backend, ctx) => { events.push(`prepare:${ctx.threadId}`); }, export: async ctx => { events.push(`export:${ctx.threadId}`); }, teardown: async ctx => { events.push(`close:${ctx.threadId}`); }, hydrate: async () => ({ hydratedCookies: 0 }) };
+    let oldTurnRunning = true;
+    const host = createDualBrowserHost({ provider, retire: async () => {}, closeViewers: () => {}, transfer: () => () => { if (oldTurnRunning) throw new Error("old turn active"); } });
+    await host.prepare(first, input());
+    await expect(host.prepare(next, input())).rejects.toThrow("old turn active");
+    expect(events).toEqual([`prepare:${first.threadId}`]); oldTurnRunning = false;
+    await host.prepare(next, input());
+    expect(events).toEqual([`prepare:${first.threadId}`, `export:${first.threadId}`, `close:${first.threadId}`, `prepare:${next.threadId}`]);
+    expect(host.context(first.session)).toEqual(next);
+  });
+
+  it("keeps ordinary failed exports intact while explicit revocation purges only its captured generation", async () => {
+    const ctx = context(), purge = vi.fn(async (_ctx, current: () => void) => current());
+    const f = fixture({ export: async () => { throw new Error("export refused"); }, purge });
+    await f.host.prepare(ctx, input());
+    await expect(f.host.closeSession(ctx.session)).rejects.toThrow("export refused");
+    expect(f.provider.teardown).not.toHaveBeenCalled();
+    await f.host.purgeSession(ctx.session);
+    expect(purge).toHaveBeenCalledExactlyOnceWith(ctx, expect.any(Function));
+    expect(f.host.context(ctx.session)).toBeUndefined();
+  });
   it("does not hydrate a canceled request after waiting for another preparation", async () => {
     const ctx = context(), hydrate = vi.fn(async () => ({ hydratedCookies: 0 }));
     let release!: () => void;
@@ -61,16 +84,16 @@ describe("dual browser host boundaries", () => {
     await f.host.prepare(other, input());
     await f.host.exportBot("fixture", () => true);
     expect(f.provider.export).toHaveBeenCalledTimes(2);
-    expect(f.provider.export).toHaveBeenCalledWith(secondary);
-    expect(f.provider.export).toHaveBeenCalledWith(group);
-    expect(f.provider.export).not.toHaveBeenCalledWith(other);
+    expect(f.provider.export).toHaveBeenCalledWith(secondary, expect.any(Function));
+    expect(f.provider.export).toHaveBeenCalledWith(group, expect.any(Function));
+    expect(f.provider.export).not.toHaveBeenCalledWith(other, expect.any(Function));
   });
 
   it("exports only visible private audiences of the same bot", async () => {
     const f = fixture(), ada = context(), cleo = context();
     await f.host.prepare(ada, input()); await f.host.prepare(cleo, input());
     await f.host.exportBot(ada.botId, threadId => threadId === ada.threadId);
-    expect(f.provider.export).toHaveBeenCalledExactlyOnceWith(ada);
+    expect(f.provider.export).toHaveBeenCalledExactlyOnceWith(ada, expect.any(Function));
   });
 
   it("recognizes the runtime's actual transport class without counting generic or name-spoofed errors", () => {
@@ -219,10 +242,10 @@ describe("dual browser host boundaries", () => {
     const f = fixture(), first = context(), second = context();
     await f.host.prepare(first, input()); await f.host.prepare(second, input());
     await f.host.exportThread(first.threadId);
-    expect(f.provider.export).toHaveBeenCalledExactlyOnceWith(first);
+    expect(f.provider.export).toHaveBeenCalledExactlyOnceWith(first, expect.any(Function));
     await f.host.closeAll();
-    expect(f.provider.teardown).toHaveBeenCalledWith(first);
-    expect(f.provider.teardown).toHaveBeenCalledWith(second);
+    expect(f.provider.teardown).toHaveBeenCalledWith(first, expect.any(Function));
+    expect(f.provider.teardown).toHaveBeenCalledWith(second, expect.any(Function));
   });
 
   it("serializes preparation for one logical session and aborts a stale queued generation", async () => {
@@ -239,12 +262,12 @@ describe("dual browser host boundaries", () => {
     expect(events).toEqual([ctx.threadId]);
   });
 
-  it("does not erase the context when authentication export fails during close", async () => {
+  it("reports failed export but retires the captured physical generation during shutdown", async () => {
     const f = fixture({ export: async () => { throw new Error("vault is unreadable"); } }), ctx = context();
     await f.host.prepare(ctx, input());
     await expect(f.host.closeAll()).rejects.toThrow("vault is unreadable");
-    expect(f.provider.teardown).not.toHaveBeenCalled();
-    expect(f.host.context(ctx.session)).toEqual(ctx);
+    expect(f.provider.teardown).toHaveBeenCalledExactlyOnceWith(ctx, expect.any(Function));
+    expect(f.host.context(ctx.session)).toBeUndefined();
   });
 
   it("waits for a pending fallback notice across concurrent preparations in one session", async () => {
@@ -325,4 +348,42 @@ describe("dual browser host boundaries", () => {
     await f.host.closeAll();
     expect(teardown).toHaveBeenCalledTimes(2);
   });
+});
+
+it("readmits each new turn on the same physical Qute generation", async () => {
+  const admit = vi.fn(async (_context, current: () => void) => current()), f = fixture({ admit }), ctx = context();
+  await f.host.prepare(ctx, input()); await f.host.prepare(ctx, input());
+  expect(f.provider.prepare).toHaveBeenCalledTimes(1); expect(admit).toHaveBeenCalledExactlyOnceWith(ctx, expect.any(Function));
+});
+
+it("cold recipient cleanup cannot retire a different bot sharing the same logical session", async () => {
+  const purge = vi.fn(async (_context, current: () => void) => current()), f = fixture({ purge }), ctx = context();
+  await f.host.prepare(ctx, input());
+  const recipient = { ...ctx, botId: "other-bot" };
+  await f.host.purgeSession(ctx.session, () => {}, recipient);
+  expect(purge).toHaveBeenCalledExactlyOnceWith(recipient, expect.any(Function)); expect(f.host.context(ctx.session)).toEqual(ctx);
+});
+
+it("explicit restart reports an authority failure while physically retiring only its captured generation", async () => {
+  const ctx = context(), provider = fixture().provider; let revoked = false;
+  const host = createDualBrowserHost({ provider, authority: () => () => { if (revoked) throw new Error("revoked"); }, retire: async () => {}, closeViewers: () => {} });
+  await host.prepare(ctx, input()); revoked = true;
+  await expect(host.closeSession(ctx.session)).rejects.toThrow("revoked"); expect(provider.teardown).not.toHaveBeenCalled();
+  await expect(host.restartSession(ctx.session, () => {})).rejects.toThrow("revoked");
+  expect(provider.teardown).toHaveBeenCalledExactlyOnceWith(ctx, expect.any(Function)); expect(host.context(ctx.session)).toBeUndefined();
+});
+
+it("authorizes completed-thread export and retirement from the verified new claim after old thread access expires", async () => {
+  const first = context(), next = { ...first, threadId: randomUUID() }, f = fixture(); let finished = false;
+  const host = createDualBrowserHost({ provider: f.provider, closeViewers: () => {},
+    authority: context => () => { if (finished && context.threadId === first.threadId) throw new Error("old task access expired"); },
+    transfer: () => () => { if (!finished) throw new Error("old task still running"); },
+    retire: async session => { await host.exportSession(session); },
+  });
+  await host.prepare(first, input());
+  await expect(host.prepare(next, input())).rejects.toThrow("old task still running");
+  finished = true;
+  await expect(host.exportSession(first.session)).rejects.toThrow("old task access expired");
+  await host.prepare(next, input());
+  expect(f.provider.teardown).toHaveBeenCalledExactlyOnceWith(first, expect.any(Function)); expect(host.context(first.session)).toEqual(next);
 });

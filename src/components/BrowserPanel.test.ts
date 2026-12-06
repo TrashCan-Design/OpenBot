@@ -17,6 +17,8 @@ const { BrowserPanel, LiveBrowser } = await import("./BrowserPanel");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const pngFrame = () => Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1cAAAAASUVORK5CYII="), (char) => char.charCodeAt(0)).buffer;
+
 class FakeSocket extends EventTarget {
   static readonly OPEN = 1;
   static instances: FakeSocket[] = [];
@@ -96,7 +98,7 @@ async function streaming(controller = "agent") {
     socket.message({ type: "viewport", width: 1600, height: 1000, zoom: 1, setting: { mode: "fill" } });
     socket.message({ type: "tabs", tabs: [{ tabId: "t1", title: "Example", url: "https://example.com/", active: true }] });
     socket.control(controller);
-    socket.message(new ArrayBuffer(8));
+    socket.message(pngFrame());
   });
   await flush();
   return socket;
@@ -140,7 +142,7 @@ describe("the browser panel's connection", () => {
     });
     await flush();
     expect(host.textContent).toContain("Starting the browser…");
-    await act(async () => socket.message(new ArrayBuffer(8)));
+    await act(async () => socket.message(pngFrame()));
     await flush();
     expect(host.textContent).not.toContain("Starting the browser…");
   });

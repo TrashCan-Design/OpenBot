@@ -647,8 +647,10 @@ services:
     shm_size: 512m
     volumes:
       - ./data:/data
+      - ./browser:/opt/openbot-browser:ro
       - edge:/run/openbot
     environment:
+      OPENBOT_OBSCURA_BIN: /opt/openbot-browser/obscura-0.2.8/obscura
       OPENBOT_PORT: "8799"
       OPENBOT_WEBHOOK_PORT: "8800"
       OPENBOT_TUNNEL_SOCKET: /run/openbot/http.sock
@@ -964,6 +966,49 @@ close_to_others() { # folder
   fi
 }
 
+install_obscura() (
+  set -eu
+  obscura_root=${1:?installation directory}/browser
+  [ ! -L "$obscura_root" ] || { printf '%s\n' 'Native browser directory must not be a symlink.' >&2; exit 1; }
+  mkdir -p "$obscura_root" || exit 1
+  chmod 755 "$obscura_root" || exit 1
+  [ "${OPENBOT_INSTALL_NATIVE_BROWSER:-0}" = 1 ] || [ -d "$obscura_root/obscura-0.2.8" ] || exit 0
+  case "$(uname -m)" in x86_64) ;; *) printf '%s\n' 'Obscura skipped: no verified native release for this architecture.'; exit 0 ;; esac
+  for obscura_tool in flock curl sha256sum tar wc od find; do command -v "$obscura_tool" >/dev/null 2>&1 || { printf '%s\n' "Obscura installation requires $obscura_tool." >&2; exit 1; }; done
+  [ ! -L "$obscura_root/.install.lock" ] || exit 1
+  exec 8>>"$obscura_root/.install.lock" || exit 1
+  flock -x 8 || exit 1
+  obscura_version="$obscura_root/obscura-0.2.8"
+  obscura_verify() {
+    [ -d "$1" ] && [ ! -L "$1" ] || return 1
+    [ -z "$(find "$1" -prune \( -perm -020 -o -perm -002 \))" ] || return 1
+    for obscura_name in obscura obscura-worker; do [ -f "$1/$obscura_name" ] && [ ! -L "$1/$obscura_name" ] && [ -x "$1/$obscura_name" ] && [ -z "$(find "$1/$obscura_name" -prune \( -perm -020 -o -perm -002 \))" ] || return 1; done
+    [ "$(wc -c <"$1/obscura")" -eq 81284184 ] && [ "$(wc -c <"$1/obscura-worker")" -eq 76254288 ] || return 1
+    printf '%s  %s\n' 5d12335cce2dcee0d70c890210108f71d1ff283fd6698f772d3a796bc448807c "$1/obscura" 89eb5d3e4edb2e8ac048972e31bd2cbeaf753341a1e3491f7ff7f173e0e38179 "$1/obscura-worker" | sha256sum -c - >/dev/null 8>&- 9>&- || return 1
+    for obscura_name in obscura obscura-worker; do [ "$(od -An -tx1 -N5 "$1/$obscura_name" | tr -d ' \n')" = 7f454c4602 ] || return 1; done
+    [ -f "$1/OBSCURA-LICENSE" ] && [ ! -L "$1/OBSCURA-LICENSE" ] && [ -f "$1/OBSCURA-THIRD-PARTY-NOTICES" ] && [ ! -L "$1/OBSCURA-THIRD-PARTY-NOTICES" ] || return 1
+    printf '%s  %s\n' 50e6751797c50dedd75ef1b8a0d9e42f5f8472e9fbce91f34718e9f97b0c780a "$1/OBSCURA-LICENSE" 2892054ab41cb46e858c328e9a279440ec09ca19af2eeb6a05a6fcd69ff3dde4 "$1/OBSCURA-THIRD-PARTY-NOTICES" | sha256sum -c - >/dev/null 8>&- 9>&-
+  }
+  if [ -e "$obscura_version" ]; then
+    obscura_verify "$obscura_version" || { printf '%s\n' 'Existing immutable Obscura release failed verification.' >&2; exit 1; }
+    exit 0
+  fi
+  obscura_tmp=$(mktemp -d "$obscura_root/.prepare-XXXXXX") || exit 1
+  trap 'rm -rf "$obscura_tmp"; exec 8>&-' EXIT
+  curl -fsSL --max-time 600 https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.8/obscura-x86_64-linux.tar.gz -o "$obscura_tmp/release.tar.gz" 8>&- 9>&- || exit 1
+  [ "$(wc -c <"$obscura_tmp/release.tar.gz")" -eq 72326697 ] || exit 1
+  printf '%s  %s\n' f651a7f478affbc386d2b1a64b8583893b7d81760fb00de7b1ce75a7f8c244ec "$obscura_tmp/release.tar.gz" | sha256sum -c - >/dev/null 8>&- 9>&- || exit 1
+  mkdir "$obscura_tmp/release" || exit 1
+  tar -xzf "$obscura_tmp/release.tar.gz" -C "$obscura_tmp/release" obscura obscura-worker 8>&- 9>&- || exit 1
+  for obscura_notice in OBSCURA-LICENSE OBSCURA-THIRD-PARTY-NOTICES; do
+    curl -fsSL --max-time 60 "${2:?repository source}/third_party/browser/$obscura_notice" -o "$obscura_tmp/release/$obscura_notice" 8>&- 9>&- || exit 1
+  done
+  chmod 755 "$obscura_tmp/release" "$obscura_tmp/release/obscura" "$obscura_tmp/release/obscura-worker" || exit 1
+  chmod 644 "$obscura_tmp/release/OBSCURA-LICENSE" "$obscura_tmp/release/OBSCURA-THIRD-PARTY-NOTICES" || exit 1
+  obscura_verify "$obscura_tmp/release" || exit 1
+  mv "$obscura_tmp/release" "$obscura_version" || exit 1
+)
+
 install_server() {
   say ""
   say "Installing OpenBot in $INSTALL_DIR..."
@@ -976,6 +1021,7 @@ install_server() {
   say "Downloading OpenBot..."
   compose_quietly pull -q || fail "OpenBot could not be downloaded (Docker's message is above). Check this server's outbound HTTPS, then run this again."
   place_update
+  install_obscura "$INSTALL_DIR" "$SOURCE" || fail "Obscura installation failed."
   prepare_sandbox
   prepare_data
   say "Starting OpenBot..."

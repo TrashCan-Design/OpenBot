@@ -35,6 +35,7 @@ import {
   containerRuntimeStatus,
   containerRunArgs,
   dockerSecurityIsHardened,
+  dockerWorkspaceMountIsSafe,
   localVmRecreatableOnDemand,
   localVmResumable,
   localVmWorkspaceExists,
@@ -273,11 +274,12 @@ function readyInspect(overrides: Record<string, unknown> = {}) {
   ]);
 }
 
-function perBotReadyInspect(botId: string, viewerPort: number, targetLabel?: string) {
-  const target = perBotLocalVmTarget(botId);
+function perBotReadyInspect(botId: string, viewerPort: number, targetLabel?: string, platform: NodeJS.Platform = process.platform) {
+  const target = perBotLocalVmTarget(botId, undefined, platform);
   const detail = JSON.parse(readyInspect())[0];
   detail.Config.Labels[TARGET_LABEL] = targetLabel ?? target.label;
   detail.Mounts[0].Source = target.workspaceDir;
+  if (target.quteProfile) detail.Mounts.push({ Type: "bind", Source: target.quteProfile.source, Destination: target.quteProfile.destination, RW: true });
   detail.HostConfig.PortBindings["6901/tcp"][0].HostPort = String(viewerPort);
   detail.NetworkSettings = {
     Ports: { "6901/tcp": [{ HostIp: "127.0.0.1", HostPort: String(viewerPort) }] },
@@ -286,6 +288,14 @@ function perBotReadyInspect(botId: string, viewerPort: number, targetLabel?: str
 }
 
 describe("containerComputerStatus", () => {
+  it("requires exactly the scoped workspace and native profile mounts in either inspect order", () => {
+    const target = perBotLocalVmTarget("mount-order");
+    const mounts = [{ Type: "bind", Source: target.workspaceDir, Destination: VM_WORKSPACE_GUEST, RW: true }, { Type: "bind", Source: target.quteProfile!.source, Destination: target.quteProfile!.destination, RW: true }];
+    expect(dockerWorkspaceMountIsSafe(mounts, "linux", target.workspaceDir, "docker", target.quteProfile)).toBe(true);
+    expect(dockerWorkspaceMountIsSafe([...mounts].reverse(), "linux", target.workspaceDir, "docker", target.quteProfile)).toBe(true);
+    expect(dockerWorkspaceMountIsSafe(mounts.slice(0, 1), "linux", target.workspaceDir, "docker", target.quteProfile)).toBe(false);
+    expect(dockerWorkspaceMountIsSafe([...mounts, { Type: "bind", Source: "/foreign", Destination: "/foreign", RW: true }], "linux", target.workspaceDir, "docker", target.quteProfile)).toBe(false);
+  });
   it("prefers the supported Podman image store when Docker is also healthy on Windows", async () => {
     const fake = runner({
       "where.exe podman": "C:\\Program Files\\RedHat\\Podman\\podman.exe\n",
@@ -305,12 +315,12 @@ describe("containerComputerStatus", () => {
 
   it.each(["exact", "legacy", "missing-effective", "missing-bounding", "extra-effective", "extra-bounding"])(
     "checks Podman-on-Windows readiness with %s capabilities and a WSL-translated durable mount", async (caps) => {
-    const derived = perBotLocalVmTarget("bot-win");
+    const derived = perBotLocalVmTarget("bot-win", undefined, "win32");
     const target: LocalVmTarget = {
       ...derived,
       workspaceDir: "C:\\Users\\light\\.openmausbot\\vm-homes\\win-target",
     };
-    const detail = JSON.parse(perBotReadyInspect("bot-win", 41629))[0];
+    const detail = JSON.parse(perBotReadyInspect("bot-win", 41629, undefined, "win32"))[0];
     detail.Mounts[0].Source = "/mnt/c/Users/light/.openmausbot/vm-homes/win-target";
     detail.HostConfig = {
       ...detail.HostConfig,
@@ -904,7 +914,7 @@ describe("Cua integration", () => {
     expect(dockerfile).toContain("6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2");
     expect(dockerfile).toContain("/usr/local/share/licenses/noto-cjk/OFL.txt");
     expect(dockerfile).toContain("fc-cache -f");
-    expect(IMAGE_LAYER_VERSION).toBe("7");
+    expect(IMAGE_LAYER_VERSION).toBe("8");
   });
 
   it("rejects a zero-byte OpenSSL base image before the wheel download needs curl", () => {
@@ -1329,7 +1339,7 @@ describe("setupCommands", () => {
     expect(a.workspaceDir).not.toContain("bot-a");
   });
 
-  it("asks Docker for an ephemeral loopback viewer port for each per-bot VM", () => {
+  it("keeps per-bot viewers private and mounts only their scoped browser profiles", () => {
     const target = perBotLocalVmTarget("bot-a");
     const args = containerRunArgs("docker", "secret", target);
     const command = ["docker", ...args].join(" ");
@@ -1337,7 +1347,8 @@ describe("setupCommands", () => {
     expect(command).toContain(`--name ${target.containerName}`);
     expect(command).toContain(`--label ${OPENBOT_TARGET_LABEL}=${target.label}`);
     expect(command).toContain(`source=${target.workspaceDir},target=${VM_WORKSPACE_GUEST}`);
-    expect(command).toContain("-p 127.0.0.1::6901");
+    expect(args).not.toContain("-p");
+    expect(command).toContain(`source=${target.quteProfile!.source},target=${target.quteProfile!.destination}`);
     expect(command).not.toContain("127.0.0.1:6080:6901");
     expect(args).not.toContain("--userns");
     expect(args).not.toContain("--user");
@@ -1402,7 +1413,8 @@ describe("setupCommands", () => {
       expect(args[args.indexOf("--mount") + 1]).toBe(
         `type=bind,source=${target.workspaceDir},target=${VM_WORKSPACE_GUEST},relabel=private`,
       );
-      expect(args).toContain("127.0.0.1::6901");
+      expect(args).not.toContain("-p");
+      expect(args).toContain(`type=bind,source=${target.quteProfile!.source},target=${target.quteProfile!.destination},relabel=private`);
     }
   });
 

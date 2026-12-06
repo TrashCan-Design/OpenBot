@@ -168,7 +168,8 @@ export interface BrowserEngineSummary {
   /** On My Cloud with no computer lending Chrome: it can be lent from the desktop app. */
   myChromeLendable?: true;
   /** browserEngine.engine: "chrome" when the bots' browsers run on OpenBot's own Chrome driver. */
-  engine?: "agent-browser" | "chrome";
+  engine?: "agent-browser" | "chrome" | "dual";
+  native?: { obscura: { available: boolean; missing: string[] }; qutebrowser: { available: boolean; missing: string[] }; activeBackends: ("obscura" | "qutebrowser")[] };
 }
 
 export interface BrowserProfile {

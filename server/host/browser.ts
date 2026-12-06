@@ -26,7 +26,7 @@ import {
   inRunningBrowser,
   browserSessionId, isTemporaryBrowserSession, browserProfileDirectory,
   noteBrowserEngineUnavailable,
-  setBrowserViewport, recordQutebrowserOutcome,
+  setBrowserViewport, recordQutebrowserOutcome, getThreadBrowserState,
 } from "../browser-engine.ts";
 import { BrowserSweep, browserIdleMs, type BrowserCleanupWireRequest } from "../browser-lifecycle-cleanup.ts";
 import { AudienceBrowsers, audienceBrowserSuffix } from "../browser/audience.ts";
@@ -46,6 +46,12 @@ import type { EngineBrowsers } from "../engine-memory.ts";
 import { createBrowserReclaim } from "./browser-reclaim.ts";
 import { createDualBrowserHost, type DualBrowserProvider, type DualBrowserContext } from "./dual-browser.ts";
 import { launchSettingsKey } from "../browser-launch-key.ts";
+import { NativeBrowserEscalationError } from "../browser/obscura.ts";
+import { qutebrowserRuntimeSpec } from "./native-browser.ts";
+import { deleteBrowserAuthVault, browserAuthVaultBotDirectory } from "../browser/auth-vault.ts";
+import { explicitlySelectsChrome } from "../browser-dual-routing.ts";
+export { createNativeBrowserProvider } from "./native-browser.ts";
+export { createNativeDesktopAdmission, personHoldsDesktopSeat } from "./native-browser-admission.ts";
 export { DualBrowserUnavailableError, type DualBrowserProvider, type DualBrowserContext, type DualBrowserBackend } from "./dual-browser.ts";
 import { augmentedPath } from "../env-path.ts";
 import { harnessMcpTokenEnv } from "../harness-mcp-token.ts";
@@ -100,6 +106,9 @@ function lentDevice(device: NonNullable<EgressSetup["device"]>, holder: (session
 }
 
 type Spec = { command: string; args?: readonly string[]; env: Record<string, string> };
+function completeSpec(spec: { command: string; args?: readonly string[]; env: Record<string, string | undefined> }) {
+  return { command: spec.command, args: [...(spec.args ?? [])], env: Object.fromEntries(Object.entries(spec.env).flatMap(([name, value]) => value === undefined ? [] : [[name, value]])) };
+}
 type LendRefusal = CloudLendingRefusal | "memory-changed";
 const BOT_SESSION = /^bot-[A-Za-z0-9_.-]+$/;
 
@@ -115,11 +124,25 @@ export function createBrowserHost(deps: BrowserHostDeps) {
       }
       return closeBrowserSession(spec.command, browserRuntimeEnv({ ...spec.env, AGENT_BROWSER_SESSION: session }));
     },
-    applyViewport: (spec, size) => setBrowserViewport(spec.command, spec.env, size),
+    applyViewport: async (spec, size) => {
+      if (spec.env.AGENT_BROWSER_NAMESPACE === "obscura") return true;
+      const native = spec.env.AGENT_BROWSER_NAMESPACE === "qutebrowser";
+      const actual = native ? qutebrowserRuntimeSpec(spec) : spec;
+      if (!actual) throw new Error("The native viewport generation is unavailable.");
+      const result = await setBrowserViewport(actual.command, actual.env, size);
+      if (native && !qutebrowserRuntimeSpec(spec)) throw new Error("The native viewport generation changed.");
+      return result;
+    },
     launch: chromeLauncher,
-    relayCommand: (spec, session, command, timeoutMs) => relayCommand(spec, session, command, timeoutMs).catch((error: unknown) => {
-      throw error instanceof RelayTimeout ? new TransportError(error.message) : error;
-    }),
+    relayCommand: async (spec, session, command, timeoutMs, caller) => {
+      const current = () => { caller?.(); if (spec.env.AGENT_BROWSER_NAMESPACE === "qutebrowser" && !qutebrowserRuntimeSpec(spec)) throw new Error("Native relay generation changed."); };
+      current();
+      if (spec.env.AGENT_BROWSER_NAMESPACE === "obscura") throw new NativeBrowserEscalationError();
+      const actual = spec.env.AGENT_BROWSER_NAMESPACE === "qutebrowser" ? qutebrowserRuntimeSpec(spec) : spec;
+      if (!actual) throw new Error("Native relay generation is unavailable.");
+      try { const result = await relayCommand(actual, session, command, timeoutMs, current); current(); return result; }
+      catch (error) { throw error instanceof RelayTimeout ? new TransportError(error.message) : error; }
+    },
     steps: browserSteps,
     onTiming: process.env.OMB_BROWSER_TIMING === "1" ? (timing) => console.info(formatBrowserTiming(timing)) : undefined,
   });
@@ -193,7 +216,12 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     },
     annotate: passkeyAnnotation(CLOUD_HOME ? "cloud" : DESKTOP_MANAGED ? "desktop" : "server"),
     // agent-browser's own error names only the CDP connection; the door knows what went wrong on the way.
-    onError: (session, _spec, error) => dualBrowsers.outcome(session, error),
+    onError: (session, _spec, error) => {
+      if (error instanceof NativeBrowserEscalationError) {
+        const context = dualBrowsers.context(session);
+        if (context) recordQutebrowserOutcome(context.threadId, true);
+      } else dualBrowsers.outcome(session, error);
+    },
     afterCall: (session, spec, result) => {
       if (!(result as { isError?: boolean } | null)?.isError) dualBrowsers.outcome(session);
       const failed = result as { isError?: unknown; content?: unknown };
@@ -218,6 +246,26 @@ export function createBrowserHost(deps: BrowserHostDeps) {
   const usedBrowserSessions = new Map<string, Spec>();
   const dualBrowsers = createDualBrowserHost({
     provider: deps.dualBrowser, notify: deps.notifyBrowserFallback,
+    transfer: (previous, next) => () => {
+      const holder = turnResources.holder(`browser:${next.session}`);
+      if (activeInternalGenerationByThread.has(previous.threadId) || browserAudience(previous.threadId) !== browserAudience(next.threadId) ||
+        previous.botId !== next.botId || previous.session !== next.session || previous.dataDir !== next.dataDir || holder?.threadId !== next.threadId ||
+        holder.generation !== activeInternalGenerationByThread.get(next.threadId)) throw new Error("The prior conversation still owns this browser.");
+    },
+    authority: (context) => {
+      const holder = turnResources.holder(`browser:${context.session}`);
+      const generation = activeInternalGenerationByThread.get(context.threadId);
+      const watched = agentBrowserRuntime.watched(context.session) || Boolean(deps.isWatched?.(context.botId, context.session));
+      return () => {
+        const bot = store.bot(context.botId), next = turnResources.holder(`browser:${context.session}`);
+        const authorized = deps.authorizeBrowserThread?.(context.botId, context.threadId) ?? store.botByThread(context.threadId)?.id === context.botId;
+        if (!authorized || !bot || bot.browser === false || !builtInBrowserEnabled(cfg) ||
+          currentBrowserSession(bot.id, bot.browserProfile, browserAudience(context.threadId)) !== context.session ||
+          activeInternalGenerationByThread.get(context.threadId) !== generation ||
+          (agentBrowserRuntime.watched(context.session) || Boolean(deps.isWatched?.(context.botId, context.session))) !== watched ||
+          next?.threadId !== holder?.threadId || next?.generation !== holder?.generation) throw new Error("Browser lifecycle authority changed.");
+      };
+    },
     withHydration: (session, run) => agentBrowserRuntime.withExclusiveAgentAction(session, run),
     closeViewers: (session) => browserLive.closeForSession(session),
     retire: async (session, next, current) => {
@@ -292,13 +340,21 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     });
   }
   async function forgetTemporaryBrowser(botId: string): Promise<void> {
-    await Promise.all(audiences.variants().map((suffix) => forgetTemporaryKey(botId + suffix)));
+    await Promise.all(audiences.variants().map((suffix) => forgetTemporaryKey(botId + suffix, botId)));
   }
-  async function forgetTemporaryKey(key: string): Promise<void> {
+  async function forgetTemporaryKey(key: string, botId?: string): Promise<void> {
     const session = temporaryBrowserSessions.get(key);
     if (!session) return;
-    temporaryBrowserSessions.delete(key);
     const spec = usedBrowserSessions.get(session);
+    const native = dualBrowsers.context(session), recipient = botId ?? native?.botId;
+    const current = () => { if (temporaryBrowserSessions.get(key) !== session) throw new Error("Temporary browser recipient changed."); };
+    if (recipient && deps.dualBrowser?.purge) await dualBrowsers.purgeSession(session, current, { session, botId: recipient, threadId: native?.threadId ?? store.bot(recipient)?.threadId ?? "native-cleanup", dataDir: DATA_DIR });
+    if (spec?.env.AGENT_BROWSER_NAMESPACE === "obscura" || spec?.env.AGENT_BROWSER_NAMESPACE === "qutebrowser") {
+      await agentBrowserRuntime.close(session);
+      if (botId && existsSync(join(DATA_DIR, "auth-vault"))) await deleteBrowserAuthVault(DATA_DIR, botId, session, current);
+      temporaryBrowserSessions.delete(key); usedBrowserSessions.delete(session); return;
+    }
+    temporaryBrowserSessions.delete(key);
     usedBrowserSessions.delete(session);
     if (chromeTarget(session, spec)) {
       await chromeEngine.service.close(session);
@@ -372,6 +428,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     const partitionId = profile === "guest" ? "guest" : (profileTarget?.partitionId ?? "");
     const browserProfileId = profileTarget?.profileId ?? profile;
     if (browserEngineKind(cfg) === "dual" && !usesMyChrome(browserProfileId)) {
+      if (profileTarget) throw new Error("Shared browser profiles require Chrome until native cross-bot access is supported.");
       const session = currentBrowserSession(botId, profile, audience), threadId = turn?.threadId ?? options?.threadId;
       if (!threadId) {
         const used = usedBrowserSessions.get(session);
@@ -387,7 +444,13 @@ export function createBrowserHost(deps: BrowserHostDeps) {
           (holder && (holder.threadId !== threadId || holder.generation !== generation)) ||
           !deps.claimBrowser?.({ threadId, generation }, session)) throw new Error("Browser setup no longer owns this conversation and session.");
       };
-      if (agentBrowserRuntime.working(session) || agentBrowserRuntime.interrupted(session)) throw new Error("The browser is busy or its previous action is uncertain.");
+      if (agentBrowserRuntime.working(session)) throw new Error("The browser is busy.");
+      if (agentBrowserRuntime.interrupted(session)) {
+        current(); const previous = dualBrowsers.context(session), prepared = dualBrowsers.spec(session);
+        if (!previous || !prepared || previous.botId !== botId || previous.dataDir !== DATA_DIR || browserAudience(previous.threadId) !== audience) throw new Error("The uncertain browser generation cannot be recovered by this conversation.");
+        const spec = completeSpec(prepared);
+        return { profile: partitionId, session, spec, integration: turn ? turnIntegration(botId, session, turn) : spec };
+      }
       const context: DualBrowserContext = { session, botId, threadId, dataDir: DATA_DIR };
       const prepared = await dualBrowsers.prepare(context, { promptText: options?.promptText ?? "", watched: agentBrowserRuntime.watched(session) || Boolean(deps.isWatched?.(botId, session)), current,
         chrome: () => chromeSpec(botId, profile, audience).spec });
@@ -431,8 +494,69 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     const cdpUrl = lentChromeSession(profileId) ? await lentChromeDoor(session) : undefined;
     return { session, spec: browserSessionSpec(engine.binaryPath, session, profileId, usesMyChrome(profileId) ? undefined : await browserEgress.open(session), cdpUrl) };
   }
+  function viewerContext(botId: string, profile: string | undefined, audience: Audience, current: () => void, requestedThreadId?: string) {
+    current();
+    const target = profile && profile !== "guest" ? browserProfilePartitionTarget(cfg, profile) : null;
+    if (browserEngineKind(cfg) === "dual" && target && !usesMyChrome(target.profileId)) throw new Error("Shared browser profiles require Chrome until native cross-bot access is supported.");
+    const bot = store.bot(botId), session = currentBrowserSession(botId, profile, audience);
+    if (!bot || bot.browser === false || !builtInBrowserEnabled(cfg) || currentBrowserSession(botId, bot.browserProfile, audience) !== session) throw new Error("Browser viewer context changed.");
+    const existing = dualBrowsers.context(session);
+    const threadId = existing?.threadId ?? requestedThreadId ?? bot.threadId;
+    if (!existing && browserAudience(threadId) !== audience) throw new Error("Browser viewer audience does not match its conversation.");
+    if (!(deps.authorizeBrowserThread?.(botId, threadId) ?? store.botByThread(threadId)?.id === botId)) throw new Error("Browser viewer conversation is no longer authorized.");
+    return { session, botId, threadId, dataDir: DATA_DIR };
+  }
+  async function browserViewerSpec(botId: string, profile: string | undefined, audience: Audience, current: () => void, requestedThreadId?: string) {
+    const context = viewerContext(botId, profile, audience, current, requestedThreadId);
+    if (browserEngineKind(cfg) !== "dual" || usesMyChrome(profile)) { const browser = await currentBrowserSpec(botId, profile, audience); return browser && { ...browser, spec: completeSpec(browser.spec) }; }
+    const existing = usedBrowserSessions.get(context.session) ?? dualBrowsers.spec(context.session);
+    if (existing) return { session: context.session, spec: completeSpec(existing) };
+    const state = getThreadBrowserState(context.threadId);
+    if (explicitlySelectsChrome("") || state?.backend === "chrome" && state.pinned) return { session: context.session, spec: completeSpec(chromeSpec(botId, profile, audience).spec) };
+    return { session: context.session, spec: undefined, nativePending: true as const };
+  }
+  async function prepareBrowserViewer(botId: string, profile: string | undefined, audience: Audience, current: () => void, requestedThreadId?: string) {
+    const context = viewerContext(botId, profile, audience, current, requestedThreadId);
+    if (browserEngineKind(cfg) !== "dual" || usesMyChrome(profile)) { const browser = await currentBrowserSpec(botId, profile, audience); return browser && { ...browser, spec: completeSpec(browser.spec) }; }
+    if (agentBrowserRuntime.interrupted(context.session)) {
+      current(); const existing = dualBrowsers.spec(context.session);
+      if (!existing) throw new Error("The uncertain browser generation is unavailable.");
+      return { session: context.session, spec: completeSpec(existing) };
+    }
+    const holder = turnResources.holder(`browser:${context.session}`), generation = activeInternalGenerationByThread.get(context.threadId);
+    const guard = () => {
+      const next = turnResources.holder(`browser:${context.session}`); viewerContext(botId, profile, audience, current, requestedThreadId);
+      if (activeInternalGenerationByThread.get(context.threadId) !== generation || next?.threadId !== holder?.threadId || next?.generation !== holder?.generation || agentBrowserRuntime.working(context.session) || agentBrowserRuntime.interrupted(context.session)) throw new Error("The browser is busy or its viewer authority changed.");
+    };
+    const spec = completeSpec(await dualBrowsers.prepare(context, { promptText: "", watched: true, current: guard, chrome: () => chromeSpec(botId, profile, audience).spec }));
+    guard(); usedBrowserSessions.set(context.session, spec);
+    return { session: context.session, spec };
+  }
+  async function restartBrowserViewer(session: string, current: () => void): Promise<void> {
+    current();
+    await dualBrowsers.restartSession(session, current);
+    current(); usedBrowserSessions.delete(session);
+  }
+  async function purgeNativeBotBrowsers(botId: string, current: () => void): Promise<void> {
+    current();
+    const sessions = [...usedBrowserSessions.keys()].filter(session => dualBrowsers.context(session)?.botId === botId);
+    await dualBrowsers.purgeBot(botId, current); current();
+    if (deps.dualBrowser?.purgeBot) await deps.dualBrowser.purgeBot(DATA_DIR, botId, current);
+    else if (sessions.length || existsSync(browserAuthVaultBotDirectory(DATA_DIR, botId))) throw new Error("Native browser deletion requires the native cleanup provider.");
+    current();
+    for (const session of sessions) { await agentBrowserRuntime.close(session); current(); usedBrowserSessions.delete(session); }
+  }
   /** fill_login's reads and typing, on whichever engine runs the session. */
   function loginInput(session: string, spec: Spec, env: NodeJS.ProcessEnv): Pick<FillLoginDeps, "engine" | "insertText" | "press" | "click"> {
+    if (spec.env.AGENT_BROWSER_NAMESPACE === "obscura") {
+      const context = dualBrowsers.context(session); if (context) recordQutebrowserOutcome(context.threadId, true);
+      throw new NativeBrowserEscalationError();
+    }
+    if (spec.env.AGENT_BROWSER_NAMESPACE === "qutebrowser") {
+      const actual = qutebrowserRuntimeSpec({ ...spec, args: [...(spec.args ?? [])] });
+      if (!actual) throw new Error("The native sign-in generation is unavailable.");
+      spec = completeSpec(actual); env = browserRuntimeEnv(actual.env);
+    }
     if (chromeTarget(session, spec)) {
       const deps = chromeEngine.loginDeps(session);
       if (deps) return deps;
@@ -445,6 +569,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
   /** The signed-in sites list reads agent-browser's saved state, which My Chrome and the new browser do not keep. */
   function signedInSitesRefusal(profile: string | undefined): string | null {
     if (usesMyChrome(profile)) return "This profile uses your own Chrome. Sign in and out of sites there.";
+    if (browserEngineKind(cfg) === "dual") return "The native browser does not list signed-in sites. Sign out in the browser itself.";
     return onChrome(profile) ? "The new browser does not list signed-in sites yet. Sign out in the browser itself, or turn off New browser in Settings." : null;
   }
   async function closeBrowser(session: string, spec: Spec): Promise<boolean> {
@@ -472,6 +597,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     chromeEngine.start({ inUse: browserEngineKind(cfg) === "chrome", prepare: builtInBrowserEnabled(cfg) });
   }
   function browserRunning(session: string, spec: Spec | undefined): boolean {
+    if (spec?.env.AGENT_BROWSER_NAMESPACE === "obscura" || spec?.env.AGENT_BROWSER_NAMESPACE === "qutebrowser") return dualBrowsers.spec(session)?.args[0] === spec.args?.[0] && dualBrowsers.spec(session)?.command === spec.command;
     if (chromeTarget(session, spec)) return chromeEngine.service.runs(session);
     return existsSync(browserDaemonFile(browserRuntimeEnv({ ...spec?.env, AGENT_BROWSER_SESSION: session }), ".pid"));
   }
@@ -545,13 +671,24 @@ export function createBrowserHost(deps: BrowserHostDeps) {
   async function eraseDeletedBrowser(request: BrowserCleanupWireRequest): Promise<boolean> {
     const results = await Promise.all(audiences.variants().map((suffix) => eraseOneBrowser({
       ...request, ...(request.botId ? { botId: request.botId + suffix } : {}), ...(request.partitionId ? { partitionId: request.partitionId + suffix } : {}),
-    })));
+    }, request.botId)));
     return results.every(Boolean);
   }
-  async function eraseOneBrowser(request: BrowserCleanupWireRequest): Promise<boolean> {
+  async function eraseOneBrowser(request: BrowserCleanupWireRequest, recipientBotId?: string): Promise<boolean> {
     const session = request.type === "openmausbot:browser-bot-deleted" && request.botId ? browserSessionId(request.botId, "")
       : request.partitionId ? browserSessionId("", request.partitionId) : null;
     const engine = cleanupEngine();
+    const native = session ? dualBrowsers.context(session) : undefined;
+    if (session && deps.dualBrowser?.purge) {
+      for (const botId of recipientBotId ? [recipientBotId] : store.bots.map(bot => bot.id)) await dualBrowsers.purgeSession(session, undefined, { session, botId, threadId: native?.botId === botId ? native.threadId : store.bot(botId)?.threadId ?? "native-cleanup", dataDir: DATA_DIR });
+    }
+    if (session && native && (!recipientBotId || native.botId === recipientBotId)) {
+      await agentBrowserRuntime.close(session); usedBrowserSessions.delete(session);
+    }
+    if (session && existsSync(join(DATA_DIR, "auth-vault"))) {
+      const recipients = recipientBotId ? [recipientBotId] : store.bots.map(bot => bot.id);
+      await Promise.all(recipients.map(botId => deleteBrowserAuthVault(DATA_DIR, botId, session, () => {})));
+    }
     const erased = async (name: string) => {
       if (!engine) {
         const used = browserEngineStatus();
@@ -575,7 +712,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
       ...(cfg.browserProfiles ?? []).filter((profile) => !usesMyChrome(profile.id)).map((profile) => ({
         type: "openmausbot:browser-profile-deleted" as const, requestId: "team-member-left", partitionId: browserProfilePartitionId(profile) + suffix })),
     ];
-    return (await Promise.all(requests.map((request) => eraseOneBrowser(request)))).every(Boolean);
+    return (await Promise.all(requests.map((request) => eraseOneBrowser(request, store.bots.find(bot => bot.id + suffix === request.botId)?.id)))).every(Boolean);
   }
   /** Chrome receives private copies; a boxed agent-browser reads them from its own profile's folder. */
   function uploadPaths(files: ReadonlyArray<{ file: string; name: string | null }>, session: string, spec: Spec): Promise<string[]> {
@@ -607,7 +744,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
   }
   /** What Settings shows of the engine that runs bots' browsers here; My Chrome stays on agent-browser. */
   function engineSummary<T extends { myChrome: boolean }>(agentBrowser: T): (T | (ReturnType<ChromeEngine["summary"]> & { myChrome: boolean })) & { engine: BrowserEngineKind } {
-    if (browserEngineKind(cfg) !== "chrome") return { ...agentBrowser, engine: browserEngineKind(cfg) };
+    if (browserEngineKind(cfg) !== "chrome") return { ...agentBrowser, engine: browserEngineKind(cfg), ...(browserEngineKind(cfg) === "dual" ? { native: deps.dualBrowser?.status?.() } : {}) };
     return { ...chromeEngine.summary(), myChrome: agentBrowser.myChrome, ...lentChromeSummary(), engine: "chrome" };
   }
 
@@ -626,7 +763,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     exportBrowserForThread: dualBrowsers.exportThread, exportBrowserForBot: dualBrowsers.exportBot, exportBrowserSession: dualBrowsers.exportSession, closeDualBrowsers: dualBrowsers.closeAll,
     browserRuntime, browserLive, usedBrowserSessions, browserSweep, temporaryBrowserSessions, browserIdleMs: idleMs,
     currentBrowserSession, forgetTemporaryBrowser, myChromeAvailable, lentChromeSummary, usesMyChrome, browserSessionSpec, browserIntegration,
-    browserReady, currentBrowserSpec, loginInput, browserSystemPrompt, signedInSitesRefusal, closeBrowser, browserEngineSwitched,
+    browserReady, currentBrowserSpec, browserViewerSpec, prepareBrowserViewer, restartBrowserViewer, purgeNativeBotBrowsers, loginInput, browserSystemPrompt, signedInSitesRefusal, closeBrowser, browserEngineSwitched,
     eraseDeletedBrowser, engineSummary, engineBrowsers, browserAudience, browserSessionsOf, signedInSitesTarget, uploadPaths,
     eraseAudienceBrowsers,
   };

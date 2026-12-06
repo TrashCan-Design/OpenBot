@@ -29,7 +29,7 @@ function engines(options: RuntimeRouterOptions = {}) {
     close: vi.fn(async () => undefined),
     closeAll: vi.fn(async () => undefined),
   };
-  const oldLive = { open: vi.fn(async () => undefined), action: vi.fn(async () => "agent-browser"), handBack: vi.fn(), closeForSession: vi.fn(), closeForOwner: vi.fn(), closeForBot: vi.fn(), closeAll: vi.fn() };
+  const oldLive = { open: vi.fn(async (_options: Parameters<BrowserLive["open"]>[0]) => undefined), action: vi.fn(async () => "agent-browser"), handBack: vi.fn(), closeForSession: vi.fn(), closeForOwner: vi.fn(), closeForBot: vi.fn(), closeAll: vi.fn() };
   const chrome = {
     service: {
       agentRpc: vi.fn(async (_target: unknown, _method: string, _params: unknown, beforeDispatch?: () => void) => { beforeDispatch?.(); return "chrome"; }),
@@ -43,7 +43,7 @@ function engines(options: RuntimeRouterOptions = {}) {
       answerFileChooser: vi.fn(async () => true),
       download: vi.fn(() => ({ id: "d1" })),
     },
-    live: { open: vi.fn(async () => undefined), action: vi.fn(async () => "chrome"), has: vi.fn((viewerId: string) => viewerId === "v-chrome"), handBack: vi.fn(), closeForSession: vi.fn(), closeForOwner: vi.fn(), closeForBot: vi.fn(), closeAll: vi.fn() },
+    live: { open: vi.fn(async (_options: Omit<Parameters<BrowserLive["open"]>[0], "spec">) => undefined), action: vi.fn(async () => "chrome"), has: vi.fn((viewerId: string) => viewerId === "v-chrome"), handBack: vi.fn(), closeForSession: vi.fn(), closeForOwner: vi.fn(), closeForBot: vi.fn(), closeAll: vi.fn() },
     stream: { open: vi.fn(), closeForSession: vi.fn(), closeForOwner: vi.fn(), closeForBot: vi.fn(), closeAll: vi.fn(), recheck: vi.fn() },
     close: vi.fn(async () => undefined),
   };
@@ -192,6 +192,43 @@ describe("the live view router", () => {
     expect(chrome.live.open).toHaveBeenCalledWith({ botId: "a", session: "s", owner: "o", isCurrent, res });
     await live.open({ botId: "a", session: "s", spec: AGENT_BROWSER, owner: "o", isCurrent, res });
     expect(oldLive.open).toHaveBeenCalledOnce();
+  });
+
+  it("hands a cold native admission that prepared Chrome to its actual v1 adapter and preserves current authority", async () => {
+    const { oldLive, chrome, live } = engines();
+    const prepareNative = vi.fn(async (current: () => void) => { current(); return CHROME; });
+    let current = true;
+    const options = { botId: "a", session: "s", spec: undefined, owner: "o", person: "p", isCurrent: () => current, res: {} as never, prepareNative };
+    const assertCurrent = () => { if (!current) throw new Error("expired admission"); };
+    const request = { botId: "a", owner: "o", canOperate: true, params: new URLSearchParams(), req: {} as never, socket: {} as never, head: Buffer.alloc(0), isCurrent: () => current, restartRefusal: () => null };
+    expect(live.stream({ session: "s", spec: options.spec, ...request })).toBe(false);
+    expect(live.fileChooserOffered({ session: "s", spec: options.spec }, "o", "c")).toBe(false);
+    let admittedCurrent!: () => boolean;
+    oldLive.open.mockImplementationOnce(async (...args: unknown[]) => {
+      const admitted = args[0] as Parameters<BrowserLive["open"]>[0];
+      const prepared = await admitted.prepareNative!(assertCurrent);
+      expect(chrome.live.open).not.toHaveBeenCalled();
+      await expect(admitted.handoffPrepared!(prepared, assertCurrent)).resolves.toBe(true);
+    });
+    chrome.live.open.mockImplementationOnce(async (...args: unknown[]) => { admittedCurrent = (args[0] as { isCurrent(): boolean }).isCurrent; expect(admittedCurrent()).toBe(true); });
+    await live.open(options);
+    expect(oldLive.open.mock.calls[0]?.[0].spec).toBeUndefined();
+    expect(prepareNative).toHaveBeenCalledOnce();
+    expect(chrome.live.open).toHaveBeenCalledWith(expect.objectContaining({ botId: "a", session: "s", owner: "o", person: "p", res: options.res }));
+    expect(chrome.live.open.mock.calls[0]?.[0]).not.toHaveProperty("prepareNative");
+    expect(live.stream({ session: "s", spec: CHROME, ...request })).toBe(true);
+    expect(live.fileChooserOffered({ session: "s", spec: CHROME }, "o", "c")).toBe(true);
+    await expect(live.answerFileChooser({ session: "s", spec: CHROME }, "o", "c", ["/fixture"])).resolves.toBe(true);
+    expect(live.download({ session: "s", spec: CHROME }, "d1")).toEqual({ id: "d1" });
+    current = false; expect(admittedCurrent).toThrow(/expired admission/);
+  });
+
+  it("uses an explicit or pinned actual Chrome viewer without consulting native preparation", async () => {
+    const { oldLive, chrome, live } = engines();
+    const prepareNative = vi.fn(async () => { throw new Error("Qutebrowser unavailable"); });
+    await live.open({ botId: "a", session: "s", spec: CHROME, owner: "o", isCurrent: () => true, res: {} as never, prepareNative });
+    expect(chrome.live.open).toHaveBeenCalledOnce();
+    expect(oldLive.open).not.toHaveBeenCalled(); expect(prepareNative).not.toHaveBeenCalled();
   });
 
   it("sends an action to the engine whose viewer sent it", async () => {

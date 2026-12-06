@@ -43,7 +43,13 @@ describe("the v1 live view on the new browser", () => {
       open: (res) => live.open({ botId: "bot", session: "a", owner: "local-owner", isCurrent: () => true, res }),
       action: (viewerId, body) => live.action({ viewerId, botId: "bot", owner: "local-owner", body }),
     }, ORIGIN, { settleMs: 60 });
-    const normalized = normalizeV1(records, ORIGIN);
+    const legacyRecords = records.map((record) => ({ ...record, events: record.events.map((event) => {
+      if (event.type !== "ready") return event;
+      expect(event.data).toEqual({ viewerId: expect.any(String), backend: "chrome" });
+      const { backend: _backend, ...data } = event.data;
+      return { ...event, data };
+    }) }));
+    const normalized = normalizeV1(legacyRecords, ORIGIN);
     const shapes = (steps: Array<Record<string, unknown>>) => Object.assign({}, ...steps.map((step) => step.shapes as object));
     expect(shapes(normalized)).toEqual(shapes(V1_GOLDEN as unknown as Array<Record<string, unknown>>));
     expect(v1Differences(normalized).filter((problem) => !problem.includes("picture"))).toEqual([]);

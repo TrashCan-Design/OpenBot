@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import * as fs from "node:fs/promises";
 import { isIP } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
@@ -14,9 +14,19 @@ export interface QutebrowserCdpClient {
 /** Host-only authority for one verified named Qutebrowser profile and recipient. */
 export interface QutebrowserExportScope {
   readonly botId: string;
+  readonly session: string;
   readonly dataDir: string;
   readonly targetId: string;
   readonly browserContextId: string;
+  readonly assertCurrent: () => void;
+}
+
+/** Host authority for an owned Linux data root protected from other users' writes. The caller retains ownership of root; reads duplicate it and never close the borrowed descriptor. */
+export interface BrowserAuthVaultReadScope {
+  readonly botId: string;
+  readonly session?: string;
+  readonly dataDir: string;
+  readonly root: fs.FileHandle;
   readonly assertCurrent: () => void;
 }
 
@@ -45,6 +55,7 @@ const MAX_VAULT_BYTES = 16 * 1024 * 1024;
 const MAX_TABS = 64;
 const queues = new Map<string, Promise<void>>();
 const admissions = new Map<string, Promise<void>>();
+const canonicalAdmissions = new Map<string, Promise<void>>();
 const hydratedClients = new WeakSet<QutebrowserCdpClient>();
 const safeCookieText = (value: string) => [...value].every((character) => character.charCodeAt(0) > 32 && character.charCodeAt(0) !== 127 && character !== ";");
 const cookieSchema = z.object({
@@ -121,13 +132,29 @@ async function canonicalDirectory(directory: string): Promise<string> {
 }
 
 function vaultName(botId: string): string {
-  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(botId)) throw new Error("Invalid Auth Vault bot identity.");
+  if (typeof botId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(botId)) throw new Error("Invalid Auth Vault bot identity.");
   return `${createHash("sha256").update(botId).digest("hex")}.state.json.enc`;
 }
 
-async function vaultFile(dataDir: string, botId: string): Promise<string> {
-  const name = vaultName(botId);
-  return join(await canonicalDirectory(dataDir), "auth-vault", name);
+function nativeBotName(botId: string): string {
+  vaultName(botId);
+  return `native-${createHash("sha256").update(JSON.stringify(["qutebrowser-obscura", botId])).digest("hex")}`;
+}
+
+export function browserAuthVaultBotDirectory(dataDir: string, botId: string): string {
+  return join(resolve(dataDir), "auth-vault", nativeBotName(botId));
+}
+
+function vaultRecipient(botId: string, session?: string): string {
+  vaultName(botId);
+  if (session === undefined) return botId;
+  if (typeof session !== "string" || !/^[A-Za-z0-9_.-]{1,96}$/.test(session)) throw new Error("Invalid Auth Vault browser session.");
+  return nativeBotName(botId);
+}
+
+async function vaultFile(dataDir: string, botId: string, session?: string): Promise<string> {
+  const recipient = vaultRecipient(botId, session), directory = join(await canonicalDirectory(dataDir), "auth-vault");
+  return session === undefined ? join(directory, vaultName(botId)) : join(directory, recipient, `${createHash("sha256").update(JSON.stringify(["qutebrowser-obscura", session])).digest("hex")}.state.json.enc`);
 }
 
 async function serialized<T>(file: string, work: () => Promise<T>, pending = queues): Promise<T> {
@@ -143,16 +170,17 @@ async function serialized<T>(file: string, work: () => Promise<T>, pending = que
 
 function recipientAdmission<T>(dataDir: string, botId: string, work: (directory: string) => Promise<T>): Promise<T> {
   const name = vaultName(botId), directory = resolve(dataDir);
-  return serialized(JSON.stringify([directory, name]), () => work(directory), admissions);
+  return serialized(JSON.stringify([directory, name]), async () => { const canonical = await canonicalDirectory(directory); return serialized(JSON.stringify([canonical, name]), () => work(canonical), canonicalAdmissions); }, admissions);
 }
 
-async function readVault(file: string, key: Buffer): Promise<BotAuthVault | null> {
+async function readVault(file: string, key: Buffer, privateRead = false): Promise<BotAuthVault | null> {
   let handle;
   try { handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
   try {
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size < 29 || stat.size > MAX_VAULT_BYTES) throw new Error("Invalid Auth Vault file.");
+    if (privateRead && (stat.uid !== process.getuid!() || (stat.mode & 0o777) !== 0o600 || stat.nlink !== 1)) throw new Error("Auth Vault bound reads require private owned files.");
     const raw = await handle.readFile();
     const decipher = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12));
     decipher.setAuthTag(raw.subarray(12, 28));
@@ -165,6 +193,12 @@ async function writeVault(file: string, key: Buffer, value: BotAuthVault, assert
   if (plaintext.length + 28 > MAX_VAULT_BYTES) throw new Error("Auth Vault is too large.");
   const directory = dirname(file);
   assertCurrent?.();
+  if (basename(directory).startsWith("native-")) {
+    const parent = dirname(directory); await fs.mkdir(parent, { recursive: true, mode: 0o700 }); assertCurrent?.();
+    const stat = await fs.lstat(parent); assertCurrent?.();
+    if (!stat.isDirectory() || stat.isSymbolicLink() || process.getuid && stat.uid !== process.getuid()) throw new Error("Auth Vault root must be privately owned.");
+    await fs.chmod(parent, 0o700); assertCurrent?.();
+  }
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   assertCurrent?.();
   const directoryStat = await fs.lstat(directory);
@@ -192,19 +226,134 @@ async function writeVault(file: string, key: Buffer, value: BotAuthVault, assert
   } finally { await fs.rm(temporary, { force: true }); }
 }
 
-export async function saveEncryptedVault(dataDir: string, botId: string, key32: Buffer, vault: BotAuthVault): Promise<void> {
-  const key = keyBytes(key32);
-  return recipientAdmission(dataDir, botId, async (directory) => {
-    const file = await vaultFile(directory, botId);
+export async function saveEncryptedVault(dataDir: string, botId: string, key32: Buffer, vault: BotAuthVault, session?: string): Promise<void> {
+  const key = keyBytes(key32), recipient = vaultRecipient(botId, session);
+  return recipientAdmission(dataDir, recipient, async (directory) => {
+    const file = await vaultFile(directory, botId, session);
     return serialized(file, async () => { await readVault(file, key); await writeVault(file, key, vault); });
   });
 }
 
-export async function loadEncryptedVault(dataDir: string, botId: string, key32: Buffer): Promise<BotAuthVault | null> {
+async function readBoundVault(file: string, key: Buffer, scope: BrowserAuthVaultReadScope): Promise<BotAuthVault | null> {
+  const { root: borrowed, assertCurrent } = scope, validate = assertCurrent.bind(scope), rootDirectory = scope.session === undefined ? dirname(dirname(file)) : dirname(dirname(dirname(file)));
+  const guard = () => {
+    let result: unknown;
+    try { result = validate(); } catch { throw new Error("Auth Vault read authority expired."); }
+    if (result !== undefined) { void Promise.resolve(result).catch(() => {}); throw new Error("Auth Vault reads require synchronous authority."); }
+  };
+  const privateRoot = (stat: BigIntStats, privateStore = false) => {
+    if (!stat.isDirectory() || stat.uid !== BigInt(process.getuid!()) || stat.mode & (privateStore ? 0o077n : 0o022n)) throw new Error("Auth Vault bound reads require a safe owned root.");
+  };
+  const sameRoot = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino && a.uid === b.uid;
+  guard();
+  const owned = await fs.open(`/proc/self/fd/${borrowed.fd}/.`, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  const stores: { handle: fs.FileHandle; parent: fs.FileHandle; name: string; stat: BigIntStats }[] = [];
+  let result: BotAuthVault | null, cleanupFailed = false, original: BigIntStats;
+  const statBorrowed = () => Reflect.apply(owned.stat, borrowed, [{ bigint: true }]) as Promise<BigIntStats>;
+  const verify = async () => {
+    guard();
+    const [held, live] = await Promise.all([statBorrowed(), fs.lstat(rootDirectory, { bigint: true })]);
+    guard(); privateRoot(held); privateRoot(live);
+    if (!sameRoot(original, held) || !sameRoot(original, live)) throw new Error("Auth Vault recipient root changed.");
+    for (const store of stores) {
+      const [opened, named] = await Promise.all([store.handle.stat({ bigint: true }), fs.lstat(`/proc/self/fd/${store.parent.fd}/${store.name}`, { bigint: true })]);
+      guard(); privateRoot(opened, true); privateRoot(named, true);
+      if (!sameRoot(store.stat, opened) || !sameRoot(store.stat, named)) throw new Error("Auth Vault scoped directory changed.");
+    }
+  };
+  try {
+    guard(); original = await owned.stat({ bigint: true }); privateRoot(original); await verify();
+    let parent = owned, missing = false;
+    const names = scope.session === undefined ? ["auth-vault"] : ["auth-vault", vaultRecipient(scope.botId, scope.session)];
+    for (const name of names) {
+      let handle: fs.FileHandle;
+      try { handle = await fs.open(`/proc/self/fd/${parent.fd}/${name}`, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; missing = true; break; }
+      const stat = await handle.stat({ bigint: true }); stores.push({ handle, parent, name, stat }); privateRoot(stat, true); await verify(); parent = handle;
+    }
+    result = missing ? null : await readVault(`/proc/self/fd/${parent.fd}/${basename(file)}`, key, true);
+    await verify();
+  } finally {
+    const closed = await Promise.allSettled([...stores.map(store => Promise.resolve().then(() => store.handle.close())), Promise.resolve().then(() => owned.close())]);
+    cleanupFailed = closed.some(entry => entry.status === "rejected");
+  }
+  if (cleanupFailed) throw new Error("Auth Vault bound descriptor cleanup failed.");
+  guard();
+  const [held, live] = await Promise.all([statBorrowed(), fs.lstat(rootDirectory, { bigint: true })]); guard(); privateRoot(held); privateRoot(live);
+  if (!sameRoot(original, held) || !sameRoot(original, live)) throw new Error("Auth Vault recipient root changed.");
+  return result;
+}
+
+export async function loadEncryptedVault(dataDir: string, botId: string, key32: Buffer, scope?: BrowserAuthVaultReadScope, session?: string): Promise<BotAuthVault | null> {
   const key = keyBytes(key32);
-  return recipientAdmission(dataDir, botId, async (directory) => {
-    const file = await vaultFile(directory, botId);
-    return serialized(file, () => readVault(file, key));
+  let captured: BrowserAuthVaultReadScope | undefined;
+  if (scope !== undefined) {
+    if (process.platform !== "linux" || !process.getuid || !scope || typeof scope !== "object") throw new Error("Invalid Auth Vault read scope.");
+    const { botId: scopedBot, session: scopedSession, dataDir: scopedData, root, assertCurrent } = scope;
+    if (typeof scopedBot !== "string" || scopedBot !== botId || typeof scopedData !== "string" || !scopedData || resolve(scopedData) !== resolve(dataDir) || !root || !Number.isSafeInteger(root.fd) || root.fd < 0 || typeof assertCurrent !== "function") throw new Error("Invalid Auth Vault read scope.");
+    if (session !== undefined && scopedSession !== undefined && session !== scopedSession) throw new Error("Auth Vault browser session changed.");
+    session = scopedSession ?? session;
+    captured = { botId, session, dataDir: scopedData, root, assertCurrent: assertCurrent.bind(scope) };
+  }
+  const recipient = vaultRecipient(botId, session), capturedSession = session;
+  return recipientAdmission(dataDir, recipient, async (directory) => {
+    const file = await vaultFile(directory, botId, capturedSession);
+    return serialized(file, () => captured ? readBoundVault(file, key, captured) : readVault(file, key));
+  });
+}
+
+export async function deleteBrowserAuthVault(dataDir: string, botId: string, session: string, assertCurrent: () => void): Promise<void> {
+  const recipient = vaultRecipient(botId, session);
+  const current = () => { const result: unknown = assertCurrent(); if (result !== undefined) { void Promise.resolve(result).catch(() => {}); throw new Error("Auth Vault deletion requires synchronous authority."); } };
+  current();
+  await recipientAdmission(dataDir, recipient, async directory => {
+    const file = await vaultFile(directory, botId, session); current();
+    await serialized(file, async () => {
+      current();
+      let entry;
+      try { entry = await fs.lstat(file); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+      current();
+      const parent = await fs.lstat(dirname(file)); current();
+      if (!parent.isDirectory() || parent.isSymbolicLink() || parent.mode & 0o077 || !entry.isFile() || entry.isSymbolicLink() || entry.nlink !== 1 || entry.mode & 0o077 || process.getuid && (parent.uid !== process.getuid() || entry.uid !== process.getuid())) throw new Error("Auth Vault deletion requires private owned entries.");
+      const live = await fs.lstat(file); current();
+      if (!live.isFile() || live.nlink !== 1 || live.mode & 0o077 || entry.uid !== live.uid || entry.dev !== live.dev || entry.ino !== live.ino) throw new Error("Auth Vault deletion recipient changed.");
+      await fs.unlink(file); current();
+    });
+  });
+}
+
+export async function deleteBrowserAuthVaultBot(dataDir: string, botId: string, assertCurrent: () => void): Promise<void> {
+  const recipient = nativeBotName(botId);
+  const current = () => { const result: unknown = assertCurrent(); if (result !== undefined) { void Promise.resolve(result).catch(() => {}); throw new Error("Auth Vault deletion requires synchronous authority."); } };
+  current();
+  await recipientAdmission(dataDir, recipient, async directory => {
+    const parent = join(directory, "auth-vault"), scoped = join(parent, recipient);
+    let dataStat;
+    try { dataStat = await fs.lstat(directory); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+    current();
+    if (!dataStat.isDirectory() || dataStat.isSymbolicLink() || dataStat.mode & 0o022 || process.getuid && dataStat.uid !== process.getuid()) throw new Error("Auth Vault deletion requires a safely owned data root.");
+    let handle: fs.FileHandle;
+    try { handle = await fs.open(scoped, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+    const safe = (stat: BigIntStats, file: boolean) => { if ((file ? !stat.isFile() || stat.nlink !== 1n : !stat.isDirectory()) || stat.mode & 0o077n || process.getuid && stat.uid !== BigInt(process.getuid())) throw new Error("Auth Vault deletion requires private owned entries."); };
+    try {
+      current(); const original = await handle.stat({ bigint: true }); safe(original, false);
+      const parentStat = await fs.lstat(parent, { bigint: true }); current(); safe(parentStat, false);
+      const entries = await fs.readdir(`/proc/self/fd/${handle.fd}`); current();
+      if (entries.some(name => !/^[a-f0-9]{64}\.state\.json\.enc(?:\.[0-9]+\.[a-f0-9-]{36}\.tmp)?$/.test(name))) throw new Error("Auth Vault deletion found unrelated entries.");
+      const files = await Promise.all(entries.map(async name => { const stat = await fs.lstat(`/proc/self/fd/${handle.fd}/${name}`, { bigint: true }); safe(stat, true); return { name, stat }; })); current();
+      for (const file of files) {
+        const named = await fs.lstat(scoped, { bigint: true }); current(); safe(named, false);
+        if (named.dev !== original.dev || named.ino !== original.ino) throw new Error("Auth Vault bot directory changed.");
+        const path = `/proc/self/fd/${handle.fd}/${file.name}`, live = await fs.lstat(path, { bigint: true }); current(); safe(live, true);
+        if (live.dev !== file.stat.dev || live.ino !== file.stat.ino) throw new Error("Auth Vault deletion recipient changed.");
+        await fs.unlink(path); current();
+      }
+      const named = await fs.lstat(scoped, { bigint: true }); current(); safe(named, false);
+      if (named.dev !== original.dev || named.ino !== original.ino) throw new Error("Auth Vault bot directory changed.");
+      await fs.rmdir(scoped); current();
+    } finally { await handle.close(); }
+    current();
   });
 }
 
@@ -314,15 +463,18 @@ type ExportPage = { targetId: string; type: "page"; url: string; browserContextI
 class ScopedQutebrowserExport {
   readonly botId: string;
   readonly dataDir: string;
+  readonly session: string;
   readonly targetId: string;
   readonly browserContextId: string;
+  #anchorSession?: string;
   readonly #validator: () => unknown;
   readonly #send: QutebrowserCdpClient["send"];
 
   constructor(client: QutebrowserCdpClient, scope: QutebrowserExportScope) {
-    const { botId, dataDir, targetId, browserContextId, assertCurrent } = scope;
-    if (typeof botId !== "string" || typeof dataDir !== "string" || !dataDir || !cdpIdentity(targetId) || !cdpIdentity(browserContextId) || typeof assertCurrent !== "function") throw new ExportScopeError("Invalid Qutebrowser export scope.");
-    this.botId = botId; this.dataDir = dataDir; this.targetId = targetId; this.browserContextId = browserContextId;
+    const { botId, session, dataDir, targetId, browserContextId, assertCurrent } = scope;
+    if (typeof botId !== "string" || typeof session !== "string" || !/^[A-Za-z0-9_.-]{1,96}$/.test(session) || typeof dataDir !== "string" || !dataDir || !cdpIdentity(targetId) || !cdpIdentity(browserContextId) || typeof assertCurrent !== "function") throw new ExportScopeError("Invalid Qutebrowser export scope.");
+    vaultRecipient(botId, session);
+    this.botId = botId; this.session = session; this.dataDir = dataDir; this.targetId = targetId; this.browserContextId = browserContextId;
     this.#validator = assertCurrent.bind(scope);
     this.#send = client.send.bind(client);
     this.assertCurrent();
@@ -344,11 +496,23 @@ class ScopedQutebrowserExport {
 
   async send(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<Record<string, unknown>> {
     this.assertCurrent();
-    try { return await this.#send(method, params, sessionId); }
+    try { return await this.#send(method, params, method.startsWith("Network.") ? this.#anchorSession : sessionId); }
     finally { this.assertCurrent(); }
   }
 
-  async identity(targetId = this.targetId, sessionId?: string): Promise<void> {
+  async open(): Promise<void> {
+    await this.pages(); this.assertCurrent();
+    const attached = await this.#send("Target.attachToTarget", { targetId: this.targetId, flatten: true });
+    if (cdpIdentity(attached.sessionId)) this.#anchorSession = attached.sessionId;
+    this.assertCurrent();
+    if (!this.#anchorSession) throw new ExportScopeError("Qutebrowser export anchor session is invalid.");
+    await this.identity();
+  }
+
+  async close(): Promise<void> { const session = this.#anchorSession; this.#anchorSession = undefined; if (session) await this.detach(session); }
+
+  async identity(targetId = this.targetId, sessionId = this.#anchorSession): Promise<void> {
+    if (!sessionId) throw new ExportScopeError("Qutebrowser export requires its attached anchor page.");
     let reply;
     try { reply = await this.send("Target.getTargetInfo", {}, sessionId); }
     catch { throw new ExportScopeError("Qutebrowser export identity proof failed."); }
@@ -386,6 +550,8 @@ class ScopedQutebrowserExport {
       let sessionId: string | undefined;
       try {
         this.assertCurrent();
+        if (target.targetId === this.targetId) sessionId = this.#anchorSession;
+        else {
         let attached;
         try { attached = await this.#send("Target.attachToTarget", { targetId: target.targetId, flatten: true }); }
         catch {
@@ -395,6 +561,7 @@ class ScopedQutebrowserExport {
           continue;
         }
         if (cdpIdentity(attached.sessionId)) sessionId = attached.sessionId;
+        }
         this.assertCurrent();
         if (!sessionId) throw new ExportScopeError("Invalid Qutebrowser export page session.");
         await this.identity(target.targetId, sessionId);
@@ -411,7 +578,7 @@ class ScopedQutebrowserExport {
         this.assertCurrent();
         throw new ExportScopeError("Qutebrowser export attachment failed.");
       } finally {
-        if (sessionId) await this.detach(sessionId);
+        if (sessionId && sessionId !== this.#anchorSession) await this.detach(sessionId);
       }
       await this.identity();
     }
@@ -421,17 +588,19 @@ class ScopedQutebrowserExport {
 
 export async function exportFromQutebrowserCdp(client: QutebrowserCdpClient, dataDir: string, botId: string, key32: Buffer, scope?: QutebrowserExportScope): Promise<BotAuthVault> {
   const scoped = scope === undefined ? undefined : new ScopedQutebrowserExport(client, scope);
-  const key = keyBytes(key32), name = vaultName(botId);
+  const key = keyBytes(key32), recipient = vaultRecipient(botId, scoped?.session);
   if (scoped && scoped.botId !== botId) throw new ExportScopeError("Qutebrowser export recipient changed.");
-  return recipientAdmission(dataDir, botId, async (inputDirectory) => {
+  return recipientAdmission(dataDir, recipient, async (inputDirectory) => {
     scoped?.assertCurrent();
     const directory = await canonicalDirectory(inputDirectory);
     scoped?.assertCurrent();
     if (scoped && await canonicalDirectory(scoped.dataDir) !== directory) throw new ExportScopeError("Qutebrowser export recipient changed.");
     scoped?.assertCurrent();
-    const file = join(directory, "auth-vault", name);
+    const file = await vaultFile(directory, botId, scoped?.session);
     scoped?.assertCurrent();
     return serialized(file, async () => {
+      try {
+      await scoped?.open();
       scoped?.assertCurrent();
       const existing = await readVault(file, key);
       scoped?.assertCurrent();
@@ -451,8 +620,9 @@ export async function exportFromQutebrowserCdp(client: QutebrowserCdpClient, dat
       }
       if (scoped) { await scoped.pages(); await scoped.identity(); }
       const vault: BotAuthVault = { version: 1, updatedAt: Date.now(), cookies, localStorageByOrigin };
-      await writeVault(file, key, vault, scoped?.assertCurrent, scoped ? async () => { await scoped.pages(); await scoped.identity(); } : undefined);
+      await writeVault(file, key, vault, scoped?.assertCurrent, scoped ? async () => { await scoped.pages(); await scoped.identity(); await scoped.close(); } : undefined);
       return vault;
+      } finally { await scoped?.close(); }
     });
   });
 }

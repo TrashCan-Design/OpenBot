@@ -12,6 +12,8 @@ import { CUA_DRIVER_VERSION, BASE_IMAGE_DIGEST, BASE_IMAGE, IMAGE_LAYER_VERSION,
 export { CUA_DRIVER_VERSION, BASE_IMAGE_REPOSITORY, BASE_IMAGE_DIGEST, BASE_IMAGE, IMAGE_REPOSITORY, IMAGE_LAYER_VERSION, IMAGE_LAYER_LABEL, OPENBOT_IMAGE_LAYER_LABEL, IMAGE, CONTAINER, OPENBOT_MANAGED_LABEL, OPENBOT_DRIVER_LABEL, OPENBOT_BASE_IMAGE_LABEL, OPENBOT_WORKSPACE_LABEL, OPENBOT_TARGET_LABEL, MANAGED_LABEL, DRIVER_LABEL, BASE_IMAGE_LABEL, WORKSPACE_LABEL, TARGET_LABEL, VM_WORKSPACE_GUEST, DISPLAY, CUA_SOCKET, CUA_EXECUTABLE, managedImageDockerfile } from "./container-image.ts";
 import { DATA_DIR } from "./config.ts";
 import { PIDS_LIMIT, raisePidsLimit } from "./container-limits.ts";
+import { qutebrowserProfileMount, prepareLocalBrowserProfile } from "./vps-browser-profile.ts";
+export { qutebrowserProfileMount } from "./vps-browser-profile.ts";
 import { SPAWNED_PROXIES } from "./proxy-paths.ts";
 
 const run = promisify(execFile);
@@ -39,6 +41,7 @@ export interface LocalVmTarget {
   workspaceDir: string;
   viewerPort: number | null;
   label: string;
+  quteProfile?: { source: string; destination: string };
 }
 
 export const SHARED_LOCAL_VM_TARGET: LocalVmTarget = {
@@ -49,16 +52,18 @@ export const SHARED_LOCAL_VM_TARGET: LocalVmTarget = {
   label: "shared",
 };
 
+
 /** Identities come from a digest, never a bot's display name or a caller-controlled path fragment. */
-export function perBotLocalVmTarget(botId: string): LocalVmTarget {
+export function perBotLocalVmTarget(botId: string, dataDir = DATA_DIR, platform: NodeJS.Platform = process.platform): LocalVmTarget {
   const digest = createHash("sha256").update(botId).digest("hex");
   const short = digest.slice(0, 16);
   return {
     key: `bot:${digest}`,
     containerName: `${CONTAINER}-${short}`,
-    workspaceDir: join(DATA_DIR, "vm-homes", short),
+    workspaceDir: join(dataDir, "vm-homes", short),
     viewerPort: null,
     label: digest,
+    ...(platform === "linux" ? { quteProfile: qutebrowserProfileMount(botId, dataDir) } : {}),
   };
 }
 
@@ -460,7 +465,7 @@ export async function containerComputerStatus(
       const detail = inspected[0];
       status.container = detail?.State?.Running ? "running" : "stopped";
       status.stopped_at = status.container === "stopped" ? detail?.State?.FinishedAt ?? null : null;
-      status.network = dockerPortsAreLocal(detail?.HostConfig?.PortBindings) ? "loopback" : "unsafe";
+      status.network = dockerPortsAreLocal(detail?.HostConfig?.PortBindings, Boolean(target.quteProfile)) ? "loopback" : "unsafe";
       status.viewer_port = dockerViewerPort(detail?.NetworkSettings?.Ports, target.viewerPort);
       status.imageMatches =
         detail?.Config?.Image === IMAGE &&
@@ -474,6 +479,7 @@ export async function containerComputerStatus(
         platform,
         target.workspaceDir,
         status.runtime,
+        target.quteProfile,
       ) ? "durable" : "unsafe";
       status.security = (
         status.runtime === "podman"
@@ -553,10 +559,11 @@ function loopback(address: string | undefined): boolean {
 
 function dockerPortsAreLocal(
   bindings: Record<string, Array<{ HostIp?: string; HostPort?: string }> | null> | undefined,
+  privateViewer = false,
 ): boolean {
   const viewer = bindings?.[`${INTERNAL_VIEWER_PORT}/tcp`] ?? [];
   const published = Object.values(bindings ?? {}).flatMap((entries) => entries ?? []);
-  return viewer.length > 0 && published.length === viewer.length && published.every((entry) => loopback(entry.HostIp));
+  return (viewer.length > 0 || privateViewer && published.length === 0) && published.length === viewer.length && published.every((entry) => loopback(entry.HostIp));
 }
 
 function dockerViewerPort(
@@ -609,25 +616,20 @@ function samePodmanWindowsWorkspaceSource(source: string | undefined, expectedWo
   return actual.toLowerCase() === expected.toLowerCase();
 }
 
-function dockerWorkspaceMountIsSafe(
+export function dockerWorkspaceMountIsSafe(
   mounts:
     | Array<{ Type?: string; Source?: string; Destination?: string; RW?: boolean }>
     | undefined,
   platform: NodeJS.Platform,
   expectedWorkspace: string,
   runtime: Runtime = "docker",
+  profile?: { source: string; destination: string },
 ): boolean {
-  const sourceMatches = sameWorkspaceSource(mounts?.[0]?.Source, platform, expectedWorkspace) ||
-    (runtime === "podman" &&
-      platform === "win32" &&
-      samePodmanWindowsWorkspaceSource(mounts?.[0]?.Source, expectedWorkspace));
-  return Boolean(
-    mounts?.length === 1 &&
-      mounts[0]?.Type === "bind" &&
-      sourceMatches &&
-      mounts[0]?.Destination === VM_WORKSPACE_GUEST &&
-      mounts[0]?.RW !== false,
-  );
+  const expected = [{ source: expectedWorkspace, destination: VM_WORKSPACE_GUEST, writable: false }, ...(profile ? [{ ...profile, writable: true }] : [])];
+  return mounts?.length === expected.length && expected.every(row => mounts.some(mount => {
+    const sourceMatches = sameWorkspaceSource(mount.Source, platform, row.source) || runtime === "podman" && platform === "win32" && samePodmanWindowsWorkspaceSource(mount.Source, row.source);
+    return mount.Type === "bind" && sourceMatches && mount.Destination === row.destination && (row.writable ? mount.RW === true : mount.RW !== false);
+  }));
 }
 
 function appleWorkspaceMountIsSafe(
@@ -801,12 +803,13 @@ export function containerRunArgs(
     runtime === "podman"
       ? `type=bind,source=${target.workspaceDir},target=${VM_WORKSPACE_GUEST},relabel=private`
       : `type=bind,source=${target.workspaceDir},target=${VM_WORKSPACE_GUEST}`,
-    "-e",
+  );
+  if (target.quteProfile) common.push("--mount", `type=bind,source=${target.quteProfile.source},target=${target.quteProfile.destination}${runtime === "podman" ? ",relabel=private" : ""}`);
+  common.push("-e",
     `VNC_PW=${password}`,
-    "-p",
-    target.viewerPort
+    ...(!target.quteProfile ? ["-p", target.viewerPort
       ? `127.0.0.1:${target.viewerPort}:${INTERNAL_VIEWER_PORT}`
-      : `127.0.0.1::${INTERNAL_VIEWER_PORT}`,
+      : `127.0.0.1::${INTERNAL_VIEWER_PORT}`] : []),
     IMAGE,
   );
   return common;
@@ -815,6 +818,9 @@ export function containerRunArgs(
 async function ensureVmWorkspace(platform: NodeJS.Platform, target: LocalVmTarget): Promise<void> {
   await mkdir(target.workspaceDir, { recursive: true, mode: 0o700 });
   if (platform !== "win32") await chmod(target.workspaceDir, 0o700);
+  if (target.quteProfile) {
+    await prepareLocalBrowserProfile(target.quteProfile.source, platform);
+  }
 }
 
 function baseImagePullArgs(runtime: Runtime): string[] {

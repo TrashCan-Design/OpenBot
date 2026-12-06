@@ -33,6 +33,7 @@ import { prepareVpsSsh } from "./vps-ssh.ts";
 import { loadEnvironmentId } from "./environment.ts";
 import { SPAWNED_PROXIES } from "./proxy-paths.ts";
 import { loopbackAnswers, privateDockerIpv4, unusedLoopbackPort, vpsSshTunnelArgs } from "./vps-tunnel.ts";
+import { prepareVpsBrowserProfile, vpsBrowserProfileMount } from "./vps-browser-profile.ts";
 export { vpsSshTunnelArgs } from "./vps-tunnel.ts";
 
 export const VPS_IMAGE = CUA_IMAGE;
@@ -69,7 +70,7 @@ const lifecycleLocks = new Map<string, Promise<void>>();
 /** The app config reloads in place: across awaits it could inspect one host and mutate another. */
 function snapshotVpsConfig(cfg: AppConfig): AppConfig {
   const sshAlias = vpsSshAlias(cfg);
-  return sshAlias ? { vps: { sshAlias } } : {};
+  return sshAlias ? { vps: { sshAlias, ...(cfg.vps?.browserDataDir ? { browserDataDir: cfg.vps.browserDataDir } : {}) }, ...(cfg.browserEngine?.engine ? { browserEngine: { engine: cfg.browserEngine.engine } } : {}) } : {};
 }
 
 export function vpsLifecycleBusy(): boolean {
@@ -371,10 +372,12 @@ function viewerPassword(env: string[] | undefined): string | null {
 function hasNoHostMounts(detail: {
   Mounts?: unknown;
   HostConfig?: { Binds?: string[] | null; VolumesFrom?: string[] | null };
-}): boolean {
-  return (
+}, botId?: string, cfg: AppConfig = {}): boolean {
+  const profile = botId && vpsBrowserProfileMount(cfg, botId);
+  const mounts = detail.Mounts as Array<{ Type?: string; Source?: string; Destination?: string; RW?: boolean }> | undefined;
+  return Boolean(
     Array.isArray(detail.Mounts) &&
-    detail.Mounts.length === 0 &&
+    (detail.Mounts.length === 0 || detail.Mounts.length === 1 && profile && mounts?.[0]?.Type === "bind" && mounts[0].Source === profile.source && mounts[0].Destination === profile.destination && mounts[0].RW === true) &&
     (!detail.HostConfig?.Binds || detail.HostConfig.Binds.length === 0) &&
     (!detail.HostConfig?.VolumesFrom || detail.HostConfig.VolumesFrom.length === 0)
   );
@@ -499,7 +502,7 @@ async function computeVpsComputerStatus(
     const memoryLock = vpsLockKey(cfg, botId);
     if (status.managed && botId.startsWith("openbot-shared-desktop:") && !(memoryLock && lifecycleLocks.has(memoryLock))) await considerSharedDesktopMemory(status, run);
     status.network = hasNoPublishedPorts(detail?.HostConfig, detail?.NetworkSettings?.Networks) ? "private" : "unsafe";
-    status.mounts = hasNoHostMounts(detail ?? {}) ? "none" : "unsafe";
+    status.mounts = hasNoHostMounts(detail ?? {}, botId, cfg) ? "none" : "unsafe";
     status.security = dockerSecurityIsHardened(detail?.HostConfig, { restartPolicy: "any" })
       ? "hardened"
       : "unsafe";
@@ -758,11 +761,12 @@ export async function listManagedVpsComputers(
   return { configured: true, available: scans.every((scan) => scan.available), vpsAliases: scanning, problem, instances };
 }
 
-export function vpsContainerRunArgs(containerName: string, imageRef = VPS_IMAGE, viewerSecret = randomBytes(18).toString("base64url"), memory = PER_BOT_VPS_MEMORY): string[] {
+export function vpsContainerRunArgs(containerName: string, imageRef = VPS_IMAGE, viewerSecret = randomBytes(18).toString("base64url"), memory = PER_BOT_VPS_MEMORY, botId?: string, cfg: AppConfig = {}): string[] {
   if (!CONTAINER_NAME.test(containerName) || (imageRef !== VPS_IMAGE && !IMAGE_ID.test(imageRef))) {
     throw new Error("invalid managed VPS container or image reference");
   }
   if (!/^[A-Za-z0-9_-]{8,128}$/.test(viewerSecret)) throw new Error("invalid managed VPS viewer secret");
+  const profile = botId && vpsBrowserProfileMount(cfg, botId);
   return [
     "run",
     "-d",
@@ -824,6 +828,7 @@ export function vpsContainerRunArgs(containerName: string, imageRef = VPS_IMAGE,
     // Without a restart policy Docker leaves the container down after a VPS reboot; unless-stopped still honors Stop.
     "--restart",
     "unless-stopped",
+    ...(profile ? ["--mount", `type=bind,source=${profile.source},target=${profile.destination}`] : []),
     "-e",
     `VNC_PW=${viewerSecret}`,
     imageRef,
@@ -1043,7 +1048,9 @@ export async function vpsComputerAction(
             imageRef = (await computeVpsComputerStatus(cfg, botId, runner)).image_id;
           }
           if (!imageRef) throw Object.assign(new Error("The prepared VPS image could not be identified"), { status: 409 });
-          await run(vpsContainerRunArgs(before.container_name, imageRef, undefined, await sharedProvisionMemory(botId, run)));
+          const native = cfg.browserEngine?.engine === "dual" && !botId.startsWith("openbot-shared-desktop:");
+          if (native) await prepareVpsBrowserProfile(cfg, botId, alias);
+          await run(vpsContainerRunArgs(before.container_name, imageRef, undefined, await sharedProvisionMemory(botId, run), native ? botId : undefined, cfg));
         } else {
           assertUsableContainer(before);
           if (before.container === "stopped") await run(["start", containerRef]);

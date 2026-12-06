@@ -172,7 +172,7 @@ export function liveControl(value: { held?: unknown; owned?: unknown; controllin
  * The panel's size (`initialSize`, then each resize) goes with every connection and to the open view, so the page fills
  * the panel; a server without resizing refuses the action and its page keeps its own size.
  */
-export function createLiveStreamClient(botId: string, events: PreviewStreamEvents, post: LivePost, resume: LiveResume = { viewer: "" }, scope: Readonly<Record<string, string>> = {}, initialSize: { width: number; height: number } | null = null): LiveStreamClient {
+export function createLiveStreamClient(botId: string, events: PreviewStreamEvents & { onBackend?(backend: "obscura" | "qutebrowser" | "chrome"): void }, post: LivePost, resume: LiveResume = { viewer: "" }, scope: Readonly<Record<string, string>> = {}, initialSize: { width: number; height: number } | null = null): LiveStreamClient {
   let stopped = false;
   /** Stopped because its retries ran out, not refused for good: coming back to the window tries again. */
   let revivable = false;
@@ -261,6 +261,7 @@ export function createLiveStreamClient(botId: string, events: PreviewStreamEvent
     listen("ready", (data) => {
       if (typeof data.viewerId !== "string" || !data.viewerId) return;
       viewerId = data.viewerId;
+      if (data.backend === "obscura" || data.backend === "qutebrowser" || data.backend === "chrome") events.onBackend?.(data.backend);
       inputBatch = Number.isSafeInteger(data.inputBatch) ? Math.max(1, Math.min(Number(data.inputBatch), 64)) : 1;
       resume.viewer = "";
       events.onConnectedChange(true);
@@ -273,7 +274,8 @@ export function createLiveStreamClient(botId: string, events: PreviewStreamEvent
       const bytes = new Uint8Array(binary.length);
       for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
       const metadata = (data.metadata ?? {}) as { deviceWidth?: number; deviceHeight?: number };
-      const image = jpegSize(bytes);
+      const image = data.format === "png" && bytes.length >= 24 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71
+        ? { width: new DataView(bytes.buffer).getUint32(16), height: new DataView(bytes.buffer).getUint32(20) } : jpegSize(bytes);
       if (image && metadata.deviceWidth && metadata.deviceHeight) {
         const size = browserFrameSize(image.width, image.height, metadata.deviceWidth, metadata.deviceHeight);
         if (size.width !== viewport?.width || size.height !== viewport.height) {
