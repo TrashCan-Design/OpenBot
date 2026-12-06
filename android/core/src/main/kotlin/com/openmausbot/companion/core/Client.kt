@@ -13,11 +13,14 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -40,6 +43,55 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 
 internal data class ConnectionEndpoint(val baseUrl: HttpUrl, val dns: Dns)
+
+internal fun cloudDesktopJoinUrl(raw: String, base: HttpUrl): String {
+    fun invalid(): Nothing = throw SerializationException("Cloud desktop URL must be HTTPS with a host")
+    if (raw.any { it == '\\' || it <= ' ' || it == '\u007f' }) invalid()
+    val parsed = runCatching { URI(raw) }.getOrNull() ?: invalid()
+    if (parsed.rawUserInfo != null || parsed.port == 0 || parsed.port > 65_535) invalid()
+    if (parsed.isAbsolute) {
+        if (!parsed.scheme.equals("https", ignoreCase = true) || parsed.host.isNullOrEmpty() ||
+            parsed.rawAuthority.orEmpty().endsWith(':')
+        ) invalid()
+        return raw
+    }
+    if (!raw.startsWith("/vps-viewer/") || base.scheme != "https" ||
+        parsed.rawAuthority != null || parsed.rawQuery != null ||
+        !Regex("/vps-viewer/[A-Za-z0-9_-]{32}/vnc\\.html").matches(parsed.rawPath.orEmpty())
+    ) invalid()
+    return base.toUri().resolve(parsed).toASCIIString()
+}
+
+/** A saved device token that may replace pairing only on that connection's authorized routes. */
+class PairingReplacement private constructor(
+    private val token: String,
+    private val routes: Set<Route>,
+) {
+    internal fun tokenFor(connection: Connection): String? {
+        val route = connection.activeEndpoint
+            ?: CompanionEndpoint.direct(connection.host, connection.port, priority = 0)
+            ?: return null
+        return token.takeIf { connection.allowsEndpoint(route) && Route.from(route) in routes }
+    }
+
+    override fun toString(): String = "PairingReplacement(<redacted>)"
+
+    private data class Route(val scheme: String, val host: String, val port: Int) {
+        companion object {
+            fun from(endpoint: CompanionEndpoint): Route = Route(
+                endpoint.baseUrl.scheme.lowercase(), endpoint.host.lowercase(), endpoint.port,
+            )
+        }
+    }
+
+    companion object {
+        internal fun sameRoute(first: CompanionEndpoint, second: CompanionEndpoint): Boolean =
+            Route.from(first) == Route.from(second)
+
+        fun fromSavedConnection(connection: Connection, token: String): PairingReplacement =
+            PairingReplacement(token, connection.orderedEndpoints.map(Route::from).toSet())
+    }
+}
 
 /** The durable pairing result together with the route that actually redeemed it. */
 data class PairingOutcome(
@@ -878,9 +930,20 @@ class CompanionClient(
         sendUnit(makeRequest("POST", "/api/groups/${segment(groupId)}/interrupt", body = jsonBody("threadId" to threadId)))
     }
 
-    suspend fun cloudDesktop(botId: String): CloudDesktopSession = send(
-        makeRequest("POST", "/api/bots/${segment(botId)}/computer/join"),
-    )
+    suspend fun cloudDesktop(botId: String): CloudDesktopSession {
+        val joinClient = actionClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        val body = send<JsonObject>(makeRequest("POST", "/api/bots/${segment(botId)}/computer/join"), joinClient)
+        return try {
+            val raw = body["joinUrl"] as? JsonPrimitive
+            if (raw == null || !raw.isString) throw SerializationException("Missing cloud desktop URL")
+            val base = endpoint?.baseUrl ?: throw APIError.BadUrl
+            CompanionJson.decodeFromJsonElement<CloudDesktopSession>(JsonObject(body + (
+                "joinUrl" to JsonPrimitive(cloudDesktopJoinUrl(raw.content, base))
+            )))
+        } catch (error: SerializationException) {
+            throw APIError.Transport("The computer sent something this app couldn't read.", error)
+        }
+    }
 
     // ── Live calls ──
     // The phone holds its own WebRTC audio to OpenAI; the Mac creates the
@@ -1289,7 +1352,7 @@ class CompanionClient(
             credential: String,
             deviceName: String,
             pairRequestId: String? = null,
-            replacesToken: String? = null,
+            replacesToken: PairingReplacement? = null,
             client: OkHttpClient = OkHttpClient(),
         ): PairResponse {
             val field = if (credential.length == 6 && credential.all { it in '0'..'9' }) {
@@ -1302,10 +1365,12 @@ class CompanionClient(
                 add(field to credential)
                 add("deviceName" to deviceName)
                 pairRequestId?.let { add("pairRequestId" to it) }
-                replacesToken?.let { add("replacesToken" to it) }
+                replacesToken?.tokenFor(connection)?.let { add("replacesToken" to it) }
             }
             val pairClient = client.newBuilder()
                 .dns(companion.endpoint?.dns ?: client.dns)
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .callTimeout(PAIR_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .connectTimeout(PAIR_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .readTimeout(PAIR_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -1349,8 +1414,9 @@ class CompanionClient(
             credential: String,
             deviceName: String,
             pairRequestId: String = UUID.randomUUID().toString(),
-            replacesToken: String? = null,
+            replacesToken: PairingReplacement? = null,
             client: OkHttpClient = OkHttpClient(),
+            replacementForRoute: suspend (Connection) -> PairingReplacement? = { replacesToken },
         ): PairingOutcome {
             val endpoints = connection.pairingEndpoints
             val attemptedRoutes = endpoints.map(CompanionEndpoint::url)
@@ -1363,13 +1429,15 @@ class CompanionClient(
                 val winnerIndex = firstHealthy(remaining, client, failures)
                     ?: throw unreachable()
                 val (route, winner) = remaining.removeAt(winnerIndex)
+                val replacement = replacementForRoute(winner)
+                currentCoroutineContext().ensureActive()
                 try {
                     val response = pair(
                         connection = winner,
                         credential = credential,
                         deviceName = deviceName,
                         pairRequestId = pairRequestId,
-                        replacesToken = replacesToken,
+                        replacesToken = replacement,
                         client = client,
                     )
                     return PairingOutcome(response, winner)
@@ -1420,6 +1488,8 @@ class CompanionClient(
             val companion = CompanionClient(connection, token = null, baseClient = client)
             val probeClient = client.newBuilder()
                 .dns(companion.endpoint?.dns ?: client.dns)
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .callTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .connectTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .readTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)

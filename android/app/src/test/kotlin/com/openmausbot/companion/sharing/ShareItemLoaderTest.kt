@@ -11,11 +11,17 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.openmausbot.companion.ui.ShareLoadException
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.security.MessageDigest
 import java.util.Base64
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -134,28 +140,7 @@ class ShareItemLoaderTest {
 
     @Test
     fun aShareLargerThanTheCopyCeilingIsRefusedAndLeavesNoPartialFile() {
-        // Image branch: iOS still uses the 25 MB copy ceiling. Without the
-        // in-loop check this would finish the copy and fail later as "10 MB".
-        val photo = Uri.parse("content://$AUTHORITY/photo.png")
-        provider.types[photo.toString()] = "image/png"
-        provider.names[photo.toString()] = "photo.png"
-        shadowOf(resolver).registerInputStreamSupplier(photo) {
-            object : java.io.InputStream() {
-                private var remaining = 25L * 1_024 * 1_024 + 1
-                override fun read(): Int {
-                    if (remaining <= 0) return -1
-                    remaining -= 1
-                    return 1
-                }
-                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                    if (remaining <= 0) return -1
-                    val n = minOf(length.toLong(), remaining).toInt()
-                    buffer.fill(1, offset, offset + n)
-                    remaining -= n
-                    return n
-                }
-            }
-        }
+        val (photo, stream) = streamedContent("photo.png", "image/png", FILE_LIMIT + 1)
 
         val refusal = assertFailsWith<ShareLoadException> {
             ShareItemLoader.load(
@@ -168,13 +153,56 @@ class ShareItemLoaderTest {
             )
         }
 
-        assertEquals("photo.png is larger than 25 MB.", refusal.message)
+        assertEquals("photo.png is larger than 100 MB.", refusal.message)
+        assertEquals(FILE_LIMIT + 1, stream.consumed)
+        assertTrue(stream.closed)
         assertEquals(emptyList(), inboxRoot.listFiles().orEmpty().toList())
     }
 
     @Test
-    fun aZipIsLeftOutOfAShareThatAlsoCarriesText() {
-        val archive = content("archive.zip", "application/zip", byteArrayOf(0x50, 0x4B, 0x03, 0x04))
+    fun aFileJustBelowTheCopyCeilingPreservesEveryByte() = assertFileBoundary(FILE_LIMIT - 1)
+
+    @Test
+    fun aFileAtTheCopyCeilingPreservesEveryByte() = assertFileBoundary(FILE_LIMIT)
+
+    @Test
+    fun aFileAboveTheCopyCeilingIsRefusedAndLeavesNoPartialFile() {
+        val (document, stream) = streamedContent("document.pdf", "application/pdf", FILE_LIMIT + 1)
+        val refusal = assertFailsWith<ShareLoadException> {
+            ShareItemLoader.load(send { putExtra(Intent.EXTRA_STREAM, document) }, resolver, inboxRoot)
+        }
+        assertEquals("document.pdf is larger than 100 MB.", refusal.message)
+        assertEquals(FILE_LIMIT + 1, stream.consumed)
+        assertTrue(stream.closed)
+        assertEquals(emptyList(), inboxRoot.listFiles().orEmpty().toList())
+    }
+
+    @Test
+    fun combinedFilesJustBelowTheTotalCeilingPreserveEveryByte() = assertCombinedBoundary(FILE_LIMIT - 1)
+
+    @Test
+    fun combinedFilesAtTheTotalCeilingPreserveEveryByte() = assertCombinedBoundary(FILE_LIMIT)
+
+    @Test
+    fun combinedFilesAboveTheTotalCeilingAreRefusedAndLeaveNoPartialFiles() {
+        val (first, a) = streamedContent("first.pdf", "application/pdf", FILE_LIMIT / 2)
+        val (second, b) = streamedContent("second.pdf", "application/pdf", FILE_LIMIT / 2 + 1)
+        val refusal = assertFailsWith<ShareLoadException> {
+            ShareItemLoader.load(sendMultiple(listOf(first, second)), resolver, inboxRoot)
+        }
+        assertEquals("Those files together is larger than 100 MB.", refusal.message)
+        assertTrue(a.closed)
+        assertTrue(b.closed)
+        assertEquals(FILE_LIMIT / 2, a.consumed)
+        assertEquals(FILE_LIMIT / 2 + 1, b.consumed)
+        assertEquals(emptyList(), inboxRoot.listFiles().orEmpty().toList())
+    }
+
+    @Test
+    fun aZipAndItsCaptionArePreservedWithoutExtractingItsEntries() {
+        val bytes = zipBytes()
+        val archive = content("archive.zip", "application/zip", bytes)
+        val outside = File(context.cacheDir, "outside.txt").apply { writeText("outside sentinel") }
 
         val items = ShareItemLoader.load(
             send {
@@ -187,26 +215,159 @@ class ShareItemLoaderTest {
         )
 
         assertEquals(listOf("the build output"), items.text)
-        assertEquals(emptyList(), items.attachments)
-        assertEquals(1, items.ignoredCount)
+        assertOpaqueZip(items, bytes)
+        assertEquals("outside sentinel", outside.readText())
     }
 
     @Test
-    fun aShareOfNothingButAZipIsRefused() {
-        val archive = content("archive.zip", "application/zip", byteArrayOf(0x50, 0x4B, 0x03, 0x04))
+    fun aZipOnlyShareIsPreservedWithoutExtractingItsEntries() {
+        val bytes = zipBytes()
+        val archive = content("archive.zip", "application/zip", bytes)
+        val outside = File(context.cacheDir, "outside.txt").apply { writeText("outside sentinel") }
+        val items = ShareItemLoader.load(
+            send { type = "application/zip"; putExtra(Intent.EXTRA_STREAM, archive) },
+            resolver,
+            inboxRoot,
+        )
+        assertEquals(emptyList(), items.text)
+        assertOpaqueZip(items, bytes)
+        assertEquals("outside sentinel", outside.readText())
+    }
 
+    @Test
+    fun anUnsupportedFileIsLeftOutOfAShareThatAlsoCarriesText() {
+        val unsupported = content("file.unknown", "application/x-unknown", byteArrayOf(1, 2, 3))
+        val items = ShareItemLoader.load(
+            send { type = "*/*"; putExtra(Intent.EXTRA_TEXT, "the caption"); putExtra(Intent.EXTRA_STREAM, unsupported) },
+            resolver,
+            inboxRoot,
+        )
+        assertEquals(listOf("the caption"), items.text)
+        assertEquals(emptyList(), items.urls)
+        assertEquals(emptyList(), items.attachments)
+        assertEquals(1, items.ignoredCount)
+        assertEquals(emptyList(), items.inboxDir.listFiles().orEmpty().toList())
+    }
+
+    @Test
+    fun aShareOfOnlyUnsupportedFilesIsRefused() {
+        val unsupported = content("file.unknown", "application/x-unknown", byteArrayOf(1, 2, 3))
         val refusal = assertFailsWith<ShareLoadException> {
             ShareItemLoader.load(
-                send {
-                    type = "application/zip"
-                    putExtra(Intent.EXTRA_STREAM, archive)
-                },
+                send { type = "application/x-unknown"; putExtra(Intent.EXTRA_STREAM, unsupported) },
                 resolver,
                 inboxRoot,
             )
         }
 
         assertEquals("There isn't any text, link, image, or supported document to send.", refusal.message)
+        assertEquals(emptyList(), inboxRoot.listFiles().orEmpty().toList())
+    }
+
+    private fun assertFileBoundary(size: Long) {
+        val (document, stream) = streamedContent("document.pdf", "application/pdf", size)
+        val items = ShareItemLoader.load(send { putExtra(Intent.EXTRA_STREAM, document) }, resolver, inboxRoot)
+        assertEquals(emptyList(), items.text)
+        assertEquals(emptyList(), items.urls)
+        assertEquals(0, items.ignoredCount)
+        assertStreamAttachment(items.attachments.single(), "document.pdf", size)
+        assertEquals(size, stream.consumed)
+        assertTrue(stream.closed)
+        assertEquals(listOf(items.attachments.single().file), items.inboxDir.listFiles().orEmpty().toList())
+    }
+
+    private fun assertCombinedBoundary(total: Long) {
+        val firstSize = FILE_LIMIT / 2
+        val (first, a) = streamedContent("first.pdf", "application/pdf", firstSize)
+        val (second, b) = streamedContent("second.pdf", "application/pdf", total - firstSize)
+        val items = ShareItemLoader.load(sendMultiple(listOf(first, second)), resolver, inboxRoot)
+        assertEquals(2, items.attachments.size)
+        assertEquals(0, items.ignoredCount)
+        assertStreamAttachment(items.attachments[0], "first.pdf", firstSize)
+        assertStreamAttachment(items.attachments[1], "second.pdf", total - firstSize)
+        assertEquals(firstSize, a.consumed)
+        assertEquals(total - firstSize, b.consumed)
+        assertTrue(a.closed)
+        assertTrue(b.closed)
+        assertEquals(items.attachments.map { it.file }.toSet(), items.inboxDir.listFiles().orEmpty().toSet())
+    }
+
+    private fun assertStreamAttachment(attachment: LocalShareAttachment, name: String, size: Long) {
+        assertEquals(LocalShareAttachment.Kind.FILE, attachment.kind)
+        assertEquals("application/pdf", attachment.mime)
+        assertEquals(name, attachment.name)
+        assertEquals(size.toInt(), attachment.bytes)
+        assertEquals(size, attachment.file.length())
+        val expected = MessageDigest.getInstance("SHA-256")
+        val block = ByteArray(64 * 1_024) { 0x5a.toByte() }
+        var remaining = size
+        while (remaining > 0) {
+            val count = minOf(block.size.toLong(), remaining).toInt()
+            expected.update(block, 0, count)
+            remaining -= count
+        }
+        val actual = MessageDigest.getInstance("SHA-256")
+        attachment.file.inputStream().use { input ->
+            while (true) {
+                val count = input.read(block)
+                if (count < 0) break
+                actual.update(block, 0, count)
+            }
+        }
+        assertContentEquals(expected.digest(), actual.digest())
+    }
+
+    private fun assertOpaqueZip(items: LoadedShareItems, bytes: ByteArray) {
+        val attachment = items.attachments.single()
+        assertEquals(emptyList(), items.urls)
+        assertEquals(0, items.ignoredCount)
+        assertEquals(LocalShareAttachment.Kind.FILE, attachment.kind)
+        assertEquals("application/zip", attachment.mime)
+        assertEquals("archive.zip", attachment.name)
+        assertEquals(bytes.size, attachment.bytes)
+        assertEquals(bytes.size.toLong(), attachment.file.length())
+        assertContentEquals(bytes, attachment.file.readBytes())
+        assertEquals(listOf(attachment.file), items.inboxDir.listFiles().orEmpty().toList())
+        assertFalse(File(items.inboxDir, "payload").exists())
+        assertFalse(File(inboxRoot, "outside.txt").exists())
+    }
+
+    private fun zipBytes(): ByteArray = ByteArrayOutputStream().use { bytes ->
+        ZipOutputStream(bytes).use { zip ->
+            for (name in listOf("../../outside.txt", "payload/inside.txt")) {
+                zip.putNextEntry(ZipEntry(name).apply { time = 0 })
+                zip.write("opaque archive fixture".toByteArray())
+                zip.closeEntry()
+            }
+        }
+        bytes.toByteArray()
+    }
+
+    private fun streamedContent(name: String, mime: String, size: Long): Pair<Uri, PatternStream> {
+        val uri = Uri.parse("content://$AUTHORITY/$name")
+        provider.types[uri.toString()] = mime
+        provider.names[uri.toString()] = name
+        val stream = PatternStream(size)
+        shadowOf(resolver).registerInputStreamSupplier(uri) { stream }
+        return uri to stream
+    }
+
+    private class PatternStream(private val size: Long) : InputStream() {
+        var consumed = 0L
+            private set
+        var closed = false
+            private set
+
+        override fun read(): Int = if (consumed >= size) -1 else { consumed += 1; 0x5a }
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (length == 0) return 0
+            if (consumed >= size) return -1
+            val count = minOf(length.toLong(), size - consumed).toInt()
+            buffer.fill(0x5a.toByte(), offset, offset + count)
+            consumed += count
+            return count
+        }
+        override fun close() { closed = true }
     }
 
     private fun send(build: Intent.() -> Unit): Intent = Intent(Intent.ACTION_SEND).apply(build)
@@ -258,5 +419,6 @@ class ShareItemLoaderTest {
 
     private companion object {
         const val AUTHORITY = "com.example.gallery"
+        const val FILE_LIMIT = 100L * 1_024 * 1_024
     }
 }

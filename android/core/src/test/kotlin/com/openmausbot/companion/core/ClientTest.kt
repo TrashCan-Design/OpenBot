@@ -9,6 +9,12 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
+import java.net.InetAddress
+import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -16,6 +22,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 
 class ClientTest {
     private lateinit var server: MockWebServer
@@ -53,6 +61,119 @@ class ClientTest {
     }
 
     @Test
+    fun replacementTokenIsRestrictedToItsSavedAuthorityForEveryWinningAndRetryRoute() = runBlocking {
+        for (trustedFirst in listOf(false, true)) {
+            withPairingTlsServers { trusted, other, http ->
+                trusted.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                    override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse =
+                        when (request.path) {
+                            "/api/health" -> json("""{"app":"openbot"}""")
+                            "/api/pair" -> json("{}", 502)
+                            else -> json("{}", 404)
+                        }
+                }
+                other.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                    override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse =
+                        when (request.path) {
+                            "/api/health" -> json("""{"app":"openbot"}""")
+                            "/api/pair" -> json(fixtureText("pair-response"), 201)
+                            else -> json("{}", 404)
+                        }
+                }
+                val saved = assertNotNull(Connection.parse(trusted.url("/").toString()))
+                val trustedRoute = assertNotNull(CompanionEndpoint.create(
+                    trusted.url("/").toString(), CompanionEndpointKind.HOSTED, if (trustedFirst) 0 else 100,
+                ))
+                val otherRoute = assertNotNull(CompanionEndpoint.create(
+                    other.url("/").toString(), CompanionEndpointKind.HOSTED, if (trustedFirst) 100 else 0,
+                ))
+                val invited = saved.copy(
+                    host = if (trustedFirst) trustedRoute.host else otherRoute.host,
+                    port = if (trustedFirst) trustedRoute.port else otherRoute.port,
+                    activeEndpoint = if (trustedFirst) trustedRoute else otherRoute,
+                    endpoints = listOf(trustedRoute, otherRoute),
+                )
+                val replacement = PairingReplacement.fromSavedConnection(saved, "private-saved-token")
+                assertFalse(replacement.toString().contains("private-saved-token"))
+
+                val result = CompanionClient.pairFirstReachable(
+                    invited, "123456", "Pixel", "route-bound-retry", replacement, http,
+                )
+
+                assertEquals(otherRoute, result.connection.activeEndpoint)
+                val otherRequests = List(other.requestCount) { assertNotNull(other.takeRequest(5, TimeUnit.SECONDS)) }
+                assertTrue(otherRequests.any { it.path == "/api/health" })
+                val otherPost = otherRequests.single { it.path == "/api/pair" }
+                assertTrue(otherRequests.all { it.path == "/api/health" || it.path == "/api/pair" })
+                assertNull(otherPost.getHeader("Authorization"))
+                val otherBody = stringBody(otherPost.body.readUtf8())
+                assertNull(otherBody["replacesToken"])
+                assertEquals("route-bound-retry", otherBody["pairRequestId"])
+                assertFalse(otherBody.values.contains("private-saved-token"))
+                if (trustedFirst) {
+                    assertEquals("/api/health", assertNotNull(trusted.takeRequest(5, TimeUnit.SECONDS)).path)
+                    val trustedPost = assertNotNull(trusted.takeRequest(5, TimeUnit.SECONDS))
+                    assertEquals("/api/pair", trustedPost.path)
+                    assertEquals("private-saved-token", stringBody(trustedPost.body.readUtf8())["replacesToken"])
+                }
+            }
+        }
+    }
+
+    @Test
+    fun directPairingChecksTheReplacementAuthorityAndNormalizesDefaultPorts() = runBlocking {
+        val canonical = assertNotNull(Connection.parse("https://EXAMPLE.test:443/"))
+        val capturedRoutes = canonical.endpoints.orEmpty().toMutableList()
+        val canonicalReplacement = PairingReplacement.fromSavedConnection(canonical.copy(endpoints = capturedRoutes), "canonical-token")
+        capturedRoutes += assertNotNull(CompanionEndpoint.create("https://example.test:444", CompanionEndpointKind.HOSTED, 1))
+        assertEquals("canonical-token", canonicalReplacement.tokenFor(assertNotNull(Connection.parse("https://example.test"))))
+        assertNull(canonicalReplacement.tokenFor(assertNotNull(Connection.parse("https://example.test:444"))))
+        assertNull(canonicalReplacement.tokenFor(assertNotNull(Connection.parse("http://example.test:443"))))
+        withPairingTlsServers { trusted, other, http ->
+            trusted.enqueue(json(fixtureText("pair-response"), 201))
+            other.enqueue(json(fixtureText("pair-response"), 201))
+            val saved = assertNotNull(Connection.parse(trusted.url("/").toString()))
+            val replacement = PairingReplacement.fromSavedConnection(saved, "private-saved-token")
+            CompanionClient.pair(saved, "123456", "Pixel", "direct-trusted", replacement, http)
+            val trustedPost = assertNotNull(trusted.takeRequest(5, TimeUnit.SECONDS))
+            assertEquals("private-saved-token", stringBody(trustedPost.body.readUtf8())["replacesToken"])
+
+            CompanionClient.pair(assertNotNull(Connection.parse(other.url("/").toString())),
+                "123456", "Pixel", "direct-other", replacement, http)
+            val otherPost = assertNotNull(other.takeRequest(5, TimeUnit.SECONDS))
+            assertNull(stringBody(otherPost.body.readUtf8())["replacesToken"])
+            assertNull(otherPost.getHeader("Authorization"))
+        }
+    }
+
+    @Test
+    fun pairingAndIdentityProbesNeverFollowRedirectsToAnotherAuthority() = runBlocking {
+        withPairingTlsServers { trusted, other, http ->
+            trusted.enqueue(MockResponse().setResponseCode(307).setHeader("Location", other.url("/api/pair")))
+            val saved = assertNotNull(Connection.parse(trusted.url("/").toString()))
+            val replacement = PairingReplacement.fromSavedConnection(saved, "private-saved-token")
+            val error = assertFailsWith<APIError.Status> {
+                CompanionClient.pair(saved, "123456", "Pixel", "redirected-post", replacement, http)
+            }
+            assertEquals(307, error.code)
+            val post = assertNotNull(trusted.takeRequest(5, TimeUnit.SECONDS))
+            assertEquals("private-saved-token", stringBody(post.body.readUtf8())["replacesToken"])
+            assertEquals(0, other.requestCount)
+
+            trusted.enqueue(MockResponse().setResponseCode(302).setHeader("Location", other.url("/api/health")))
+            assertFailsWith<PairingRouteError> {
+                CompanionClient.pairFirstReachable(saved, "123456", "Pixel", "redirected-probe", replacement, http)
+            }
+            val probe = assertNotNull(trusted.takeRequest(5, TimeUnit.SECONDS))
+            assertEquals("/api/health", probe.path)
+            assertEquals("GET", probe.method)
+            assertEquals(0L, probe.bodySize)
+            assertEquals(0, other.requestCount)
+            assertEquals(2, trusted.requestCount)
+        }
+    }
+
+    @Test
     fun pairingUsesTheRightCredentialFieldAndNoAuthorization() = runBlocking {
         server.enqueue(json(fixtureText("pair-response")))
         val older = CompanionClient.pair(connection, "004209", "Ada's phone")
@@ -73,6 +194,88 @@ class ClientTest {
         val body = stringBody(server.takeRequest().body.readUtf8())
         assertEquals(token, body["credential"])
         assertFalse("code" in body)
+    }
+
+    @Test
+    fun cloudDesktopJoinRejectsRedirectsWithoutContactingAnotherServer() = runBlocking {
+        MockWebServer().use { other ->
+            other.start()
+            other.enqueue(json("""{"joinUrl":"https://desktop.example/session/fresh"}"""))
+            for (status in listOf(302, 307, 308)) {
+                server.enqueue(MockResponse().setResponseCode(status).setHeader("Location", other.url("/redirected")))
+
+                val error = assertFailsWith<APIError.Status> { client.cloudDesktop("b1") }
+
+                assertEquals(status, error.code)
+                val request = assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                assertEquals("POST", request.method)
+                assertEquals("/api/bots/b1/computer/join", request.path)
+                assertEquals("Bearer device-token", request.getHeader("Authorization"))
+                assertEquals(0, other.requestCount)
+            }
+        }
+    }
+
+    @Test
+    fun cloudDesktopNormalizesRelayResponseOverTheAuthenticatedTlsConnection() = runBlocking {
+        val certificate = HeldCertificate.Builder().addSubjectAlternativeName("companion.example").build()
+        val serverCertificates = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+        val clientCertificates = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+        MockWebServer().use { secure ->
+            secure.useHttps(serverCertificates.sslSocketFactory(), false)
+            secure.start()
+            val id = "aB0_-".repeat(6) + "ab"
+            val path = "/vps-viewer/$id/vnc.html"
+            val fragment = "autoconnect=true&password=a%2Bb%26c&path=vps-viewer%2F$id%2Fwebsockify"
+            secure.enqueue(json("""{"joinUrl":"$path#$fragment"}"""))
+            val secureConnection = requireNotNull(Connection.parse("https://companion.example:${secure.port}"))
+            val transport = OkHttpClient.Builder()
+                .sslSocketFactory(clientCertificates.sslSocketFactory(), clientCertificates.trustManager)
+                .dns(object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> {
+                        require(hostname == "companion.example")
+                        return listOf(InetAddress.getByName("127.0.0.1"))
+                    }
+                })
+                .build()
+            try {
+                val result = CompanionClient(secureConnection, "paired-device-token", transport).cloudDesktop("b1")
+                assertEquals("https://companion.example:${secure.port}$path#$fragment", result.url.toASCIIString())
+                assertEquals(fragment, result.url.rawFragment)
+                val request = requireNotNull(secure.takeRequest(5, TimeUnit.SECONDS))
+                assertEquals("POST", request.method)
+                assertEquals("/api/bots/b1/computer/join", request.path)
+                assertEquals("Bearer paired-device-token", request.getHeader("Authorization"))
+                assertEquals(null, request.getHeader("Origin"))
+                assertEquals(1, secure.requestCount)
+            } finally {
+                transport.connectionPool.evictAll()
+                transport.dispatcher.executorService.shutdown()
+            }
+        }
+    }
+
+    @Test
+    fun cloudDesktopRejectsUnreadableUnsafeAndUnprotectedRelayResponsesWithoutRetrying() = runBlocking {
+        val relay = "/vps-viewer/${"a".repeat(32)}/vnc.html#password=viewer-secret"
+        val invalid = listOf(
+            "{}", """{"joinUrl":null}""", """{"joinUrl":7}""", "[]", "not-json",
+            """{"joinUrl":"$relay"}""",
+            """{"joinUrl":"//evil.example/vnc.html"}""",
+            """{"joinUrl":"https://user:secret@desktop.example/vnc.html"}""",
+            """{"joinUrl":"http://desktop.example/vnc.html"}""",
+        )
+        invalid.forEach { body ->
+            server.enqueue(json(body))
+            assertFailsWith<APIError.Transport> { client.cloudDesktop("b1") }
+            val request = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+            assertEquals("POST /api/bots/b1/computer/join", "${request.method} ${request.path}")
+            assertEquals("Bearer device-token", request.getHeader("Authorization"))
+        }
+        assertEquals(invalid.size, server.requestCount)
+        server.enqueue(json("""{"error":"revoked"}""").setResponseCode(401))
+        assertEquals(401, assertFailsWith<APIError.Status> { client.cloudDesktop("b1") }.code)
+        assertEquals(invalid.size + 1, server.requestCount)
     }
 
     @Test
@@ -510,6 +713,31 @@ class ClientTest {
         server.enqueue(json("""{"ok":true}"""))
         client.markRoomRead("g1")
         assertEquals("/api/groups/g1/read", server.takeRequest().path)
+    }
+
+    private suspend fun withPairingTlsServers(
+        action: suspend (MockWebServer, MockWebServer, OkHttpClient) -> Unit,
+    ) {
+        val certificate = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+        val serverCertificates = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+        val clientCertificates = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+        MockWebServer().use { trusted ->
+            MockWebServer().use { other ->
+                trusted.useHttps(serverCertificates.sslSocketFactory(), false)
+                other.useHttps(serverCertificates.sslSocketFactory(), false)
+                trusted.start()
+                other.start()
+                val http = OkHttpClient.Builder()
+                    .sslSocketFactory(clientCertificates.sslSocketFactory(), clientCertificates.trustManager)
+                    .build()
+                try {
+                    action(trusted, other, http)
+                } finally {
+                    http.connectionPool.evictAll()
+                    http.dispatcher.executorService.shutdown()
+                }
+            }
+        }
     }
 
     private fun json(body: String, code: Int = 200) = MockResponse()

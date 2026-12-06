@@ -47,7 +47,14 @@ sealed interface BrowserLiveMessage {
     data class Status(val status: BrowserStatus) : BrowserLiveMessage
     data class Url(val url: String) : BrowserLiveMessage
     data class Tabs(val tabs: List<BrowserTab>) : BrowserLiveMessage
-    data class Ready(val viewerId: String) : BrowserLiveMessage
+    data class Ready(
+        val viewerId: String,
+        val backend: String? = null,
+        val readOnly: Boolean = false,
+    ) : BrowserLiveMessage {
+        val canControl: Boolean
+            get() = !readOnly && (backend == null || backend == "chrome" || backend == "qutebrowser")
+    }
     data class Control(val controlling: Boolean, val held: Boolean, val owned: Boolean) : BrowserLiveMessage
     data object Heartbeat : BrowserLiveMessage
     data class Error(val message: String) : BrowserLiveMessage
@@ -149,7 +156,15 @@ object BrowserLiveDecoder {
 
             // The server names this `ready`, and it is the only place a viewer
             // id ever arrives. Without it there is nothing to post against.
-            "ready" -> BrowserLiveMessage.Ready(root.string("viewerId") ?: return null)
+            "ready" -> {
+                val backend = if ("backend" in root) {
+                    root["backend"]?.jsonPrimitive?.takeIf { it.isString }?.contentOrNull ?: return null
+                } else null
+                val readOnly = if ("readOnly" in root) {
+                    root["readOnly"]?.jsonPrimitive?.takeUnless { it.isString }?.booleanOrNull ?: return null
+                } else false
+                BrowserLiveMessage.Ready(root.string("viewerId") ?: return null, backend, readOnly)
+            }
 
             "control" -> BrowserLiveMessage.Control(
                 controlling = root.bool("controlling") ?: false,

@@ -97,10 +97,9 @@ data class Connection(
     }
 
     /**
-     * After a pairing walk, bind consent to one route again: the local address that redeemed
-     * the credential ([winner]), or — when a protected route redeemed it — the [invite]'s
-     * selected route, exactly as a single-route invite always was. The device token then never
-     * reaches a local address this phone did not pair through.
+     * After a pairing walk, bind consent to the route that redeemed the credential ([winner]).
+     * A protected winner excludes local cleartext routes from automatic use. Only when no
+     * winner is available does the [invite]'s selected route establish consent.
      */
     fun pinningRouteConsent(winner: CompanionEndpoint?, invite: Connection): Connection = consenting(
         winner

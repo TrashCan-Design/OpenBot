@@ -151,6 +151,50 @@ class BrowserControlWiringTest {
         assertTrue(actions.all { it["viewerId"] != null })
     }
 
+    @Test fun obscuraFramesStayReadOnlyEvenWhenAControlMessageClaimsOwnership() {
+        server.executor = executor
+        server.createContext("/") { exchange ->
+            if (exchange.requestMethod == "GET" && exchange.requestURI.path.endsWith("/browser/live")) {
+                streams["native-viewer"] = exchange
+                exchange.responseHeaders.set("Content-Type", "text/event-stream")
+                exchange.sendResponseHeaders(200, 0)
+                event(exchange, "ready", """{"viewerId":"native-viewer","backend":"obscura","readOnly":true}""")
+                event(exchange, "status", """{"connected":true,"screencasting":true,"viewportWidth":1280,"viewportHeight":720}""")
+                event(exchange, "url", """{"url":"https://native.fixture.test"}""")
+                event(exchange, "control", """{"controlling":true,"held":true,"owned":true}""")
+            } else {
+                actions.add(Json.parseToJsonElement(exchange.requestBody.bufferedReader().readText()).jsonObject)
+                val response = "{}".toByteArray()
+                exchange.sendResponseHeaders(200, response.size.toLong())
+                exchange.responseBody.use { it.write(response) }
+                exchange.close()
+            }
+        }
+        server.start()
+        scene = WiringScene(
+            connection = Connection(name = "Synthetic computer", host = "127.0.0.1", port = server.address.port),
+            fleet = Fleet(listOf(fixture), emptyList()),
+            events = { flow { emit(StreamFrame(Frame.Hello(cursor = "fixture:1", resumed = false), seq = 1)); awaitCancellation() } },
+        )
+        compose.setContent {
+            CompositionLocalProvider(LocalCompanion provides scene.environment) {
+                CompanionTheme(darkTheme = false) {
+                    val state by scene.session.state.collectAsState()
+                    if (state.bot(fixture.id) != null) BrowserControlScreen(fixture.id, onBack = {})
+                }
+            }
+        }
+        compose.runOnIdle { scene.session.connect() }
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("https://native.fixture.test").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("https://native.fixture.test").assertIsNotEnabled()
+        compose.onNodeWithText("Take control").assertIsNotEnabled().performClick()
+        compose.onNodeWithText("Hand back").assertDoesNotExist()
+        compose.onNodeWithText("Type into the page").assertDoesNotExist()
+        compose.runOnIdle {
+            assertTrue(actions.none { it["type"]?.jsonPrimitive?.content in setOf("take", "navigate", "input_mouse", "input_keyboard") })
+        }
+    }
+
     private fun takeControl() {
         compose.waitUntil(5_000) {
             compose.onAllNodes(hasText("Take control") and isEnabled()).fetchSemanticsNodes().isNotEmpty()

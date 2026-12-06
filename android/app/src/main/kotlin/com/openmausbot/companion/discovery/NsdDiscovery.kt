@@ -12,12 +12,16 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 
 data class DiscoveredService(
     val name: String,
@@ -182,152 +186,237 @@ internal fun browseDiscoveryFlow(
     val activeListeners = ConcurrentHashMap<String, NsdManager.DiscoveryListener>()
     val attempts = ConcurrentHashMap<String, Int>()
     var failure: String? = null
-    var lockReleased = false
+    val resourcesReleased = AtomicBoolean()
+    val lifecycleLock = Any()
+    var closing = false
+    var platformCalls = 0
+    var pendingCleanup: List<NsdManager.DiscoveryListener>? = null
 
-    fun releaseLockOnce() {
-        if (lockReleased) return
-        lockReleased = true
-        multicastLock?.releaseIfHeld()
+    fun acceptingCallbacks(): Boolean = !closing && isActive
+
+    fun currentState(): DiscoveryState.Active {
+        val browsing = activeTypes.isNotEmpty()
+        val found = resolved.values.sortedBy { it.name.lowercase() }
+        return DiscoveryState.Active(
+            browsing = browsing,
+            found = found,
+            failure = failure,
+            emptyWhileBrowsing = browsing && found.isEmpty() && failure == null,
+        )
+    }
+
+    fun markClosing(terminalFailure: String? = null): Boolean {
+        if (closing) return false
+        closing = true
+        pendingCleanup = activeListeners.values.toList()
+        activeListeners.clear()
+        activeTypes.clear()
+        if (terminalFailure != null) {
+            failure = terminalFailure
+            trySend(currentState())
+        }
+        return true
+    }
+
+    fun drainResources() {
+        val listeners = synchronized(lifecycleLock) {
+            if (!closing || platformCalls != 0) return
+            pendingCleanup.also { pendingCleanup = null }
+        } ?: return
+        if (!resourcesReleased.compareAndSet(false, true)) return
+        try {
+            for (listener in listeners) {
+                runCatching { stopBrowse(listener) }
+            }
+            stopResolves()
+        } finally {
+            multicastLock?.releaseIfHeld()
+        }
+    }
+
+    fun platformCallFinished() {
+        synchronized(lifecycleLock) {
+            platformCalls -= 1
+        }
+        drainResources()
     }
 
     fun emit() {
-        val browsing = activeTypes.isNotEmpty()
-        val found = resolved.values.sortedBy { it.name.lowercase() }
-        trySend(
-            DiscoveryState.Active(
-                browsing = browsing,
-                found = found,
-                failure = failure,
-                emptyWhileBrowsing = browsing && found.isEmpty() && failure == null,
-            ),
-        )
+        if (acceptingCallbacks()) trySend(currentState())
     }
 
     trySend(DiscoveryState.Active(browsing = false, found = emptyList()))
 
-    fun terminal(message: String) {
-        failure = message
-        emit()
-        for ((_, listener) in activeListeners) {
-            runCatching { stopBrowse(listener) }
+    fun attemptResolve(service: NsdServiceInfo, attemptsSoFar: Int, isCurrent: () -> Boolean) {
+        synchronized(lifecycleLock) {
+            if (!acceptingCallbacks() || !isCurrent()) return
+            platformCalls += 1
         }
-        activeListeners.clear()
-        stopResolves()
-        releaseLockOnce()
-        close()
-    }
-
-    fun attemptResolve(service: NsdServiceInfo, attemptsSoFar: Int) {
-        resolveService(service) { info ->
-            if (info == null) {
-                if (ResolveRetry.canRetry(attemptsSoFar)) {
-                    launch {
-                        delay(ResolveRetry.DELAY_MILLIS)
-                        attemptResolve(service, attemptsSoFar + 1)
+        try {
+            resolveService(service) { info ->
+                val retry = synchronized(lifecycleLock) {
+                    if (!acceptingCallbacks() || !isCurrent()) return@resolveService
+                    if (info == null) {
+                        ResolveRetry.canRetry(attemptsSoFar)
+                    } else {
+                        val host = hostAddress(info)
+                        if (!acceptingCallbacks() || !isCurrent()) return@resolveService
+                        val serviceType = info.serviceType ?: ""
+                        serviceSourceTypes.compute(info.serviceName) { _, types ->
+                            (types ?: ConcurrentHashMap.newKeySet()).apply { add(serviceType) }
+                        }
+                        resolved[info.serviceName] = DiscoveredService(
+                            name = info.serviceName,
+                            host = host,
+                            port = info.port.takeIf { it > 0 },
+                        )
+                        emit()
+                        false
                     }
                 }
-                return@resolveService
+                if (retry) {
+                    launch {
+                        delay(ResolveRetry.DELAY_MILLIS)
+                        attemptResolve(service, attemptsSoFar + 1, isCurrent)
+                    }
+                }
             }
-            val serviceType = info.serviceType ?: ""
-            serviceSourceTypes.compute(info.serviceName) { _, types ->
-                (types ?: ConcurrentHashMap.newKeySet()).apply { add(serviceType) }
-            }
-            resolved[info.serviceName] = DiscoveredService(
-                name = info.serviceName,
-                host = hostAddress(info),
-                port = info.port.takeIf { it > 0 },
-            )
-            emit()
+        } finally {
+            platformCallFinished()
         }
     }
 
+    lateinit var startType: (String) -> Unit
+
     fun newListener(type: String): NsdManager.DiscoveryListener = object : NsdManager.DiscoveryListener {
+        private fun isCurrent(): Boolean = activeListeners[type] === this
+
         override fun onDiscoveryStarted(regType: String) {
-            activeTypes.add(type)
-            failure = null
-            emit()
-        }
-
-        override fun onServiceFound(service: NsdServiceInfo) {
-            val matches = serviceTypes.any { t ->
-                service.serviceType == t || service.serviceType.contains(t.trim('.'))
-            } || service.serviceType.contains("openbot") || service.serviceType.contains("openmausbot")
-            if (!matches) {
-                return
-            }
-            attemptResolve(service, attemptsSoFar = 1)
-        }
-
-        override fun onServiceLost(service: NsdServiceInfo) {
-            val types = serviceSourceTypes[service.serviceName]
-            types?.remove(service.serviceType)
-            if (types.isNullOrEmpty()) {
-                serviceSourceTypes.remove(service.serviceName)
-                resolved.remove(service.serviceName)
+            synchronized(lifecycleLock) {
+                if (!acceptingCallbacks() || !isCurrent()) return
+                activeTypes.add(type)
+                failure = null
                 emit()
             }
         }
 
+        override fun onServiceFound(service: NsdServiceInfo) {
+            synchronized(lifecycleLock) {
+                if (!acceptingCallbacks() || !isCurrent()) return
+                val matches = serviceTypes.any { t ->
+                    service.serviceType == t || service.serviceType.contains(t.trim('.'))
+                } || service.serviceType.contains("openbot") || service.serviceType.contains("openmausbot")
+                if (!matches) return
+            }
+            attemptResolve(service, attemptsSoFar = 1, isCurrent = ::isCurrent)
+        }
+
+        override fun onServiceLost(service: NsdServiceInfo) {
+            synchronized(lifecycleLock) {
+                if (!acceptingCallbacks() || !isCurrent()) return
+                val types = serviceSourceTypes[service.serviceName]
+                types?.remove(service.serviceType)
+                if (types.isNullOrEmpty()) {
+                    serviceSourceTypes.remove(service.serviceName)
+                    resolved.remove(service.serviceName)
+                    emit()
+                }
+            }
+        }
+
         override fun onDiscoveryStopped(regType: String) {
-            activeListeners.remove(type)
-            activeTypes.remove(type)
-            emit()
+            synchronized(lifecycleLock) {
+                if (!acceptingCallbacks() || !isCurrent()) return
+                activeListeners.remove(type)
+                activeTypes.remove(type)
+                emit()
+            }
         }
 
         override fun onStartDiscoveryFailed(regType: String, errorCode: Int) {
-            activeListeners.remove(type)
-            activeTypes.remove(type)
-            val currentAttempts = attempts[type] ?: 0
-            if (!DiscoveryRetry.canRetry(currentAttempts, errorCode)) {
-                if (activeTypes.isEmpty() && activeListeners.isEmpty()) {
-                    terminal(failureMessage(errorCode))
+            var retryAttempt: Int? = null
+            val terminal = synchronized(lifecycleLock) {
+                if (!acceptingCallbacks() || !isCurrent()) return
+                activeListeners.remove(type)
+                activeTypes.remove(type)
+                val currentAttempts = attempts[type] ?: 0
+                if (!DiscoveryRetry.canRetry(currentAttempts, errorCode)) {
+                    if (activeTypes.isEmpty() && activeListeners.isEmpty()) {
+                        markClosing(failureMessage(errorCode))
+                    } else {
+                        emit()
+                        false
+                    }
                 } else {
+                    val nextAttempt = currentAttempts + 1
+                    attempts[type] = nextAttempt
+                    retryAttempt = nextAttempt
+                    if (activeTypes.isEmpty()) {
+                        failure = DiscoveryRetry.RETRYING
+                    }
                     emit()
+                    false
                 }
-                return
             }
-            val nextAttempt = currentAttempts + 1
-            attempts[type] = nextAttempt
-            if (activeTypes.isEmpty()) {
-                failure = DiscoveryRetry.RETRYING
-            }
-            emit()
-            launch {
-                delay(DiscoveryRetry.delayFor(nextAttempt))
-                startType(type)
+            if (terminal) close()
+            drainResources()
+            retryAttempt?.let { attempt ->
+                launch {
+                    delay(DiscoveryRetry.delayFor(attempt))
+                    startType(type)
+                }
             }
         }
 
         override fun onStopDiscoveryFailed(regType: String, errorCode: Int) {
-            activeListeners.remove(type)
-            activeTypes.remove(type)
-            if (activeTypes.isEmpty()) {
-                failure = failureMessage(errorCode)
+            synchronized(lifecycleLock) {
+                if (!acceptingCallbacks() || !isCurrent()) return
+                activeListeners.remove(type)
+                activeTypes.remove(type)
+                if (activeTypes.isEmpty()) {
+                    failure = failureMessage(errorCode)
+                }
+                emit()
             }
-            emit()
         }
     }
 
-    fun startType(type: String) {
-        val listener = newListener(type)
-        activeListeners[type] = listener
+    startType = fun(type: String) {
+        val listener = synchronized(lifecycleLock) {
+            if (!acceptingCallbacks() || activeListeners.containsKey(type)) return
+            newListener(type).also {
+                activeListeners[type] = it
+                platformCalls += 1
+            }
+        }
         try {
             startBrowse(type, listener)
-        } catch (error: SecurityException) {
-            activeListeners.remove(type)
-            terminal(
-                "Local Network access is off. Enable nearby devices permission, " +
-                    "or enter a Tailscale address below.",
-            )
         } catch (error: Exception) {
-            activeListeners.remove(type)
-            if (activeListeners.isEmpty() && activeTypes.isEmpty()) {
-                terminal(
-                    error.message
-                        ?: "Local discovery isn't available right now. " +
-                        "Enter the address shown in Phone settings below.",
-                )
+            val terminal = synchronized(lifecycleLock) {
+                if (!acceptingCallbacks() || activeListeners[type] !== listener) {
+                    pendingCleanup = pendingCleanup?.filter { it !== listener }
+                    false
+                } else {
+                    activeListeners.remove(type)
+                    if (error is SecurityException) {
+                        markClosing(
+                            "Local Network access is off. Enable nearby devices permission, " +
+                                "or enter a Tailscale address below.",
+                        )
+                    } else if (activeListeners.isEmpty() && activeTypes.isEmpty()) {
+                        markClosing(
+                            error.message
+                                ?: "Local discovery isn't available right now. " +
+                                "Enter the address shown in Phone settings below.",
+                        )
+                    } else {
+                        false
+                    }
+                }
             }
+            if (terminal) close()
+        } finally {
+            platformCallFinished()
         }
     }
 
@@ -336,12 +425,10 @@ internal fun browseDiscoveryFlow(
     }
 
     awaitClose {
-        for ((_, listener) in activeListeners) {
-            runCatching { stopBrowse(listener) }
+        synchronized(lifecycleLock) {
+            markClosing()
         }
-        activeListeners.clear()
-        stopResolves()
-        releaseLockOnce()
+        drainResources()
     }
 }.distinctUntilChanged()
 
@@ -368,10 +455,9 @@ internal fun browseDiscoveryFlow(
 @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
 internal class ServiceInfoResolver(
     private val unregister: (NsdManager.ServiceInfoCallback) -> Unit,
-) {
     private val registered: MutableSet<NsdManager.ServiceInfoCallback> =
-        Collections.newSetFromMap(ConcurrentHashMap())
-
+        Collections.newSetFromMap(ConcurrentHashMap()),
+) {
     /** Test / diagnostics: registrations still listening. */
     val outstanding: Int get() = registered.size
 
@@ -425,9 +511,7 @@ internal class ServiceInfoResolver(
 
     /** Release every registration still listening — the browse is closing. */
     fun stopAll() {
-        val pending = registered.toList()
-        registered.clear()
-        pending.forEach { runCatching { unregister(it) } }
+        registered.toList().forEach(::release)
     }
 
     private fun release(callback: NsdManager.ServiceInfoCallback) {
@@ -468,13 +552,7 @@ class NsdDiscovery(
     private val nsdManager = appContext.getSystemService(NsdManager::class.java)
     private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private val resolveExecutor: Executor = Executors.newSingleThreadExecutor()
-    private val resolver = if (Build.VERSION.SDK_INT >= 34) {
-        ServiceInfoResolver(
-            unregister = { callback -> nsdManager?.unregisterServiceInfoCallback(callback) },
-        )
-    } else {
-        null
-    }
+
 
     override fun discover(): Flow<DiscoveryState> {
         if (nsdManager == null) {
@@ -493,22 +571,33 @@ class NsdDiscovery(
         // Android 13 below T extension 7 — without it browse silently returns
         // nothing even when NEARBY_WIFI_DEVICES is granted. Acquire only when
         // the cold Flow is collected so close→reopen gets a fresh held lock.
-        return browseDiscoveryFlow(
-            serviceTypes = serviceTypes,
-            acquireMulticastLock = ::acquireMulticastLock,
-            startBrowse = { type, listener ->
-                nsdManager.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener)
-            },
-            stopBrowse = { listener ->
-                nsdManager.stopServiceDiscovery(listener)
-            },
-            resolveService = { service, onResolved -> resolve(service, onResolved) },
-            stopResolves = {
-                if (Build.VERSION.SDK_INT >= 34) resolver?.stopAll()
-            },
-            hostAddress = ::hostAddress,
-            failureMessage = ::failureMessage,
-        )
+        return flow {
+            val resolver = if (Build.VERSION.SDK_INT >= 34) {
+                ServiceInfoResolver(
+                    unregister = { callback -> nsdManager.unregisterServiceInfoCallback(callback) },
+                )
+            } else {
+                null
+            }
+            emitAll(
+                browseDiscoveryFlow(
+                    serviceTypes = serviceTypes,
+                    acquireMulticastLock = ::acquireMulticastLock,
+                    startBrowse = { type, listener ->
+                        nsdManager.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener)
+                    },
+                    stopBrowse = { listener ->
+                        nsdManager.stopServiceDiscovery(listener)
+                    },
+                    resolveService = { service, onResolved -> resolve(service, onResolved, resolver) },
+                    stopResolves = {
+                        if (Build.VERSION.SDK_INT >= 34) resolver?.stopAll()
+                    },
+                    hostAddress = ::hostAddress,
+                    failureMessage = ::failureMessage,
+                ),
+            )
+        }
     }
 
     private fun acquireMulticastLock(): MulticastLockHandle? =
@@ -526,7 +615,11 @@ class NsdDiscovery(
      * with nothing to release; API 34 goes through [ServiceInfoResolver], which
      * holds the registrations `awaitClose` hands back.
      */
-    private fun resolve(service: NsdServiceInfo, onResolved: (NsdServiceInfo?) -> Unit) {
+    private fun resolve(
+        service: NsdServiceInfo,
+        onResolved: (NsdServiceInfo?) -> Unit,
+        resolver: ServiceInfoResolver?,
+    ) {
         val manager = nsdManager ?: return onResolved(null)
         if (Build.VERSION.SDK_INT >= 34) {
             resolver?.resolve(
