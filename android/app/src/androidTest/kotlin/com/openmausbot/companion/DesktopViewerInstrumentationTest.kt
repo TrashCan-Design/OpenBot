@@ -6,8 +6,9 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Condition
 import androidx.test.uiautomator.UiDevice
-import androidx.test.uiautomator.Until
+import androidx.test.uiautomator.UiObject2
 import com.openmausbot.companion.core.Bot
 import com.openmausbot.companion.core.CompanionClient
 import com.openmausbot.companion.core.Connection
@@ -70,6 +71,13 @@ class DesktopViewerInstrumentationTest {
         source.useHttps(serverCertificates.sslSocketFactory(), false)
         val id = "c".repeat(32)
         val requests = CopyOnWriteArrayList<RecordedRequest>()
+        val stages = CopyOnWriteArrayList<String>()
+        val launch = AtomicReference("pending")
+        val firstRun = linkedSetOf<String>()
+        fun response(stage: String, body: String, mime: String = "application/json"): MockResponse {
+            stages += "$stage:200"
+            return MockResponse().setHeader("Content-Type", mime).setBody(body)
+        }
         val inputReceived = CountDownLatch(1)
         val released = CountDownLatch(1)
         source.dispatcher = object : Dispatcher() {
@@ -78,26 +86,35 @@ class DesktopViewerInstrumentationTest {
                 val path = request.requestUrl!!.encodedPath
                 if (path.endsWith("/control")) {
                     if (request.body.clone().readUtf8().contains("release")) released.countDown()
-                    return MockResponse().setBody("""{"owned":true}""")
+                    val action = Regex("\"action\":\"(take|renew|release)\"").find(request.body.clone().readUtf8())?.groupValues?.get(1) ?: "unknown"
+                    return response("control-$action", """{"owned":true}""")
                 }
-                if (path.endsWith("/join")) return MockResponse().setBody("""{"joinUrl":"/vps-viewer/$id/vnc.html","viewer":{"id":"$id","basePath":"/vps-viewer/$id/","metadataPath":"/vps-viewer/$id/metadata","socketPath":"/vps-viewer/$id/websockify"}}""")
-                if (path.endsWith("/metadata")) return MockResponse().setBody("""{"password":"fixture-vnc-password"}""")
-                if (path.endsWith("/core/fixture.js")) return MockResponse().setBody("export const ready = true;")
-                if (path.endsWith("/vnc.html")) return MockResponse().setBody("""<!doctype html><body>viewer-fixture-loading<script type="module">
+                if (path.endsWith("/join")) return response("join", """{"joinUrl":"/vps-viewer/$id/vnc.html","viewer":{"id":"$id","basePath":"/vps-viewer/$id/","metadataPath":"/vps-viewer/$id/metadata","socketPath":"/vps-viewer/$id/websockify"}}""")
+                if (path.endsWith("/metadata")) return response("metadata", """{"password":"fixture-vnc-password"}""")
+                if (path.endsWith("/core/fixture.js")) return response("module", "export const ready = true;", "text/javascript")
+                if (path.endsWith("/vnc.html")) return response("html", """<!doctype html><body>viewer-fixture-loading<script type="module">
+                    try {
                     const module = await import('./core/fixture.js');
                     const info = await (await fetch('./metadata')).json();
                     const target = new URL('./websockify', location.href); target.protocol = 'ws:';
                     const socket = new WebSocket(target); socket.binaryType = 'arraybuffer';
                     socket.onopen = () => socket.send(new Uint8Array([1, 2, 3]));
+                    socket.onerror = () => document.body.textContent = 'viewer-fixture-websocket-error';
                     socket.onmessage = event => { if (module.ready && info.password === 'fixture-vnc-password' && event.data instanceof ArrayBuffer) document.body.textContent = 'viewer-fixture-connected'; };
-                    </script></body>""")
-                if (path.endsWith("/websockify")) return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) { webSocket.send("RFB fixture".encodeUtf8()) }
-                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                        if (bytes.toByteArray().contentEquals(byteArrayOf(1, 2, 3))) inputReceived.countDown()
-                    }
-                })
-                return MockResponse().setBody("{}")
+                    } catch (error) { document.body.textContent = 'viewer-fixture-error:' + error.name; }
+                    </script></body>""", "text/html; charset=utf-8")
+                if (path.endsWith("/websockify")) {
+                    stages += "websocket:101"
+                    return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) { webSocket.send("RFB fixture".encodeUtf8()) }
+                        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                            if (bytes.toByteArray().contentEquals(byteArrayOf(1, 2, 3))) inputReceived.countDown()
+                        }
+                    })
+                }
+                if (path.endsWith("/viewer-close")) return response("viewer-close", "{}")
+                stages += "unknown:404"
+                return MockResponse().setResponseCode(404)
             }
         }
         source.start()
@@ -122,9 +139,28 @@ class DesktopViewerInstrumentationTest {
             session.connect()
             compose.waitUntil(5000) { session.state.value.bot(bot.id) != null && session.status.value is Session.Status.Live }
             compose.runOnUiThread {
-                scope.launch { app.desktopViewers.open(compose.activity) { session.openDesktopViewer(bot).also(handle::set) } }
+                scope.launch {
+                    try {
+                        val refusal = app.desktopViewers.open(compose.activity) { session.openDesktopViewer(bot).also(handle::set) }
+                        launch.set(if (refusal == null) "opened" else "refused")
+                    } catch (error: kotlinx.coroutines.CancellationException) { launch.set("cancelled"); throw error }
+                }
             }
-            assertTrue(device.wait(Until.hasObject(By.text("viewer-fixture-connected")), 15_000) == true)
+            val connected = device.wait(Condition<UiDevice, Boolean> { browser ->
+                if (browser.hasObject(By.text("viewer-fixture-connected"))) true
+                else {
+                    val ids = listOf("terms_accept", "signin_fre_dismiss_button", "signin_fre_stay_signed_out_button")
+                    val next = ids.firstNotNullOfOrNull { id ->
+                        if (id in firstRun) null else browser.findObject(By.res("com.android.chrome", id))?.takeIf { it.isEnabled }?.let { id to it }
+                    }
+                    if (next != null) { firstRun += next.first; next.second.click() }
+                    else if ("decline-sync" !in firstRun && browser.hasObject(By.pkg("com.android.chrome").text("Turn on sync?"))) {
+                        browser.findObject(By.pkg("com.android.chrome").text("No thanks"))?.let { firstRun += "decline-sync"; it.click() }
+                    }
+                    false
+                }
+            }, 15_000) == true
+            assertTrue(if (connected) "" else "launch=${launch.get()}, handleOpen=${handle.get()?.isOpen}, stages=${stages.take(24)}, firstRun=$firstRun, ui=${runCatching { safeUiSummary(device) }.getOrDefault("[unavailable]")}", connected)
             assertTrue(inputReceived.await(5, TimeUnit.SECONDS))
             assertTrue(app.getSystemService(NotificationManager::class.java).activeNotifications.any {
                 it.notification.actions?.any { action -> action.title.toString() == app.getString(R.string.desktop_viewer_stop) } == true
@@ -145,5 +181,24 @@ class DesktopViewerInstrumentationTest {
             http.connectionPool.evictAll()
             http.dispatcher.executorService.shutdown()
         }
+    }
+
+    private fun safeUiSummary(device: UiDevice): String {
+        fun safe(value: String?): String {
+            val text = value.orEmpty()
+            if (Regex("(?i)https?://|127\\.0\\.0\\.1|localhost|/vps-viewer/|bearer|cookie|password|[A-Za-z0-9_-]{32,}|/[A-Za-z0-9_-]{16,}/").containsMatchIn(text)) return "[redacted]"
+            return text.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ').take(96)
+        }
+        val nodes = java.util.ArrayDeque<UiObject2>()
+        nodes.addAll(device.findObjects(By.depth(0)))
+        val result = mutableListOf<String>()
+        while (nodes.isNotEmpty() && result.size < 60) {
+            val node = nodes.removeFirst()
+            result += runCatching {
+                nodes.addAll(node.children.take(10))
+                "${safe(node.applicationPackage)}:${safe(node.resourceName)}:${safe(node.text)}:${safe(node.contentDescription)}"
+            }.getOrDefault("[stale-node]")
+        }
+        return result.joinToString(" | ")
     }
 }
