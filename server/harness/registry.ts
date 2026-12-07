@@ -203,7 +203,7 @@ export class ProviderRegistry {
     let held: SharedRead | undefined;
     instance.snapshot = () => {
       if (held && held.generation === this.snapshotGeneration
-        && (held.settledAt === undefined || Date.now() - held.settledAt < SNAPSHOT_REUSE_MS)) return held.read;
+        && (held.settledAt === undefined || (instance.driverKind !== "antigravityAgent" && Date.now() - held.settledAt < SNAPSHOT_REUSE_MS))) return held.read;
       const current: SharedRead = { generation: this.snapshotGeneration, read: withinDeadline(read) };
       held = current;
       current.read.then(() => { current.settledAt = Date.now(); }, () => { if (held === current) held = undefined; });
@@ -501,19 +501,26 @@ export class ProviderRegistry {
   }
 
   async disposeAll() {
-    await Promise.allSettled(this.instances().map((i) => i.dispose()));
-    this.byId.clear();
-    this.cliByInstance.clear();
-    this.lastSnapshots.clear();
-    this.seeds.clear();
+    const entries = [...this.byId.entries()];
+    await Promise.allSettled(entries.map(async ([instanceId, entry]) => {
+      await entry.live?.dispose();
+      if (this.byId.get(instanceId) === entry) {
+        this.byId.delete(instanceId);
+        this.cliByInstance.delete(instanceId);
+        this.lastSnapshots.delete(instanceId);
+        this.seeds.delete(instanceId);
+      }
+    }));
   }
 
   async dispose(instanceId: InstanceId) {
     const entry = this.byId.get(instanceId);
-    this.byId.delete(instanceId);
-    this.cliByInstance.delete(instanceId);
-    this.lastSnapshots.delete(instanceId);
-    this.seeds.delete(instanceId);
     await entry?.live?.dispose();
+    if (this.byId.get(instanceId) === entry) {
+      this.byId.delete(instanceId);
+      this.cliByInstance.delete(instanceId);
+      this.lastSnapshots.delete(instanceId);
+      this.seeds.delete(instanceId);
+    }
   }
 }

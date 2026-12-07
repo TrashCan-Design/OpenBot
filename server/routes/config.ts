@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import * as boat from "../boat.ts";
 import { boatCreateRecoverySnapshot, retireDeletedBoatCreate } from "../boat-create-idempotency.ts";
 import { boatDeletionSnapshot } from "../boat-delete-journal.ts";
@@ -112,6 +113,9 @@ export function createConfigRoutes(deps: ConfigRouteDeps): RouteHandler {
     perBotLocalVmCountForModeChange, checkedModelSelection, policyModelRefusal, browserSessionSpec, configStatus,
     configForAccess, resyncOpenCodeProviderKeys, revokeEngineCapabilities, reloadProviders, broadcast, drainQueuedSends, ownProfile, postiz,
   } = deps;
+  let needsReconcile = false;
+  const pendingReconcileEngines = new Set<string>();
+  let reconcileSeq = 0;
   return async ({ req, res, url, path, method, auth, json, readBody }) => {
     // API keys are never echoed back: booleans only.
     if (method === "GET" && path === "/api/config") {
@@ -599,7 +603,17 @@ export function createConfigRoutes(deps: ConfigRouteDeps): RouteHandler {
           browserReferenceCleanupError = error;
         }
       }
-      const changedEngines = new Set(changedInstanceIds(enginesBefore, engineLaunches(providerConfigs())));
+      const enginesAfter = engineLaunches(providerConfigs());
+      const changedEngines = new Set(changedInstanceIds(enginesBefore, enginesAfter));
+      for (const id of pendingReconcileEngines) changedEngines.add(id);
+      const reloadBefore = { ...enginesBefore };
+      if (needsReconcile) {
+        for (const id of pendingReconcileEngines) {
+          if (isDeepStrictEqual(reloadBefore[id], enginesAfter[id])) {
+            reloadBefore[id] = { __reconcilePending: ++reconcileSeq };
+          }
+        }
+      }
       // Revoked before any await: a changed engine's old children are invalid at once.
       revokeEngineCapabilities(changedEngines);
       // Commit failures wait until every mandatory effect has run: no journal failure may leave a bearer or stale engines active.
@@ -617,8 +631,12 @@ export function createConfigRoutes(deps: ConfigRouteDeps): RouteHandler {
             }
           }
           if (changedEngines.size > 0) {
+            needsReconcile = true;
+            for (const id of changedEngines) pendingReconcileEngines.add(id);
             try {
-              await reloadProviders(enginesBefore);
+              await reloadProviders(reloadBefore);
+              pendingReconcileEngines.clear();
+              needsReconcile = false;
             } catch (error) {
               if (!mandatoryError) mandatoryError = error;
             }

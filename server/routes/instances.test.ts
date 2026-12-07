@@ -194,3 +194,78 @@ describe("a server's reply wait", () => {
   });
 });
 
+describe("Antigravity account deletion and model refresh coordination", () => {
+  it("refuses refresh-models while provider settings are changing", async () => {
+    const { base } = await serve({
+      providerConfigBusy: { get: () => true, set: () => {} },
+    });
+    const response = await fetch(`${base}/api/instances/a/refresh-models`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+    });
+    expect(response.status).toBe(409);
+  });
+
+  it("disposes the live instance before persisting deletion and retains it on disposal failure", async () => {
+    let failDispose = true;
+    const persisted: string[] = [];
+    const fake = makeFakeDriver({ kind: "antigravityAgent" });
+    const registry = new ProviderRegistry([fake.driver]);
+    const cfg = { instances: { "antigravity-1": { driver: "antigravityAgent" } } } as unknown as AppConfig;
+    await registry.load({ "antigravity-1": { driver: "antigravityAgent" } });
+    const live = registry.get("antigravity-1")!;
+    const realDispose = live.dispose.bind(live);
+    Object.assign(live, {
+      dispose: async () => {
+        if (failDispose) throw new Error("retirement failed");
+        await realDispose();
+      },
+    });
+    const routes = [createInstanceRoutes({
+      store: { bots: [], tasks: () => [] },
+      cfg,
+      registry,
+      sessions: { isLive: () => true },
+      providerAuthSessions: new ProviderAuthSessions(),
+      hostedModels: false,
+      providerConfigBusy: { get: () => false, set: () => {} },
+      providerInstancesChanging: new Set<string>(),
+      describeInstances: () => registry.describe(),
+      persistProviderInstance: async (id: string, instances) => {
+        persisted.push(id);
+        cfg.instances = instances;
+        await registry.dispose(id);
+      },
+      configStatus: () => ({}),
+      broadcast: () => {},
+      testCliBinary: async () => ({}),
+      cliProbeEnvironment: () => ({}),
+      threadBusy: () => false,
+      botForThread: () => null,
+      activeGroupTurnForBot: () => null,
+    })];
+    const server = createServer(async (req, res) => {
+      try {
+        const url = new URL(req.url ?? "/", "http://localhost");
+        await dispatchRoutes(routes, { req, res, url, path: url.pathname, method: req.method ?? "GET", auth: { kind: "loopback", scopes: ["admin"] }, json, readBody });
+      } catch (error) {
+        json(res, 500, { error: error instanceof Error ? error.message : String(error) });
+      }
+    });
+    servers.push(server);
+    await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    const first = await fetch(`${base}/api/instances/antigravity-1`, { method: "DELETE" });
+    expect(first.status).toBe(500);
+    expect(persisted).toEqual([]);
+    expect(registry.get("antigravity-1")).toBe(live);
+    expect(cfg.instances).toHaveProperty("antigravity-1");
+
+    failDispose = false;
+    const second = await fetch(`${base}/api/instances/antigravity-1`, { method: "DELETE" });
+    expect(second.status).toBe(200);
+    expect(persisted).toEqual(["antigravity-1"]);
+    expect(registry.get("antigravity-1")).toBeNull();
+  });
+});
+

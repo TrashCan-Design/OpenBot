@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { distrustHomePrograms } from "../bot-box/program-trust.ts";
 import * as procs from "../procs.ts";
 import { AntigravityAcpClient, AntigravityAuthController, antigravityProfileDirectory, removeAntigravityProfile } from "./antigravity-acp.ts";
-import { antigravityAccount, antigravityMetadata, invalidateAntigravityMetadata, parseAntigravityCliUsage, pauseAntigravityMetadata } from "./antigravity-account.ts";
+import { antigravityAccount, antigravityMetadata, invalidateAntigravityMetadata, isWindowsAclPrivate, parseAntigravityCliUsage, pauseAntigravityMetadata } from "./antigravity-account.ts";
 
 const folders: string[] = [], tokens: string[] = [];
 const reply = { status: "SUCCESS", num_turns: 0, command: { name: "usage", data: { groups: [{ name: "Gemini Models", buckets: [
@@ -22,6 +22,7 @@ const command = JSON.parse(fs.readFileSync(file('command.json'), 'utf8'));
 if (command.refresh) { const token = file('.gemini/antigravity-cli/antigravity-oauth-token'), cached = JSON.parse(fs.readFileSync(token, 'utf8')); cached.token.access_token = 'synthetic-refreshed'; fs.writeFileSync(token, JSON.stringify(cached)); }
 if (command.resist) process.on('SIGTERM', () => {});
 if (command.descendant) require('node:child_process').spawn(process.execPath, ['-e', "const fs=require('node:fs');process.on('SIGTERM',()=>{});fs.writeFileSync(process.argv[1],String(process.pid));setInterval(()=>{},1000)", file('descendant')], { stdio: 'ignore' });
+if (command.holdPipe) require('node:child_process').spawn(process.execPath, ['-e', "const fs=require('node:fs');fs.writeFileSync(process.argv[1],String(process.pid));setInterval(()=>{},1000)", file('holdpipe')], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }).unref();
 const output = () => { if (command.overflow) process.stderr.write('secret'.repeat(20000)); else if (command.invalid) process.stdout.write('private invalid output'); else process.stdout.write(fs.readFileSync(file('reply.json'))); };
 if (command.wait || command.resist) { fs.writeFileSync(file('entered'), ''); const timer = setInterval(() => { if (fs.existsSync(file('release'))) { clearInterval(timer); output(); } }, 10); }
 else output();
@@ -303,6 +304,79 @@ process.stdin.on('end',()=>{fs.writeFileSync(file('auth-closing'),'');const time
     const f = await fixture(); expect(await antigravityAccount(f.tokenPath, f.options)).toBeDefined();
     await writeFile(f.cliToken, JSON.stringify({ ...f.cached, id_token_email: email }));
     const result = await antigravityMetadata(f.tokenPath, f.options); expect(result?.usage).toBeDefined(); expect(result?.account).toBeUndefined(); expect(await f.count()).toBe(2);
+  });
+  it("revalidates live credentials before delivering a coalesced result and drops stale account on mismatch", async () => {
+    const f = await fixture(); await f.command({ wait: true });
+    const first = antigravityMetadata(f.tokenPath, f.options); await f.entered();
+    const second = antigravityMetadata(f.tokenPath, f.options);
+    await writeFile(f.tokenPath, JSON.stringify({ ...f.credentials, refresh_token: "rotated" }));
+    await f.release();
+    expect(await first).toBeUndefined();
+    expect(await second).toBeUndefined();
+  });
+  it("quarantines on POSIX when a detached descendant keeps inherited pipes open past drain", async () => {
+    const f = await fixture(); await f.command({ holdPipe: true });
+    const result = await antigravityMetadata(f.tokenPath, f.options);
+    expect(result).toBeUndefined();
+    const pid = Number(await readFile(join(f.home, "holdpipe"), "utf8"));
+    try {
+      expect(await antigravityMetadata(f.tokenPath, f.options)).toBeUndefined();
+      expect(await f.count()).toBe(1);
+      await expect(pauseAntigravityMetadata(f.tokenPath)).rejects.toThrow("retirement could not be verified");
+    } finally {
+      try { process.kill(pid, "SIGKILL"); } catch {}
+      await expect.poll(() => invalidateAntigravityMetadata(f.tokenPath).then(() => true, () => false), { timeout: 5_000 }).toBe(true);
+    }
+    await f.command({});
+    expect((await antigravityMetadata(f.tokenPath, f.options))?.account).toEqual({ email: "fixture@example.test", method: "login" });
+  });
+});
+
+describe("Windows credential privacy check", () => {
+  it("allows only current SID ownership with no Users or Everyone access", () => {
+    const me = "S-1-5-21-1000-2000-3000-1001";
+    expect(isWindowsAclPrivate({
+      me,
+      owner: me,
+      rules: [
+        { sid: me, type: "Allow" },
+        { sid: "S-1-5-18", type: "Allow" },
+        { sid: "S-1-5-32-544", type: "Allow" },
+      ],
+    })).toBe(true);
+    expect(isWindowsAclPrivate({ me, owner: me, rules: { sid: me, type: "Allow" } })).toBe(true);
+    expect(isWindowsAclPrivate({ me, owner: "S-1-5-32-544", rules: [{ sid: me, type: "Allow" }] })).toBe(false);
+    expect(isWindowsAclPrivate({ me, owner: me, rules: [{ sid: me, type: "Allow" }, { sid: "S-1-1-0", type: "Allow" }] })).toBe(false);
+    expect(isWindowsAclPrivate({ me, owner: me, rules: [{ sid: me, type: "Allow" }, { sid: "S-1-5-32-545", type: "Allow" }] })).toBe(false);
+    expect(isWindowsAclPrivate({ me, owner: me, rules: [{ sid: me, type: "Allow" }, { sid: "S-1-5-11", type: "Allow" }] })).toBe(false);
+    expect(isWindowsAclPrivate({ me, owner: me, rules: [] })).toBe(false);
+    expect(isWindowsAclPrivate(null)).toBe(false);
+  });
+
+  it("fails closed on win32 when ACL cannot be verified or grants Users/Everyone access", async () => {
+    const f = await fixture();
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const getuid = Object.getOwnPropertyDescriptor(process, "getuid");
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    Object.defineProperty(process, "getuid", { value: undefined, configurable: true });
+    try {
+      expect(await antigravityMetadata(f.tokenPath, {
+        ...f.options,
+        inspectWindowsAcl: async () => { throw new Error("powershell unavailable"); },
+      })).toBeUndefined();
+      expect(await antigravityMetadata(f.tokenPath, {
+        ...f.options,
+        inspectWindowsAcl: async () => ({
+          me: "S-1-5-21-1-2-3-1001",
+          owner: "S-1-5-21-1-2-3-1001",
+          rules: [{ sid: "S-1-5-21-1-2-3-1001", type: "Allow" }, { sid: "S-1-5-32-545", type: "Allow" }],
+        }),
+      })).toBeUndefined();
+      expect(await f.count()).toBe(0);
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      if (getuid) Object.defineProperty(process, "getuid", getuid);
+    }
   });
 });
 

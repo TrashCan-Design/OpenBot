@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ChildProcess } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import { constants } from "node:fs";
 import * as fs from "node:fs/promises";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
@@ -7,14 +7,15 @@ import { augmentedPath } from "../env-path.ts";
 import { serverMayRunFrom, serverPath } from "../bot-box/program-trust.ts";
 import { under } from "../bot-box/plan.ts";
 import { DATA_DIR } from "../config.ts";
-import { killCliTree, spawnCli } from "../procs.ts";
+import { killCliTree, linuxGroupOnlyExited, spawnCli } from "../procs.ts";
 
 export type AntigravityIdentity = { email: string; method: "login" };
 export interface AntigravityCliUsage {
   groups: { name: string; windows: { window: "5h" | "weekly"; remainingFraction: number; resetsAt: string | null }[] }[];
 }
 export interface AntigravityMetadata { usage: AntigravityCliUsage; account?: AntigravityIdentity }
-export interface AntigravityMetadataOptions { environment?: NodeJS.ProcessEnv; executable?: string; timeoutMs?: number; now?: () => number; current?: () => boolean }
+export interface WindowsAclInfo { me: string; owner: string; rules: ReadonlyArray<{ sid: string; type: string }> }
+export interface AntigravityMetadataOptions { environment?: NodeJS.ProcessEnv; executable?: string; timeoutMs?: number; now?: () => number; current?: () => boolean; inspectWindowsAcl?: (path: string) => Promise<WindowsAclInfo> }
 interface Running { child: ChildProcess; stop(): Promise<void> }
 interface Entry { key: string; expires: number; result: Promise<AntigravityMetadata | undefined> }
 interface State { epoch: number; entry?: Entry; running: Set<Running>; unconfirmed?: boolean }
@@ -61,20 +62,69 @@ export function parseAntigravityCliUsage(value: unknown): AntigravityCliUsage | 
   return { groups };
 }
 
-async function privateStat(path: string, directory: boolean, boundary = false) {
+const TRUSTED_WINDOWS_SIDS = new Set(["S-1-5-18", "S-1-5-32-544"]);
+
+export function isWindowsAclPrivate(info: unknown): boolean {
+  const data = record(info);
+  const me = data?.me, owner = data?.owner, rawRules = data?.rules;
+  const rules = Array.isArray(rawRules) ? rawRules : record(rawRules) ? [rawRules] : null;
+  if (typeof me !== "string" || !me.startsWith("S-1-") || owner !== me || !rules || !rules.length) return false;
+  let ownerAllowed = false;
+  for (const rawRule of rules) {
+    const rule = record(rawRule);
+    if (!rule || typeof rule.sid !== "string" || (rule.type !== "Allow" && rule.type !== "Deny")) return false;
+    if (rule.type === "Allow") {
+      if (rule.sid === me) ownerAllowed = true;
+      else if (!TRUSTED_WINDOWS_SIDS.has(rule.sid)) return false;
+    }
+  }
+  return ownerAllowed;
+}
+
+function readWindowsAcl(path: string): Promise<WindowsAclInfo> {
+  const ps = join(process.env.SystemRoot || process.env.WINDIR || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$p = $env:OPENBOT_ACL_PATH",
+    "$item = Get-Item -LiteralPath $p -Force",
+    "if ($item.LinkType) { throw 'link' }",
+    "$acl = Get-Acl -LiteralPath $p",
+    "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+    "$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
+    "$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { @{ sid = $_.IdentityReference.Value; type = $_.AccessControlType.ToString() } })",
+    "@{ me = $me; owner = $owner; rules = $rules } | ConvertTo-Json -Compress -Depth 4",
+  ].join("; ");
+  return new Promise((resolveAcl, rejectAcl) => {
+    execFile(ps, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
+      env: { ...process.env, OPENBOT_ACL_PATH: path }, windowsHide: true, timeout: 5_000, maxBuffer: 256 * 1024,
+    }, (error, stdout) => {
+      if (error) { rejectAcl(error); return; }
+      try { resolveAcl(JSON.parse(stdout) as WindowsAclInfo); }
+      catch (parseError) { rejectAcl(parseError); }
+    });
+  });
+}
+
+async function privateStat(path: string, directory: boolean, boundary = false, inspectAcl = readWindowsAcl) {
   const stat = await fs.lstat(path);
-  if ((directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024) || stat.isSymbolicLink() || process.getuid && (stat.uid !== process.getuid() || stat.mode & (directory && !boundary ? 0o022 : 0o077))) throw new Error("Private Antigravity profile unavailable.");
+  if ((directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024) || stat.isSymbolicLink()) throw new Error("Private Antigravity profile unavailable.");
+  if (process.platform === "win32") {
+    const info = await inspectAcl(path).catch(() => undefined);
+    if (!isWindowsAclPrivate(info)) throw new Error("Private Antigravity profile unavailable.");
+  } else if (!process.getuid || stat.uid !== process.getuid() || stat.mode & (directory && !boundary ? 0o022 : 0o077)) {
+    throw new Error("Private Antigravity profile unavailable.");
+  }
   if (await fs.realpath(path) !== path) throw new Error("Canonical Antigravity profile required.");
   return stat;
 }
-async function privateJson(path: string): Promise<{ raw: string; value: Record<string, unknown> }> {
-  const before = await privateStat(path, false), handle = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+async function privateJson(path: string, inspectAcl = readWindowsAcl): Promise<{ raw: string; value: Record<string, unknown> }> {
+  const before = await privateStat(path, false, false, inspectAcl), handle = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const held = await handle.stat();
     if (held.dev !== before.dev || held.ino !== before.ino || held.size > 1024 * 1024) throw new Error("Antigravity credential changed.");
     const buffer = Buffer.alloc(1024 * 1024 + 1), bytes = await handle.read(buffer, 0, buffer.length, 0);
     if (bytes.bytesRead > 1024 * 1024) throw new Error("Antigravity credential exceeds its bound.");
-    const raw = buffer.subarray(0, bytes.bytesRead).toString("utf8"), after = await privateStat(path, false);
+    const raw = buffer.subarray(0, bytes.bytesRead).toString("utf8"), after = await privateStat(path, false, false, inspectAcl);
     if (after.dev !== held.dev || after.ino !== held.ino || after.mtimeMs !== held.mtimeMs || after.size !== Buffer.byteLength(raw)) throw new Error("Antigravity credential changed.");
     const value = record(JSON.parse(raw)); if (!value) throw new Error("Antigravity credential unavailable.");
     return { raw, value };
@@ -86,15 +136,15 @@ function cachedIdentity(value: unknown): AntigravityIdentity | undefined {
   if (extra !== undefined || !local || !domain || local.length > 64 || local.startsWith(".") || local.endsWith(".") || local.includes("..") || !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i.test(local) || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i.test(domain)) return;
   return { email: value, method: "login" };
 }
-async function credentials(tokenPath: string) {
+async function credentials(tokenPath: string, inspectAcl = readWindowsAcl) {
   const home = dirname(dirname(tokenPath));
-  await privateStat(home, true, true);
-  for (const directory of [dirname(tokenPath), join(home, ".gemini"), join(home, ".gemini", "antigravity-cli")]) await privateStat(directory, true);
-  const acp = await privateJson(tokenPath), cli = await privateJson(join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"));
+  await privateStat(home, true, true, inspectAcl);
+  for (const directory of [dirname(tokenPath), join(home, ".gemini"), join(home, ".gemini", "antigravity-cli")]) await privateStat(directory, true, false, inspectAcl);
+  const acp = await privateJson(tokenPath, inspectAcl), cli = await privateJson(join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), inspectAcl);
   const token = record(cli.value.token), refresh = acp.value.refresh_token;
   if (!text(refresh) || !text(token?.refresh_token) || token.refresh_token !== refresh || cli.value.auth_method !== "consumer") throw new Error("Matching Antigravity CLI sign-in unavailable.");
   const account = cachedIdentity(cli.value.id_token_email);
-  return { home, account, fingerprint: createHash("sha256").update(acp.raw).update(cli.raw).digest("hex") };
+  return { home, account, fingerprint: createHash("sha256").update(acp.raw).update("\0").update(cli.raw).digest("hex") };
 }
 async function executable(options: AntigravityMetadataOptions, home: string) {
   const roots = [home, resolve(DATA_DIR, "providers", "antigravity")];
@@ -125,6 +175,15 @@ function environment(home: string, path: string, base: NodeJS.ProcessEnv): NodeJ
   Object.assign(result, { PATH: path, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, ".config"), XDG_DATA_HOME: join(home, ".local", "share"), XDG_CACHE_HOME: join(home, ".cache"), XDG_STATE_HOME: join(home, ".local", "state"), XDG_RUNTIME_DIR: join(home, ".runtime"), DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent", DBUS_SYSTEM_BUS_ADDRESS: "unix:path=/nonexistent", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", AGY_CLI_DISABLE_AUTO_UPDATE: "true", BROWSER: process.platform === "win32" ? "NUL" : "/bin/false", CI: "1" });
   return result;
 }
+function processGroupStopped(pid: number | undefined): boolean {
+  if (process.platform === "win32" || !pid || !Number.isInteger(pid) || pid <= 1) return true;
+  try {
+    process.kill(-pid, 0);
+    return process.platform === "linux" && linuxGroupOnlyExited(pid);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
 function runCli(state: State, file: string, env: NodeJS.ProcessEnv, home: string, timeoutMs: number, release: () => void): Promise<string | undefined> {
   return new Promise(resolveResult => {
     let stopped = false, failed = false, closed = false, code: number | null = null;
@@ -142,9 +201,8 @@ function runCli(state: State, file: string, env: NodeJS.ProcessEnv, home: string
       let drain: NodeJS.Timeout | undefined;
       await Promise.race([pipesClosed, new Promise<void>(resolve => { drain = setTimeout(resolve, 250); })]);
       clearTimeout(drain); clearTimeout(timeout);
-      // Windows cannot prove descendants are gone after their leader exited with inherited pipes still open.
-      const safe = treeStopped && (process.platform !== "win32" || closed);
-      child.stdout.destroy(); child.stderr.destroy();
+      const safe = treeStopped && closed && processGroupStopped(child.pid);
+      if (safe || closed) { child.stdout.destroy(); child.stderr.destroy(); }
       if (safe) { state.running.delete(running); if (!state.running.size) state.unconfirmed = false; release(); }
       else state.unconfirmed = true;
       resolveResult(!safe || failed || stopped || !closed || code !== 0 ? undefined : Buffer.concat(output).toString("utf8"));
@@ -204,12 +262,24 @@ export async function antigravityMetadata(tokenPath: string, options: Antigravit
   const held = state, epoch = held.epoch;
   const deliver = async (entry: Entry) => {
     const result = await entry.result;
-    return held.epoch === epoch && held.entry === entry && states.get(path) === held && !paused.has(path) && options.current?.() !== false ? result : undefined;
+    if (held.epoch !== epoch || held.entry !== entry || states.get(path) !== held || paused.has(path) || options.current?.() === false) return;
+    if (!result) return undefined;
+    try {
+      const live = await credentials(path, options.inspectWindowsAcl), liveCommand = await executable(options, live.home);
+      if (JSON.stringify([live.home, liveCommand.identity, live.fingerprint]) !== entry.key) {
+        if (held.entry === entry && held.epoch === epoch) held.entry = undefined;
+        return undefined;
+      }
+      return live.account ? { ...result, account: live.account } : { usage: result.usage };
+    } catch {
+      if (held.entry === entry && held.epoch === epoch) held.entry = undefined;
+      return undefined;
+    }
   };
   try {
     await retirement;
     if (held.unconfirmed || held.epoch !== epoch || states.get(path) !== held || paused.has(path) || options.current?.() === false) return;
-    const before = await credentials(path), command = await executable(options, before.home);
+    const before = await credentials(path, options.inspectWindowsAcl), command = await executable(options, before.home);
     if (held.unconfirmed || held.epoch !== epoch || states.get(path) !== held || paused.has(path) || options.current?.() === false) return;
     const key = JSON.stringify([before.home, command.identity, before.fingerprint]), cached = held.entry;
     if (cached?.key === key && cached.expires > now()) return deliver(cached);
@@ -222,11 +292,11 @@ export async function antigravityMetadata(tokenPath: string, options: Antigravit
       const release = await childSlot(deadline, current); if (!release) return;
       let launched = false;
       try {
-        const admitted = await credentials(path), admittedCommand = await executable(options, before.home);
+        const admitted = await credentials(path, options.inspectWindowsAcl), admittedCommand = await executable(options, before.home);
         if (!current() || before.fingerprint !== admitted.fingerprint || command.identity !== admittedCommand.identity) return;
         launched = true;
         const output = await runCli(held, command.file, environment(before.home, command.path, options.environment ?? process.env), before.home, Math.max(1, deadline - Date.now()), release);
-        const after = await credentials(path), currentCommand = await executable(options, before.home);
+        const after = await credentials(path, options.inspectWindowsAcl), currentCommand = await executable(options, before.home);
         if (!current()) return;
         if (before.fingerprint !== after.fingerprint || command.identity !== currentCommand.identity) {
           // A CLI credential refresh revokes this result and still observes the negative-cache interval.

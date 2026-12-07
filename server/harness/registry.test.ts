@@ -440,6 +440,57 @@ describe("ProviderRegistry", () => {
     expect(registry.entries()).toHaveLength(0);
     expect(registry.get("a")).toBeNull();
   });
+
+  it("retains an instance in the registry when dispose fails and removes it once retry succeeds", async () => {
+    const fake = makeFakeDriver();
+    const registry = new ProviderRegistry([fake.driver]);
+    await registry.load({ a: { driver: "fake" } });
+    const instance = registry.get("a")!;
+    let fail = true;
+    const realDispose = instance.dispose.bind(instance);
+    Object.assign(instance, {
+      dispose: async () => {
+        if (fail) throw new Error("cleanup failed");
+        await realDispose();
+      },
+    });
+
+    await expect(registry.dispose("a")).rejects.toThrow("cleanup failed");
+    expect(registry.get("a")).toBe(instance);
+
+    fail = false;
+    await expect(registry.dispose("a")).resolves.toBeUndefined();
+    expect(registry.get("a")).toBeNull();
+  });
+
+  it("does not reuse settled snapshot reads for antigravityAgent across live profile changes", async () => {
+    vi.useFakeTimers();
+    try {
+      const agy = makeFakeDriver({ kind: "antigravityAgent" });
+      let email: string | undefined = "first@example.test";
+      let probeCalls = 0;
+      const agyDriver = makeFakeDriver({ kind: "antigravityAgent" });
+      agyDriver.driver.create = async (input) => {
+        const inst = await agy.driver.create(input);
+        return {
+          ...inst,
+          snapshot: async () => {
+            probeCalls += 1;
+            return email ? { state: "available" as const, account: { email, method: "login" as const } } : { state: "available" as const };
+          },
+        };
+      };
+      const agyRegistry = new ProviderRegistry([agyDriver.driver]);
+      await agyRegistry.load({ agy: { driver: "antigravityAgent" } });
+      expect((await agyRegistry.describe())[0].snapshot).toEqual({ state: "available", account: { email: "first@example.test", method: "login" } });
+      email = undefined;
+      await vi.advanceTimersByTimeAsync(100);
+      expect((await agyRegistry.describe())[0].snapshot).toEqual({ state: "available" });
+      expect(probeCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe.skipIf(process.platform === "win32")("installing an npm engine from Settings", () => {

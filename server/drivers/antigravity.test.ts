@@ -181,6 +181,86 @@ describe("Antigravity sign-in lifecycle", () => {
     expect((await pending).account).toBeUndefined(); expect(retired).toHaveBeenCalledTimes(1); expect(metadata).toHaveBeenCalledTimes(1);
   });
 
+  it("clears account from snapshot whenever metadata revalidation returns undefined or unauthenticated", async () => {
+    ensureDirs();
+    const fake = fakeRuntime();
+    const instanceId = "antigravity-revalidation-clears-account";
+    const tokenDirectory = join(antigravityProfileDirectory(instanceId), "antigravity-acp");
+    mkdirSync(tokenDirectory, { recursive: true });
+    writeFileSync(join(tokenDirectory, "acp_token.json"), "{}", { mode: 0o600 });
+    const metadata = vi.spyOn(accountMetadata, "antigravityMetadata")
+      .mockResolvedValueOnce({ account: { email: "active@example.test", method: "login" }, usage: { groups: [] } })
+      .mockResolvedValueOnce(undefined);
+    const instance = await AntigravityDriver.create({
+      instanceId,
+      displayName: "Fixture",
+      enabled: true,
+      config: { cli: fake.executable, fullAuto: false },
+      environment: {},
+    });
+    try {
+      expect((await instance.snapshot()).account).toEqual({ email: "active@example.test", method: "login" });
+      const second = await instance.snapshot();
+      expect(second.account).toBeUndefined();
+      expect(metadata).toHaveBeenCalledTimes(2);
+    } finally {
+      await instance.dispose();
+    }
+  });
+
+  it("aborts in-flight refreshModels and awaits its ACP child retirement inside dispose", async () => {
+    ensureDirs();
+    const fake = fakeRuntime();
+    const instanceId = "antigravity-refresh-abort";
+    const tokenDirectory = join(antigravityProfileDirectory(instanceId), "antigravity-acp");
+    mkdirSync(tokenDirectory, { recursive: true });
+    writeFileSync(join(tokenDirectory, "acp_token.json"), "{}", { mode: 0o600 });
+    const spawned = vi.spyOn(procs, "spawnCli");
+    const instance = await AntigravityDriver.create({
+      instanceId,
+      displayName: "Fixture",
+      enabled: true,
+      config: { cli: fake.executable, fullAuto: false },
+      environment: { FAKE_ACP_MODE: "hang-initialize" },
+    });
+    const refreshing = instance.refreshModels!();
+    await vi.waitFor(() => {
+      expect(spawned).toHaveBeenCalledTimes(1);
+    });
+    const child = spawned.mock.results[0]!.value;
+    await instance.dispose();
+    await refreshing;
+    expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+  }, 15_000);
+
+  it("runs independent dispose cleanup via allSettled and retries only failed steps while staying retiring", async () => {
+    const fake = fakeRuntime();
+    const resume = vi.fn();
+    const pause = vi.spyOn(accountMetadata, "pauseAntigravityMetadata")
+      .mockRejectedValueOnce(new Error("metadata pause failed"))
+      .mockResolvedValueOnce(resume);
+    const cancel = vi.spyOn(AntigravityAuthController.prototype, "cancel")
+      .mockRejectedValueOnce(new Error("auth cancel failed"))
+      .mockResolvedValueOnce(undefined);
+    const instance = await AntigravityDriver.create({
+      instanceId: "antigravity-dispose-retry",
+      displayName: "Fixture",
+      enabled: true,
+      config: { cli: fake.executable, fullAuto: false },
+      environment: {},
+    });
+    await expect(instance.dispose()).rejects.toThrow(/metadata pause failed.*auth cancel failed|auth cancel failed.*metadata pause failed/u);
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(resume).not.toHaveBeenCalled();
+    expect(await instance.snapshot()).toEqual({ state: "unavailable", reason: "Antigravity provider is retiring." });
+
+    await expect(instance.dispose()).resolves.toBeUndefined();
+    expect(pause).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(resume).toHaveBeenCalledTimes(1);
+  });
+
   it("does not start authentication after disposal during runtime resolution", async () => {
     const fake = fakeRuntime(), runtime = await resolveAntigravityRuntime(fake.executable);
     let entered!: () => void, release!: () => void;
@@ -691,15 +771,23 @@ describe("Antigravity OAuth validation", () => {
     expect(() => parseAntigravityAuthorizationUrl(authorizationUrl.replace("127.0.0.1", "localhost"))).toThrow(/invalid/u);
   });
 
-  it("reads the sign-in link from either announcement Google makes", () => {
+  it("reads the sign-in link from either announcement Google makes and uses OpenBot marker primarily", async () => {
+    expect(authorizationUrlFromLine(`__OPENBOT_ANTIGRAVITY_AUTH_URL__${JSON.stringify(authorizationUrl)}`))
+      .toBe(authorizationUrl);
     expect(authorizationUrlFromLine(`__OPENMAUS_ANTIGRAVITY_AUTH_URL__${JSON.stringify(authorizationUrl)}`))
       .toBe(authorizationUrl);
     expect(authorizationUrlFromLine(`${ANTIGRAVITY_AUTH_PREFIX}${authorizationUrl}`)).toBe(authorizationUrl);
+    const fake = fakeRuntime();
+    const runtime = await resolveAntigravityRuntime(fake.executable);
+    const profile = await prepareAntigravityProfile({ instanceId: "marker-check", runtime, baseDir: fake.directory });
+    expect(profile.environment.BROWSER).toContain("__OPENBOT_ANTIGRAVITY_AUTH_URL__");
+    expect(profile.environment.BROWSER).not.toContain("__OPENMAUS_ANTIGRAVITY_AUTH_URL__");
   });
 
   it("ignores ordinary server logs, including ones quoting a link", () => {
     expect(authorizationUrlFromLine("I0905 11:02:06.473720 8283299200 main.py:80] Starting AGY ACP Server...")).toBeNull();
     expect(authorizationUrlFromLine(`I0905 credential_manager.py:553] ${ANTIGRAVITY_AUTH_PREFIX}${authorizationUrl}`)).toBeNull();
+    expect(authorizationUrlFromLine("__OPENBOT_ANTIGRAVITY_AUTH_URL__not-json")).toBeNull();
     expect(authorizationUrlFromLine("__OPENMAUS_ANTIGRAVITY_AUTH_URL__not-json")).toBeNull();
     expect(authorizationUrlFromLine("")).toBeNull();
   });

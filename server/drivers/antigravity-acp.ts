@@ -63,7 +63,8 @@ const REMOVED_ENVIRONMENT_KEYS = new Set([
   "ELECTRON_RUN_AS_NODE",
 ]);
 
-const BROWSER_MARKER = "__OPENMAUS_ANTIGRAVITY_AUTH_URL__";
+const BROWSER_MARKER = "__OPENBOT_ANTIGRAVITY_AUTH_URL__";
+const LEGACY_BROWSER_MARKER = "__OPENMAUS_ANTIGRAVITY_AUTH_URL__";
 const browserHelperSource =
   `process.stderr.on("error",()=>process.exit(0)).write(` +
   `"${BROWSER_MARKER}"+JSON.stringify(process.argv[1])+"\\n",` +
@@ -100,9 +101,14 @@ function startupHint(line: string): string | undefined {
  * JSON-encoded behind a private marker, preferred) and in plain text for terminal users. */
 export function authorizationUrlFromLine(line: string): string | null {
   if (line.startsWith(ANTIGRAVITY_AUTH_PREFIX)) return line.slice(ANTIGRAVITY_AUTH_PREFIX.length).trim();
-  if (!line.startsWith(BROWSER_MARKER)) return null;
+  const marker = line.startsWith(BROWSER_MARKER)
+    ? BROWSER_MARKER
+    : line.startsWith(LEGACY_BROWSER_MARKER)
+      ? LEGACY_BROWSER_MARKER
+      : null;
+  if (!marker) return null;
   try {
-    const url = JSON.parse(line.slice(BROWSER_MARKER.length));
+    const url = JSON.parse(line.slice(marker.length));
     return typeof url === "string" ? url : null;
   } catch {
     return null;
@@ -377,12 +383,29 @@ export class AntigravityAcpClient {
     };
     const initialized = await this.request("initialize", {
       protocolVersion: 1,
-      clientInfo: { name: "openmausbot", version: "0.0.0" },
+      clientInfo: { name: "openbot", version: "0.0.0" },
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
     }, Math.min(windowMs, Math.max(0, deadline - Date.now())), expired);
     this.initializationComplete = true;
     this.nativeStartupHint = undefined;
     return initialized;
+  }
+
+  private ensureStopping(): Promise<boolean> {
+    if (!this.stopping) {
+      const attempt = this.stopGracefully().then(
+        (stopped) => {
+          if (!stopped && this.stopping === attempt) this.stopping = undefined;
+          return stopped;
+        },
+        (error) => {
+          if (this.stopping === attempt) this.stopping = undefined;
+          throw error;
+        },
+      );
+      this.stopping = attempt;
+    }
+    return this.stopping;
   }
 
   /** End input so the runtime exits by itself and removes what it unpacked; force-stop after
@@ -391,7 +414,7 @@ export class AntigravityAcpClient {
     if (this.closed) return;
     this.closed = true;
     this.failAll(new Error("Antigravity ACP was closed."));
-    this.stopping = this.stopGracefully();
+    this.ensureStopping();
   }
 
   private async stopGracefully(): Promise<boolean> {
@@ -412,13 +435,14 @@ export class AntigravityAcpClient {
 
   async closeAndWait(timeoutMs = 12_000): Promise<boolean> {
     this.close();
+    const stopping = this.ensureStopping();
     let timer: NodeJS.Timeout | undefined;
     const timedOut = new Promise<boolean>((resolve) => {
       timer = setTimeout(() => resolve(false), timeoutMs);
       timer.unref?.();
     });
     try {
-      return await Promise.race([this.stopping!, timedOut]);
+      return await Promise.race([stopping, timedOut]);
     } finally {
       clearTimeout(timer);
     }
@@ -544,7 +568,11 @@ export async function probeAntigravityModels(input: {
   cwd?: string;
   fallbackDefault: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
+  onClient?: (client: AntigravityAcpClient) => void;
+  onClientRetired?: (client: AntigravityAcpClient) => void;
 }): Promise<ModelCatalog> {
+  if (input.signal?.aborted) throw new Error("Antigravity model discovery was canceled.");
   const deadline = Date.now() + (input.timeoutMs ?? STARTUP_CAP_MS);
   const remaining = () => {
     const milliseconds = deadline - Date.now();
@@ -552,6 +580,9 @@ export async function probeAntigravityModels(input: {
     return Math.min(milliseconds, STARTUP_TIMEOUT_MS);
   };
   const client = new AntigravityAcpClient(input.runtime, input.profile, input.cwd ?? input.profile.directory);
+  input.onClient?.(client);
+  const onAbort = () => { client.close(); };
+  input.signal?.addEventListener("abort", onAbort, { once: true });
   try {
     await client.initialize(remaining(), deadline);
     await client.request("authenticate", { methodId: "oauth-personal" }, remaining());
@@ -564,7 +595,10 @@ export async function probeAntigravityModels(input: {
     if (!catalog) throw new Error("Antigravity did not return a model catalog for this Google account.");
     return catalog;
   } finally {
-    client.close();
+    input.signal?.removeEventListener("abort", onAbort);
+    void client.closeAndWait().then((stopped) => {
+      if (stopped) input.onClientRetired?.(client);
+    }, () => {});
   }
 }
 
@@ -597,7 +631,7 @@ export function isValidAntigravityInitializeResult(
 }
 
 export async function validateAntigravityRuntime(runtime: AntigravityRuntime, expectedVersion: string): Promise<void> {
-  const profileDirectory = await mkdtemp(join(tmpdir(), "openmaus-antigravity-verify-"));
+  const profileDirectory = await mkdtemp(join(tmpdir(), "openbot-antigravity-verify-"));
   let client: AntigravityAcpClient | undefined;
   let tempDirectory: string | undefined;
   let failed = false;
