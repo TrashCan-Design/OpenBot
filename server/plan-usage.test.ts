@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, normalize } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { antigravityProfileDirectory } from "./drivers/antigravity-acp.ts";
+import type { AntigravityMetadata } from "./drivers/antigravity-account.ts";
 import {
   clearPlanUsageCache,
   fetchPlanUsage,
@@ -404,17 +406,70 @@ describe("plan usage fetcher", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
-  it("lists configured Claude, Codex, and Grok accounts and skips other engines", () => {
+  it("lists configured subscription and isolated Antigravity CLI accounts and skips unrelated engines", () => {
     expect(planAccountsFromInstances({
       claude: { driver: "claudeAgent", displayName: "  Personal Claude  ", config: { configDir: "/tmp/claude" } },
       codex: { driver: "codex" },
       grok: { driver: "grokAgent", environment: { GROK_HOME: "/tmp/grok" } },
+      agy: { driver: "antigravityAgent", displayName: "Work Antigravity" },
       cursor: { driver: "cursorAgent", displayName: "Cursor" },
       api: { driver: "grok", displayName: "Grok API" },
     })).toEqual([
       { id: "claude", name: "Personal Claude", driver: "claude", environment: {}, configDir: "/tmp/claude" },
       { id: "codex", name: "Codex", driver: "codex", environment: {} },
       { id: "grok", name: "Grok", driver: "grok", environment: { GROK_HOME: "/tmp/grok" } },
+      { id: "agy", name: "Work Antigravity", driver: "antigravity", environment: {}, tokenPath: join(antigravityProfileDirectory("agy"), "antigravity-acp", "acp_token.json") },
     ]);
+  });
+});
+
+
+const agyMetadata: AntigravityMetadata = { account: { email: "private@example.test", method: "login" }, usage: { groups: [
+  { name: "Gemini Models", windows: [{ window: "5h", remainingFraction: 0.75, resetsAt: "2026-12-07T00:00:00.000Z" }, { window: "weekly", remainingFraction: 0, resetsAt: null }] },
+  { name: "Claude and GPT models", windows: [{ window: "5h", remainingFraction: 0.5, resetsAt: "2026-12-07T01:00:00.000Z" }] },
+] } };
+describe("Antigravity CLI plan usage", () => {
+  it("retains the validated report scope while another account replaces the global cache", async () => {
+    const accounts = [account("antigravity", { id: "team-a", name: "Team A" })];
+    await loadPlanUsage({ accounts, now: NOW, antigravity: async () => agyMetadata });
+    let resume!: (value: AntigravityMetadata) => void;
+    let entered!: () => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const pending = loadPlanUsage({ accounts, now: NOW + 1000, antigravity: () => {
+      entered();
+      return new Promise(resolve => { resume = resolve; });
+    } });
+    await waiting;
+    const other = await loadPlanUsage({ accounts: [account("antigravity", { id: "team-b", name: "Team B" })], now: NOW + 2000, antigravity: async () => agyMetadata });
+    expect(other.providers.map(row => row.id)).toEqual(["team-b"]);
+    resume(agyMetadata);
+    const result = await pending;
+    expect(result.providers.map(row => ({ id: row.id, name: row.name, ok: row.ok }))).toEqual([{ id: "team-a", name: "Team A", ok: true }]);
+  });
+  it("uses verified model-group windows without calling app APIs or inventing global subscription limits", async () => {
+    const fetcher = vi.fn<PlanFetch>(() => { throw new Error("No direct Google API"); }), credentials = { read: vi.fn(() => { throw new Error("No app Google credentials"); }) };
+    const agy = { ...account("antigravity"), name: "Work Antigravity", tokenPath: "/fixture/antigravity-acp/acp_token.json" };
+    const result = await fetchPlanUsage([agy], { fetch: fetcher, credentials, antigravity: async () => agyMetadata });
+    expect(result.providers[0]).toMatchObject({ driver: "antigravity", name: "Work Antigravity", ok: true, plan: null, fiveHour: { available: false }, weekly: { available: false }, models: [
+      { name: "Gemini Models", windows: [{ label: "5-hour", remainingPercent: 75, usedPercent: 25, resetsAt: "2026-12-07T00:00:00.000Z" }, { label: "Weekly", remainingPercent: 0, usedPercent: 100, resetsAt: null }] },
+      { name: "Claude and GPT models", windows: [{ label: "5-hour", remainingPercent: 50, usedPercent: 50, resetsAt: "2026-12-07T01:00:00.000Z" }] },
+    ] });
+    expect(JSON.stringify(result)).not.toContain("private@example.test"); expect(fetcher).not.toHaveBeenCalled(); expect(credentials.read).not.toHaveBeenCalled();
+  });
+  it("reports unavailable matching CLI auth honestly and never falls back to an app API", async () => {
+    const fetcher = vi.fn<PlanFetch>(), credentials = { read: vi.fn() };
+    const result = await fetchPlanUsage([account("antigravity")], { fetch: fetcher, credentials, antigravity: async () => undefined });
+    expect(result.providers[0]).toMatchObject({ ok: false, error: "Antigravity CLI metadata is unavailable for this isolated account", models: [] });
+    expect(fetcher).not.toHaveBeenCalled(); expect(credentials.read).not.toHaveBeenCalled();
+  });
+  it("revalidates CLI scope even inside the report cache without refreshing other providers", async () => {
+    let live = true;
+    const fetcher = vi.fn<PlanFetch>(async () => jsonResponse({ five_hour: { utilization: 25, resets_at: "2026-12-07T00:00:00Z" } }));
+    const credentials = { read: vi.fn(() => ({ token: SECRET, accountId: null, expired: false })) };
+    const options = { accounts: [account("claude"), account("antigravity")], fetch: fetcher, credentials, antigravity: async () => live ? agyMetadata : undefined };
+    expect((await loadPlanUsage({ ...options, now: NOW })).providers[1].ok).toBe(true);
+    live = false;
+    expect((await loadPlanUsage({ ...options, now: NOW + 1000 })).providers[1]).toMatchObject({ ok: false, models: [] });
+    expect(fetcher).toHaveBeenCalledTimes(1); expect(credentials.read).toHaveBeenCalledTimes(1);
   });
 });

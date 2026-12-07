@@ -37,10 +37,11 @@ describe("registered native viewer", () => {
 
   it("accepts fresh transport copies for the same registered Qutebrowser generation", async () => {
     const native = { command: "marker", args: ["generation"], env: { AGENT_BROWSER_NAMESPACE: "qutebrowser" } };
-    registered.mockImplementation(() => ({ command: "/approved/agent-browser", args: ["mcp"], env: { AGENT_BROWSER_SESSION: "s" } }));
+    registered.mockImplementation(() => ({ command: "/approved/agent-browser", args: ["mcp"], env: { AGENT_BROWSER_SESSION: "q-physical" } }));
     const frame = { png: png.toString("base64"), format: "png" as const };
     capture.mockImplementationOnce(async (_spec, _session, check) => { check(); await Promise.resolve(); check(); return frame; });
     await expect(nativePreviewFrame(native, "s", () => {})).resolves.toEqual(frame);
+    expect(capture).toHaveBeenCalledWith(expect.objectContaining({ env: { AGENT_BROWSER_SESSION: "q-physical" } }), "q-physical", expect.any(Function));
     expect(admitted).toHaveBeenCalledWith(native, expect.any(Function), expect.any(Function));
     expect(registered).toHaveBeenCalledTimes(4);
     registered.mockReset();

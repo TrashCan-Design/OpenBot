@@ -70,6 +70,9 @@ export interface ComputerRouteDeps {
   botComputerControlSnapshot(botId: string): { held: boolean };
   computerPreviewBot(botId: string, url: URL): BotRecord | null;
   computerPreviewSurface(bot: BotRecord, threadId?: string): Promise<string | undefined>;
+  prepareProfileDesktop?(bot: BotRecord, threadId: string | undefined, current: () => void): Promise<void>;
+  namedProfileDesktop?(bot: BotRecord): boolean;
+  actionProfileDesktop?(bot: BotRecord, action: "run" | "start" | "stop", current: () => void): Promise<void>;
   claimTeamComputerLifecycle(computer: TeamComputerRecord): () => void;
   /** `allowPreview`: a desktop link only reads the screen, so a panel's preview in flight does not refuse it. */
   claimBotComputerLifecycle(botId: string, allowPreview?: boolean): () => void;
@@ -356,6 +359,17 @@ export function createComputerRoutes(deps: ComputerRouteDeps): RouteHandler {
       }
       const action = z.enum(["run", "start", "stop", "remove"]).parse(m[2]);
       const target = localVmTargetForBot(bot.id);
+      if (deps.namedProfileDesktop?.(bot)) {
+        if (action === "remove") return json(res, 409, { error: "Delete the named browser profile in Browser profiles to remove its shared desktop and sign-ins." });
+        if (!deps.actionProfileDesktop) return json(res, 503, { error: "The named browser profile desktop is unavailable." });
+        const profile = bot.browserProfile;
+        const current = () => {
+          const fresh = store.bot(bot.id), next = fresh && localVmTargetForBot(fresh.id);
+          if (req.aborted || res.destroyed || !fresh || fresh.browserProfile !== profile || !deps.namedProfileDesktop?.(fresh) || next?.key !== target.key || next.workspaceDir !== target.workspaceDir || next.quteProfile?.source !== target.quteProfile?.source) throw Object.assign(new Error("The shared browser profile desktop changed."), { status: 409 });
+        };
+        try { current(); await deps.actionProfileDesktop(bot, action, current); current(); const payload = await localVmPayload(target, auth); current(); return json(res, 200, payload); }
+        catch (error) { if ((error as { status?: unknown } | null)?.status === 409) return json(res, 409, { error: "The shared browser profile desktop is busy or changed. Try again when it is free." }); throw error; }
+      }
       if (target.key === SHARED_LOCAL_VM_TARGET.key) {
         return json(res, 409, { error: "Shared mode manages this desktop in App Settings → Computers" });
       }
@@ -423,17 +437,19 @@ export function createComputerRoutes(deps: ComputerRouteDeps): RouteHandler {
     // sidecar gets the noVNC address (VNC password included); a directly paired phone gets only the lease-bound proxy.
     m = path.match(/^\/api\/bots\/([\w-]+)\/local-computer\/join$/);
     if (m && method === "POST") {
+      const requestedBotId = m[1];
       if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
         return json(res, 415, { error: "content-type must be application/json" });
       }
-      const bot = computerPreviewBot(m[1], url);
+      const bot = computerPreviewBot(requestedBotId, url);
       if (!bot) return json(res, 404, { error: "no such bot" });
       const threadId = url.searchParams.has("threadId") ? bot.threadId : undefined;
       if (threadId && await computerPreviewSurface(bot, threadId) !== "vm") {
         return json(res, 409, { error: "This conversation is not using the Local VM" });
       }
-      if (localVmMode(cfg) !== "per-bot") {
-        return json(res, 409, { error: "Phone control requires a per-bot Local VM. Select per-bot mode in Settings → Computers." });
+      const target = localVmTargetForStatus(bot.id, threadId);
+      if (!target.key.startsWith("bot:")) {
+        return json(res, 409, { error: "Phone control requires a dedicated desktop. Select per-bot mode in Settings → Computers." });
       }
       const lease = controlLeaseIdSchema.safeParse(url.searchParams.get("controlLeaseId") ?? undefined);
       if (!lease.success) return json(res, 400, { error: "controlLeaseId is required" });
@@ -441,19 +457,26 @@ export function createComputerRoutes(deps: ComputerRouteDeps): RouteHandler {
       if (!controlBot || !computerControl.ownsLease(botComputerControlKey(controlBot), lease.data)) {
         return json(res, 409, { error: "Take control of this computer first" });
       }
-      const target = localVmTargetForStatus(bot.id, threadId);
-      const status = await containerComputerStatus(undefined, undefined, target);
+      const selectedProfile = bot.browserProfile, selectedThread = bot.threadId;
+      const current = () => {
+        const freshBot = computerPreviewBot(requestedBotId, url), freshTarget = freshBot && localVmTargetForStatus(freshBot.id, threadId);
+        if (req.aborted || res.destroyed || !freshBot || freshBot.browserProfile !== selectedProfile || freshBot.threadId !== selectedThread || freshTarget?.key !== target.key || freshTarget.workspaceDir !== target.workspaceDir || freshTarget.quteProfile?.source !== target.quteProfile?.source || !computerControl.ownsLease(botComputerControlKey(freshBot), lease.data)) throw Object.assign(new Error("The computer or control lease changed. Open the viewer again."), { status: 409 });
+      };
+      let status: Awaited<ReturnType<typeof containerComputerStatus>>;
+      try { current(); await deps.prepareProfileDesktop?.(bot, threadId, current); current(); status = await containerComputerStatus(undefined, undefined, target); current(); }
+      catch (error) { if ((error as { status?: unknown } | null)?.status === 409) return json(res, 409, { error: "The computer or control lease changed. Open the viewer again." }); throw error; }
+      const viewer = localVmViewerStatus(status, auth);
       if (!status.ready || !status.managed || status.container !== "running" || status.network !== "loopback"
-        || !status.viewer_url) {
+        || !viewer.viewer_url) {
         return json(res, 409, { error: status.problem ?? "The Local VM is not ready" });
       }
       localVmIdleFor(target).touch();
       res.setHeader("cache-control", "private, no-store");
-      if (auth.kind === "loopback") return json(res, 200, { joinUrl: status.viewer_url });
-      const socket = new URLSearchParams({ botId: bot.id, ...(threadId ? { threadId } : {}), controlLeaseId: lease.data });
+      if (auth.kind === "loopback" && req.headers["x-openmausbot-companion"] !== "1" && status.viewer_url) return json(res, 200, { joinUrl: status.viewer_url });
+      const socket = new URLSearchParams({ botId: bot.id, threadId: selectedThread, controlLeaseId: lease.data });
       return json(res, 200, {
         socketPath: `api/desktop-viewer/${viewerTargetId(target)}/websockify?${socket}`,
-        password: new URLSearchParams(new URL(status.viewer_url).hash.slice(1)).get("password"),
+        password: status.viewer_url ? new URLSearchParams(new URL(status.viewer_url).hash.slice(1)).get("password") : null,
       });
     }
     return PASS;

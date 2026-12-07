@@ -8,7 +8,7 @@ import {
   VPS_MANAGED_LABEL,
   listManagedVpsComputers,
   removeManagedVpsComputer,
-  vpsContainerName,
+  vpsContainerName, vpsComputerAction, isProfileVpsContainerName,
   type ManagedVpsOwner,
   type VpsCommandRunner,
 } from "./vps-computer.ts";
@@ -305,4 +305,18 @@ describe("managed VPS inventory", () => {
     const after = await listManagedVpsComputers(CONFIG, [OWNER], fake.runner);
     expect(after.instances).toHaveLength(1);
   });
+});
+
+it("fences dedicated profile guests from bot/orphan inventory and every ordinary removal with no remaining members", async () => {
+  const ownerId = `openbot-browser-profile-${"a".repeat(64)}`, profileName = vpsContainerName(ownerId), orphan = vpsContainerName("ordinary-orphan");
+  expect(isProfileVpsContainerName(profileName)).toBe(true);
+  const fake = inventoryRunner([{ id: "a".repeat(64), name: profileName }, { id: "b".repeat(64), name: orphan }]);
+  const inventory = await listManagedVpsComputers(CONFIG, [], fake.runner);
+  expect(inventory.available).toBe(true); expect(inventory.instances.map(instance => instance.name)).toEqual([orphan]);
+  const count = fake.calls.length;
+  await expect(removeManagedVpsComputer(CONFIG, [], profileName, profileName, fake.runner)).rejects.toMatchObject({ status: 409 });
+  await expect(vpsComputerAction("remove", CONFIG, ownerId, fake.runner)).rejects.toMatchObject({ status: 409 });
+  expect(fake.calls).toHaveLength(count); expect(fake.calls.some(args => args[0] === "rm")).toBe(false);
+  await expect(removeManagedVpsComputer(CONFIG, [], orphan, orphan, fake.runner)).resolves.toMatchObject({ removed: true });
+  expect((await listManagedVpsComputers(CONFIG, [], fake.runner)).instances).toEqual([]);
 });

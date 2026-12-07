@@ -27,7 +27,7 @@ export async function nativePreviewFrame(spec: BrowserSpawnSpec, session: string
   return withQutebrowserAdmission(spec, current, async (guard) => {
     const actual = nativeViewerCommandSpec(spec);
     const check = () => { guard(); if (spec.env.AGENT_BROWSER_NAMESPACE === "qutebrowser") nativeViewerCommandSpec(spec); };
-    const frame = await relayFrame(actual, session, check);
+    const frame = await relayFrame(actual, actual.env.AGENT_BROWSER_SESSION ?? session, check);
     check();
     return frame;
   });

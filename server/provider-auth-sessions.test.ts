@@ -43,12 +43,90 @@ describe("a finished sign-in", () => {
 });
 
 describe("provider login ownership", () => {
+  it("retains a late startup retirement failure until explicit confirmed cleanup", async () => {
+    const { sessions, instance, auth } = fixture();
+    let ready!: (value: ProviderAuthenticationStart) => void;
+    instance.startAuthentication.mockImplementationOnce(() => new Promise(resolve => { ready = resolve; }));
+    instance.cancelAuthentication.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("late retirement failed"));
+    const starting = sessions.start(instance, "owner");
+    const failedStart = expect(starting).rejects.toThrow("late retirement failed");
+    const clearing = sessions.clearInstance("codex");
+    const failedClear = expect(clearing).rejects.toThrow("late retirement failed");
+    await vi.waitFor(() => expect(instance.cancelAuthentication).toHaveBeenCalledOnce());
+    ready(auth);
+    await failedStart; await failedClear;
+    await expect(sessions.start(instance, "owner")).rejects.toMatchObject({ status: 409 });
+    await sessions.clearInstance("codex");
+    await expect(sessions.start(instance, "owner")).resolves.toMatchObject({ phase: "waiting" });
+  });
+  it.each(["complete", "signOut", "status"] as const)("waits for in-flight %s before clearing and never announces a revoked sign-in", async operation => {
+    const { instance, auth } = fixture(), signedIn = vi.fn();
+    const sessions = new ProviderAuthSessions({ signedIn });
+    await sessions.start(instance, "owner");
+    let finish!: () => void;
+    const work = new Promise<void>(resolve => { finish = resolve; });
+    let pending: Promise<unknown>;
+    if (operation === "complete") {
+      instance.completeAuthentication.mockImplementationOnce(() => work);
+      pending = sessions.complete("codex", "owner", "random-flow", "callback");
+    } else if (operation === "status") {
+      instance.getAuthentication.mockImplementationOnce(async () => { await work; return { ...auth, phase: "succeeded" }; });
+      pending = sessions.status("codex", "owner", "random-flow");
+    } else {
+      instance.signOut.mockImplementationOnce(() => work);
+      pending = sessions.signOut(instance, "owner");
+      await vi.waitFor(() => expect(instance.signOut).toHaveBeenCalledOnce());
+    }
+    const result = pending.then(() => null, error => error as { status: number });
+    let cleared = false;
+    const clearing = sessions.clearInstance("codex").then(() => { cleared = true; });
+    await vi.waitFor(() => expect(instance.cancelAuthentication).toHaveBeenCalled());
+    expect(cleared).toBe(false);
+    await expect(sessions.start(instance, "owner")).rejects.toMatchObject({ status: 409 });
+    finish();
+    if (operation !== "signOut") expect((await result)?.status).toBe(operation === "status" ? 404 : 409);
+    else expect(await result).toBeNull();
+    await clearing;
+    expect(cleared).toBe(true); expect(signedIn).not.toHaveBeenCalled();
+    await expect(sessions.start(instance, "other")).resolves.toMatchObject({ phase: "waiting" });
+  });
+  it("holds replacement through both cancellation and an unpublished startup", async () => {
+    const { sessions, instance, auth } = fixture();
+    let ready!: (value: ProviderAuthenticationStart) => void;
+    let retired!: () => void;
+    instance.startAuthentication.mockImplementationOnce(() => new Promise(resolve => { ready = resolve; }));
+    instance.cancelAuthentication.mockImplementationOnce(() => new Promise<void>(resolve => { retired = resolve; }));
+    const started = sessions.start(instance, "owner");
+    const rejectedStart = expect(started).rejects.toMatchObject({ status: 409 });
+    let cleared = false;
+    const clearing = sessions.clearInstance("codex").then(() => { cleared = true; });
+    await vi.waitFor(() => expect(instance.cancelAuthentication).toHaveBeenCalledOnce());
+    await expect(sessions.start(instance, "owner")).rejects.toMatchObject({ status: 409 });
+    retired();
+    await Promise.resolve();
+    expect(cleared).toBe(false);
+    ready(auth);
+    await rejectedStart;
+    await clearing;
+    expect(cleared).toBe(true);
+    await expect(sessions.start(instance, "other")).resolves.toMatchObject({ phase: "waiting" });
+  });
+  it("blocks replacement after uncertain cancellation and permits an explicit cleanup retry", async () => {
+    const { sessions, instance } = fixture();
+    await sessions.start(instance, "owner");
+    instance.cancelAuthentication.mockRejectedValueOnce(new Error("retirement uncertain"));
+    await expect(sessions.clearInstance("codex")).rejects.toThrow("retirement uncertain");
+    await expect(sessions.start(instance, "owner")).rejects.toMatchObject({ status: 409 });
+    await expect(sessions.signOut(instance, "owner")).rejects.toMatchObject({ status: 409 });
+    await sessions.clearInstance("codex");
+    await expect(sessions.start(instance, "owner")).resolves.toMatchObject({ phase: "waiting" });
+  });
   it("forgets only the replaced provider's login reservation", async () => {
     const { sessions, instance } = fixture();
     const sibling = { ...instance, instanceId: "other" };
     await sessions.start(instance, "owner");
     await sessions.start(sibling, "owner");
-    sessions.clearInstance("codex");
+    await sessions.clearInstance("codex");
     await expect(sessions.status("codex", "owner", "random-flow")).rejects.toMatchObject({ status: 404 });
     await expect(sessions.status("other", "owner", "random-flow")).resolves.toMatchObject({ phase: "waiting" });
     await expect(sessions.start(instance, "another owner")).resolves.toMatchObject({ phase: "waiting" });
@@ -92,10 +170,13 @@ describe("provider login ownership", () => {
     let ready!: (value: ProviderAuthenticationStart) => void;
     instance.startAuthentication.mockImplementation(() => new Promise((resolve) => { ready = resolve; }));
     const starting = sessions.start(instance, "owner");
+    const canceled = expect(starting).rejects.toMatchObject({ status: 409 });
     sessions.revokeOwner("owner");
+    await vi.waitFor(() => expect(instance.cancelAuthentication).toHaveBeenCalledOnce());
+    await expect(sessions.start(instance, "owner")).rejects.toMatchObject({ status: 409 });
     ready(auth);
-    await expect(starting).rejects.toMatchObject({ status: 409 });
-    expect(instance.cancelAuthentication).toHaveBeenCalledOnce();
+    await canceled;
+    expect(instance.cancelAuthentication).toHaveBeenCalledTimes(2);
   });
 
   it("revokes only the target owner's flow", async () => {
@@ -153,7 +234,7 @@ describe("provider login ownership", () => {
   it("rejects stale polling after fleet disposal", async () => {
     const { sessions, instance } = fixture();
     await sessions.start(instance, "owner");
-    sessions.clear();
+    await sessions.clear();
     await expect(sessions.status("codex", "owner", "random-flow")).rejects.toMatchObject({ status: 404 });
   });
 });

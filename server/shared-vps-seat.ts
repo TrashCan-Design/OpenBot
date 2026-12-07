@@ -8,7 +8,7 @@ import { TurnResources, type TurnOwner } from "./turn-resources.ts";
 const TAKE_TIMEOUT_MS = 120_000;
 const LEASE_IDLE_MS = 10 * 60_000;
 
-type Seat = { operationId: string; owner: TurnOwner; session: string; confirmed: boolean; timer: ReturnType<typeof setTimeout> };
+type Seat = { operationId: string; owner: TurnOwner; session: string; confirmed: boolean; renewed: boolean; timer: ReturnType<typeof setTimeout> };
 
 /** Shared VPS person control participates in the same FIFO desktop queue as bot turns. */
 export class SharedVpsSeat {
@@ -53,12 +53,12 @@ export class SharedVpsSeat {
     return Boolean(seat && seat.session === session && this.owns(alias, seat.owner.generation));
   }
 
-  touch(alias: string, lease: string, session?: string): void {
+  touch(alias: string, lease: string, session?: string, renew = false): void {
     if (!this.owns(alias, lease, session)) return;
     const seat = this.seats.get(alias);
-    if (!seat) return;
+    if (!seat || seat.renewed && !renew) return;
     clearTimeout(seat.timer);
-    seat.timer = setTimeout(() => this.release(alias, lease), LEASE_IDLE_MS);
+    seat.timer = setTimeout(() => this.release(alias, lease), seat.renewed ? 60_000 : LEASE_IDLE_MS);
     seat.timer.unref?.();
   }
 
@@ -101,7 +101,7 @@ export class SharedVpsSeat {
             catch (error) { this.control.releaseLease(sharedVpsControlKey(alias), lease); throw error; }
             const timer = setTimeout(() => this.release(alias, lease), LEASE_IDLE_MS);
             timer.unref?.();
-            this.seats.set(alias, { operationId, owner, session, confirmed: !provisional, timer });
+            this.seats.set(alias, { operationId, owner, session, confirmed: !provisional, renewed: false, timer });
             releaseClaim = false;
             return { held: true, owned: true, acquired: acquired.acquired };
           }
@@ -125,7 +125,7 @@ export class SharedVpsSeat {
     }
   }
 
-  async respond(alias: string, action: string, lease: string | undefined, session: string, changing: boolean, closed: () => boolean, signal: AbortSignal, valid: () => boolean = () => true): Promise<{ status: number; body: Record<string, unknown> } | null> {
+  async respond(alias: string, action: string, lease: string | undefined, session: string, changing: boolean, closed: () => boolean, signal: AbortSignal, valid: () => boolean = () => true, observe = false): Promise<{ status: number; body: Record<string, unknown> } | null> {
     const key = sharedVpsControlKey(alias);
     if (action === "take") {
       if (!lease) return { status: 400, body: { error: "Shared desktop control requires a control lease" } };
@@ -150,25 +150,31 @@ export class SharedVpsSeat {
       }
     }
     if (action === "release") {
+      if (!lease) return { status: 400, body: { error: "Shared desktop release requires its control lease" } };
       const released = this.release(alias, lease, session);
       return { status: 200, body: { ...this.control.snapshot(key), released } };
     }
+    if (action === "renew" && lease) {
+      const owned = this.owns(alias, lease, session);
+      if (owned) { this.seats.get(alias)!.renewed = true; this.touch(alias, lease, session, true); }
+      return { status: 200, body: { ...this.control.snapshot(key), owned } };
+    }
     if (action === "check" && lease) {
-      this.touch(alias, lease, session);
+      if (!observe) this.touch(alias, lease, session);
       return { status: 200, body: { ...this.control.snapshot(key), owned: this.owns(alias, lease, session), queuePosition: this.resources.waitPosition(sharedVpsResource(alias), this.owner(alias, lease, session)) ?? null } };
     }
-    return { status: 400, body: { error: "action must be take, release, or check" } };
+    return { status: 400, body: { error: "action must be take, release, renew, or check" } };
   }
 
   async respondHttp(res: ServerResponse, input: {
-    alias: string; action: string; lease?: string; session: string; changing: boolean; valid: () => boolean;
+    alias: string; action: string; lease?: string; session: string; changing: boolean; valid: () => boolean; observe?: boolean;
   }): Promise<{ status: number; body: Record<string, unknown> } | null> {
     const cancelled = new AbortController();
     const onClose = () => cancelled.abort();
     if (input.action === "take") res.once("close", onClose);
     try {
       return await this.respond(input.alias, input.action, input.lease, input.session, input.changing,
-        () => cancelled.signal.aborted || res.destroyed, cancelled.signal, input.valid);
+        () => cancelled.signal.aborted || res.destroyed, cancelled.signal, input.valid, input.observe === true);
     } finally { if (input.action === "take") res.off("close", onClose); }
   }
 

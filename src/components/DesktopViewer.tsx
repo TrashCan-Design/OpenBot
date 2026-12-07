@@ -34,6 +34,19 @@ export function DesktopViewer() {
   const params = new URLSearchParams(hash.slice(1));
   const target = params.get("target");
   const threadId = params.get("threadId");
+  const botId = params.get("botId"), controlLeaseId = params.get("controlLeaseId");
+
+  useEffect(() => {
+    if (!botId || !controlLeaseId) return;
+    let released = false;
+    const release = () => {
+      if (released) return; released = true;
+      const query = threadId ? `?${new URLSearchParams({ threadId })}` : "";
+      void fetch(`/api/bots/${encodeURIComponent(botId)}/computer/control${query}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "release", controlLeaseId }), keepalive: true }).catch(() => {});
+    };
+    window.addEventListener("pagehide", release);
+    return () => { window.removeEventListener("pagehide", release); release(); };
+  }, [botId, controlLeaseId, threadId]);
 
   useEffect(() => {
     setClipboard("");
@@ -49,6 +62,7 @@ export function DesktopViewer() {
     setConnection("connecting");
     void connectDesktop(screen.current!, target ?? "", {
       threadId,
+      botId, controlLeaseId, renewLease: true,
       signal: controller.signal,
       events: { connected: () => setConnection("connected"), disconnected: () => setConnection("disconnected"), clipboard: setClipboard },
     }).then((connected) => {
@@ -73,7 +87,7 @@ export function DesktopViewer() {
       window.removeEventListener("pageshow", restore);
       document.title = oldTitle;
     };
-  }, [target, threadId, attempt]);
+  }, [target, threadId, botId, controlLeaseId, attempt]);
 
   useEffect(() => {
     if (rfb.current) {

@@ -1,4 +1,5 @@
 {
+  "browser.control.readOnly": "Salt okunur",
   "whop.description": "Whop'un resmi entegrasyonu üzerinden ürünler, ödeme bağlantıları, üyelikler ve ödemeler.",
   "whop.otherAppsSetup": "Whop bağlı. Diğer uygulamaları kullanmak için bağlantı hizmetini kurun veya geri yükleyin.",
   "whop.connect": "Whop'u bağla",

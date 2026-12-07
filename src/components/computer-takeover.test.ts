@@ -1,7 +1,10 @@
 // @vitest-environment happy-dom
 // A provider-hosted desktop opened from plain web lives in its own tab, which the app can only watch from outside.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openProviderDesktop } from "./computer-takeover";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { openProviderDesktop, useComputerTakeover } from "./computer-takeover";
+import { closeAllNativeDesktopViewers, nativeDesktopViewerStateClosed } from "@/lib/remote-desktop";
 
 type FakeTab = { closed: boolean; opener: unknown; location: { replace: ReturnType<typeof vi.fn> }; close: () => void };
 let tab: FakeTab;
@@ -18,13 +21,31 @@ beforeEach(() => {
   vi.stubGlobal("ogb", undefined);
   vi.spyOn(window, "open").mockImplementation(() => tab as unknown as Window);
 });
-afterEach(() => {
+afterEach(async () => {
+  await closeAllNativeDesktopViewers();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe("a provider desktop's own tab", () => {
+  it("registers a native provider window under a unique captured lease and task", async () => {
+    const viewer = { open: vi.fn(async (_url: string, _title: string, _contextId: string) => true), close: vi.fn(async (_contextId: string) => true) }, calls: Array<{ path: string; action?: string; lease?: string }> = [];
+    vi.stubGlobal("ogb", { desktopViewer: viewer });
+    await openProviderDesktop({ botId: "scout", threadId: "captured-task", title: "Scout", held: false, request, join: async () => { throw new Error("native joins must use the captured request"); }, current: () => true,
+      nativeRequest: async (path, init) => { const body = JSON.parse(String(init.body)); calls.push({ path, action: body.action, lease: body.controlLeaseId }); return path.includes("/control?") ? { held: body.action !== "release", owned: body.action !== "release" } : { joinUrl: "https://desktop.invalid/scout" }; },
+    });
+    const context = viewer.open.mock.calls[0]![2];
+    expect(context).toMatch(/^desktop-[a-f0-9]{36}$/); expect(context).not.toBe("scout");
+    expect(calls.map(call => call.action).filter(Boolean)).toEqual(["take", "renew"]);
+    expect(calls.every(call => new URL(call.path, "http://fixture").searchParams.get("threadId") === "captured-task")).toBe(true);
+    expect(requests).toEqual([]);
+    await expect(nativeDesktopViewerStateClosed("scout")).resolves.toBeUndefined();
+    await nativeDesktopViewerStateClosed(context);
+    expect(calls.filter(call => call.action === "release")).toEqual([{ path: expect.stringContaining("threadId=captured-task"), action: "release", lease: calls[0]!.lease }]);
+    expect(viewer.close).toHaveBeenCalledWith(context);
+  });
+
   it("opens inside the click, cut off from the app, and closing it gives the computer back", async () => {
     await openProviderDesktop({
       botId: "scout", title: "Scout's live desktop", held: false, request, current: () => true,
@@ -63,5 +84,29 @@ describe("a provider desktop's own tab", () => {
     tab.closed = true;
     await vi.advanceTimersByTimeAsync(2_000);
     expect(requests).toEqual([]);
+  });
+});
+
+describe("mounted desktop control renewal", () => {
+  it("renews only its captured lease and leaves an expired hold without taking it again", async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response("{}")); vi.stubGlobal("fetch", fetch);
+    let owned = true, control!: ReturnType<typeof useComputerTakeover>;
+    const request = vi.fn(async (_action: "take" | "release" | "renew", _lease?: string) => ({ held: owned, owned }));
+    function Fixture() { control = useComputerTakeover({ botId: "scout", threadId: "actual-thread", session: "fixture", held: true, request, viewerClose: null }); return null; }
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(createElement(Fixture)));
+      await act(async () => { await control.take(); });
+      const id = control.leaseId;
+      expect(id).toMatch(/^[0-9a-f]{36}$/);
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      expect(request).toHaveBeenLastCalledWith("renew", id);
+      owned = false;
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      expect(control.here).toBe(false);
+      expect(fetch).toHaveBeenCalledWith("/api/bots/scout/computer/control?threadId=actual-thread", expect.objectContaining({ body: JSON.stringify({ action: "release", controlLeaseId: id }) }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(40_000); });
+      expect(request.mock.calls.map(call => call[0])).toEqual(["take", "renew", "renew"]);
+    } finally { await act(async () => root.unmount()); }
   });
 });

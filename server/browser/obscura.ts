@@ -231,6 +231,11 @@ export class ObscuraMcpClient {
     if (!current) throw new Error("Native browser calls require fresh operation authority.");
     if (nativeRequiresEscalation(params)) { this.#invalid = true; this.#epoch = randomUUID().replaceAll("-", ""); throw new NativeBrowserEscalationError(); }
   }
+  invalidateReferences(current: () => void): void {
+    this.#assert(current);
+    if (this.#busy) throw new Error("The native browser has an active operation.");
+    this.#epoch = randomUUID().replaceAll("-", "");
+  }
   async #discard(): Promise<void> {
     const transport = this.#transport;
     this.#retiringTransport = transport;

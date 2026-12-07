@@ -6,9 +6,11 @@ import { join } from "node:path";
 import type { InstanceConfigMap } from "./contracts.ts";
 import { resolveClaudeConfigDir } from "./drivers/claude.ts";
 import { codexHome } from "./drivers/codex-identity.ts";
-import { harnessHome, sealedFixture } from "./env-path.ts";
+import { augmentedPath, harnessHome, sealedFixture } from "./env-path.ts";
+import { antigravityMetadata, type AntigravityMetadata } from "./drivers/antigravity-account.ts";
+import { antigravityProfileDirectory } from "./drivers/antigravity-acp.ts";
 
-export type PlanDriver = "claude" | "codex" | "grok";
+export type PlanDriver = "claude" | "codex" | "grok" | "antigravity";
 
 export interface PlanWindow {
   available: boolean;
@@ -61,6 +63,7 @@ export interface PlanAccount {
   driver: PlanDriver;
   environment: Record<string, string | undefined>;
   configDir?: string;
+  tokenPath?: string;
 }
 
 export interface PlanCredential {
@@ -89,6 +92,7 @@ export interface PlanUsageDeps {
   credentials: CredentialReader;
   now?: () => number;
   timeoutMs?: number;
+  antigravity?: (account: PlanAccount) => Promise<AntigravityMetadata | undefined>;
 }
 
 export interface CredentialSource {
@@ -123,12 +127,14 @@ const DRIVER_OF: Record<string, PlanDriver> = {
   claudeAgent: "claude",
   codex: "codex",
   grokAgent: "grok",
+  antigravityAgent: "antigravity",
 };
 
 const PRODUCT_NAME: Record<PlanDriver, string> = {
   claude: "Claude",
   codex: "Codex",
   grok: "Grok",
+  antigravity: "Antigravity",
 };
 
 export function planAccountsFromInstances(instances: InstanceConfigMap): PlanAccount[] {
@@ -144,6 +150,7 @@ export function planAccountsFromInstances(instances: InstanceConfigMap): PlanAcc
       driver,
       environment: { ...entry.environment },
       ...(configDir ? { configDir } : {}),
+      ...(driver === "antigravity" ? { tokenPath: join(antigravityProfileDirectory(id), "antigravity-acp", "acp_token.json") } : {}),
     });
   }
   return accounts;
@@ -265,17 +272,21 @@ export async function loadPlanUsage(input: {
   credentials?: CredentialReader;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  antigravity?: PlanUsageDeps["antigravity"];
 }): Promise<PlanUsageReport> {
   const now = input.now ?? Date.now();
   const key = planUsageCacheKey(input.accounts);
   if (!input.refresh && cachedReport && cachedReport.key === key && now - cachedReport.at < PLAN_USAGE_CACHE_MS) {
-    return cachedReport.report;
+    const report = cachedReport.report;
+    const native = await Promise.all(input.accounts.filter(account => account.driver === "antigravity").map(account => fetchProvider(account, { fetch: input.fetch ?? globalThis.fetch, credentials: input.credentials ?? defaultCredentialReader(input.env), now: () => now, antigravity: input.antigravity })));
+    return native.length ? { ...report, providers: report.providers.map(row => native.find(current => current.id === row.id) ?? row) } : report;
   }
   const report = await fetchPlanUsage(input.accounts, {
     fetch: input.fetch ?? ((url, init) => globalThis.fetch(url, init)),
     credentials: input.credentials ?? defaultCredentialReader(input.env),
     now: () => now,
     timeoutMs: input.timeoutMs,
+    antigravity: input.antigravity,
   });
   cachedReport = { at: now, key, report };
   return report;
@@ -602,7 +613,7 @@ function planUsageCacheKey(accounts: PlanAccount[]): string {
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
       .map(([name, value]) => `${name}=${value}`)
       .join("\n");
-    return [account.id, account.driver, account.name, account.configDir ?? "", environment].join("\u0000");
+    return [account.id, account.driver, account.name, account.configDir ?? "", account.tokenPath ?? "", environment].join("\u0000");
   }).join("\n");
 }
 
@@ -786,6 +797,13 @@ function okRow(account: PlanAccount, windows: PlanWindows): PlanProviderRow {
 }
 
 async function fetchProvider(account: PlanAccount, deps: PlanUsageDeps): Promise<PlanProviderRow> {
+  if (account.driver === "antigravity") {
+    try {
+      const metadata = await (deps.antigravity ? deps.antigravity(account) : account.tokenPath ? antigravityMetadata(account.tokenPath, { environment: { ...process.env, ...account.environment, PATH: account.environment.PATH ?? augmentedPath() } }) : undefined);
+      return metadata ? okRow(account, { plan: null, fiveHour: closedWindow(), weekly: closedWindow(), extra: [], models: metadata.usage.groups.map(group => ({ name: group.name, windows: group.windows.map(window => ({ label: window.window === "5h" ? "5-hour" : "Weekly", remainingPercent: window.remainingFraction * 100, usedPercent: (1 - window.remainingFraction) * 100, resetsAt: window.resetsAt })) })) })
+        : errorRow(account, "Antigravity CLI metadata is unavailable for this isolated account");
+    } catch { return errorRow(account, "Antigravity CLI metadata is unavailable for this isolated account"); }
+  }
   let credential: PlanCredential;
   try {
     credential = await deps.credentials.read(account);

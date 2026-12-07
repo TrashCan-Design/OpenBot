@@ -10,6 +10,40 @@ function deferred<T = void>() {
 }
 
 describe("runtime backend transitions", () => {
+  it("carries the surviving lifecycle actor through idle export and physical closure without a replacement spec", async () => {
+    vi.useFakeTimers(); const actor = { botId: "survivor", threadId: "actual-thread" }, seen: unknown[] = [];
+    const runtime = new BrowserRuntime({ closeBrowser: async (_session, spec, current, owner) => { current!(); expect(spec).toEqual(old); seen.push(owner); return true; } });
+    try {
+      runtime.watch("actor-close", old)(); await vi.advanceTimersByTimeAsync(20);
+      runtime.onIdleClose(async (_session, current, owner) => { current!(); await Promise.resolve(); current!(); seen.push(owner); });
+      expect(await runtime.closeIfIdle("actor-close", 10, old, () => {}, actor)).toBe(true);
+      expect(seen).toEqual([actor, actor]);
+    } finally { await runtime.closeAll(); vi.useRealTimers(); }
+  });
+
+  it("passes fresh close authority into idle export and aborts before native destruction when it changes", async () => {
+    vi.useFakeTimers(); const exported = deferred(), closeBrowser = vi.fn(async () => true);
+    const runtime = new BrowserRuntime({ closeBrowser }); let current = true;
+    try {
+      runtime.watch("guarded-idle", old)(); await vi.advanceTimersByTimeAsync(20);
+      runtime.onIdleClose(async (_session, guard) => { expect(guard).toBeTypeOf("function"); guard!(); await exported.promise; guard!(); });
+      const closing = runtime.closeIfIdle("guarded-idle", 10, old, () => { if (!current) throw new Error("lease changed"); });
+      const refused = expect(closing).rejects.toThrow("lease changed"); current = false; exported.resolve(); await refused;
+      expect(closeBrowser).not.toHaveBeenCalled(); expect(runtime.working("guarded-idle")).toBe(false);
+    } finally { await runtime.closeAll(); vi.useRealTimers(); }
+  });
+
+  it("guards inside an awaited native close and leaves no idle barrier after cancellation", async () => {
+    vi.useFakeTimers(); const started = deferred(), finish = deferred(); let current = true, destroyed = false;
+    const runtime = new BrowserRuntime({ closeBrowser: async (_session, _spec, guard) => { started.resolve(); await finish.promise; guard!(); destroyed = true; return true; } });
+    try {
+      runtime.watch("guarded-native", old)(); await vi.advanceTimersByTimeAsync(20);
+      const closing = runtime.closeIfIdle("guarded-native", 10, old, () => { if (!current) throw new Error("generation changed"); });
+      const refused = expect(closing).rejects.toThrow("generation changed"); await started.promise; current = false; finish.resolve(); await refused;
+      expect(destroyed).toBe(false); await runtime.settled("guarded-native"); expect(runtime.working("guarded-native")).toBe(false);
+    } finally { await runtime.closeAll(); vi.useRealTimers(); }
+  });
+
   it("preserves the old browser when its caller is canceled during export", async () => {
     const closeBrowser = vi.fn(async () => true), exported = deferred();
     const runtime = new BrowserRuntime({ closeBrowser });

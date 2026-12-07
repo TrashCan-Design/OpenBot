@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { TurnResources } from "../turn-resources.ts";
 import { createNativeDesktopAdmission, personHoldsDesktopSeat } from "./native-browser-admission.ts";
 import { ComputerControl } from "../computer-control.ts";
@@ -7,12 +7,66 @@ const context = { botId: "bot", session: "session", threadId: "thread", dataDir:
 function fixture() {
   const resources = new TurnResources(), generations = new Map([["thread", "generation"]]);
   const owner = { threadId: "thread", generation: "generation" }, resource = "computer:vm:bot-fixture";
-  const state = { held: false, busy: false, bound: undefined as string | undefined, audience: "team" as "team" | "member:other" };
-  const admission = createNativeDesktopAdmission({ resources, generations, audienceOf: () => state.audience, resource: () => resource, humanHeld: () => state.held, busy: () => state.busy, boundComputer: () => state.bound, bind: async (caller, key) => { if (!resources.claim(key, caller)) throw new Error("blocked"); state.bound = key; } });
+  const state = { held: false, controls: false, busy: false, bound: undefined as string | undefined, audience: "team" as "team" | "member:other" };
+  const admission = createNativeDesktopAdmission({ resources, generations, audienceOf: () => state.audience, resource: () => resource, humanHeld: () => state.held, humanControls: () => state.controls, busy: () => state.busy, boundComputer: () => state.bound, bind: async (caller, key) => { if (!resources.claim(key, caller)) throw new Error("blocked"); state.bound = key; } });
   return { admission, resources, generations, state, owner, resource };
 }
 
 describe("native desktop admission", () => {
+  it("admits only a captured actual human hold for read-only export without granting automation or free-seat egress", () => {
+    const value = fixture(); value.state.held = true;
+    expect(() => value.admission.guestExportCurrent(context)).toThrow("held");
+    value.state.controls = true; value.admission.guestExportCurrent(context);
+    expect(() => value.admission.guestCurrent(context)).toThrow("held");
+    expect(value.resources.holder(value.resource)).toBeUndefined();
+    value.resources.claim(value.resource, { threadId: "foreign", generation: "foreign" });
+    expect(() => value.admission.guestExportCurrent(context)).toThrow("Another turn");
+    value.admission.closeAll();
+  });
+
+  it("refuses background egress on a free desktop and requires a live bound turn or held operation", async () => {
+    const value = fixture();
+    expect(() => value.admission.guestEgressCurrent(context)).toThrow("no current turn");
+    value.resources.claim("browser:session", value.owner);
+    expect(() => value.admission.guestEgressCurrent(context)).toThrow("no current turn");
+    await value.admission.guestAdmit(context, () => {});
+    value.admission.guestEgressCurrent(context);
+    expect(() => value.admission.guestEgressCurrent({ ...context, threadId: "another-actor" })).toThrow("no current turn");
+    value.generations.delete(context.threadId);
+    expect(() => value.admission.guestEgressCurrent(context)).toThrow("no longer current");
+    value.admission.closeAll();
+  });
+
+  it("retains an actual human control reservation across completed operations, then revokes egress and releases it", async () => {
+    vi.useFakeTimers();
+    const value = fixture();
+    try {
+      const release = await value.admission.guestAdmit(context, () => {});
+      value.state.controls = true; release?.();
+      expect(value.resources.claim(value.resource, { threadId: "other", generation: "other" })).toBe(false);
+      value.admission.guestEgressCurrent(context);
+      value.state.controls = false;
+      expect(() => value.admission.guestEgressCurrent(context)).toThrow("no current turn");
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(value.resources.holder(value.resource)).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { value.admission.closeAll(); vi.useRealTimers(); }
+  });
+
+  it("keeps a shared profile's human hold for a current member and releases all owned reservations on shutdown", async () => {
+    const value = fixture(), profile = { profileId: "work", partitionId: "work" };
+    const first = await value.admission.guestAdmit({ ...context, profile }, () => {});
+    value.state.controls = true; first?.();
+    const second = await value.admission.guestAdmit({ ...context, profile, botId: "surviving-member", threadId: "other" }, () => {});
+    value.admission.guestEgressCurrent({ ...context, profile, botId: "surviving-member", threadId: "other" });
+    value.admission.closeAll();
+    expect(value.resources.holder(value.resource)).toBeUndefined();
+    const replacement = { threadId: "replacement", generation: "replacement" };
+    value.resources.claim(value.resource, replacement); second?.();
+    expect(value.resources.owns(value.resource, replacement)).toBe(true);
+    expect(() => value.admission.guestEgressCurrent(context)).toThrow("stopped");
+  });
+
   it("preserves both shared desktop control aliases and leaves other seats independent", () => {
     const controls = new ComputerControl();
     controls.take("desktop:local/shared");

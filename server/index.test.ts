@@ -10325,6 +10325,40 @@ describe("harness HTTP API", () => {
     }
   });
 
+  it("refuses native profile and engine mutations while the exact physical control lease is held", async () => {
+    const configFile = join(home, ".openmausbot", "config.json"), before = JSON.parse(readFileSync(configFile, "utf8"));
+    const profiles = before.browserProfiles ?? [], engine = before.browserEngine ?? { engine: "agent-browser" }, browserEnabled = before.features?.browser !== false;
+    const bot = (await api("POST", "/api/bots")).body.bot, profile = { id: "native-control-guard", name: "Native control guard" };
+    const control = `/api/bots/${bot.id}/computer/control`, lease = "native-profile-control-guard";
+    const dataMode = statSync(dirname(configFile)).mode & 0o7777;
+    try {
+      chmodSync(dirname(configFile), 0o700);
+      expect((await api("PATCH", "/api/config", { features: { browser: true }, browserEngine: { engine: "dual" }, browserProfiles: [...profiles, profile] })).status).toBe(200);
+      expect((await api("PATCH", `/api/bots/${bot.id}`, { browserProfile: profile.id, browser: true })).status).toBe(200);
+      expect((await api("POST", control, { action: "take", controlLeaseId: lease })).body).toMatchObject({ held: true, owned: true, acquired: true });
+      const saved = JSON.parse(readFileSync(configFile, "utf8"));
+      for (const patch of [{ browserProfiles: profiles }, { browserProfiles: [...profiles, { ...profile, browser: "chrome" }] }, { browserEngine: { engine: "chrome" } }]) {
+        const blocked = await api("PATCH", "/api/config", patch);
+        expect(blocked.status).toBe(409); expect(blocked.body.error).toMatch(/named browser desktop.*release its control/i);
+        const retained = JSON.parse(readFileSync(configFile, "utf8"));
+        expect(retained.browserEngine).toEqual(saved.browserEngine); expect(retained.browserProfiles).toEqual(saved.browserProfiles);
+        expect((await api("POST", control, { action: "check", controlLeaseId: lease })).body).toMatchObject({ held: true, owned: true });
+      }
+      expect((await api("POST", control, { action: "release", controlLeaseId: lease })).body).toMatchObject({ held: false, released: true });
+      const deleted = await api("PATCH", "/api/config", { browserProfiles: profiles });
+      const cleanup = stderr.split("\n").filter(line => /cleanup|native|shared browser|ENOENT|canonical/i.test(line)).slice(-12).join("\n")
+        .replace(/https?:\/\/\S+/g, "<url>").replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, "<email>").replace(/[A-Za-z0-9_-]{40,}/g, "<opaque>");
+      const scopeModes = [dirname(configFile), join(dirname(configFile), "browser-profiles")].filter(existsSync).map(path => ({ path: path === dirname(configFile) ? "data" : "recipients", mode: (statSync(path).mode & 0o7777).toString(8), uid: statSync(path).uid }));
+      expect(deleted.status, `${JSON.stringify(deleted.body)}; cleanup: ${cleanup}; modes: ${JSON.stringify(scopeModes)}`).toBe(200);
+      expect((await api("GET", "/api/bots?messages=0")).body.bots.find((candidate: { id: string }) => candidate.id === bot.id)).not.toHaveProperty("browserProfile");
+    } finally {
+      await api("POST", control, { action: "release", controlLeaseId: lease }).catch(() => undefined);
+      await api("PATCH", "/api/config", { features: { browser: browserEnabled }, browserProfiles: profiles, browserEngine: engine }).catch(() => undefined);
+      await api("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
+      chmodSync(dirname(configFile), dataMode);
+    }
+  });
+
   it("does not remove a browser profile from a bot whose turn is active", async () => {
     const bot = (await api("POST", "/api/bots")).body.bot;
     try {

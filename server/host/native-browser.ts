@@ -1,10 +1,9 @@
-import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { mkdtemp, lstat, readdir, unlink, rmdir } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { createConnection, type Socket } from "node:net";
 import { Duplex } from "node:stream";
-import { promisify } from "node:util";
 
 import { browserEngineEncryptionKey, resolveAgentBrowserBinary, closeBrowserSession } from "../browser-engine.ts";
 import { browserRuntimeEnv } from "../browser-runtime-env.ts";
@@ -15,31 +14,41 @@ import { createObscuraSession, resolveObscuraBinary, obscuraProcessEnv, purgeObs
 import type { NativeProfileAclTools } from "../browser/native-state.ts";
 import { browserEgress } from "../browser/egress/registry.ts";
 import { openQutebrowserExportTransport } from "../browser-dual-transport.ts";
-import { IMAGE, OPENBOT_IMAGE_LAYER_LABEL, dockerSecurityIsHardened, imageLabelsMatch, containerOwnershipLabelsMatch, qutebrowserProfileMount, perBotLocalVmTarget, type LocalVmTarget } from "../container-computer.ts";
-import { OPENBOT_VPS_CONTAINER_LABEL, OPENBOT_VPS_MANAGED_LABEL, vpsContainerName, vpsDockerArgs } from "../vps-computer.ts";
-import { vpsBrowserProfileMount, purgeGuestBrowserProfileProgram, discoverGuestBrowserProfilesProgram, retainedBrowserProfilesExist } from "../vps-browser-profile.ts";
-import { vpsSshAlias, type AppConfig } from "../config.ts";
+import { IMAGE, OPENBOT_IMAGE_LAYER_LABEL, dockerSecurityIsHardened, imageLabelsMatch, containerOwnershipLabelsMatch, qutebrowserProfileMount, perBotLocalVmTarget, containerComputerAction, containerComputerStatus, type CommandRunner, type LocalVmTarget } from "../container-computer.ts";
+import { OPENBOT_VPS_CONTAINER_LABEL, OPENBOT_VPS_MANAGED_LABEL, vpsContainerName, vpsDockerArgs, vpsComputerAction } from "../vps-computer.ts";
+import { vpsBrowserProfileMount, purgeGuestBrowserProfileProgram, discoverGuestBrowserProfilesProgram, retainedBrowserProfilesExist, readNativeProfileBinding, saveNativeProfileBinding, type NativeProfileBinding } from "../vps-browser-profile.ts";
+import { DATA_DIR, vpsSshAlias, type AppConfig } from "../config.ts";
+import { prepareVpsSsh, type VpsSshSetup } from "../vps-ssh.ts";
+import { runVpsCommand, openGuardedSocksBridge } from "../vps-tunnel.ts";
 import { augmentedPath } from "../env-path.ts";
 import { killCliTree, spawnCli } from "../procs.ts";
 import { deleteBrowserAuthVault, deleteBrowserAuthVaultBot, browserAuthVaultBotDirectory } from "../browser/auth-vault.ts";
+import { browserAuthRecipient, browserRecipientOwnerId, browserRecipientDataDir, browserRecipientVaultId, prepareBrowserRecipientDataDir, withBrowserProfileDataLock, captureBrowserProfileData, type BrowserProfileIdentity } from "../browser-profile-scope.ts";
 import type { Audience } from "../audience.ts";
 import { DualBrowserUnavailableError, type DualBrowserBackend, type DualBrowserContext, type DualBrowserProvider } from "./dual-browser.ts";
 
-const run = promisify(execFile);
 interface NativeSpecBinding {
+  logicalSession: string;
   check(): void;
   spec: BrowserSpawnSpec;
-  run<T>(current: () => void, run: (guard: () => void) => Promise<T>): Promise<T>;
+  run<T>(current: () => void, run: (guard: () => void) => Promise<T>, viewerCurrent?: () => void): Promise<T>;
 }
+export { qutebrowserGuestPrograms } from "./native-browser-guest.ts";
+import { QUTE_BOOTSTRAP, GUEST_PROBE, GUEST_LAUNCH, GUEST_DISCOVER, GUEST_VERIFY, GUEST_STOP, GUEST_PROXY } from "./native-browser-guest.ts";
+
 const nativeSpecs = new Map<string, NativeSpecBinding>();
 const controllerIdentities = new Map<string, { identity: string; approved: boolean }>();
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-const sameContext = (a: DualBrowserContext, b: DualBrowserContext) => a.session === b.session && a.botId === b.botId && a.threadId === b.threadId && a.dataDir === b.dataDir;
+const sameRecipient = (a: DualBrowserContext, b: DualBrowserContext) => a.session === b.session && a.dataDir === b.dataDir && JSON.stringify(browserAuthRecipient(a)) === JSON.stringify(browserAuthRecipient(b));
+const sameContext = (a: DualBrowserContext, b: DualBrowserContext) => sameRecipient(a, b) && a.botId === b.botId && a.threadId === b.threadId && a.profile?.profileId === b.profile?.profileId;
+const storageContext = (context: DualBrowserContext) => ({ ...context, botId: browserRecipientVaultId(context), dataDir: browserRecipientDataDir(context.dataDir, context), threadId: context.profile ? context.session : context.threadId });
+const physicalContext = (context: DualBrowserContext) => ({ ...context, botId: browserRecipientOwnerId(context), dataDir: browserRecipientDataDir(context.dataDir, context) });
 
-function verifiedLaunchRecord(value: unknown, generation: string): Record<string, unknown> & { port: number } {
+function verifiedLaunchRecord(value: unknown, generation: string, retainedLegacy = false): Record<string, unknown> & { port: number } {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Qutebrowser process acknowledgement.");
   const row = value as Record<string, unknown>, args = row.args;
-  if (row.generation !== generation || typeof row.start !== "string" || !/^\d{1,32}$/.test(row.start) || !Number.isSafeInteger(row.pid) || Number(row.pid) <= 1 || !Number.isSafeInteger(row.profileFd) || Number(row.profileFd) < 3 || !Number.isSafeInteger(row.profileDevice) || !Number.isSafeInteger(row.profileInode) || Number(row.profileInode) <= 0 || !Number.isInteger(row.port) || Number(row.port) < 1024 || Number(row.port) > 65535 || !Array.isArray(args) || args.length > 100 || args.some(arg => typeof arg !== "string" || arg.includes("\0") || arg.length > 4096) || !["/opt/openbot-browser/bin/python", "/opt/openbot-browser/bin/python3.13"].includes(args[0]) || args[1] !== "/usr/local/bin/qutebrowser" || args.filter(arg => arg === "--basedir").length !== 1 || args[args.indexOf("--basedir") + 1] !== `/proc/${row.pid}/fd/${row.profileFd}`) throw new Error("Invalid owned Qutebrowser process acknowledgement.");
+  const entryPoint = Array.isArray(args) && (args[1] === "-I" && args[2] === "-c" && args[3] === QUTE_BOOTSTRAP && args[4] === "/usr/local/bin/qutebrowser" || retainedLegacy && args[1] === "/usr/local/bin/qutebrowser");
+  if (row.generation !== generation || typeof row.start !== "string" || !/^\d{1,32}$/.test(row.start) || !Number.isSafeInteger(row.pid) || Number(row.pid) <= 1 || !Number.isSafeInteger(row.profileFd) || Number(row.profileFd) < 3 || !Number.isSafeInteger(row.profileDevice) || !Number.isSafeInteger(row.profileInode) || Number(row.profileInode) <= 0 || !Number.isInteger(row.port) || Number(row.port) < 1024 || Number(row.port) > 65535 || !Array.isArray(args) || args.length > 100 || args.some(arg => typeof arg !== "string" || arg.includes("\0") || arg.length > 4096) || !["/opt/openbot-browser/bin/python", "/opt/openbot-browser/bin/python3.13"].includes(args[0]) || !entryPoint || args.filter(arg => arg === "--basedir").length !== 1 || args[args.indexOf("--basedir") + 1] !== `/proc/${row.pid}/fd/${row.profileFd}`) throw new Error("Invalid owned Qutebrowser process acknowledgement.");
   return { ...row, args: [...args], port: Number(row.port) };
 }
 
@@ -63,263 +72,46 @@ export function qutebrowserRuntimeSpec(spec: BrowserSpawnSpec): BrowserSpawnSpec
   const bound = nativeSpecs.get(spec.args[0]);
   if (!bound) return;
   bound.check();
-  if (bound.spec.env.AGENT_BROWSER_SESSION !== spec.env.AGENT_BROWSER_SESSION) return;
+  if (bound.logicalSession !== spec.env.AGENT_BROWSER_SESSION) return;
   return { command: bound.spec.command, args: [...bound.spec.args], env: { ...bound.spec.env } };
 }
 
-export async function withQutebrowserAdmission<T>(spec: BrowserSpawnSpec, current: () => void, run: (guard: () => void) => Promise<T>): Promise<T> {
-  current();
+export async function withQutebrowserAdmission<T>(spec: BrowserSpawnSpec, current: () => void, run: (guard: () => void) => Promise<T>, options?: { viewerCurrent(): void }): Promise<T> {
+  current(); options?.viewerCurrent();
   if (spec.env.AGENT_BROWSER_NAMESPACE !== "qutebrowser") { const result = await run(current); current(); return result; }
   if (spec.command !== "openbot-qutebrowser-native" || spec.args.length !== 1) throw new Error("Native desktop operation requires its captured provider binding.");
   const binding = nativeSpecs.get(spec.args[0]);
-  if (!binding || binding.spec.env.AGENT_BROWSER_SESSION !== spec.env.AGENT_BROWSER_SESSION) throw new Error("Native desktop operation generation changed.");
-  return binding.run(current, run);
+  if (!binding || binding.logicalSession !== spec.env.AGENT_BROWSER_SESSION) throw new Error("Native desktop operation generation changed.");
+  return binding.run(current, run, options?.viewerCurrent);
 }
 
-const GUEST_PROBE = `import os,sys,subprocess,json
-if os.uname().machine != 'x86_64': raise RuntimeError('unverified native architecture')
-for p in ['/usr/local/bin/qutebrowser','/usr/bin/socat','/usr/bin/sqlite3','/etc/qutebrowser/config.py']:
- if not os.path.isfile(p): raise RuntimeError('missing native prerequisite')
-print(json.dumps({'qute':subprocess.check_output(['/opt/openbot-browser/bin/python','-c','import importlib.metadata; print(importlib.metadata.version("qutebrowser"))'],text=True).strip()}))`;
 
-const GUEST_OWNER_CHECK = `def reconcile_owner(profile,root):
- owner=os.path.join(root,'.openbot-owner')
- try: before=os.lstat(owner)
- except FileNotFoundError: return
- if not stat.S_ISREG(before.st_mode) or before.st_uid!=os.getuid() or before.st_nlink!=1 or before.st_mode & 0o077: raise RuntimeError('invalid existing profile owner')
- try:
-  handle=os.open(owner,os.O_RDONLY|os.O_NOFOLLOW)
-  with os.fdopen(handle) as source: previous=json.loads(source.read(65537))
- except (ValueError,UnicodeError): previous={}
- pid=previous.get('pid',previous.get('launcherPid')); born=previous.get('start',previous.get('launcherStart'))
- if isinstance(pid,int) and pid>1 and isinstance(born,str):
-  try:
-   fields=open('/proc/'+str(pid)+'/stat').read().rsplit(')',1)[1].split()
-   if fields[0] not in ['Z','X'] and fields[19]==born: raise RuntimeError('the existing profile owner is still alive')
-  except FileNotFoundError: pass
- for name in os.listdir('/proc'):
-  if not name.isdecimal() or int(name)==os.getpid(): continue
-  base='/proc/'+name
-  try:
-   fields=open(base+'/stat').read().rsplit(')',1)[1].split()
-   if fields[0] in ['Z','X'] or os.stat(base).st_uid!=os.getuid(): continue
-   for number in os.listdir(base+'/fd'):
-    try:
-     target=os.readlink(base+'/fd/'+number).removesuffix(' (deleted)')
-     if target==profile or target.startswith(profile+'/'): raise RuntimeError('the profile still has a live process')
-    except FileNotFoundError: pass
-  except FileNotFoundError: pass
-  except PermissionError:
-   try:
-    if open(base+'/stat').read().rsplit(')',1)[1].split()[0] not in ['Z','X']: raise
-   except FileNotFoundError: pass
- if os.lstat(owner).st_ino!=before.st_ino: raise RuntimeError('profile owner changed during reconciliation')
- os.unlink(owner)`;
-
-function guardedGuestLaunch(body: string): string {
-  const [imports, ...lines] = body.split("\n");
-  return `${imports}\nspawned=False\ntry:\n${lines.map(line => ` ${line}`).join("\n")}\nexcept Exception as error:\n print(json.dumps({'uncertain':True} if spawned else {'refused':True,'reason':str(error)}),flush=True)`;
-}
-
-const GUEST_LAUNCH = guardedGuestLaunch(`import os,sys,socket,json,subprocess,time,stat
-${GUEST_OWNER_CHECK}
-profile,generation,proxy,bot_digest,session=sys.argv[1:]
-os.makedirs(profile,mode=0o700,exist_ok=True)
-s=os.lstat(profile)
-if not stat.S_ISDIR(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o077: raise RuntimeError('profile is not private')
-profile_fd=os.open(profile,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-if os.fstat(profile_fd).st_ino!=s.st_ino or os.fstat(profile_fd).st_dev!=s.st_dev: raise RuntimeError('profile changed before launch')
-root='/proc/self/fd/'+str(profile_fd)
-marker=os.path.join(root,'.openbot-profile'); expected_marker='openbot-qutebrowser-v1\\n'+bot_digest+'\\n'+session+'\\nteam\\n'
-try:
- marker_fd=os.open(marker,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
-except FileExistsError:
- marker_fd=os.open(marker,os.O_RDONLY|os.O_NOFOLLOW)
- with os.fdopen(marker_fd) as existing:
-  marker_stat=os.fstat(existing.fileno())
-  if marker_stat.st_uid!=os.getuid() or marker_stat.st_nlink!=1 or marker_stat.st_mode & 0o077 or existing.read(1025)!=expected_marker: raise RuntimeError('native profile recipient changed')
-else:
- with os.fdopen(marker_fd,'w') as created: created.write(expected_marker); created.flush(); os.fsync(created.fileno())
-reconcile_owner(profile,root)
-owner=os.path.join(root,'.openbot-owner')
-fd=os.open(owner,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
-launcher_start=open('/proc/self/stat').read().rsplit(')',1)[1].split()[19]
-os.write(fd,json.dumps({'launcherPid':os.getpid(),'launcherStart':launcher_start,'generation':generation}).encode()); os.fsync(fd)
-probe=socket.socket(); probe.bind(('127.0.0.1',0)); port=probe.getsockname()[1]; probe.close()
-args=['/usr/local/bin/qutebrowser','--no-err-windows','--config-py','/etc/qutebrowser/config.py','--basedir',profile,'--set','content.proxy','socks://127.0.0.1:'+proxy,'--set','content.proxy_dns_requests','true','--qt-flag','remote-debugging-address=127.0.0.1','--qt-flag','remote-debugging-port='+str(port),'--qt-flag','remote-allow-origins=http://127.0.0.1:'+str(port),'--qt-flag','proxy-server=socks5://127.0.0.1:'+proxy,'--qt-flag','proxy-bypass-list=<-loopback>','--qt-flag','webrtc-ip-handling-policy=disable_non_proxied_udp','--qt-flag','force-webrtc-ip-handling-policy=disable_non_proxied_udp','about:blank']
-env={'HOME':'/home/cua','USER':'cua','DISPLAY':':1','XAUTHORITY':'/home/cua/.Xauthority','PATH':'/usr/local/bin:/usr/bin:/bin','QTWEBENGINE_DISABLE_SANDBOX':'1'}
-script="import os,sys; fd=int(sys.argv[1]); args=sys.argv[2:]; base='/proc/'+str(os.getpid())+'/fd/'+str(fd); args[args.index('--basedir')+1]=base; os.environ.update({'HOME':base,'XDG_DATA_HOME':base+'/qt-data','XDG_CONFIG_HOME':base+'/qt-config','XDG_CACHE_HOME':base+'/qt-cache'}); os.execv(args[0],args)"
-try:
- with open(os.path.join(root,'browser.log'),'ab',buffering=0) as log: p=subprocess.Popen(['/opt/openbot-browser/bin/python','-I','-c',script,str(profile_fd),*args],pass_fds=(profile_fd,),stdin=subprocess.DEVNULL,stdout=log,stderr=log,env=env,start_new_session=True)
- spawned=True
- until=time.monotonic()+2
- while True:
-  actual=[a.decode() for a in open('/proc/'+str(p.pid)+'/cmdline','rb').read().split(bytes([0]))[:-1]]
-  if len(actual)>2 and actual[1]=='/usr/local/bin/qutebrowser' and '--basedir' in actual and actual[actual.index('--basedir')+1]=='/proc/'+str(p.pid)+'/fd/'+str(profile_fd): break
-  if time.monotonic()>=until: raise RuntimeError('qutebrowser exec acknowledgement is uncertain')
-  time.sleep(.01)
- start=open('/proc/'+str(p.pid)+'/stat').read().rsplit(')',1)[1].split()[19]
- record={'generation':generation,'pid':p.pid,'start':start,'args':actual,'port':port,'profileDevice':s.st_dev,'profileInode':s.st_ino,'profileFd':profile_fd}
- os.lseek(fd,0,os.SEEK_SET); os.ftruncate(fd,0); os.write(fd,json.dumps(record).encode()); os.fsync(fd)
- print(json.dumps(record),flush=True)
-finally: os.close(fd); os.close(profile_fd)`);
-
-const GUEST_DISCOVER = `import sys,time,json,urllib.request
-port=int(sys.argv[1]); deadline=time.monotonic()+8
-while True:
- try:
-  opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-  with opener.open('http://127.0.0.1:'+str(port)+'/json/version',timeout=.5) as response: print(response.read().decode()); break
- except Exception:
-  if time.monotonic()>=deadline: raise
-  time.sleep(.1)`;
-
-const GUEST_VERIFY = `import os,sys,json
-expected=json.loads(sys.argv[1]); pid=expected['pid']
-def identity(p):
- try:
-  fields=open('/proc/'+str(p)+'/stat').read().rsplit(')',1)[1].split()
-  return (fields[19],int(fields[1]),[a.decode() for a in open('/proc/'+str(p)+'/cmdline','rb').read().split(bytes([0]))[:-1]]) if fields[0] not in ['Z','X'] else None
- except FileNotFoundError: return None
-live=identity(pid)
-profile_stat=os.stat('/proc/'+str(pid)+'/fd/'+str(expected['profileFd']))
-if profile_stat.st_dev!=expected['profileDevice'] or profile_stat.st_ino!=expected['profileInode']: raise RuntimeError('profile descriptor identity changed')
-if not live or live[0]!=expected['start'] or live[2]!=expected['args']: raise RuntimeError('browser process identity changed')
-table={}
-for name in os.listdir('/proc'):
- if name.isdecimal():
-  row=identity(int(name))
-  if row: table[int(name)]=row
-tree={pid}
-while True:
- more={p for p,r in table.items() if p not in tree and r[1] in tree}
- if not more: break
- tree.update(more)
-inodes=set()
-for line in open('/proc/net/tcp').readlines()[1:]:
- fields=line.split(); address,port=fields[1].split(':')
- if int(port,16)==expected['port'] and fields[3]=='0A':
-  if address!='0100007F': raise RuntimeError('browser endpoint is not loopback')
-  inodes.add('socket:['+fields[9]+']')
-for p in tree:
- try:
-  for fd in os.listdir('/proc/'+str(p)+'/fd'):
-   try:
-    if os.readlink('/proc/'+str(p)+'/fd/'+fd) in inodes: print('verified'); sys.exit(0)
-   except FileNotFoundError: pass
- except FileNotFoundError: pass
-raise RuntimeError('browser does not own its CDP listener')`;
-
-const GUEST_STOP = `import os,sys,json,time,signal,sqlite3,stat,shutil
-profile,generation,expected_record,purge,budget=sys.argv[1:]; expected_record=json.loads(expected_record); owner=os.path.join(profile,'.openbot-owner')
-try:
- st=os.lstat(owner)
- if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_nlink!=1: raise RuntimeError('invalid owner record')
- with open(owner) as f: saved=json.load(f)
-except FileNotFoundError: sys.exit(0)
-if saved['generation'] != generation or saved != expected_record: raise RuntimeError('foreign generation')
-profile_stat=os.lstat(profile)
-if profile_stat.st_dev!=saved['profileDevice'] or profile_stat.st_ino!=saved['profileInode']: raise RuntimeError('profile directory identity changed')
-def identity(pid):
- try:
-  raw=open('/proc/'+str(pid)+'/stat').read().rsplit(')',1)[1].split()
-  if raw[0] in ['Z','X']: return None
-  return (raw[19],int(raw[1]),open('/proc/'+str(pid)+'/cmdline','rb').read().split(bytes([0]))[:-1],int(raw[3]))
- except FileNotFoundError: return None
-pid=saved['pid']; expected=[a.encode() for a in saved['args']]; live=identity(pid)
-if live and (live[0]!=saved['start'] or live[2]!=expected): raise RuntimeError('process identity changed')
-if live:
- owned_profile=os.stat('/proc/'+str(pid)+'/fd/'+str(saved['profileFd']))
- if owned_profile.st_dev!=saved['profileDevice'] or owned_profile.st_ino!=saved['profileInode']: raise RuntimeError('live process profile identity changed')
-table={}
-for name in os.listdir('/proc'):
- if name.isdecimal():
-  row=identity(int(name))
-  if row: table[int(name)]=row
-tree={p:row for p,row in table.items() if row[3]==pid}
-if live: tree[pid]=live
-while True:
- more={p:r for p,r in table.items() if p not in tree and r[1] in tree}
- if not more: break
- tree.update(more)
-def same(p,row):
- now=identity(p)
- return now and now[0]==row[0] and now[2]==row[2]
-if live:
- os.kill(pid,signal.SIGTERM); until=time.monotonic()+min(3,max(0,float(budget)/1000-1.7))
- while time.monotonic()<until and same(pid,live): time.sleep(.05)
-checkpoint_error=None
-try:
- for relative in ['data/webengine/Cookies','data/webengine/Default/Cookies','data/Cache/Cookies']:
-  db=os.path.join(profile,relative)
-  if os.path.exists(db):
-   if os.path.islink(db) or os.path.commonpath([os.path.realpath(db),os.path.realpath(profile)])!=os.path.realpath(profile): raise RuntimeError('foreign cookie database')
-   with sqlite3.connect('file:'+db+'?mode=rw',uri=True,timeout=.5) as c: c.execute('PRAGMA wal_checkpoint(TRUNCATE);')
-except Exception as error: checkpoint_error=error
-finally:
- for p,row in reversed(list(tree.items())):
-  if same(p,row):
-   try: os.kill(p,signal.SIGKILL)
-   except ProcessLookupError: pass
-if checkpoint_error and purge!='purge': raise checkpoint_error
-if os.lstat(owner).st_ino!=st.st_ino: raise RuntimeError('owner changed')
-os.unlink(owner)
-if purge=='purge':
- directory=os.open(profile,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
- try:
-  st=os.fstat(directory)
-  if st.st_dev!=saved['profileDevice'] or st.st_ino!=saved['profileInode']: raise RuntimeError('profile changed before deletion')
-  for name in os.listdir(directory):
-   entry=os.stat(name,dir_fd=directory,follow_symlinks=False)
-   if stat.S_ISDIR(entry.st_mode): shutil.rmtree(name,dir_fd=directory)
-   else: os.unlink(name,dir_fd=directory)
-  st=os.lstat(profile)
-  if st.st_dev!=saved['profileDevice'] or st.st_ino!=saved['profileInode']: raise RuntimeError('profile changed during deletion')
-  os.rmdir(profile)
- finally: os.close(directory)`;
-
-const GUEST_PROXY = `import socket,threading,sys,json,base64
-lock=threading.Lock(); sockets={}; next_id=0
-server=socket.socket(); server.bind(('127.0.0.1',0)); server.listen(32)
-def send(message):
- with lock: sys.stdout.write(json.dumps(message)+'\\n'); sys.stdout.flush()
-send({'ready':server.getsockname()[1]})
-def read_client(identifier,client):
- try:
-  while True:
-   data=client.recv(32768)
-   if not data: break
-   send({'id':identifier,'data':base64.b64encode(data).decode()})
- finally:
-  sockets.pop(identifier,None); client.close(); send({'id':identifier,'end':True})
-def accept():
- global next_id
- while True:
-  client,_=server.accept()
-  if len(sockets)>=128: client.close(); continue
-  next_id+=1; sockets[next_id]=client; send({'id':next_id,'open':True})
-  threading.Thread(target=read_client,args=(next_id,client),daemon=True).start()
-threading.Thread(target=accept,daemon=True).start()
-try:
- for line in sys.stdin:
-  if len(line)>131072: break
-  message=json.loads(line); client=sockets.get(message['id'])
-  if not client: continue
-  if 'data' in message:
-   try: client.sendall(base64.b64decode(message['data'],validate=True))
-   except OSError: client.close()
-  if message.get('end'):
-   try: client.shutdown(socket.SHUT_RDWR)
-   except OSError: pass
-finally:
- server.close()
- for client in list(sockets.values()): client.close()`;
-
-export const qutebrowserGuestPrograms = Object.freeze({ probe: GUEST_PROBE, launch: GUEST_LAUNCH, discover: GUEST_DISCOVER, verify: GUEST_VERIFY, stop: GUEST_STOP, proxy: GUEST_PROXY, owner: `import os,sys,stat,json\n${GUEST_OWNER_CHECK}\nprofile=sys.argv[1]; reconcile_owner(profile,profile)` });
-
-type Guest = { command: string; prefix: string[]; id: string; profile: string; image: string; daemonId: string; mount: { source: string; destination: string } };
-type Owned = { reservations?: Set<() => void>; controller?: BrowserSpawnSpec; ready?: boolean; admitted?: boolean; route: string; record?: Record<string, unknown>; launched?: boolean; sockets?: Set<Duplex>; context: DualBrowserContext; backend: DualBrowserBackend; id: string; guest?: Guest; obscura?: ReturnType<typeof createObscuraSession>; proxy?: GuestProxy; server?: Server; cdpPort?: number; path?: string; closing?: boolean; revoking?: boolean; channelHealthy?: () => boolean; closeCdp?: () => Promise<void> };
+type Guest = { env: NodeJS.ProcessEnv; command: string; prefix: string[]; id: string; profile: string; image: string; daemonId: string; mount: { source: string; destination: string } };
+type Owned = { operations?: number; reservations?: Set<() => void>; controller?: BrowserSpawnSpec; controllerSockets?: { directory: string; close(): Promise<void> }; ready?: boolean; admitted?: boolean; route: string; record?: Record<string, unknown>; launched?: boolean; sockets?: Set<Duplex>; context: DualBrowserContext; backend: DualBrowserBackend; id: string; guest?: Guest; obscura?: ReturnType<typeof createObscuraSession>; proxy?: GuestProxy; server?: Server; cdpPort?: number; path?: string; closing?: boolean; revoking?: boolean; channelHealthy?: () => boolean; closeCdp?: () => Promise<void> };
 type GuestProxy = { port: number; alive(): boolean; check(): void; close(): Promise<void> };
+
+async function privateControllerSockets(session: string) {
+  const directory = await mkdtemp("/tmp/openbot-qute-"), captured = await lstat(directory, { bigint: true });
+  const check = async () => {
+    const named = await lstat(directory, { bigint: true });
+    if (!named.isDirectory() || named.uid !== BigInt(process.getuid!()) || named.mode & 0o077n || named.dev !== captured.dev || named.ino !== captured.ino) throw new Error("The native controller socket directory changed.");
+  };
+  await check();
+  return { directory, async close() {
+    const clear = async (path: string, depth: number): Promise<void> => {
+      await check(); const names = await readdir(path);
+      if (names.length > 16) throw new Error("The native controller socket directory has unexpected entries.");
+      for (const name of names) {
+        const child = `${path}/${name}`, entry = await lstat(child);
+        const expected = ["namespaces", "qutebrowser", "run"][depth];
+        if (entry.uid !== process.getuid!() || (depth < 3 ? name !== expected || !entry.isDirectory() : !new RegExp(`^${session}\\.(?:sock|stream|config|target|lock)$`).test(name) || !entry.isFile() && !entry.isSocket() || entry.isFile() && entry.nlink !== 1)) throw new Error("The native controller socket entry changed.");
+        await check(); if (entry.isDirectory()) await clear(child, depth + 1); else await unlink(child);
+      }
+      await check(); await rmdir(path);
+    };
+    await clear(directory, 0);
+  } };
+}
 
 interface GuestInspection {
   Id?: string;
@@ -349,8 +141,13 @@ export interface NativeBrowserProviderOptions {
   localTarget(botId: string, threadId: string): LocalVmTarget;
   vpsAlias?(botId: string): string | null;
   vpsMode?(botId: string): string;
+  vpsSsh?: VpsSshSetup;
   audienceOf?(threadId: string): Audience;
   guestCurrent?(context: DualBrowserContext): void;
+  guestEgressCurrent?(context: DualBrowserContext): void;
+  guestExportCurrent?(context: DualBrowserContext): void;
+  guestViewerCurrent?(context: DualBrowserContext): void;
+  guestViewerAdmit?(context: DualBrowserContext, current: () => void): void | (() => void) | Promise<void | (() => void)>;
   guestAdmit?(context: DualBrowserContext, current: () => void): void | (() => void) | Promise<void | (() => void)>;
   egressPort?(session: string): Promise<number>;
   key32?: Buffer;
@@ -361,16 +158,19 @@ export interface NativeBrowserProviderOptions {
 function guestArgs(guest: Guest, command: readonly string[], interactive = false): string[] {
   return [...guest.prefix, "exec", ...(interactive ? ["-i"] : []), "-u", "cua", guest.id, ...command];
 }
-function guestCliEnv() { return { PATH: augmentedPath(), ...(process.env.HOME ? { HOME: process.env.HOME } : {}), ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}) }; }
+function guestCliEnv(path = augmentedPath()) { return { PATH: path, ...(process.env.HOME ? { HOME: process.env.HOME } : {}), ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}) }; }
+function nativeCommand(command: string, args: string[], env: NodeJS.ProcessEnv, timeout: number) {
+  return runVpsCommand(command, args, env, { timeoutMs: Math.max(1, timeout - 1250), termGraceMs: 250 });
+}
 async function guestDocker(guest: Guest, args: string[], timeout = 5_000): Promise<string> {
-  return (await run(guest.command, [...guest.prefix, ...args], { timeout, maxBuffer: 1024 * 1024, env: guestCliEnv() })).stdout;
+  return (await nativeCommand(guest.command, [...guest.prefix, ...args], guest.env, timeout)).stdout;
 }
 async function guestRun(guest: Guest, script: string, args: string[] = [], timeout = 10_000): Promise<string> {
-  const { stdout } = await run(guest.command, guestArgs(guest, ["/opt/venv/bin/python", "-I", "-c", script, ...args]), { timeout, maxBuffer: 1024 * 1024, env: guestCliEnv() });
+  const { stdout } = await nativeCommand(guest.command, guestArgs(guest, ["/opt/venv/bin/python", "-I", "-c", script, ...args]), guest.env, timeout);
   return stdout;
 }
 function guestSpawn(guest: Guest, command: readonly string[]) {
-  return spawnCli(guest.command, guestArgs(guest, command, true), { stdio: ["pipe", "pipe", "pipe"], env: guestCliEnv(), windowsHide: true, box: false });
+  return spawnCli(guest.command, guestArgs(guest, command, true), { stdio: ["pipe", "pipe", "pipe"], env: guest.env, windowsHide: true, box: false });
 }
 
 async function isolatedProfileCommand(guest: Guest, program: string, args: string[], current: () => void): Promise<string> {
@@ -422,14 +222,14 @@ function privateStream(guest: Guest, port: number): { stream: Duplex; close(): P
   return { stream, close: async () => { stream.destroy(); await stop(); } };
 }
 
-async function openGuestProxy(guest: Guest, gate: number, current: () => void): Promise<GuestProxy> {
-  current(); return openPrivateGuestProxy(guestSpawn(guest, ["/opt/venv/bin/python", "-I", "-u", "-c", GUEST_PROXY]), gate, current);
+async function openGuestProxy(guest: Guest, gate: number, current: () => void, authorized?: () => void): Promise<GuestProxy> {
+  current(); return openPrivateGuestProxy(guestSpawn(guest, ["/opt/venv/bin/python", "-I", "-u", "-c", GUEST_PROXY]), gate, current, authorized);
 }
 
-export async function openPrivateGuestProxy(child: ReturnType<typeof guestSpawn>, gate: number, current: () => void): Promise<GuestProxy> {
+export async function openPrivateGuestProxy(child: ReturnType<typeof guestSpawn>, gate: number, current: () => void, authorized?: () => void): Promise<GuestProxy> {
   current();
   child.stderr.resume();
-  const sockets = new Map<number, Socket>();
+  const sockets = new Map<number, Socket>(), refused = new Set<number>();
   let failed = false, buffer = "", ready = false;
   let closing: Promise<void> | undefined;
   let fail!: (error: unknown) => void;
@@ -439,6 +239,7 @@ export async function openPrivateGuestProxy(child: ReturnType<typeof guestSpawn>
     const work = (async () => { failed = true; for (const socket of sockets.values()) socket.destroy(); sockets.clear(); child.stdin.destroy(); child.stdout.destroy(); if (!await killCliTree(child, 1_000)) throw new Error("Private guest egress cleanup is uncertain."); })(); closing = work;
     void work.catch(() => { if (closing === work) closing = undefined; }); return work;
   };
+  const allow = (id: number) => { try { authorized?.(); return true; } catch { if (refused.size >= 128) refused.delete(refused.values().next().value!); refused.add(id); sockets.get(id)?.destroy(); write({ id, end: true }); return false; } };
   const alive = () => !failed && child.exitCode === null && child.signalCode === null;
   const check = () => { current(); if (!alive()) throw new Error("Private guest egress channel closed."); };
   return new Promise<GuestProxy>((resolve, reject) => {
@@ -460,16 +261,19 @@ export async function openPrivateGuestProxy(child: ReturnType<typeof guestSpawn>
           const id = message.id;
           if (!Number.isSafeInteger(id) || id! <= 0) throw new Error("Invalid private proxy channel.");
           if (message.open) {
+            if (!allow(id!)) continue;
+            refused.delete(id!);
             if (sockets.has(id!) || sockets.size >= 128) throw new Error("Private proxy channel limit exceeded.");
             const socket = createConnection({ host: "127.0.0.1", port: gate }); sockets.set(id!, socket);
-            socket.on("data", (data) => { try { check(); write({ id, data: data.toString("base64") }); } catch (error) { fail(error); } });
+            socket.on("data", (data) => { try { check(); if (!allow(id!)) return; write({ id, data: data.toString("base64") }); } catch (error) { fail(error); } });
             socket.on("error", () => { try { write({ id, end: true }); } catch (error) { fail(error); } });
             socket.on("close", () => { sockets.delete(id!); try { write({ id, end: true }); } catch (error) { fail(error); } });
           } else if (message.data !== undefined) {
+            if (refused.has(id!) || !allow(id!)) continue;
             if (typeof message.data !== "string" || message.data.length > 44000) throw new Error("Invalid private proxy payload.");
             const socket = sockets.get(id!); if (!socket || socket.writableLength > 2 * 1024 * 1024) throw new Error("Private proxy backpressure exceeded.");
             socket.write(Buffer.from(message.data, "base64"));
-          } else if (message.end) sockets.get(id!)?.end();
+          } else if (message.end) { refused.delete(id!); sockets.get(id!)?.end(); }
           else throw new Error("Invalid private proxy message.");
         }
       } catch (error) { fail(error); }
@@ -520,63 +324,127 @@ async function cdpProxy(guest: Guest, port: number, path: string, record: Record
   } };
 }
 
+export interface NativeProfileGuestOptions { dataDir: string; profile: BrowserProfileIdentity; computer: "vm" | "vps"; cfg: AppConfig; vpsAlias?: string | null; vpsSsh?: VpsSshSetup }
+
+export function provisionNativeProfileGuest(input: NativeProfileGuestOptions, current: () => void): Promise<void> {
+  return withBrowserProfileDataLock(input.dataDir, input.profile, current, () => provisionNativeProfileGuestOwned(input, current));
+}
+
+export async function waitForNativeProfileDesktopReady(runner: CommandRunner, target: LocalVmTarget, current: () => void): Promise<void> {
+  const deadline = performance.now() + 60_000;
+  const check = () => {
+    current();
+    if (performance.now() >= deadline) throw new Error("The shared browser desktop did not become ready within 60 seconds.");
+  };
+  const boundedRunner: CommandRunner = async (command, args, timeout = 10_000) => {
+    check();
+    try { return await runner(command, args, Math.min(timeout, deadline - performance.now())); }
+    finally { check(); }
+  };
+  let delayMs = 500;
+  for (;;) {
+    check();
+    const status = await containerComputerStatus(boundedRunner, "linux", target, { skipFrameWait: true }); check();
+    if (status.ready) return;
+    if (!status.daemonUp || !status.image || !status.imageMatches || !status.managed || status.container !== "running" || status.network !== "loopback" || status.security !== "hardened" || status.persistence !== "durable") throw new Error(status.problem ?? "The shared browser desktop is unavailable.");
+    await new Promise(resolve => setTimeout(resolve, Math.min(delayMs, deadline - performance.now()))); check();
+    delayMs = Math.min(delayMs * 2, 4_000);
+  }
+}
+
+async function provisionNativeProfileGuestOwned(input: NativeProfileGuestOptions, current: () => void): Promise<void> {
+  current(); if (process.platform !== "linux" || process.arch !== "x64") throw new Error("Shared native browser profiles require a verified Linux x64 host.");
+  const scope = { botId: "profile", profile: input.profile }, ownerId = browserRecipientOwnerId(scope);
+  const dataDir = await prepareBrowserRecipientDataDir(input.dataDir, scope, current), remote = input.computer === "vps"; current();
+  if (remote && (!input.vpsAlias || !input.cfg.vps?.browserDataDir)) throw new Error("The shared browser VPS requires an SSH alias and private remote browserDataDir.");
+  const ssh = input.vpsSsh ?? prepareVpsSsh(DATA_DIR, augmentedPath()), env = guestCliEnv(remote ? ssh.path : undefined);
+  const command = ["/usr/bin/docker", "/usr/local/bin/docker"].find(existsSync); if (!command) throw new Error("The native browser profile requires Docker.");
+  const prefix = remote ? vpsDockerArgs(input.vpsAlias!, []) : [];
+  const daemonId: unknown = JSON.parse((await nativeCommand(command, [...prefix, "info", "--format", "{{json .ID}}"], env, 5000)).stdout); current();
+  const binding: NativeProfileBinding = { version: 1, partitionId: input.profile.partitionId, ownerId, computer: input.computer, alias: remote ? input.vpsAlias! : null, remoteBase: remote ? input.cfg.vps!.browserDataDir! : null, daemonId: daemonId as string };
+  await saveNativeProfileBinding(input.dataDir, input.profile, binding, current); current();
+  if (remote) await vpsComputerAction("provision", { ...input.cfg, browserEngine: { ...input.cfg.browserEngine, engine: "dual" }, vps: { ...input.cfg.vps, sshAlias: input.vpsAlias! } }, ownerId, async (args, settings) => { current(); const result = await nativeCommand(command, args, env, settings?.timeoutMs ?? 120_000); current(); return result; }, ssh);
+  else {
+    const target = perBotLocalVmTarget(ownerId, dataDir);
+    const runner: CommandRunner = async (binary, args, timeout = 10_000) => {
+      current();
+      if (binary === "/usr/bin/which") { if (args[0] !== "docker") throw new Error("Unverified native runtime."); return { stdout: command }; }
+      if (binary !== "docker" && binary !== command) throw new Error("Unverified native runtime.");
+      const result = await nativeCommand(command, args, env, timeout); current(); return result;
+    };
+    let status = await containerComputerStatus(runner, "linux", target); current();
+    if (status.container === "missing") { status = await containerComputerAction("run", runner, "linux", target); current(); }
+    else if (status.container === "stopped") { status = await containerComputerAction("start", runner, "linux", target); current(); }
+    if (!status.ready) await waitForNativeProfileDesktopReady(runner, target, current);
+  }
+  current();
+}
+
 export function createNativeBrowserProvider(options: NativeBrowserProviderOptions): DualBrowserProvider {
+  const ssh = options.vpsSsh ?? prepareVpsSsh(DATA_DIR, augmentedPath());
   const owned = new Map<string, Owned>();
+  const computerFor = (context: DualBrowserContext) => context.profile ? options.botComputer(context.botId) === "vps" ? "vps" : "vm" : options.botComputer(context.botId);
+  const localFor = (context: DualBrowserContext) => context.profile ? perBotLocalVmTarget(browserRecipientOwnerId(context), browserRecipientDataDir(context.dataDir, context)) : options.localTarget(context.botId, context.threadId);
   const route = (context: DualBrowserContext) => {
-    const computer = options.botComputer(context.botId);
-    return JSON.stringify(computer === "vps" ? { computer, alias: options.vpsAlias ? options.vpsAlias(context.botId) : vpsSshAlias(options.cfg), mode: options.vpsMode?.(context.botId), profile: options.cfg.vps?.browserDataDir } : computer === "vm" || computer === undefined ? { computer, target: options.localTarget(context.botId, context.threadId) } : { computer });
+    const computer = computerFor(context);
+    return JSON.stringify(computer === "vps" ? { computer, alias: options.vpsAlias ? options.vpsAlias(context.botId) : vpsSshAlias(options.cfg), mode: context.profile ? "profile" : options.vpsMode?.(context.botId), profile: options.cfg.vps?.browserDataDir } : computer === "vm" || computer === undefined ? { computer: context.profile ? "vm" : computer, target: localFor(context) } : { computer });
   };
   const checkPhysical = (entry: Owned) => { if (owned.get(entry.context.session) !== entry || entry.closing) throw new Error("Native browser physical generation changed."); };
-  const checkScope = (entry: Owned) => { checkPhysical(entry); if (entry.revoking) throw new Error("Native browser is retiring."); if (entry.proxy && !entry.proxy.alive() || entry.channelHealthy && !entry.channelHealthy()) throw new Error("Native browser private channel failed."); if (route(entry.context) !== entry.route) throw new Error("Native browser target configuration changed."); if (entry.controller && approvedNativeController() !== entry.controller.command) throw new Error("The approved browser controller changed."); if (entry.backend === "qutebrowser" && options.audienceOf?.(entry.context.threadId) && options.audienceOf(entry.context.threadId) !== "team") throw new Error("Native desktop audience changed."); };
+  const checkResources = (entry: Owned) => { checkPhysical(entry); if (entry.revoking) throw new Error("Native browser is retiring."); if (entry.proxy && !entry.proxy.alive() || entry.channelHealthy && !entry.channelHealthy()) throw new Error("Native browser private channel failed."); if (entry.controller && approvedNativeController() !== entry.controller.command) throw new Error("The approved browser controller changed."); };
+  const checkScope = (entry: Owned, context = entry.context) => { checkResources(entry); if (route(context) !== entry.route) throw new Error("Native browser target configuration changed."); if (entry.backend === "qutebrowser" && options.audienceOf?.(context.threadId) && options.audienceOf(context.threadId) !== "team") throw new Error("Native desktop audience changed."); };
   const checkOwned = (entry: Owned) => { checkScope(entry); if (entry.admitted) options.guestCurrent?.(entry.context); };
-  const admitted = async <T>(entry: Owned, current: () => void, run: (guard: () => void) => Promise<T>, operation = true): Promise<T> => {
-    const before = () => { current(); checkScope(entry); };
-    before(); if (!options.guestAdmit) throw new Error("Native desktop admission is unavailable.");
+  const egressCurrent = (entry: Owned) => { checkScope(entry); if (!options.guestEgressCurrent) throw new Error("The shared browser egress authority is unavailable."); options.guestEgressCurrent(entry.context); };
+  const admitted = async <T>(entry: Owned, current: () => void, run: (guard: () => void) => Promise<T>, operation = true, viewerCurrent?: () => void): Promise<T> => {
+    const actor = entry.context;
+    const before = () => { current(); viewerCurrent?.(); if (entry.context !== actor) throw new Error("Native browser actor changed."); checkScope(entry); };
+    const admit = viewerCurrent ? options.guestViewerAdmit : options.guestAdmit;
+    before(); if (!admit || viewerCurrent && !options.guestViewerCurrent) throw new Error("Native desktop admission is unavailable.");
     let release: (() => void) | undefined, dispatched = false;
     try {
-      const reservation = await options.guestAdmit(entry.context, before);
+      const reservation = await admit(entry.context, before);
       if (typeof reservation === "function") release = reservation;
       else if (reservation !== undefined) throw new Error("Invalid native desktop admission.");
-      const guard = () => { current(); checkOwned(entry); };
-      guard(); dispatched = operation;
+      const guard = () => { before(); if (viewerCurrent) options.guestViewerCurrent!(entry.context); else checkOwned(entry); };
+      guard(); dispatched = operation; if (operation) entry.operations = (entry.operations ?? 0) + 1;
       const result = await run(guard); guard(); release?.(); return result;
     } catch (error) {
       if (dispatched && release) (entry.reservations ??= new Set()).add(release);
       else release?.();
       throw error;
-    }
+    } finally { if (dispatched) entry.operations = Math.max(0, (entry.operations ?? 0) - 1); }
   };
-  const key = (context: DualBrowserContext) => options.key32 ?? Buffer.from(browserEngineEncryptionKey(context.dataDir), "hex");
+  const key = (context: DualBrowserContext) => options.key32 ?? Buffer.from(browserEngineEncryptionKey(storageContext(context).dataDir), "hex");
   const entryFor = (context: DualBrowserContext) => { const entry = owned.get(context.session); if (!entry || !sameContext(entry.context, context)) throw new Error("Native browser authentication context changed."); checkOwned(entry); return entry; };
   const planGuest = async (context: DualBrowserContext): Promise<Guest> => {
     if (process.platform !== "linux" || process.arch !== "x64" || !["/usr/bin/docker", "/usr/local/bin/docker"].some(existsSync)) throw new DualBrowserUnavailableError("qutebrowser", "Native desktop browsing requires a verified Linux x64 Docker runtime.", false);
     if (options.audienceOf?.(context.threadId) !== undefined && options.audienceOf(context.threadId) !== "team") throw new DualBrowserUnavailableError("qutebrowser", "Private audiences require a dedicated desktop before GUI browsing is available.", false);
     if (!options.guestCurrent || !options.guestAdmit) throw new DualBrowserUnavailableError("qutebrowser", "The desktop ownership authority is unavailable.", false);
-    const computer = options.botComputer(context.botId);
+    const computer = computerFor(context), physicalOwner = physicalContext(context);
     let command: string, prefix: string[], id: string;
     let target: LocalVmTarget | undefined;
-    const mount = computer === "vps" ? vpsBrowserProfileMount(options.cfg, context.botId) : qutebrowserProfileMount(context.botId, context.dataDir);
+    const mount = computer === "vps" ? vpsBrowserProfileMount(options.cfg, physicalOwner.botId) : qutebrowserProfileMount(physicalOwner.botId, physicalOwner.dataDir);
     if (!mount) throw new DualBrowserUnavailableError("qutebrowser", "Configure vps.browserDataDir as a private absolute directory on the VPS.", false);
     if (computer === "vps") {
-      const alias = options.vpsAlias ? options.vpsAlias(context.botId) : vpsSshAlias(options.cfg); if (!alias || options.vpsMode?.(context.botId) === "shared") throw new DualBrowserUnavailableError("qutebrowser", "A verified per-bot VPS is required.", false);
-      command = ["/usr/bin/docker", "/usr/local/bin/docker"].find(existsSync)!; prefix = vpsDockerArgs(alias, []); id = vpsContainerName(context.botId);
+      const alias = options.vpsAlias ? options.vpsAlias(context.botId) : vpsSshAlias(options.cfg); if (!alias || !context.profile && options.vpsMode?.(context.botId) === "shared") throw new DualBrowserUnavailableError("qutebrowser", "A verified per-bot VPS is required.", false);
+      command = ["/usr/bin/docker", "/usr/local/bin/docker"].find(existsSync)!; prefix = vpsDockerArgs(alias, []); id = vpsContainerName(physicalOwner.botId);
     } else if (computer === "vm" || computer === undefined) {
-      target = options.localTarget(context.botId, context.threadId);
-      if (!target.key.startsWith("bot:") || !target.quteProfile || target.quteProfile.source !== qutebrowserProfileMount(context.botId, context.dataDir).source) throw new DualBrowserUnavailableError("qutebrowser", "Native browsing requires a per-bot desktop with a private profile mount.", false);
+      target = localFor(context);
+      if (!target.key.startsWith("bot:") || !target.quteProfile || target.quteProfile.source !== qutebrowserProfileMount(physicalOwner.botId, physicalOwner.dataDir).source) throw new DualBrowserUnavailableError("qutebrowser", "Native browsing requires a per-bot desktop with a private profile mount.", false);
       command = ["/usr/bin/docker", "/usr/local/bin/docker"].find(existsSync)!; prefix = []; id = target.containerName;
     } else throw new DualBrowserUnavailableError("qutebrowser", "Native browsing requires a verified per-bot Linux desktop.", false);
+    const env = guestCliEnv(computer === "vps" ? ssh.path : undefined);
     let inspected: GuestInspection[];
-    try { inspected = JSON.parse((await run(command, [...prefix, "inspect", id], { timeout: 5_000, env: guestCliEnv() })).stdout); }
+    try { inspected = JSON.parse((await nativeCommand(command, [...prefix, "inspect", id], env, 5_000)).stdout); }
     catch (error) { if (/No such (?:object|container)/i.test(String((error as { stderr?: unknown }).stderr ?? ""))) throw new DualBrowserUnavailableError("qutebrowser", "Start this bot's private desktop before opening its native browser.", false); throw error; }
     if (!inspected[0]?.State?.Running) throw new DualBrowserUnavailableError("qutebrowser", "Start this bot's private desktop before opening its native browser.", false);
-    const image = JSON.parse((await run(command, [...prefix, "image", "inspect", IMAGE], { timeout: 5_000, env: guestCliEnv() })).stdout) as GuestInspection[];
-    if (!nativeGuestIsSafe(inspected[0], image[0], context, target, mount)) throw new DualBrowserUnavailableError("qutebrowser", "The per-bot guest image, mounts or security prerequisites are unavailable.", false);
+    const image = JSON.parse((await nativeCommand(command, [...prefix, "image", "inspect", IMAGE], env, 5_000)).stdout) as GuestInspection[];
+    if (!nativeGuestIsSafe(inspected[0], image[0], physicalOwner, target, mount)) throw new DualBrowserUnavailableError("qutebrowser", "The per-bot guest image, mounts or security prerequisites are unavailable.", false);
     id = inspected[0].Id!;
     const profile = `${mount.destination}/${digest(context.session)}`;
-    const daemonId: unknown = JSON.parse((await run(command, [...prefix, "info", "--format", "{{json .ID}}"], { timeout: 5_000, env: guestCliEnv() })).stdout);
+    const daemonId: unknown = JSON.parse((await nativeCommand(command, [...prefix, "info", "--format", "{{json .ID}}"], env, 5_000)).stdout);
     if (typeof daemonId !== "string" || !daemonId || daemonId.length > 256) throw new Error("Invalid Docker host identity.");
-    const guest: Guest = { command, prefix, id, profile, image: inspected[0].Image!, daemonId, mount };
-    const mounts = JSON.parse((await run(command, [...prefix, "inspect", "--format", "{{json .Mounts}}", id], { timeout: 5_000, env: guestCliEnv() })).stdout) as Array<{ Type: string; Source: string; Destination: string; RW: boolean }>;
+    const guest: Guest = { env, command, prefix, id, profile, image: inspected[0].Image!, daemonId, mount };
+    const mounts = JSON.parse((await nativeCommand(command, [...prefix, "inspect", "--format", "{{json .Mounts}}", id], env, 5_000)).stdout) as Array<{ Type: string; Source: string; Destination: string; RW: boolean }>;
     if (!mounts.some(row => row.Type === "bind" && row.Source === mount.source && row.Destination === mount.destination && row.RW)) throw new DualBrowserUnavailableError("qutebrowser", "The guest has no verified private browser profile mount.", false);
     const result = JSON.parse(await guestRun(guest, GUEST_PROBE)) as { qute?: string };
     if (result.qute !== "3.7.0") throw new DualBrowserUnavailableError("qutebrowser", "The guest browser version has not been verified.", false);
@@ -584,9 +452,16 @@ export function createNativeBrowserProvider(options: NativeBrowserProviderOption
   };
   const retire = async (context: DualBrowserContext, current: () => void, purge: boolean): Promise<void> => {
     current(); const entry = owned.get(context.session);
-    if (!entry || !sameContext(entry.context, context) && purge) { if (purge) await purgeRetained(context.dataDir, context.botId, current, context.session); return; }
-    if (!sameContext(entry.context, context)) throw new Error("Refusing cleanup of a foreign native browser.");
-    const guard = () => { current(); checkPhysical(entry); }; guard(); entry.ready = false; entry.revoking = true;
+    if (!entry || !sameContext(entry.context, context) && purge) { if (purge) await purgeRetained(context.dataDir, context.botId, current, context.session, context.profile); return; }
+    let lifecycleCurrent = current;
+    if (!sameContext(entry.context, context)) {
+      if (!context.profile || !sameRecipient(entry.context, context)) throw new Error("Refusing cleanup of a foreign native browser.");
+      const readCurrent = () => { current(); checkScope(entry, context); if (!options.guestExportCurrent) throw new Error("Shared browser lifecycle authority is unavailable."); options.guestExportCurrent(context); };
+      readCurrent();
+      if (entry.guest) { const candidate = await planGuest(context); readCurrent(); if (candidate.id !== entry.guest.id || candidate.daemonId !== entry.guest.daemonId || candidate.image !== entry.guest.image) throw new Error("The shared browser retirement guest changed."); }
+      lifecycleCurrent = () => { current(); if (route(context) !== entry.route) throw new Error("Shared browser lifecycle target changed."); options.guestExportCurrent!(context); };
+    }
+    const guard = () => { lifecycleCurrent(); checkPhysical(entry); }; guard(); entry.ready = false; entry.revoking = true;
     let failure: unknown, channelCleanup: Promise<void> | undefined;
     const closeChannels = () => channelCleanup ??= (async () => {
       nativeSpecs.delete(entry.id);
@@ -603,7 +478,7 @@ export function createNativeBrowserProvider(options: NativeBrowserProviderOption
         guard();
         const controllerClose = async () => {
           if (!controller) return;
-          if (controller.env.AGENT_BROWSER_SESSION !== context.session || controller.env.AGENT_BROWSER_NAMESPACE !== "qutebrowser" || approvedNativeController() !== controller.command) throw new Error("The owned controller identity changed before retirement.");
+          if (controller.env.AGENT_BROWSER_SESSION !== `q${digest(entry.id).slice(0, 24)}` || controller.env.AGENT_BROWSER_SOCKET_DIR !== entry.controllerSockets?.directory || controller.env.AGENT_BROWSER_NAMESPACE !== "qutebrowser" || approvedNativeController() !== controller.command) throw new Error("The owned controller identity changed before retirement.");
           if (!await closeBrowserSession(controller.command, browserRuntimeEnv(controller.env), Math.min(250, remaining()))) throw new Error("The owned browser controller did not retire safely.");
           guard();
         };
@@ -633,42 +508,54 @@ export function createNativeBrowserProvider(options: NativeBrowserProviderOption
       try { await closeChannels(); } catch (error) { failure ??= error; }
     }
     if (failure) throw failure;
+    await entry.controllerSockets?.close();
     for (const release of entry.reservations ?? []) release(); entry.reservations?.clear();
     guard();
-    if (purge) { await purgeObscuraAuthProfiles(context.dataDir, context.botId, guard, context.session); await deleteBrowserAuthVault(context.dataDir, context.botId, context.session, guard); }
+    if (purge) { const auth = storageContext(context); await purgeObscuraAuthProfiles(auth.dataDir, auth.botId, guard, context.session); await deleteBrowserAuthVault(auth.dataDir, auth.botId, context.session, guard); }
     guard(); entry.closing = true; if (owned.get(context.session) === entry) owned.delete(context.session);
   };
-  const purgeRetained = async (dataDir: string, botId: string, current: () => void, onlySession?: string): Promise<void> => {
+  const purgeRetained = async (rootDir: string, actorId: string, current: () => void, onlySession?: string, profile?: BrowserProfileIdentity): Promise<void> => {
+    const recipient = { dataDir: rootDir, botId: actorId, profile }, dataDir = browserRecipientDataDir(rootDir, recipient), botId = browserRecipientVaultId(recipient), ownerId = browserRecipientOwnerId(recipient);
+    const binding = profile ? await readNativeProfileBinding(rootDir, profile, current) : undefined;
     const eraseVault = async () => {
       await purgeObscuraAuthProfiles(dataDir, botId, current, onlySession); current();
       if (onlySession) await deleteBrowserAuthVault(dataDir, botId, onlySession, current);
       else await deleteBrowserAuthVaultBot(dataDir, botId, current);
     };
     current();
-    for (const entry of owned.values()) if (entry.context.botId === botId && entry.context.dataDir === dataDir && (!onlySession || entry.context.session === onlySession)) { await retire(entry.context, current, true); current(); }
-    const remote = options.botComputer(botId) === "vps", mount = remote ? vpsBrowserProfileMount(options.cfg, botId) : qutebrowserProfileMount(botId, dataDir);
+    for (const entry of owned.values()) if (entry.context.dataDir === rootDir && (profile ? entry.context.profile?.partitionId === profile.partitionId : !entry.context.profile && entry.context.botId === actorId) && (!onlySession || entry.context.session === onlySession)) { await retire(entry.context, current, true); current(); }
+    if (profile && !binding) { await eraseVault(); return; }
+    const remote = binding ? binding.computer === "vps" : options.botComputer(actorId) === "vps";
+    const profileCfg = binding?.remoteBase ? { ...options.cfg, vps: { ...options.cfg.vps, browserDataDir: binding.remoteBase } } : options.cfg;
+    const mount = remote ? vpsBrowserProfileMount(profileCfg, ownerId) : qutebrowserProfileMount(ownerId, dataDir);
     if (!mount) { if (existsSync(browserAuthVaultBotDirectory(dataDir, botId))) throw new Error("Restore vps.browserDataDir before deleting retained native browser state."); await eraseVault(); return; }
-    const alias = remote ? options.vpsAlias ? options.vpsAlias(botId) : vpsSshAlias(options.cfg) : null;
+    const alias = remote ? binding?.alias ?? (options.vpsAlias ? options.vpsAlias(actorId) : vpsSshAlias(options.cfg)) : null;
     if (remote && !alias) throw new Error("Restore the bot's VPS SSH alias before deleting its retained native profile.");
-    if (!await retainedBrowserProfilesExist(mount.source, onlySession, remote ? { alias: alias!, base: options.cfg.vps!.browserDataDir! } : undefined)) { current(); await eraseVault(); return; }
+    const retained = await retainedBrowserProfilesExist(mount.source, onlySession, remote ? { alias: alias!, base: profileCfg.vps!.browserDataDir! } : undefined);
+    if (!retained && !profile) { current(); await eraseVault(); return; }
     current();
     const command = ["/usr/bin/docker", "/usr/local/bin/docker"].find(existsSync);
     if (!command) throw new Error("Docker is required to delete retained private native browser profiles.");
-    const prefix = alias ? vpsDockerArgs(alias, []) : [], target = remote ? undefined : perBotLocalVmTarget(botId, dataDir), name = remote ? vpsContainerName(botId) : target!.containerName;
-    const read = async (args: string[]) => (await run(command, [...prefix, ...args], { timeout: 5_000, maxBuffer: 1024 * 1024, env: guestCliEnv() })).stdout;
+    const prefix = alias ? vpsDockerArgs(alias, []) : [], target = remote ? undefined : perBotLocalVmTarget(ownerId, dataDir), name = remote ? vpsContainerName(ownerId) : target!.containerName;
+    const env = guestCliEnv(remote ? ssh.path : undefined);
+    const read = async (args: string[]) => (await nativeCommand(command, [...prefix, ...args], env, 5_000)).stdout;
     let detail: GuestInspection | undefined;
     try { detail = JSON.parse(await read(["inspect", name]))[0]; }
     catch (error) { if (!/No such (?:object|container)/i.test(String((error as { stderr?: unknown }).stderr ?? ""))) throw error; }
     current();
+    if (!detail && !retained && binding) {
+      if (JSON.parse(await read(["info", "--format", "{{json .ID}}"])) !== binding.daemonId) throw new Error("The profile cleanup Docker host changed.");
+      current(); await eraseVault(); return;
+    }
     const image = JSON.parse(await read(["image", "inspect", detail?.Image ?? IMAGE]))[0] as GuestInspection; current();
-    const context = { botId, dataDir, session: "native-profile-cleanup", threadId: "native-profile-cleanup" };
+    const context = { botId: ownerId, dataDir, session: "native-profile-cleanup", threadId: "native-profile-cleanup" };
     if (detail ? !nativeGuestIsSafe(detail, image, context, target, mount, true) : !imageLabelsMatch(image.Config?.Labels) || !image.Id || !/^(?:sha256:)?[a-f0-9]{64}$/.test(image.Id)) throw new Error("Refusing retained profile cleanup on an unverified guest or image.");
     const daemonId: unknown = JSON.parse(await read(["info", "--format", "{{json .ID}}"])) ; current();
-    if (typeof daemonId !== "string" || !daemonId || daemonId.length > 256) throw new Error("Invalid cleanup Docker host identity.");
-    const guest: Guest = { command, prefix, id: detail?.Id ?? name, profile: mount.destination, image: image.Id!, daemonId, mount };
+    if (typeof daemonId !== "string" || !daemonId || daemonId.length > 256 || binding && daemonId !== binding.daemonId) throw new Error("Invalid cleanup Docker host identity.");
+    const guest: Guest = { env, command, prefix, id: detail?.Id ?? name, profile: mount.destination, image: image.Id!, daemonId, mount };
     const running = detail?.State?.Running === true;
     let raw: string;
-    try { raw = running ? await guestRun(guest, discoverGuestBrowserProfilesProgram, [mount.destination, digest(botId), ...(onlySession ? [onlySession] : [])]) : await isolatedProfileCommand(guest, discoverGuestBrowserProfilesProgram, [mount.destination, digest(botId), ...(onlySession ? [onlySession] : [])], current); }
+    try { raw = running ? await guestRun(guest, discoverGuestBrowserProfilesProgram, [mount.destination, digest(ownerId), ...(onlySession ? [onlySession] : [])]) : await isolatedProfileCommand(guest, discoverGuestBrowserProfilesProgram, [mount.destination, digest(ownerId), ...(onlySession ? [onlySession] : [])], current); }
     catch (error) { if (remote && !detail && /bind source path does not exist/i.test(String((error as { stderr?: unknown }).stderr ?? ""))) { await eraseVault(); return; } throw error; }
     current();
     const profiles: unknown = JSON.parse(raw);
@@ -676,14 +563,78 @@ export function createNativeBrowserProvider(options: NativeBrowserProviderOption
     for (const item of profiles) {
       current();
       if (!item || typeof item.session !== "string" || !/^[A-Za-z0-9_.-]{1,96}$/.test(item.session) || item.profile !== `${mount.destination}/${digest(item.session)}` || !Number.isSafeInteger(item.profileDevice) || !Number.isSafeInteger(item.profileInode)) throw new Error("Retained native profile recipient changed.");
-      const scope = { ...guest, profile: item.profile }, record = item.record ? verifiedLaunchRecord(item.record, item.record.generation) : { profileDevice: item.profileDevice, profileInode: item.profileInode };
+      const scope = { ...guest, profile: item.profile }, record = item.record ? verifiedLaunchRecord(item.record, item.record.generation, true) : { profileDevice: item.profileDevice, profileInode: item.profileInode };
       if (record.profileDevice !== item.profileDevice || record.profileInode !== item.profileInode) throw new Error("Retained native profile identity changed.");
-      if (running && item.record) { const generation = verifiedLaunchRecord(item.record, item.record.generation).generation; await guestRun(scope, GUEST_STOP, [scope.profile, String(generation), JSON.stringify(record), "retain", "8000"], 8_000); current(); }
+      if (running && item.record) { const generation = verifiedLaunchRecord(item.record, item.record.generation, true).generation; await guestRun(scope, GUEST_STOP, [scope.profile, String(generation), JSON.stringify(record), "retain", "8000"], 8_000); current(); }
       if (running) await guestRun(scope, purgeGuestBrowserProfileProgram, [scope.profile, JSON.stringify(record)], 8_000);
       else await purgeStoppedGuestProfile(scope, record, current);
       current();
     }
     await eraseVault(); current();
+    if (profile && detail?.Id) {
+      if (JSON.parse(await read(["info", "--format", "{{json .ID}}"])) !== binding!.daemonId) throw new Error("The profile cleanup Docker host changed.");
+      current(); await read(["rm", "-f", detail.Id]); current();
+    }
+  };
+  const provisionProfileOwned = async (context: DualBrowserContext, current: () => void): Promise<void> => {
+    if (!context.profile) throw new Error("Explicit browser profile provisioning requires a profile recipient.");
+    const computer = computerFor(context), alias = computer === "vps" ? options.vpsAlias ? options.vpsAlias(context.botId) : vpsSshAlias(options.cfg) : null;
+    await provisionNativeProfileGuestOwned({ dataDir: context.dataDir, profile: context.profile, computer: computer === "vps" ? "vps" : "vm", cfg: options.cfg, vpsAlias: alias, vpsSsh: ssh }, current);
+  };
+  const prepareOwned = async (backend: DualBrowserBackend, context: DualBrowserContext, spec: BrowserSpawnSpec, current: () => void): Promise<void> => {
+      current();
+      if (owned.has(context.session) || spec.args?.length !== 1 || !/^[a-f0-9-]{36}$/.test(spec.args[0]) || spec.command !== `openbot-${backend}-native` || spec.env.AGENT_BROWSER_NAMESPACE !== backend || spec.env.AGENT_BROWSER_SESSION !== context.session || spec.env.AGENT_BROWSER_NATIVE_ROUTE !== digest(route(context))) throw new Error("Native browser plan no longer matches its owner.");
+      const entry: Owned = { context: { ...context }, route: route(context), backend, id: spec.args[0] }; owned.set(context.session, entry);
+      const physical = () => { checkResources(entry); if (!context.profile && route(entry.context) !== entry.route) throw new Error("Native browser target configuration changed."); }, guard = () => { current(); checkOwned(entry); };
+      let releaseAdmission: (() => void) | undefined;
+      try {
+      if (context.profile) await prepareBrowserRecipientDataDir(context.dataDir, context, guard);
+      if (backend === "obscura") {
+        const binary = resolveObscuraBinary(options.obscuraCandidates); if (!binary) throw new DualBrowserUnavailableError(backend, "Verified Obscura binaries are unavailable.", false);
+        let port = await (options.egressPort ?? (session => browserEgress.open(session)))(context.session); guard();
+        if (context.profile) { entry.proxy = await openGuardedSocksBridge(port, physical, () => egressCurrent(entry)); port = entry.proxy.port; }
+        entry.obscura = createObscuraSession({ scope: { ...storageContext(context), namespace: "obscura", guestId: `host-${process.pid}`, connectionId: entry.id, assertCurrent: physical }, key32: key(context), aclTools: options.aclTools ?? { setfacl: "/usr/bin/setfacl", getfacl: "/usr/bin/getfacl" }, binary, env: obscuraProcessEnv(process.env), proxyUrl: `socks5://127.0.0.1:${port}` });
+        if (entry.obscura.spec.command !== spec.command || entry.obscura.spec.args?.[0] !== entry.id) throw new Error("Native browser binding differs from its plan.");
+        if (context.profile) { await admitted(entry, current, async scoped => { await entry.obscura!.prepare(scoped); }, false); entry.admitted = true; }
+        else await entry.obscura.prepare(guard);
+        guard(); entry.ready = true;
+        guard(); return;
+      }
+      const admission = await options.guestAdmit!(context, guard);
+      if (typeof admission === "function") releaseAdmission = admission;
+      else if (admission !== undefined) throw new Error("Invalid native desktop admission.");
+      guard(); entry.admitted = true; guard();
+      if (context.profile) await provisionProfileOwned(context, guard);
+      entry.guest = await planGuest(context); guard();
+      if (spec.env.OPENBOT_NATIVE_GUEST && entry.guest.id !== spec.env.OPENBOT_NATIVE_GUEST) throw new Error("The resolved browser guest was replaced before preparation.");
+      const gate = await (options.egressPort ?? (session => browserEgress.open(session)))(context.session); guard();
+      entry.proxy = await openGuestProxy(entry.guest, gate, physical, context.profile ? () => egressCurrent(entry) : undefined); guard();
+      let record: { port?: number; generation?: string; refused?: boolean; uncertain?: boolean };
+      entry.launched = true;
+      try { record = JSON.parse(await guestRun(entry.guest, GUEST_LAUNCH, [entry.guest.profile, entry.id, String(entry.proxy.port), digest(browserRecipientOwnerId(context)), context.session])); }
+      catch { throw new Error("Qutebrowser launch outcome is uncertain; recovery must retire this owned generation before retrying."); }
+      if (record.refused === true) { entry.launched = false; throw new DualBrowserUnavailableError(backend, "Qutebrowser refused to start before spawning; close any existing profile owner and verify private profile permissions.", false); }
+      const acknowledged = verifiedLaunchRecord(record, entry.id);
+      entry.record = Object.freeze(acknowledged);
+      entry.cdpPort = acknowledged.port;
+      guard();
+      let version: { webSocketDebuggerUrl?: string };
+      try { version = JSON.parse(await guestRun(entry.guest, GUEST_DISCOVER, [String(record.port)], 9_000)); }
+      catch (cause) { throw Object.assign(new DualBrowserUnavailableError(backend, "Qutebrowser did not expose its private CDP endpoint."), { cause }); }
+      guard(); const endpoint = new URL(version.webSocketDebuggerUrl ?? "");
+      if (endpoint.protocol !== "ws:" || !["127.0.0.1", "localhost"].includes(endpoint.hostname) || Number(endpoint.port) !== entry.cdpPort || !/^\/devtools\/browser\/[A-Za-z0-9-]+$/.test(endpoint.pathname)) throw new Error("Invalid guest Qutebrowser endpoint.");
+      entry.path = endpoint.pathname;
+      await guestRun(entry.guest, GUEST_VERIFY, [JSON.stringify(entry.record)]); guard();
+      const controller = approvedNativeController(); if (!controller) throw new DualBrowserUnavailableError(backend, "The approved browser controller disappeared.", false);
+      const proxy = await cdpProxy(entry.guest, entry.cdpPort, entry.path, entry.record!, () => { physical(); entry.proxy!.check(); }); entry.server = proxy.server; entry.sockets = proxy.sockets; entry.closeCdp = proxy.closeOwned; entry.channelHealthy = proxy.healthy; guard();
+      entry.controllerSockets = await privateControllerSockets(`q${digest(entry.id).slice(0, 24)}`); guard();
+      entry.controller = { command: controller, args: ["mcp"], env: { AGENT_BROWSER_SESSION: `q${digest(entry.id).slice(0, 24)}`, AGENT_BROWSER_SOCKET_DIR: entry.controllerSockets.directory, AGENT_BROWSER_NAMESPACE: backend, AGENT_BROWSER_CDP: proxy.url, AGENT_BROWSER_RESTORE_SAVE: "never", AGENT_BROWSER_NO_WEBMCP: "1" } };
+      nativeSpecs.set(entry.id, { logicalSession: context.session, check: () => { physical(); entry.proxy!.check(); if (approvedNativeController() !== controller) throw new Error("The approved browser controller changed."); }, spec: entry.controller, run: (caller, run, viewerCurrent) => admitted(entry, caller, run, true, viewerCurrent) }); entry.ready = true;
+      } finally { releaseAdmission?.(); }
+  };
+  const provisionProfile = (context: DualBrowserContext, current: () => void): Promise<void> => {
+    if (!context.profile) throw new Error("Explicit profile provisioning requires a profile.");
+    return withBrowserProfileDataLock(context.dataDir, context.profile, current, () => provisionProfileOwned(context, current));
   };
   return {
     status() {
@@ -697,75 +648,52 @@ export function createNativeBrowserProvider(options: NativeBrowserProviderOption
     available(backend, context) {
       if (backend === "obscura") return resolveObscuraBinary(options.obscuraCandidates) !== null;
       if (process.platform !== "linux" || process.arch !== "x64" || !approvedNativeController() || !options.guestAdmit || !options.guestCurrent || !["/usr/bin/docker", "/usr/local/bin/docker"].some(existsSync) || options.audienceOf?.(context.threadId) && options.audienceOf(context.threadId) !== "team") return false;
-      if (options.botComputer(context.botId) === "vps") return options.vpsMode?.(context.botId) !== "shared" && (options.vpsAlias ? options.vpsAlias(context.botId) : vpsSshAlias(options.cfg)) !== null;
-      const target = options.localTarget(context.botId, context.threadId);
+      if (computerFor(context) === "vps") return (Boolean(context.profile) || options.vpsMode?.(context.botId) !== "shared") && (options.vpsAlias ? options.vpsAlias(context.botId) : vpsSshAlias(options.cfg)) !== null;
+      const target = localFor(context);
       return target.key.startsWith("bot:") && Boolean(target.quteProfile);
     },
     async resolve(backend, context) {
       const plannedRoute = route(context);
+      if (context.profile && (!options.guestAdmit || !options.guestCurrent || !options.guestEgressCurrent)) throw new DualBrowserUnavailableError(backend, "Shared browser profile authority is unavailable.", false);
       if (backend === "obscura") {
         if (!resolveObscuraBinary(options.obscuraCandidates)) throw new DualBrowserUnavailableError(backend, "Verified Obscura binaries are unavailable.", false);
       } else if (!approvedNativeController()) throw new DualBrowserUnavailableError(backend, "The approved browser controller is unavailable.", false);
-      const guest = backend === "qutebrowser" ? await planGuest(context) : undefined;
+      let guest: Guest | undefined;
+      if (backend === "qutebrowser") {
+        try { guest = await planGuest(context); }
+        catch (error) { if (!context.profile || !(error instanceof DualBrowserUnavailableError) || !error.message.startsWith("Start this bot's private desktop")) throw error; }
+      }
       if (route(context) !== plannedRoute) throw new Error("Native browser target changed during resolution.");
       const id = randomUUID();
       return { command: backend === "obscura" ? "openbot-obscura-native" : "openbot-qutebrowser-native", args: [id], env: { AGENT_BROWSER_NAMESPACE: backend, AGENT_BROWSER_SESSION: context.session, AGENT_BROWSER_NATIVE_ROUTE: digest(plannedRoute), ...(guest ? { OPENBOT_NATIVE_GUEST: guest.id } : {}) } };
     },
-    async prepare(backend, context, spec, current) {
-      current();
-      if (owned.has(context.session) || spec.args?.length !== 1 || !/^[a-f0-9-]{36}$/.test(spec.args[0]) || spec.command !== `openbot-${backend}-native` || spec.env.AGENT_BROWSER_NAMESPACE !== backend || spec.env.AGENT_BROWSER_SESSION !== context.session || spec.env.AGENT_BROWSER_NATIVE_ROUTE !== digest(route(context))) throw new Error("Native browser plan no longer matches its owner.");
-      const entry: Owned = { context: { ...context }, route: route(context), backend, id: spec.args[0] }; owned.set(context.session, entry);
-      const physical = () => checkOwned(entry), guard = () => { current(); physical(); };
-      let releaseAdmission: (() => void) | undefined;
-      try {
-      if (backend === "obscura") {
-        const binary = resolveObscuraBinary(options.obscuraCandidates); if (!binary) throw new DualBrowserUnavailableError(backend, "Verified Obscura binaries are unavailable.", false);
-        const port = await (options.egressPort ?? (session => browserEgress.open(session)))(context.session); guard();
-        entry.obscura = createObscuraSession({ scope: { ...context, namespace: "obscura", guestId: `host-${process.pid}`, connectionId: entry.id, assertCurrent: physical }, key32: key(context), aclTools: options.aclTools ?? { setfacl: "/usr/bin/setfacl", getfacl: "/usr/bin/getfacl" }, binary, env: obscuraProcessEnv(process.env), proxyUrl: `socks5://127.0.0.1:${port}` });
-        if (entry.obscura.spec.command !== spec.command || entry.obscura.spec.args?.[0] !== entry.id) throw new Error("Native browser binding differs from its plan.");
-        await entry.obscura.prepare(guard); guard(); entry.ready = true;
-        guard(); return;
-      }
-      entry.guest = await planGuest(context); guard();
-      if (entry.guest.id !== spec.env.OPENBOT_NATIVE_GUEST) throw new Error("The resolved browser guest was replaced before preparation.");
-      const admission = await options.guestAdmit!(context, guard);
-      if (typeof admission === "function") releaseAdmission = admission;
-      else if (admission !== undefined) throw new Error("Invalid native desktop admission.");
-      guard(); entry.admitted = true; guard();
-      const gate = await (options.egressPort ?? (session => browserEgress.open(session)))(context.session); guard();
-      entry.proxy = await openGuestProxy(entry.guest, gate, physical); guard();
-      let record: { port?: number; generation?: string; refused?: boolean; uncertain?: boolean };
-      entry.launched = true;
-      try { record = JSON.parse(await guestRun(entry.guest, GUEST_LAUNCH, [entry.guest.profile, entry.id, String(entry.proxy.port), digest(context.botId), context.session])); }
-      catch { throw new Error("Qutebrowser launch outcome is uncertain; recovery must retire this owned generation before retrying."); }
-      if (record.refused === true) { entry.launched = false; throw new DualBrowserUnavailableError(backend, "Qutebrowser refused to start before spawning; close any existing profile owner and verify private profile permissions.", false); }
-      const acknowledged = verifiedLaunchRecord(record, entry.id);
-      entry.record = Object.freeze(acknowledged);
-      entry.cdpPort = acknowledged.port;
-      guard();
-      let version: { webSocketDebuggerUrl?: string };
-      try { version = JSON.parse(await guestRun(entry.guest, GUEST_DISCOVER, [String(record.port)], 9_000)); }
-      catch { throw new DualBrowserUnavailableError(backend, "Qutebrowser did not expose its private CDP endpoint."); }
-      guard(); const endpoint = new URL(version.webSocketDebuggerUrl ?? "");
-      if (endpoint.protocol !== "ws:" || !["127.0.0.1", "localhost"].includes(endpoint.hostname) || Number(endpoint.port) !== entry.cdpPort || !/^\/devtools\/browser\/[A-Za-z0-9-]+$/.test(endpoint.pathname)) throw new Error("Invalid guest Qutebrowser endpoint.");
-      entry.path = endpoint.pathname;
-      await guestRun(entry.guest, GUEST_VERIFY, [JSON.stringify(entry.record)]); guard();
-      const controller = approvedNativeController(); if (!controller) throw new DualBrowserUnavailableError(backend, "The approved browser controller disappeared.", false);
-      const proxy = await cdpProxy(entry.guest, entry.cdpPort, entry.path, entry.record!, () => { physical(); entry.proxy!.check(); }); entry.server = proxy.server; entry.sockets = proxy.sockets; entry.closeCdp = proxy.closeOwned; entry.channelHealthy = proxy.healthy; guard();
-      entry.controller = { command: controller, args: ["mcp"], env: { AGENT_BROWSER_SESSION: context.session, AGENT_BROWSER_NAMESPACE: backend, AGENT_BROWSER_CDP: proxy.url, AGENT_BROWSER_RESTORE_SAVE: "never", AGENT_BROWSER_NO_WEBMCP: "1" } };
-      nativeSpecs.set(entry.id, { check: () => { physical(); entry.proxy!.check(); if (approvedNativeController() !== controller) throw new Error("The approved browser controller changed."); }, spec: entry.controller, run: (caller, run) => admitted(entry, caller, run) }); entry.ready = true;
-      } finally { releaseAdmission?.(); }
-    },
+    prepare: (backend, context, spec, current) => context.profile ? withBrowserProfileDataLock(context.dataDir, context.profile, current, () => prepareOwned(backend, context, spec, current)) : prepareOwned(backend, context, spec, current),
     async admit(context, current) {
       current(); const entry = owned.get(context.session);
-      if (!entry || !sameContext(entry.context, context)) throw new Error("Native browser authentication context changed.");
-      if (entry.backend === "qutebrowser") await admitted(entry, current, async guard => guard(), false);
-      else { current(); checkOwned(entry); }
+      if (!entry || !sameRecipient(entry.context, context)) throw new Error("Native browser authentication context changed.");
+      if (!sameContext(entry.context, context)) {
+        if (!context.profile || entry.operations || entry.reservations?.size) throw new Error("The shared browser is busy or its actor cannot transfer.");
+        const before = () => { current(); checkScope(entry, context); };
+        before(); const candidate = entry.guest ? await planGuest(context) : undefined; before();
+        if (entry.guest && (!candidate || candidate.id !== entry.guest.id || candidate.daemonId !== entry.guest.daemonId || candidate.image !== entry.guest.image)) throw new Error("The shared browser physical guest changed.");
+        const release = await options.guestAdmit?.(context, before);
+        try { before(); options.guestCurrent?.(context); entry.obscura?.invalidateReferences(before); before(); entry.context = { ...context }; }
+        finally { if (typeof release === "function") release(); }
+        return;
+      }
+      await admitted(entry, current, async guard => guard(), false);
     },
     async export(context, current) {
-      current(); const entry = entryFor(context); if (entry.backend !== "qutebrowser") return;
+      current(); const entry = owned.get(context.session);
+      if (!entry || !(context.profile ? sameRecipient(entry.context, context) : sameContext(entry.context, context))) throw new Error("Native browser authentication context changed.");
+      if (entry.backend !== "qutebrowser") return;
       if (!entry.guest || !entry.cdpPort || !entry.path) throw new Error("The Qutebrowser export endpoint is incomplete.");
-      const guard = () => { current(); checkOwned(entry); entry.proxy?.check(); };
+      const guard = () => { current(); checkScope(entry, context); (options.guestExportCurrent ?? options.guestCurrent)?.(context); entry.proxy?.check(); };
+      guard();
+      if (context.profile) {
+        const candidate = await planGuest(context); guard();
+        if (candidate.id !== entry.guest.id || candidate.daemonId !== entry.guest.daemonId || candidate.image !== entry.guest.image) throw new Error("The shared browser export guest changed.");
+      }
       await guestRun(entry.guest, GUEST_VERIFY, [JSON.stringify(entry.record)]); guard();
       const channel = privateStream(entry.guest, entry.cdpPort);
       const connection = await openQutebrowserExportTransport({ stream: channel.stream, endpoint: { backend: "qutebrowser", namespace: "qutebrowser", connectionId: entry.id, guestLoopbackPort: entry.cdpPort, devtoolsPath: entry.path, assertCurrent: guard }, closeOwned: channel.close });
@@ -775,7 +703,8 @@ export function createNativeBrowserProvider(options: NativeBrowserProviderOption
         if (!Array.isArray(targetInfos)) throw new Error("Qutebrowser target inventory is unavailable.");
         const anchor = targetInfos.find((target: Record<string, unknown>) => target.type === "page" && typeof target.targetId === "string" && typeof target.browserContextId === "string") as { targetId: string; browserContextId: string } | undefined;
         if (!anchor) throw new Error("Qutebrowser did not prove a named export context.");
-        await exportFromQutebrowserCdp(connection.client, context.dataDir, context.botId, key(context), { ...context, targetId: anchor.targetId, browserContextId: anchor.browserContextId, assertCurrent: guard }); guard();
+        const auth = storageContext(context);
+        await exportFromQutebrowserCdp(connection.client, auth.dataDir, auth.botId, key(context), { ...auth, targetId: anchor.targetId, browserContextId: anchor.browserContextId, assertCurrent: guard }); guard();
       } catch (error) { failure = error; }
       const closed = await connection.close();
       if (failure) throw failure;
@@ -787,8 +716,14 @@ export function createNativeBrowserProvider(options: NativeBrowserProviderOption
       const result = await entry.obscura.hydrate(targetUrl, () => { current(); checkOwned(entry); });
       current(); checkOwned(entry); entry.ready = result.requiresEscalation !== true; return result;
     },
-    teardown: (context, current) => retire(context, current, false),
-    purge: (context, current) => retire(context, current, true),
+    teardown: (context, current) => context.profile ? withBrowserProfileDataLock(context.dataDir, context.profile, current, () => retire(context, current, false)) : retire(context, current, false),
+    purge: (context, current) => context.profile ? withBrowserProfileDataLock(context.dataDir, context.profile, current, () => retire(context, current, true)) : retire(context, current, true),
     purgeBot: (dataDir, botId, current) => purgeRetained(dataDir, botId, current),
+    purgeProfile: (dataDir, profile, current) => withBrowserProfileDataLock(dataDir, profile, current, async lock => {
+      const captured = await captureBrowserProfileData(lock, current);
+      try { await purgeRetained(dataDir, "profile", current, undefined, profile); current(); await captured.remove(current); }
+      finally { await captured.close(); }
+    }),
+    provisionProfile,
   };
 }

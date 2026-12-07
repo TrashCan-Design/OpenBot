@@ -1,4 +1,5 @@
 {
+  "browser.control.readOnly": "読み取り専用",
   "whop.description": "Whop の公式連携で、商品、支払いリンク、会員登録、決済を扱えます。",
   "whop.otherAppsSetup": "Whop は接続済みです。他のアプリを使うには、接続サービスを設定または復旧してください。",
   "whop.connect": "Whop に接続",

@@ -3,11 +3,24 @@ OPENBOT — AUTHORITATIVE MASTER PROMPT, ARCHITECTURE SPEC & EXECUTION ROADMAP
 ================================================================================
 Repository : https://github.com/TrashCan-Design/OpenBot (/workspaces/OpenBot)
 Target     : Dual-Engine Browser & Linux Remote Desktop -> branch `release/0.1.145`
-             Android Pairing/NSD Subset (Isolated)     -> branch `wip/android-pairing`
-Baseline   : `release/0.1.145` @ `cd18aa16d` (`package.json` = `"0.1.144"`, Layer = `"7"`)
+             Android, Viewer, VPS and Shared Profiles -> branch `release/0.1.145`
+Baseline   : published native runtime `ea3cb6ff4`; Android viewer/test checkpoint `e3261da50`
+             Package remains `0.1.144`; native image layer is `8`.
 Rule       : THIS FILE (`final.txt`) IS THE ONLY ROOT `.txt` SPEC. DO NOT LOOK
              ELSEWHERE FOR `.txt` PLANS OR CREATE HANDOFF/MASTER-PROMPT DOCS.
 ================================================================================
+
+LATEST USER INSTRUCTION — CURRENT CHECKPOINT PUBLICATION, 7 DECEMBER 2026
+This notice supersedes the earlier review/publication holds below. The user
+authorized Astra's read-only review; it ran and was interrupted by the credit
+limit with 20 REPORTED findings, not all runtime-reproduced. The user now
+explicitly says FIRST push ALL CURRENT CODE to release/0.1.145 BEFORE fixing
+those findings. Root owns staging/commit/push; exclude the two protected
+untracked scripts/codespace-recover* files. Do NOT fix the findings or resume
+Astra until further instruction. This checkpoint is not a release-ready claim.
+Keep package0.1.144/image layer8, frozen main/installer/package-win.yml and
+deferred upstream unchanged. Earlier validation results and failures remain
+historical evidence; Task5 only updates this status and read-only preflight.
 
 
 ================================================================================
@@ -32,6 +45,10 @@ Follow these **NON-NEGOTIABLE EXECUTION RULES**:
      `vitest` on your changed files + `oxlint` + `NODE_OPTIONS="--max-old-space-size=4096" pnpm typecheck`
      + affected ratchets (`file-size-ratchet.test.ts`, `index-route-ratchet.test.ts`).
 2. **NO INFINITE REVIEW LOOPS — SINGLE HIGH-TIER ASTRA BUG REVIEW**:
+   - **HISTORICAL HOLD (superseded by the latest checkpoint notice)**: Do NOT start or resume Astra
+     review until the user explicitly says to. No Astra review has run in this
+     continuation. The mandatory final review remains pending that cue; passing
+     implementation checks does not bypass it or authorize publication now.
    - Do **NOT** run 3-round adversarial review ceremonies.
    - Complete a coherent vertical slice cleanly, verify targeted tests pass, then
      delegate **ONE comprehensive bug-hunting review pass** to the highest-tier
@@ -47,113 +64,376 @@ Follow these **NON-NEGOTIABLE EXECUTION RULES**:
      * `main` (`04f450c17`, minimal baseline)
      * `.github/workflows/package-win.yml`
      * Never branch from `upstream/release/v0.1.145` (`22dbe41a9`) or `upstream/v0.1.146`.
-   - **Keep Tracks Strictly Separate**:
-     * Commit Dual-Engine work ONLY on `release/0.1.145`.
-     * Park and finish the 17 dirty `android/` files ONLY on `wip/android-pairing`
-       (never mix `android/` into `release/0.1.145` Dual-Engine commits).
-   - **Never run `git push`, bump versions (`0.1.144` stays until final release),
-     or tag releases without explicit user go-ahead.**
+   - **Unified release branch (latest user instruction, 6 December 2026)**:
+     * Android, native browsers, VPS, viewers and named-profile sharing belong on
+       `release/0.1.145`. Existing reviewed Android commits were merged there.
+     * Do not publish a separate Android branch. The old local wip branch is a
+       recovery reference only; new work happens in the release checkout.
+     * The user authorizes tested commits/pushes to `release/0.1.145`, including
+       a dedicated Android CI validation checkpoint. This does not authorize
+       version/tag/release publication or changes to frozen branches/workflows.
+   - Latest user publication instruction: push ALL remaining work only to
+     release/0.1.145 once implementation, review and verification are done.
+     Historical Android CI checkpoints are already published; do not continue
+     interim checkpoint pushes. No other branches/tags/releases are authorized.
+   - The user has authorized final tested publication ONLY to release/0.1.145
+     after the requested review and verification gates. No stage/commit/push is
+     authorized in this final-record task. Keep version0.1.144; no tags/releases.
 4. **EXPLICIT MULTI-AGENT ROSTER (`gpt-6.1-sol` + `gpt-6.2-astra`)**:
+   - **CURRENT TASK ORDER**: Tasks1–4 use gpt-6.1-sol and are complete. Task5
+     runs LAST, owns only final.txt plus read-only publication preflight, and
+     records the result without starting Astra or publishing. The foundational
+     roster below describes prior implementation ownership, not new work orders.
    - Execute with **5 named roles** capped at **at most 3 active workers concurrently under `root` (`root + 3`)**, with **100% disjoint file ownership**:
      * **`root` (Coordinator & Integrator)**: Owns git housekeeping (`git worktree prune`), branch isolation, passing `dualBrowser` into `createBrowserHost` (`server/index.ts:2440`), ratchets, and final isolated live smoke checks. Never edits files owned by an active worker, and ignores/never stages `scripts/codespace-recover*` onto Dual-Engine commits.
      * **`Agent-Native` (`gpt-6.1-sol`, `high` reasoning)** — *Slice 1*: Owns `server/browser/native-state.ts`, `auth-vault.ts`, and the Obscura `v0.2.8` `--storage-dir` + `browser_*` MCP adapter.
      * **`Agent-Container` (`gpt-6.1-sol`, `high` reasoning)** — *Slice 2 (parallel with `Agent-Native`)*: Owns `server/container-image.ts` (`"7"->"8"`), `server/container-computer.ts`, `server/vps-computer.ts`, and concrete `DualBrowserProvider`.
-     * **`Agent-Android` (`gpt-6.1-sol`, `high` reasoning)** — *Android Track (isolated git worktree on `wip/android-pairing`)*: Commits the 17 dirty `android/` files on `wip/android-pairing`, finishes `NsdDiscoveryTest.kt` late-callback tests, runs `:core:test`, and adds `.github/workflows/android-test.yml`.
+     * **`Agent-Android` (`gpt-6.1-sol`, `high` reasoning)**: Owns `android/**`
+       and the dedicated `.github/workflows/android-test.yml` on the release
+       branch. Completes native v1 capabilities, captured viewer handles,
+       authenticated loopback handoff, app lifecycle and CI verification.
      * **`Agent-ViewerUI` (`gpt-6.1-sol`, `high` reasoning)** — *Slice 3 (starts once one of the 3 worker slots opens)*: Owns `server/browser-live.ts`, `src/` status UI (`BrowserSettingsRows.tsx`, `BrowserPanel.tsx`), `deploy/install.sh` / `update.sh`, and `scripts/prepare-browser.mjs` / `after-pack.mjs`.
      * **`Astra-Reviewer` (`gpt-6.2-astra`, `high` reasoning)** — *Single Bug-Review Gate*: Runs **ONE comprehensive bug review** on the completed implementation (checking security boundaries, concurrency races, callers/callees, and banned items). Owners fix any valid bugs once and verify cleanly — **NO 3-round infinite review loops**.
    - Never fabricate SHA-256 hashes, mock away missing binaries, weaken test assertions/skips/lint rules, or claim runtime readiness before an actual binary/container smoke test runs.
 
 
 ================================================================================
-PART 2: EXACT REPOSITORY STATE (VERIFIED DEC 5, 2026)
+PART 2: PUBLISHED BASELINE AND CURRENT IMPLEMENTATION STATE — 7 DECEMBER 2026
 ================================================================================
 
-2.1 Branch Map
---------------
-- `release/0.1.145` (`cd18aa16d`, synced with `origin/release/0.1.145`):
-  Branched cleanly from `release/0.1.144` (`d1769e311`). `package.json` = `"0.1.144"`.
-- `release/0.1.144` (`d1769e311`): Contained `bugs1.txt` security/stability fixes
-  (including `inFlightContainerFrames` race fix, `deploy/update.sh` `flock -n 9`,
-  `validateCuaWin`).
-- `codex/windows-installer` (`1061e17b9`, tag `v0.1.142`): `"0.1.142"`, FROZEN.
-- `main` (`04f450c17`): Minimal baseline, FROZEN.
+2.1 Publication and branch scope
+--------------------------------
+- Native runtime published: ea3cb6ff40dcd52bcb27d13360e30c9911faae44.
+  Exact tree: 56814739bdf2bc42d4afb5c32770c68b452d5fae.
+- Reviewed Android import + v1 capability decoding + release CI checkpoint:
+  3c81176e4fa265b047b3343455d2651b7b695506, pushed to release/0.1.145.
+- Workflow-only SDK package correction published: f7bbba87cc412388c3262d042b3cd84918f2d548.
+  Exact tree: c79cea96bd67c305c64cf0110b7ac8cd2a9c72e6. Lint/typecheck/i18n16
+  normal push hooks passed; remote commit/tree verified and release checkout
+  fast-forwarded without discarding any uncommitted implementation edits.
+- Reviewed Android viewer/task/cleanup + synchronized KVM CI checkpoint:
+  e796168bc55632fecab0c475713336801b888cd6, tree03d77b120db31fb34a6264bcb54f02b20f506627.
+  Published39 exact-source paths from an isolated release descendant, normal
+  lint/typecheck/i18n16 push hooks passed. Remote commit/tree verified; release
+  ref/index aligned only after every affected disk file matched the published
+  bytes. All unfinished browser/Companion work remains preserved and uncommitted.
+  Actions run47664386698 failed in app:compileDebugUnitTestKotlin:
+  DesktopViewerServiceTest44 returned Application! where OpenMausApp was
+  declared. Production app Kotlin compilation completed; core:test was reached,
+  but this failed combined run is not a full core/Robolectric pass. App tests,
+  previewAPK and KVM/emulator did not execute in that run. A reviewed two-line
+  test-only fix selects the real Robolectric application and checked cast; no
+  assertions were removed. Fix published14782e850cb2d49e417ff632cb836f0f3e4fb9b6,
+  treeff0667f0e7eaddebb9fb49a6ca8b58d1c57d31e3; normal hooks passed, remote
+  identities verified and release ref/index aligned after exact-file comparison.
+  Actions run47665270293 compiled the corrected fixtures and executed1225 app
+  tests:1224 passed,1 failed (BrowserControlWiringTest VM/VPS/task navigation,
+  ComposeTimeoutException262 waiting for the removed-task back callback).
+  APK/KVM/emulator stages skipped. Android owner is correcting the deterministic
+  UI synchronization with explicit Compose waitForIdle() after task mutation;
+  assertions and5000ms budget unchanged. Published83751f215f3e81f811259f0daaea804cab0b6e69,
+  treeebaf19711355d9e73eb48f1cd16650663647b1ae; normal hooks passed and remote/local
+  commit/tree verified with all unrelated working files retained.
+  Actions run47666351378 passed core/Robolectric, previewAPK and actual KVM
+  character-device/read/write access. RealAPI34 emulator booted and compiled/ran
+  2 instrumentation tests with0skips:1passed,1failed. Failure is the CustomTab
+  connected-page assertion at DesktopViewerInstrumentationTest127. Runtime
+  diagnosis is in progress (no established cause or full Android pass).
+  Raw log /tmp/openbot-android-actions-47666351378.log. The fixture-only browser
+  setup/diagnostic change and retained JUnit/HTML reports are published at
+  de2a2bfb159628950cae5a28b144fad4f8b34880, tree84db6aa32a86d80d13e7a98c831770a5aea456b0.
+  Normal lint/typecheck/i18n16 hooks passed; remote/local exact source aligned.
+  Run47668483250 completed: core896/896 and app1225/1225 passed,0skips;
+  realAPI34 device1/2 passed,1failed,0skips. JUnit artifacts downloaded to
+  /tmp/openbot-android-reports-47668483250-6wg009pu and parsed (counts are
+  separate suites, not a unique global total). Diagnostic: launch opened, live
+  handle+foreground notification, take/renew/join200; no viewer assets reached
+  upstream, Chrome showed a local authorization error after signin-dismiss.
+  Relay blanket cross-site rejection also rejects legitimate native-app top-level
+  navigation. Android owner is implementing only exact-capability vnc.html GET
+  navigate+document permission, retaining exactHost/presentOrigin/body/capability
+  and strict resource/iframe/WS rules. Relay5/5 realTCP tests passed0skips;
+  Astra independently cleared this boundary change. Published exact2-file fix
+  ee4cbd38b2532f51831dbd606a24d66b8e882dba, tree2c017cd749e300d4000afbaa066c29001a260c28.
+  Normal lint/typecheck/i18n16 push hooks passed and remote/local identities
+  aligned after exact source comparison. Run47669989966 is testing it; actual
+  Run47669989966 stopped before the device: parsed JUnit showed core897/897
+  pass0skips; app974test/class entries,42failures,0skips. Every42failure entry
+  had the identical HTTP429 fetching API34 android-all-instrumented fromrepo1.
+  Artifact evidence: /tmp/openbot-android-reports-47669989966-ynm3fcde . This is
+  not an app pass or proof of the navigation fix. Android unitTest config is
+  being aligned to the supported canonical Central HTTPS URL while retaining
+  SHA512 checks/versions/assertions. Exact artifact HEAD atcanonicalCentral
+  returned200 in this Codespace (not proof of hosted-egress rate status).
+  Supported test-fork repository property published e3261da50c514971257e7d00fdc5d236c4c0ced9,
+  treeef0070f5e22d0bcacd89a7e5ca7e854ec59ced08; normal push checks passed and
+  exact-source release ref/index aligned. Run47670992256 is in progress; no
+  completed app/device result was claimed while pending. It has now completed
+  SUCCESS on exacte3261da50: parsedJUnit core897/897, app1225/1225, realAPI34
+  instrumentation2/2, all0failures/errors/skips; previewAPK/KVM also passed.
+  Durable run URL: https://github.com/TrashCan-Design/OpenBot/actions/runs/47670992256
+  Reports: /tmp/openbot-android-reports-47670992256-l5qgpni_ . This proves the
+  actual Android CustomTab/foreground/binary transport/return-cleanup fixture,
+  not complete native Linux shared-profile/noVNC deployment acceptance.
+  Android-first gate is closed; resume remaining browser/VPS/Companion work.
+  The final successful device run qualifies the exact top-level capability
+  navigation correction and retained binary/foreground/auth-header/exact-release
+  assertions. Recognized Chrome setup controls require no account entry; logs
+  redact URL/capability/secret fields. No MIME root-cause claim is made.
+  Remaining browser work stays local.
+  Raw failed log: /tmp/openbot-android-actions-47665270293-failed.log.
+- Android's previous local wip/android-pairing tip was 4a7ed046d; its four
+  commits are now merged into release. Do not publish that separate branch.
+- Package remains 0.1.144. No release/tag/main/installer synchronization.
+- Preserve untracked scripts/codespace-recover.mjs and its test; exclude them
+  from these implementation commits and do not edit them.
 
-2.2 What Dual-Engine Foundations ALREADY Landed on `release/0.1.145`
---------------------------------------------------------------------
-**DO NOT rebuild these—preserve and wire them:**
-- Security / Env (`6fddbe03d`): `server/bot-box/env.ts` & `server/credential-env.ts`
-  (blanket `OPENBOT_`/`OPENMAUSBOT_` prefixes removed, `BOX_ENV_OPENBOT_NAMES` added,
-  `OPENMAUSBOT_COMPANY_API_KEY` preserved via `allow`, Windows case-insensitive
-  credential stripping).
-- VPS Screenshot Parity (`acbb6569d`): `server/vps-computer.ts` aligned with
-  `container-computer.ts` (`jpeg:` 1280x720 q=75 format).
-- Electron Graceful Shutdown (`40e487712`): `electron/utility-server-stop.mjs` &
-  `electron/main.mjs` request graceful shutdown up to `9_500 ms` before `taskkill /T /F`.
-- Routing, Lifecycle, Transport & Vault (`8b88f0f7f`..`cd18aa16d`):
-  - `server/browser/config.ts` (`"dual"` engine schema + `dual` Zod options)
-  - `server/browser/engines.ts` (`IDLE_TTL_MS = 300_000`, `RuntimeRouter` `onError`)
-  - `server/browser-dual-routing.ts`, `server/browser-engine.ts`,
-    `server/browser-engine-transition.ts` (`resolveIntelligentBackend`, 24h/500
-    `threadStates` eviction, `sanitizeEnvForObscura`, `namespace` profile hashing,
-    pending notice BEFORE Chrome pin in `cd18aa16d`)
-  - `server/browser-dual-transport.ts` (private Duplex WebSocket CDP framing with
-    top-level `sessionId`, `MAX_BYTES = 16 MiB`, timeout/cancel safety)
-  - `server/browser/auth-vault.ts` (AES-256-GCM `<dataDir>/auth-vault/`,
-    `SHARED_BROWSER_UA`, `QutebrowserExportScope` named-context export, FIFO
-    recipient queues, `ObscuraHydrationCdp` narrow allowlist, dotless/`__Host-`
-    `hostOnly`, empty-origin logout deletion, `ENOENT`-only `null`, no unscoped
-    `Cookie` header fallback)
-  - `server/qutebrowser-lifecycle.ts` (`stopQutebrowser` PID-verified SIGTERM ->
-    <=3s wait -> `PRAGMA wal_checkpoint(TRUNCATE);` -> surviving tree kill)
-  - `server/vps-tunnel.ts`, `server/host/dual-browser.ts`, `server/host/browser.ts`,
-    `server/browser-runtime.ts` (`retireForEngineSwitch`, async `onIdleClose`),
-    `server/browser-view-admission.ts`, `server/routes/desktop-viewer.ts`
-    (`hasActiveViewer`), `server/system-prompt.ts`.
-  - **`server/index.ts` Turn, Export & Viewer Lifecycle Hooks (ALREADY WIRED)**:
-    `createBrowserHost` (`L2437-2440`, `isWatched`, `notifyBrowserFallback`),
-    `turn.completed` (`L6756`), turn routing (`L8441`, `L10104`), internal MCP
-    `hydrateBrowserNavigation` (`L13273`, `L13283`), `/computer/control` release
-    (`L15419`, `L15444`, `L15452`), `/computer/viewer-close` (`L15464`), and
-    `gracefulShutdown` (`L15786` `closeDualBrowsers`). Only passing the concrete
-    `dualBrowser` provider into `createBrowserHost` (`L2440`) remains in `index.ts`.
+2.2 Implemented native baseline — do not rebuild
+-----------------------------------------------
+- Explicit environment/credential filtering, encrypted scoped Vault, strict
+  cookie/storage handling, pinned routing and delivered-notice fallback.
+- Obscura v0.2.8 native --storage-dir adapter and truthful browser_* MCP mapping;
+  agent-browser does not have an --engine obscura backend.
+- Qualified image layer8, pinned Qutebrowser/Qt/NSS/Brotli, private profiles,
+  guest-loopback CDP, private exec/socat channels and concrete production provider.
+- Real provider wiring, caller generation/resource checks, desktop admission
+  held through actual operations, uncertain-action barriers and bounded cleanup.
+- Native v1 frames/input, backend/read-only status, pinned installer/update and
+  Linux-x64 bundle staging/manifests/original notices. v2/files stay Chrome-only.
+- Obscura crash profiles have recipient-bound private roots and inherited FD3
+  locks; cold purge qualifies exact process identity and reacquires the lock.
+  Unknown old anonymous profiles are not broadly deleted.
+- Nine real native integration cases passed on corrected production ACL setup
+  across two non-overlapping commands; real three-failure/sandboxed-Chrome
+  fallback passed. Initial fixture failures were corrected, not hidden.
+- Native264, Viewer178, Container466 (+one host-Pillow skip), affected ratchets,
+  typecheck/lint/i18n16/Electron344 and isolated CLI conversation checks passed.
+  Counts overlap and are not a unique total. Full900-file test chain was not run.
+- Exact original mixed-line-ending notices are preserved by .gitattributes;
+  their reviewed bytes/hash must not be normalized away by Git.
 
-2.3 Uncommitted Working Tree Items (PRESERVE CAREFULLY)
--------------------------------------------------------
-- `android/` (**17 modified files**):
-  - `android/core/` (11 files: `Client.kt`, `Connection.kt`, `Session.kt` + 8 tests):
-    Already clean & passed 875/875 `:core:test` (safe tokens/registry/route-bound
-    replacement bearer/redirect refusal/strict relative `/vps-viewer` resolution).
-  - `android/app/` (6 files: `NsdDiscovery.kt`/Test, `ShareItemLoader.kt`/Test,
-    `OnboardingScene.kt` 5-arg `pairFn`, `ChineseLocalizationTest.kt`).
-- `server/browser/native-state.ts` (396 lines) + `native-state.test.ts` &
-  `server/browser/auth-vault.ts`/`.test.ts`: Host-side private profile seeding
-  for Obscura v0.2.8 `--storage-dir` + `BrowserAuthVaultReadScope`.
-- Noise to clean safely: prune 3 stale `/tmp/openbot-*` worktrees (`git worktree prune`);
-  do NOT build around `scripts/codespace-recover.*`.
+2.3 Implemented scope — preserve through final review
+--------------------------------------------------------
+- Linux is the required Obscura host. New native Windows/macOS/ARM activation is
+  outside this task; clients may connect to the Linux host.
+- Strengthen and verify VPS SSH/identity/tunnel/port/cleanup paths. Actual private
+  same-host OpenSSH-to-Docker tests are eligible; do not call them independent
+  remote-VPS deployment proof.
+- Named profiles may be shared by explicitly assigned team bots. Separate the
+  acting bot/thread from the durable partition auth recipient and profile-owned
+  Linux guest. Keep an empty profile-owned workspace rather than exposing one
+  member's original private workspace. Revalidate assignment and claims; preserve
+  the live page across safe actor handoff and invalidate stale actor refs.
+- A bot removal revokes that actor, not the named profile's guest/authentication.
+  Explicit profile deletion is the authority for destructive profile cleanup.
+- Private-member expansion is not required. Do not weaken authentication,
+  egress, human control, cancellation, process identity or replay boundaries.
+- Complete Desktop/Companion/Android native v1 and desktop viewer flows. Use a
+  captured bot/thread/control-lease handle; exact close must not close another
+  member's viewer or shared tunnel.
+- Companion continues rejecting browser Origin requests before token checks.
+  Android's private loopback handoff uses an expiring opaque capability on every
+  local resource/WS, exact Host/WS Origin and fixed upstream routes. Paired
+  credentials never enter browser URLs/Intents or external HTTPS viewer links.
+- Trusted noVNC assets must be included in the packaged Companion; do not serve
+  guest page code or assume development node_modules exists in a package.
+- AGY work comes AFTER the VPS/Android/viewer/shared-profile work: replace direct
+  account/email/usage API reads with the agy CLI and bounded cached/coalesced
+  refreshes. Inspect the actual CLI and callers before choosing TTLs/signatures.
 
-2.4 Critical Missing Runtime Wires (Why Dual-Engine Is NOT Live Yet)
---------------------------------------------------------------------
-1. `server/host/dual-browser.ts:87` still has no concrete production
-   `DualBrowserProvider` (still throws `"Dual browser runtime prerequisites have not been verified."`).
-2. `server/container-image.ts` is still `IMAGE_LAYER_VERSION = "7"` — neither
-   `obscura v0.2.8` nor `qutebrowser`/`PyQt6-WebEngine`/NSS-Brotli backports are
-   installed in the container image yet.
-3. **Discovered Obscura v0.2.8 Protocol Reality**:
-   - Approved `agent-browser 0.37` has **no `--engine obscura` backend**.
-   - Obscura `v0.2.8` exposes **`browser_*` MCP tools** (different schemas/semantics
-     from `agent_browser_*`) and **`--storage-dir`** (`cookies.json` +
-     `localStorage/*.json`), AND its CDP `Page.addScriptToEvaluateOnNewDocument`
-     discards deferred `worldName` while `Network.getCookies` ignores `urls`!
-   - Therefore: Obscura **MUST** be wired via `--storage-dir` (seeded via
-     `native-state.ts` from `auth-vault.ts`) + a real `browser_*` MCP adapter
-     (NOT by faking `--engine obscura` or weakening `ObscuraHydrationCdp`!).
-4. `server/container-computer.ts` & `server/vps-computer.ts` lack `<dataDir>/qutebrowser-profiles/<botDigest>`
-   bind-mount allowlist rules, dynamic guest-namespace loopback port allocation,
-   and `docker exec -i socat` / SSH tunnel wiring to `browser-dual-transport.ts`.
-5. `server/browser-live.ts` (`#old` v1 SSE) & `src/` settings/status UI (`BrowserSettingsRows.tsx`,
-   `BrowserPanel.tsx`) & `deploy/install.sh`/`update.sh` (`install_obscura`) +
-   `scripts/prepare-browser.mjs`/`after-pack.mjs` are not yet wired to the real provider.
+2.4 Prior implementation ownership and current task completion
+--------------------------------
+- Root: Git/publication, this file, index/config, profile-desktop lifecycle
+  implementation, auth/native-state/Obscura hooks and Companion asset staging.
+- VPS worker: native provider and VPS transport/profile/host modules/tests,
+  container target support; no edits to root/Viewer ownership.
+- Viewer worker: host browser/dual/admission, runtime-router ref epochs,
+  browser-live/helpers, desktop routes, web viewer/control and Companion relay.
+- Android track is complete on the published checkpoint. Its reused worker owns
+  browser-profile-scope.ts/tests, computer-control-request.ts/tests and the
+  profile-desktop helper tests; no ownership overlap with Root implementation.
+- Current continuation: Tasks1–4 completed with gpt-6.1-sol; Task5 is the final
+  record/preflight task. Prior Astra reviews are historical evidence. The final
+  Astra gate must wait for the user's explicit start/resume instruction.
+- At least four distinct subagent roles participate over the work, but never
+  exceed three active workers plus root. Shared interfaces are coordinated
+  before editing; no workers make Git commits/pushes.
 
+2.5 Validation and prior review hold — 7 December 2026
+--------------------------------------------------------
+- Latest checkpoint publication instruction is at the top of this file and
+  supersedes the prior pending-review/publication status in this section.
+- Tasks 1–4 are COMPLETE; Task 5 runs last and records their results. No Astra
+  review ran in this continuation. Do NOT start/resume it until the user's
+  explicit cue. The mandatory final review, any valid fixes/affected rechecks,
+  and final staged-scope checks remain publication gates. No publication now.
+- Publication preflight: explicit fork-only no-tags fetch confirmed local HEAD
+  and origin/release/0.1.145 both e3261da50c514971257e7d00fdc5d236c4c0ced9,
+  tree ef0070f5e22d0bcacd89a7e5ca7e854ec59ced08,0 ahead/0 behind. Origin is
+  https://github.com/TrashCan-Design/OpenBot. All remaining implementation is
+  uncommitted; nothing is staged. Only release/0.1.145 may receive the final push
+  after review/gates. Native published baseline remains ea3cb6ff40dcd52bcb27d13360e30c9911faae44.
+  Package 0.1.144/image layer 8 remain unchanged. Local frozen refs remain
+  main 04f450c1729dc7cc7cba625f9e5c135a3024f1af and
+  codex/windows-installer 1061e17b9ceea1876bba2a132c6566416c76f24e;
+  these are local identities, not newly queried remote refs. Android/workflows,
+  including frozen package-win.yml, are clean. Whole working-tree diff --check
+  passed. Preserve/exclude both untracked scripts/codespace-recover files.
+  Scope: 112 dirty paths (99 tracked/13 untracked); 110 publication candidates
+  after excluding both recovery scripts. Candidates cover companion5, electron3,
+  scripts6, server59, shared1, src34, final.txt and package.json. This is a
+  preflight inventory, not approval to stage/publish. No unexpected dirty paths.
+  No upstream fetch, staging, commit, push, tag, version or frozen-path changes.
+- Task 1: native-browser cold CuaDriver status/health readiness is bounded at 60s
+  with a shared remaining command budget and current-process checks; 12 unit
+  tests passed. Intended cold health changes 15→60s only; no broad production
+  command/CDP timeout widening.
+- Task 2: early-failure fixture recovery verifies exact guest name/fullID,
+  ownership labels, pinned image and both exact mounts. Stop the owned harness
+  child, remove and confirm the guest absent BEFORE unlinking fixture data;
+  uncertain cleanup retains data and actionable evidence. The old exact guest
+  0c0411734f124366ee0131950d83f2290137abeeb300b9fa0daff10067b0ca85
+  was removed and absence confirmed. Native fixture acceptance has a bounded
+  180s window, safe SSE state/timing, and three bounded exact-guest diagnostic
+  commands. It does not sum every production timeout. CLI dispatch now follows
+  constant initialization. Latest owner run:30 tests (28 fixture + 2 ratchets),
+  0 skips; owned lint and safe import passed. Earlier 27/90 counts overlap.
+- Task 3: AGY uses only usage --json and user-approved CLI-maintained cached
+  email from the same private matching-account/token profile. No app Google API
+  or ambient fallback. Positive 300s/negative 60s TTL, singleflight, two global
+  jobs, bounded bytes/timeouts/queue and child quarantine across eviction/TTL
+  prevent uncertain children from enabling a fresh spawn. Explicit reap/recovery
+  and lifecycle pausing preserve that barrier; failed pause acquisition rolls
+  back its counter while the existing ACP pause stays held. Original/canonical
+  executable trust, PATH exclusion of private home/all managed AGY profiles and
+  X_OK checks are retained. Final combined 5 files: 175 passed/1 explicit matching
+  live-account skip in 32.17s; nine-file lint passed. Evidence is owner tool
+  output session 81859 exit 0 and lint chunk 04ce28 exit 0, not a new raw log.
+  Actual authenticated matching agy 1.5.25 live-account qualification remains
+  unavailable. Standalone signOut remains unsupported 404. Root's generic
+  ProviderAuthSessions pending start/status/complete/cancel/signout barrier and
+  late-cancel failure retention are implemented and await final review.
+- Task 4: final current-byte 4GiB typecheck and full warnings-denied lint passed
+  after the last Task 2 correction. Fresh affected 4 files 90 passed before those
+  diagnostic corrections; latest Task 2 30 passed separately. Do not sum these
+  overlapping commands into a unique total. Companion build/asset staging and
+  packaged server build/smoke passed; this is not an actual desktop installer.
+  Isolated server doctor/bots/new-bot/send/wait/messages with a SYNTHETIC engine
+  produced the expected reply and exact Ctrl-C cleanup passed. Reused unchanged
+  09:38 Vite build, i18n 16, Electron 344 syntax and actual 43-test Electron relay
+  chain are supported by all relevant dirty-source timestamp comparisons.
+- Actual current CLI native viewer acceptance PASSED exit 0 in about 38s with
+  cleanup: hardened guest Qutebrowser, shared actor A→B after creator deletion,
+  real native v1 frames, production Companion private-handle 401/Origin 403,
+  trusted packaged noVNC real pixels, RFB pointer/CJK submitted EXACTLY 1,
+  reconnect/no replay, captured-lease close, profile stop/deletion. First native
+  frame arrived 11.443s. PNG was visually confirmed as the blue Qute page with
+  世界. Independent cleanup confirmed exact PIDs 28097/28056, loopback fixture
+  URL 21860, data root and full guest
+  8a8639de3d280bf4c1d51d3cc60b1b4a69e5f14c2cbe38075fbfc34cbed07fd7
+  absent; no current test guest remains.
+- Retain failed outcomes: first actual run failed to settle a v1 frame within
+  the 60s fixture window, without error frames; it had no timeline and does not
+  establish a precise cause beyond the insufficient fixture deadline. First
+  diagnostic attempt then failed on TDZ startup before browser launch. Corrected
+  diagnostic2 is the successful command; do not relabel either exit 1 as green.
+- Current retained evidence base: /workspaces/.openbot-verification/ . Final
+  typecheck/lint: openbot-task4-post-diagnostic-{typecheck,lint}-20261207.{log,exit}.
+  Fresh affected tests: openbot-task4-focused-20261207.{log,exit}. Build/isolated
+  checks: openbot-task4-{companion,packaged-server,conversation}-20261207.{log,exit}.
+  Reuse/owner provenance: openbot-task4-reused-checks-20261207.log. Passing native
+  prefix: openbot-task4-native-viewer-diagnostic2-20261207, with .log/.exit,
+  -monitor.log, -cleanup.log and -native-companion.png. Prior failed prefixes:
+  openbot-task4-native-viewer-20261207 and
+  openbot-task4-native-viewer-diagnostic-20261207, each .log/.exit. Monitor
+  diagnostics omit argv/page/frame payload secrets. No new repository log doc.
+- Qualified verification tools were restored ONLY under
+  /tmp/openbot-final-qualified-GqMJTU, pointer /tmp/openbot-final-qualified-path.txt.
+  Docker image 79d8ec1d3914290f87cd964b09e653e6c9e96d23cc9af7e0cb61ac2e8391f628
+  remains unchanged. No environment/image/SDK rebuild. Prior max 96 shared-native,
+  TLS/loopback/cold-purge/cancel/ack and same-host SSH→Docker production/RFB
+  results remain historical; they were not newly rerun in this task.
+- Android published checkpoint is green on hosted run 47670992256:
+  core 897/app 1225/actual API34 device 2, all 0 failures/errors/skips; previewAPK/KVM
+  passed. https://github.com/TrashCan-Design/OpenBot/actions/runs/47670992256
+- Qualification limits: Linux x64 same-host native/SSH and Android emulator
+  evidence exist. Independent external VPS, actual packaged Electron window,
+  Windows/macOS execution and matching AGY live-account remain unqualified.
+  No full 900-file suite and no all-platform/release-ready claim. Remaining work
+  is the requested Astra gate after the user cue, resulting valid corrections/
+  checks, then root's exact publication-scope review and release-only commit/push.
+
+2.6 Prior continuation evidence — historical results before 7 December
+----------------------------------------------------------
+- Published HEAD remains e3261da50c514971257e7d00fdc5d236c4c0ced9; explicit
+  fork-release fetch confirmed0ahead/0behind. All remaining source is local;
+  latest user says push only release/0.1.145 once all remaining work is done.
+- Historical corrective viewer review identified broad stale private-handle
+  close, missing exact task capture, omitted-default-thread paired join,
+  hand-back uncertainty/short timeout and the Electron caller's obsolete
+  unleased contract. Corrected source uses legacy-only broad close, private
+  exact handles/lease/thread, canonical trusted default thread, exact socket
+  task matching, explicit export task, bounded120s confirmed hand-back,
+  failure502 and cleanup tombstones. Prior50 tests +4 selected regressions and
+  17 adapter/component tests passed; these are overlapping historical commands.
+- Historical paired Electron correction uses captured-window generations,
+  exact bot/thread/lease, renewal before long join, exact native close and stale
+  event fencing with retryable uncertain cleanup. Protocol/component25 passed;
+  the ambiguous released:false confirmation correction is now implemented and
+  covered by the later actual43-test chain recorded in Part2.5.
+- Historical root sign-in handback preserved named-desktop exact leases:
+  SignInSettle/control21, root helper/control/ratchets44, real native recipient
+  filesystem26 and targeted config HTTP mutation-refusal passed. Full index
+  suite was not run. These are prior results, not new Task5 executions.
+- Profile filesystem helper26/26 real tests, control helper16/16, desktop
+  admission/lifecycle20/20 before subsequent mutation-busy additions. The
+  derived empty guest mount alone accepts its exact production cua ACL; private
+  recipient/key/binding/parent and foreign-entry checks remain strict.
+- Native controller now has owned private short socket directory and a hashed
+  physical controller session; logical sessions remain unchanged. Actual pinned
+  agent-browser0.37 explicit socketDir namespace layout is preserved by callers.
+  Actual max96-character shared-profile journey passed1/1 in14.91s, including
+  login, deleted creator/no-egress, surviving human read-only export, page/ref
+  handoff, cross-actor retirement, socket cleanup, Obscura hydration, exact cold
+  purge and sibling retention. /tmp/openbot-shared-native-final.exit=0.
+- Full synthetic private-CA TLS native journey passed15.96s on the same provider
+  implementation. Its combined command also had a shared-fixture binding-map
+  failure; shared was corrected and passed separately. Do not call that combined
+  command green. /tmp/openbot-shared-tls-native-final.out preserves both outcomes.
+- Container focused211passed/2skipped across9files: host Pillow unavailable and
+  opt-in SSH case disabled in that batch. Fresh actual same-host private SSH
+  proof later passed1/1, /tmp/openbot-vps-ssh-final.exit=0. New actual production
+  SSH→join→response-end→separate RFB endpoints test is being completed.
+- Viewer focused665passed/1test-expectation failure; corrected legacy-only
+  callback assertion then passed its selected regression. These are two actual
+  commands, not a fictional all-green combined run. Logs are
+  /tmp/openbot-viewer-final-focused.log and
+  /tmp/openbot-viewer-final-runtime-restart.log. All16 read-only labels translated;
+  i18n check passed, no languages added.
+- Frontend production Vite build and Companion build/staging passed exit0:
+  /tmp/openbot-frontend-final.{log,exit}, /tmp/openbot-companion-final.{log,exit}.
+  Build size warnings were retained; no threshold raised. A complete final
+  4GiB typecheck/lint/ratchets/package/isolated check gate still remains.
+- Actual native Companion/noVNC UI attempt1 got real Qutebrowser frames and
+  control but failed host-loopback page navigation with ERR_CONNECTION_REFUSED.
+  /tmp/openbot-native-companion-ui-final.{log,exit} retains failure. Existing
+  launch already has proxy-bypass-list=<-loopback>; cause is being measured,
+  not bypassed by changing the test hostname. No whole UI success claimed.
+- Root adds final-revalidated named-profile config mutation refusal while a
+  native browser, physical lease/reservation or any member task is active;
+  stop the named desktop before deleting/changing its profile or engine. Ordinary
+  legacy routing remains supported. Actual HTTP regression is being completed;
+  its fixture must use the required private0700 data root.
+- AGY direct account HTTP code is still unchanged. Actual agy1.5.25 supports
+  usage --json; observed structured usage has groups/buckets but no email field.
+  GEMINI_HOME does not isolate that command. Private HOME/USERPROFILE/XDG roots
+  do isolate it, but its ~/.gemini/antigravity-cli/antigravity-oauth-token differs
+  from managed ACP antigravity-acp/acp_token.json. Credential compatibility must
+  be proven before associating CLI usage with an instance; never silently query
+  ambient accounts or invent an email command. Main browser work remains first.
+- Astra comprehensive pass completed earlier; one integrated corrective recheck
+  remains after these real acceptance tests/fixes. No new handoff/log document,
+  recovery-script change, upstream inspection, frozen-path change or version bump.
 
 ================================================================================
 PART 3: EXHAUSTIVE BANNED ITEMS, SECURITY INVARIANTS & BRANDING
@@ -219,8 +499,12 @@ PART 3: EXHAUSTIVE BANNED ITEMS, SECURITY INVARIANTS & BRANDING
 
 
 ================================================================================
-PART 4: REMAINING IMPLEMENTATION PLAN (3 VERTICAL SLICES ON `release/0.1.145`)
+PART 4: IMPLEMENTED HISTORICAL NATIVE BASELINE CONTRACT (PRESERVE)
 ================================================================================
+
+The slice instructions below are IMPLEMENTED HISTORICAL acceptance criteria.
+Do not repeat downloads/builds, rebuild these foundations, or treat their review/
+commit commands as current authorization. Current state/gates are in Part2.5.
 
 Verified Official Pins (Already Audited in `docs/verification/native-prerequisites-2026-12-03.md`):
 - Obscura `v0.2.8` (`obscura-x86_64-linux.tar.gz`):
@@ -231,7 +515,7 @@ Verified Official Pins (Already Audited in `docs/verification/native-prerequisit
 - Container Qutebrowser stack: `qutebrowser 3.7.0`, `PyQt6 6.12.1`, `PyQt6-WebEngine 6.140.0-1` + reviewed Debian NSS/Brotli security updates inside `docker.io/trycua/xfce-cua` (`IMAGE_LAYER_VERSION` `"7"` -> `"8"`).
 
 --------------------------------------------------------------------------------
-SLICE 1 — Finalize `native-state` + Real Obscura `v0.2.8` `--storage-dir` & MCP Bridge
+IMPLEMENTED HISTORICAL SLICE 1 — Finalize `native-state` + Real Obscura `v0.2.8` `--storage-dir` & MCP Bridge
 --------------------------------------------------------------------------------
 1. Finish and lock the uncommitted `server/browser/native-state.ts` +
    `native-state.test.ts` + `auth-vault.ts` diffs cleanly (do not add extra
@@ -250,7 +534,7 @@ SLICE 1 — Finalize `native-state` + Real Obscura `v0.2.8` `--storage-dir` & MC
    -> **1 Astra bug review** -> fix -> commit cleanly on `release/0.1.145`.
 
 --------------------------------------------------------------------------------
-SLICE 2 — Container Image v8 + Concrete `DualBrowserProvider` (`container` & `vps`)
+IMPLEMENTED HISTORICAL SLICE 2 — Container Image v8 + Concrete `DualBrowserProvider` (`container` & `vps`)
 --------------------------------------------------------------------------------
 1. Upgrade `server/container-image.ts` (`IMAGE_LAYER_VERSION = "7"` -> `"8"`):
    - Inline `RUN` installation of SHA-256-verified `obscura` + `obscura-worker` +
@@ -273,7 +557,7 @@ SLICE 2 — Container Image v8 + Concrete `DualBrowserProvider` (`container` & `
    smoke test -> **1 Astra bug review** -> fix -> commit on `release/0.1.145`.
 
 --------------------------------------------------------------------------------
-SLICE 3 — Provider Plug-In, Live v1 Viewer, Installers, Packaging & UI Status
+IMPLEMENTED HISTORICAL SLICE 3 — Provider Plug-In, Live v1 Viewer, Installers, Packaging & UI Status
 --------------------------------------------------------------------------------
 1. Pass the concrete `dualBrowser` provider into `createBrowserHost(...)` at
    `server/index.ts:2440` (do NOT re-wire `turn.completed`, `/computer/control`,
@@ -302,48 +586,67 @@ SLICE 3 — Provider Plug-In, Live v1 Viewer, Installers, Packaging & UI Status
 
 
 ================================================================================
-PART 5: ANDROID ENVIRONMENT, ISOLATION & FREE EXTERNAL TESTING STRATEGY
+PART 5: ANDROID EXECUTION AND EXTERNAL VERIFICATION
 ================================================================================
 
-5.1 Immediate Git & Code Scope for Android
-------------------------------------------
-- Park the 17 dirty `android/` files onto branch `wip/android-pairing` cleanly
-  (NEVER mix `android/` edits with `release/0.1.145` Dual-Engine commits, and
-  NEVER touch `.github/workflows/package-win.yml` or `codex/windows-installer`).
-- Code status:
-  * 11 `android/core/` files already passed 875/875 (`./gradlew -p android :core:test`).
-  * Remaining `android/app/` task (6 files): Add deterministic unit tests in
-    `NsdDiscoveryTest.kt` invoking captured `DiscoveryListener.onServiceFound` AFTER
-    terminal cleanup/cancellation and reentrant resolver completion during cleanup on
-    both pre-API-34 and API-34+ paths (asserting zero late retries/registrations/
-    emissions and once-only lock/listener release).
-  * Android authenticated noVNC relay / `ViewerHandle` / CustomTabs bearer work
-    stays DEFERRED (`com.openmausbot.companion` and `compileSdk = 37` unchanged).
+5.1 Source and verification scope
+---------------------------------
+- Pairing and the reviewed viewer/service/task-provenance source are published
+  on release/0.1.145 at e796168bc. Hosted qualification subsequently passed on
+  e3261da50 in run47670992256; earlier pending/failed results below are historical.
+  Preserve com.openmausbot.companion and compileSdk37.
+- Prior pairing core suite passed878; the initial v1 capability decoder update
+  introduced one quoted-boolean failure which was corrected and its11-case
+  focused decoder suite passed. Latest full JDK17 core run passed894/894. New
+  service/Robolectric/instrumentation tests exist but have not executed in CI.
+  The vm/local wire and task.surface corrections passed16 focused tests, then
+  895/895 full core tests, and Astra source review cleared that finding.
+  Concurrent handle-close completion correction passed21 affected JVM tests
+  and Astra recheck. Hosted run47664386698 found an app test-fixture typing
+  error; the reviewed real-application configuration/cast correction is
+  published14782e850 and run47665270293 must qualify it.
+  The later hosted run47670992256 succeeded on e3261da50: core897/app1225/
+  device2, all0failures/errors/skips; previewAPK and KVM also passed.
+- v1 Ready must preserve backend/readOnly and refuse mutations for Obscura.
+- A ViewerHandle captures the originating client, bot, thread and exact control
+  lease, with idempotent cleanup on cancellation, switch, logout and revocation.
+- The transient loopback relay/CustomTabs lifecycle must remain functional while
+  the app is backgrounded by the browser; use appropriate existing Android
+  foreground-service/notification patterns with explicit user Stop and no sticky
+  resurrection. Do not close it on the initial CustomTabs background transition.
+- Previously deferred Android authenticated desktop handoff is now authorized.
+  Companion grant/device/control checks remain mandatory. Preserve originally
+  relative handle provenance before HTTPS normalization. Absolute external
+  viewer URLs must never inherit the paired bearer.
 
-5.2 Approved Android Testing Architecture (Option C + Option A — LOCKED IN)
----------------------------------------------------------------------------
-**DO NOT attempt to download/install Android SDK 37 or Android Emulators inside
-Codespaces.** Codespaces lacks persistent Android SDK 37, lacks KVM emulator
-tooling, and loses `/tmp` caches on reboot.
-
-**APPROVED STRATEGY: Local `:core:test` (JDK 17) + Dedicated GitHub Actions CI (`KVM`)**
-1. **Local Codespaces Scope (Option C — Fast Core Only)**:
-   - Locally run ONLY `./gradlew -p android :core:test --no-daemon --max-workers=1`
-     using JDK 17 for JVM pairing/session/client tests.
-   - Never run `sdkmanager`, `ANDROID_HOME` installers, `:app:testDebugUnitTest`,
-     or local emulators inside Codespaces.
-2. **Cloud App & Emulator Scope (Option A — Standalone GitHub Actions Workflow)**:
-   - On `wip/android-pairing` ONLY (never touching frozen `.github/workflows/package-win.yml`,
-     `codex/windows-installer`, `main`, or `release/0.1.145`), create standalone
-     `.github/workflows/android-test.yml` triggered on `workflow_dispatch` and
-     `push` to `wip/android*`:
-     * Runs on GitHub-hosted `ubuntu-latest` (free, zero external secrets, KVM enabled).
-     * Uses pinned `android-actions/setup-android` + `gradle/actions/setup-gradle` cache.
-     * Step 1: `./gradlew -p android :core:test :app:testDebugUnitTest` (Robolectric + `compileSdk = 37`).
-     * Step 2: `./gradlew -p android :app:assemblePreview` (verifies APK compilation without release upload).
-     * Step 3: `reactivecircus/android-emulator-runner` headless Linux KVM emulator
-       running `./gradlew -p android :app:connectedDebugAndroidTest` (API level compatible
-       with Google APIs system image + `minSdk`) for real Android UI/lifecycle verification.
-   - Firebase Test Lab / external GCP setup is skipped unless physical device runs are explicitly requested later.
-   - Do **NOT** push `wip/android-pairing` to `origin` until the user gives explicit push go-ahead.
+5.2 Test execution rules
+------------------------
+- Local Codespaces: JDK17 :core:test only; targeted JVM tests are permitted.
+  Do not install SDK37, run app Robolectric locally, or launch local emulators.
+- Dedicated .github/workflows/android-test.yml now targets release/0.1.145.
+  It runs core+app Robolectric, preview APK assembly, and API34 Google APIs KVM
+  instrumentation on GitHub Ubuntu with pinned actions and SDK37.
+- Workflow is registered active, id443030503, but the current integration's
+  dispatch attempt returned HTTP403 Resource not accessible by integration.
+  Code push works. Run47656834104 for checkpoint3c81176e4 later appeared and
+  failed at SDK setup: platforms;android-37 was not found; all test/APK/emulator
+  steps skipped. Actual Google repository XML lists platforms;android-37.0 rev2
+  and build-tools;37.0.0. Astra independently verified AGP9.3.1 normalizes
+  compileSdk37 to android-37.0; the one-line workflow fix is published at f7bbba87c.
+  Push-triggered run47663255911 completed: SDK37/Gradle, core+Robolectric and
+  previewAPK passed. Enable KVM access exited1 with no command diagnostic;
+  instrumentation skipped. Raw log /tmp/openbot-android-actions-47663255911.log.
+  That older run does not prove new viewer source; run47664386698 covers e796168bc.
+  The next dedicated workflow adds trigger--settle and runner/device diagnostics,
+  retains separate non-sudo character/read/write assertions and requires hardware
+  acceleration. A permissions-event race is plausible, not established.
+  Raw CI log: /tmp/openbot-android-actions-47656834104.log (temporary evidence).
+- Manual dispatch still returns403, but authorized release pushes start CI;
+  manual Actions write access is not required for this push-triggered run.
+  Follow the latest Android-first priority. Never report app/APK/emulator
+  tests passed until their actual run succeeds. Do not change frozen package-win
+  or main to bypass this permission limit.
+- Keep existing strict authenticated desktop HTTPS-upstream policy; consented
+  LAN HTTP pairing/native SSE are separate capabilities. Literal-loopback
+  handoff is not permission to send paired credentials over arbitrary HTTP.
 ================================================================================

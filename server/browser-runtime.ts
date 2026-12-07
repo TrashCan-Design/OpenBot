@@ -12,7 +12,7 @@ import { obscuraRuntimeClient, type ObscuraMcpClient } from "./browser/obscura.t
 import { qutebrowserRuntimeSpec, withQutebrowserAdmission } from "./host/native-browser.ts";
 import { browserRuntimeEnv, attachesToChrome } from "./browser-runtime-env.ts";
 export { browserRuntimeEnv, attachesToChrome, ownsBrowserViewport } from "./browser-runtime-env.ts";
-import { assertCurrentBrowserEngine, retireBrowserForEngineSwitch } from "./browser-engine-transition.ts";
+import { assertCurrentBrowserEngine, retireBrowserForEngineSwitch, closeIdleBrowser } from "./browser-engine-transition.ts";
 export interface BrowserSpawnSpec {
   command: string;
   args: string[];
@@ -300,7 +300,8 @@ interface Gate {
 type ClientEntry = { key: string; client: BrowserClient | ObscuraMcpClient };
 
 /** Closes one session's native browser daemon; true only when it is gone. */
-export type CloseBrowser = (session: string, spec: BrowserSpawnSpec, current?: () => void) => Promise<boolean>;
+export interface BrowserLifecycleActor { botId: string; threadId: string }
+export type CloseBrowser = (session: string, spec: BrowserSpawnSpec, current?: () => void, actor?: BrowserLifecycleActor) => Promise<boolean>;
 /** Sends one command to the session's running agent-browser daemon. Throws TransportError when it does not answer in time. */
 export type RelayCommand = (spec: BrowserSpawnSpec, session: string, command: Record<string, unknown>, timeoutMs: number, current?: () => void) =>
   Promise<{ success: boolean; data: Record<string, unknown> | null; error?: string }>;
@@ -310,7 +311,7 @@ export class BrowserRuntime {
   private clients = new Map<string, ClientEntry>();
   private recoveries = new Map<string, Promise<string | null>>();
   private toolLists = new Map<string, unknown>();
-  private idleCloseListeners = new Set<(session: string) => void | Promise<void>>();
+  private idleCloseListeners = new Set<(session: string, current?: () => void, actor?: BrowserLifecycleActor) => void | Promise<void>>();
   private options: { requestTimeoutMs: number; takeoverTimeoutMs: number; idleMs: number; maxPending: number; resultBudget: number; recoveryCheckMs: number; laneWaitMs: number; callBudgetMs: number; followUpReserveMs: number };
   private closeBrowser: CloseBrowser;
   private applyViewport?: ApplyViewport;
@@ -834,7 +835,7 @@ export class BrowserRuntime {
       changed: () => this.changed(gate), current });
   }
   /** Told just before an idle close stops a session's browser. */
-  onIdleClose(listener: (session: string) => void | Promise<void>): void { this.idleCloseListeners.add(listener); }
+  onIdleClose(listener: (session: string, current?: () => void, actor?: BrowserLifecycleActor) => void | Promise<void>): void { this.idleCloseListeners.add(listener); }
 
   launchReady(spec: LaunchSpec): Promise<void> { return dualBrowserSpec(spec) ? Promise.resolve() : this.launch?.ready(spec) ?? Promise.resolve(); }
 
@@ -842,40 +843,17 @@ export class BrowserRuntime {
   launched(session: string, spec: LaunchSpec): Promise<void> { return dualBrowserSpec(spec) ? Promise.resolve() : this.launch?.started(session, spec).catch(() => undefined) ?? Promise.resolve(); }
 
   /** The same barrier as a restart. Saved sign-ins stay, and a browser attached to the person's own Chrome is never closed. */
-  async closeIfIdle(session: string, idleMs: number, spec?: { command: string; args?: readonly string[]; env: Record<string, string | undefined> }): Promise<boolean> {
+  async closeIfIdle(session: string, idleMs: number, spec?: { command: string; args?: readonly string[]; env: Record<string, string | undefined> }, current?: () => void, actor?: BrowserLifecycleActor): Promise<boolean> {
+    current?.();
     const gate = spec ? this.gate(session) : this.gates.get(session);
     if (gate && !gate.spec && spec) gate.spec = { command: spec.command, args: [...spec.args ?? []], env: { ...spec.env } };
     const launch = gate?.spec;
     if (!gate || !launch || attachesToChrome(launch.env) || !(idleMs > 0) || Date.now() - gate.lastUsed < idleMs) return false;
     if (this.working(session)) return false;
-    gate.closing = true;
-    gate.ready = false;
-    let finished!: () => void;
-    gate.idleClose = new Promise((resolve) => { finished = resolve; });
-    this.changed(gate);
-    let closeAttempted = false;
-    try {
-      for (const listener of this.idleCloseListeners) await listener(session);
-      closeAttempted = true;
-      if (!await this.closeBrowser(session, launch)) { gate.uncertain = true; return false; }
-      this.steps?.forget(session);
-      if (!dualBrowserSpec(launch)) this.launch?.stopped(session);
-      await this.clients.get(session)?.client.stop();
-      await this.clients.get(session)?.client.stop();
-      gate.uncertain = false;
-      gate.lostCall = null;
-      gate.reopened = "idle";
-      return true;
-    } catch (error) {
-      if (!closeAttempted) throw error;
-      gate.uncertain = true;
-      return false;
-    } finally {
-      gate.closing = false;
-      gate.idleClose = undefined;
-      finished();
-      this.changed(gate);
-    }
+    return closeIdleBrowser({ session, spec: launch, gate, current, actor, owned: () => this.gates.get(session) === gate,
+      busy: () => this.lanes.held(session), listeners: this.idleCloseListeners, close: this.closeBrowser,
+      forget: () => { this.steps?.forget(session); if (!dualBrowserSpec(launch)) this.launch?.stopped(session); },
+      retire: async () => { await this.clients.get(session)?.client.stop(); }, changed: () => this.changed(gate) });
   }
 
   /** Never waits through active work or admits human input; a successful native close is its safety barrier. A read that only

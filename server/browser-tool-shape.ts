@@ -54,6 +54,48 @@ export function stripHarnessOwnedArguments(params: unknown): unknown {
   return kept.length === Object.keys(params.arguments).length ? params : { ...params, arguments: Object.fromEntries(kept) };
 }
 
+export function profileBrowserArguments(params: unknown, epoch: string): unknown {
+  if (!isRecord(params) || !isRecord(params.arguments)) return params;
+  const decode = (value: unknown, key: string): unknown => {
+    if (Array.isArray(value)) return value.map(item => decode(item, key));
+    if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, decode(item, name)]));
+    if (typeof value !== "string" || !/selector|^ref$|^element$/i.test(key)) return value;
+    const reference = /^@p([a-f0-9]+)_(e\d+)$/.exec(value);
+    if (reference?.[1] === epoch) return `@${reference[2]}`;
+    if (reference || /^@e\d+$/.test(value) || key === "ref" && /^e\d+$/.test(value)) throw new Error("This browser reference belongs to an earlier actor. Take a fresh snapshot before acting; the action did not run.");
+    return value;
+  };
+  return { ...params, arguments: decode(params.arguments, "arguments") };
+}
+
+export function profileBrowserResult(result: unknown, epoch: string): unknown {
+  const tree = (text: string) => text.split("\n").map(line => {
+    if (!/^\s*-\s+\w/.test(line)) return line;
+    let quoted = false, escaped = false, output = "";
+    for (let index = 0; index < line.length; index++) {
+      const char = line[index]!;
+      if (!quoted && char === "[") {
+        const ref = /^\[ref=(e\d+)\]/.exec(line.slice(index));
+        if (ref) { output += `[ref=@p${epoch}_${ref[1]}]`; index += ref[0].length - 1; continue; }
+      }
+      output += char;
+      if (char === '"' && !escaped) quoted = !quoted;
+      escaped = char === "\\" && !escaped;
+    }
+    return output;
+  }).join("\n");
+  const text = (value: string) => {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (isRecord(parsed) && typeof parsed.snapshot === "string") return JSON.stringify({ ...parsed, snapshot: tree(parsed.snapshot) });
+      if (isRecord(parsed) && isRecord(parsed.data) && typeof parsed.data.snapshot === "string") return JSON.stringify({ ...parsed, data: { ...parsed.data, snapshot: tree(parsed.data.snapshot) } });
+    } catch {}
+    return tree(value);
+  };
+  if (!isRecord(result) || !Array.isArray(result.content)) return result;
+  return { ...result, content: result.content.map(part => isRecord(part) && part.type === "text" && typeof part.text === "string" ? { ...part, text: text(part.text) } : part) };
+}
+
 /** agent-browser's `lifecycle` block is ~330 of a click's 420 characters; only a relaunch (pages and refs gone) is kept. */
 export function withoutLifecycle(text: string): string {
   let parsed: unknown;

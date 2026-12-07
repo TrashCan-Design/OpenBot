@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import type { BrowserLive } from "../browser-live.ts";
-import type { BrowserRuntime, BrowserSpawnSpec } from "../browser-runtime.ts";
+import type { BrowserRuntime, BrowserSpawnSpec, BrowserLifecycleActor } from "../browser-runtime.ts";
 import type { StepContext } from "../browser-steps.ts";
 import type { FillLoginDeps } from "../login-fill.ts";
 import { LocalBackend } from "./backends.ts";
@@ -14,6 +14,8 @@ import type { HostKind } from "./chrome/flags.ts";
 import { ChromeLauncher } from "./chrome/launcher.ts";
 import { ProcessRegistry, sweep } from "./chrome/processes.ts";
 import { browserRoot } from "./chrome/profile.ts";
+import { randomUUID } from "node:crypto";
+import { profileBrowserArguments, profileBrowserResult } from "../browser-tool-shape.ts";
 import { browserLanguage, browserTimeZone, languageList } from "./chrome/wrapper.ts";
 import { displayScreen } from "./display.ts";
 import type { Download } from "./cdp/downloads.ts";
@@ -199,6 +201,7 @@ class ClaimRefused extends Error {}
 
 /** BrowserRuntime's API, each call going to the engine its session runs on. */
 export class RuntimeRouter {
+  readonly #profileEpochs = new Map<string, string>();
   readonly #old: BrowserRuntime;
   readonly #chrome: ChromeEngine;
   readonly #refusal: RuntimeRouterOptions["refusal"];
@@ -217,7 +220,16 @@ export class RuntimeRouter {
     this.#onError = options.onError;
   }
 
+  rebindProfile(session: string): void { this.#profileEpochs.set(session, randomUUID().replaceAll("-", "")); }
+
   async agentRpc(session: string, spec: BrowserSpawnSpec, method: "tools/list" | "tools/call", params: unknown, beforeDispatch?: () => void, ctx?: StepContext): Promise<unknown> {
+    const epoch = spec.env.AGENT_BROWSER_NAMESPACE === "qutebrowser" ? this.#profileEpochs.get(session) : undefined;
+    if (epoch && method === "tools/call") {
+      try { params = profileBrowserArguments(params, epoch); }
+      catch (error) { return { isError: true, content: [{ type: "text", text: (error as Error).message }] }; }
+    }
+    const originalCurrent = beforeDispatch;
+    if (epoch) beforeDispatch = () => { originalCurrent?.(); if (this.#profileEpochs.get(session) !== epoch) throw new Error("The shared browser actor changed before dispatch."); };
     const refusal = method === "tools/call" ? this.#refusal?.(session, spec, params) : null;
     if (refusal) return { isError: true, content: [{ type: "text", text: refusal }] };
     const afterClaim = method === "tools/call" ? this.#afterClaim : undefined;
@@ -236,6 +248,7 @@ export class RuntimeRouter {
       throw error;
     }
     if (method !== "tools/call") return result;
+    if (epoch && ["agent_browser_snapshot", "agent_browser_open"].includes((params as { name?: string } | null)?.name ?? "")) result = profileBrowserResult(result, epoch);
     const annotated = this.#annotate ? this.#annotate(spec, result) : result;
     return this.#afterCall ? this.#afterCall(session, spec, annotated) : annotated;
   }
@@ -268,9 +281,10 @@ export class RuntimeRouter {
   }
 
   /** Closes a session's browser now unless a call, an agent or a person is using it. */
-  closeUnused(session: string, spec: Spec & { args?: readonly string[] }): Promise<boolean> {
-    if (chromeTarget(session, spec)) return this.#chrome.service.closeUnused(session);
-    return this.#old.closeIfIdle(session, 1, { command: spec.command, args: spec.args ?? [], env: spec.env });
+  async closeUnused(session: string, spec: Spec & { args?: readonly string[] }, current?: () => void, actor?: BrowserLifecycleActor): Promise<boolean> {
+    current?.();
+    const closed = await (chromeTarget(session, spec) ? this.#chrome.service.closeUnused(session) : this.#old.closeIfIdle(session, 1, { command: spec.command, args: spec.args ?? [], env: spec.env }, current, actor));
+    current?.(); return closed;
   }
 
   async close(session: string): Promise<void> {

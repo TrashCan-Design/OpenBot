@@ -64,9 +64,14 @@ const HEADERS_TIMEOUT_MS = 30_000;
 const PHONE_SECRET_HEADERS_TIMEOUT_MS = 105_000;
 const PHONE_SECRET_PROVIDE_PATH = /^\/api\/bots\/[\w-]+\/secret-cards\/[\w-]+\/provide(?:\?|$)/;
 
-export function proxyHeadersTimeoutMs(url: string, override?: number): number {
-  return override
-    ?? (PHONE_SECRET_PROVIDE_PATH.test(url) ? PHONE_SECRET_HEADERS_TIMEOUT_MS : HEADERS_TIMEOUT_MS);
+export function proxyHeadersTimeoutMs(url: string, override?: number, method = "POST"): number {
+  if (override !== undefined) return override;
+  if (method !== "POST") return HEADERS_TIMEOUT_MS;
+  if (PHONE_SECRET_PROVIDE_PATH.test(url)) return PHONE_SECRET_HEADERS_TIMEOUT_MS;
+  if (/^\/api\/bots\/[\w-]+\/(?:computer\/(?:join|provision)|local-computer\/(?:join|run|start))(?:\?|$)/.test(url)) return 205_000;
+  if (/^\/api\/bots\/[\w-]+\/computer\/(?:control|viewer-close)(?:\?|$)/.test(url)) return 125_000;
+  if (/^\/api\/bots\/[\w-]+\/computer\/screenshot(?:\?|$)/.test(url)) return 95_000;
+  return HEADERS_TIMEOUT_MS;
 }
 
 const WHOLE_JSON_BODY_BYTES = 32 * 1024 * 1024;
@@ -309,52 +314,45 @@ const forwardHeaders = (req: IncomingMessage, authenticatedDeviceId?: string, mu
   return out;
 };
 
-/** Read-only (`action: "check"`); every failure is "no". */
-function harnessControlCheck(options: ProxyOptions) {
-  return (deviceId: string, botId: string, controlLeaseId: string): Promise<boolean> => new Promise((resolve) => {
-    const mutationToken = options.mutationToken?.();
-    if (options.mutationToken && !mutationToken) return resolve(false);
-    const body = JSON.stringify({ action: "check", controlLeaseId });
-    const headers: Record<string, string> = {
-      accept: "application/json",
-      "content-type": "application/json",
-      "content-length": String(Buffer.byteLength(body)),
-      "x-openmausbot-companion": "1",
-      "x-openmausbot-companion-device": deviceId,
-    };
-    if (mutationToken) headers["x-openmausbot-companion-auth"] = mutationToken;
-    const request = httpRequest({
-      hostname: "127.0.0.1",
-      port: options.harnessPort,
-      path: `/api/bots/${encodeURIComponent(botId)}/computer/control`,
-      method: "POST",
-      headers,
-    }, (response) => {
-      const chunks: Buffer[] = [];
-      let size = 0;
-      response.on("data", (chunk: Buffer) => {
-        size += chunk.length;
-        if (size > 16_384) return request.destroy();
-        chunks.push(chunk);
+/** Checks observe captured leases without renewing them; release waits for bounded handback. */
+function harnessControlCheck(options: ProxyOptions, action: "check" | "release" = "check") {
+  return async (deviceId: string, botId: string, controlLeaseId: string, threadId?: string | null): Promise<boolean> => {
+    const until = Date.now() + (action === "release" ? 120_000 : 5_000);
+    const ask = (verb: "check" | "release"): Promise<{ owned?: boolean; released?: boolean } | null> => new Promise(resolve => {
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      const finish = (value: { owned?: boolean; released?: boolean } | null) => { clearTimeout(deadline); resolve(Date.now() <= until ? value : null); };
+      const mutationToken = options.mutationToken?.();
+      if (options.mutationToken && !mutationToken) return finish(null);
+      const body = JSON.stringify({ action: verb, controlLeaseId, ...(verb === "check" ? { observe: true } : {}) });
+      const headers: Record<string, string> = { accept: "application/json", "content-type": "application/json", "content-length": String(Buffer.byteLength(body)), "x-openmausbot-companion": "1", "x-openmausbot-companion-device": deviceId };
+      if (mutationToken) headers["x-openmausbot-companion-auth"] = mutationToken;
+      const request = httpRequest({ hostname: "127.0.0.1", port: options.harnessPort, path: `/api/bots/${encodeURIComponent(botId)}/computer/control${threadId ? `?${new URLSearchParams({ threadId })}` : ""}`, method: "POST", headers }, response => {
+        const chunks: Buffer[] = []; let size = 0;
+        response.on("data", (chunk: Buffer) => { size += chunk.length; if (size > 16_384) return request.destroy(); chunks.push(chunk); });
+        response.once("end", () => {
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { owned?: unknown; released?: unknown } | null;
+            finish(response.statusCode === 200 && parsed && typeof parsed === "object" ? { ...(typeof parsed.owned === "boolean" ? { owned: parsed.owned } : {}), ...(typeof parsed.released === "boolean" ? { released: parsed.released } : {}) } : null);
+          } catch { finish(null); }
+        });
+        response.once("error", () => finish(null)); response.once("aborted", () => finish(null));
       });
-      response.once("end", () => {
-        try {
-          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { owned?: unknown };
-          resolve(response.statusCode === 200 && parsed.owned === true);
-        } catch {
-          resolve(false);
-        }
-      });
-      response.once("error", () => resolve(false));
+      deadline = setTimeout(() => request.destroy(new Error("Desktop handback deadline exceeded.")), Math.max(1, until - Date.now())); deadline.unref();
+      request.once("error", () => finish(null)); request.end(body);
     });
-    request.setTimeout(5_000, () => request.destroy());
-    request.once("error", () => resolve(false));
-    request.end(body);
-  });
+    const result = await ask(action);
+    if (action === "check") return result?.owned === true;
+    if (result?.released === true) return true;
+    return result?.released === false && (await ask("check"))?.owned === false;
+  };
 }
 
 export function createProxyHandler(options: ProxyOptions) {
-  const viewers = new CompanionViewerRelay({ checkControl: harnessControlCheck(options) });
+  const viewers = new CompanionViewerRelay({ checkControl: harnessControlCheck(options), releaseControl: harnessControlCheck(options, "release"), harness: { port: options.harnessPort, headers(deviceId) {
+    const mutationToken = options.mutationToken?.();
+    if (options.mutationToken && !mutationToken) throw new Error("Companion is not ready.");
+    return { "x-openmausbot-companion": "1", "x-openmausbot-companion-device": deviceId, ...(mutationToken ? { "x-openmausbot-companion-auth": mutationToken } : {}) };
+  } } });
   const capabilityStreams = new Map<string, Set<() => void>>();
   const handle = function handle(req: IncomingMessage, res: ServerResponse): void {
     const target = requestTarget(req.url);
@@ -371,12 +369,14 @@ export function createProxyHandler(options: ProxyOptions) {
     const token = bearerToken(req.headers.authorization);
     const device = options.authenticate(token);
     const browserRequest = isBrowserControlAccess(method, path);
+    const desktopRequest = isCloudDesktopAccess(method, path);
     const browserRefusal = () => {
-      if (!browserRequest) return null;
+      if (!browserRequest && !desktopRequest) return null;
       const current = options.authenticate(token);
       if (!current || current.id !== device?.id) {
         return { status: 401, error: "pair this device from Remote access settings on the host computer" };
       }
+      if (desktopRequest) return current.cloudDesktopAccess ? null : { status: 403, error: "computer access is off for this device" };
       return current.browserControlAccess ? null : {
         status: 403,
         error: "browser control is off for this device — enable it in Remote access settings on the host computer",
@@ -409,6 +409,13 @@ export function createProxyHandler(options: ProxyOptions) {
     }
 
     const viewerClose = /^\/api\/bots\/([\w-]+)\/computer\/viewer-close$/.exec(path);
+    if (viewerClose && method === "POST" && device?.id && target.searchParams.has("viewerId")) {
+      void viewers.closeHandle(device.id, viewerClose[1], target.searchParams.get("viewerId") ?? "").then(
+        closed => sendJson(res, 200, { closed }),
+        () => sendJson(res, 502, { error: "Viewer cleanup failed." }),
+      );
+      return;
+    }
     if (viewerClose && device?.id) viewers.close(device.id, viewerClose[1]);
 
     if (method === "POST" && path === "/api/pair") {
@@ -672,6 +679,8 @@ export function createProxyHandler(options: ProxyOptions) {
               parsed,
               device?.id,
               target.searchParams.get("controlLeaseId"),
+              target.searchParams.get("threadId"),
+              () => { const current = options.authenticate(token); return current?.id === device?.id && current?.cloudDesktopAccess === true; },
             );
             text = JSON.stringify(scrub(parsed));
           } catch {
@@ -707,7 +716,7 @@ export function createProxyHandler(options: ProxyOptions) {
 
     // `http.request` has no deadline of its own for the headers phase.
     let timedOut = false;
-    const headersTimeoutMs = proxyHeadersTimeoutMs(req.url ?? "", options.headersTimeoutMs);
+    const headersTimeoutMs = proxyHeadersTimeoutMs(req.url ?? "", options.headersTimeoutMs, req.method);
     const headersDeadline = setTimeout(() => {
       timedOut = true;
       upstream.destroy(new Error("the harness sent no response headers"));
@@ -742,7 +751,7 @@ export function createProxyHandler(options: ProxyOptions) {
     const device = options.authenticate(token);
     viewers.handleUpgrade(req, socket, head, device);
   };
-  handle.closeViewers = (): void => viewers.closeAll();
+  handle.closeViewers = (): Promise<void> => viewers.closeAll();
   handle.disconnectDevice = (deviceId: string): void => {
     viewers.closeDevice(deviceId);
     // Revoking a capability closes the streams it already granted.

@@ -1,4 +1,5 @@
 {
+  "browser.control.readOnly": "Chỉ đọc",
   "whop.description": "Sản phẩm, liên kết thanh toán, tư cách thành viên và thanh toán thông qua tích hợp chính thức của Whop.",
   "whop.otherAppsSetup": "Whop đã được kết nối. Hãy thiết lập hoặc khôi phục dịch vụ kết nối để sử dụng các ứng dụng khác.",
   "whop.connect": "Kết nối Whop",

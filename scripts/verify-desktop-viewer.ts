@@ -5,14 +5,25 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { launchVerificationServer, runControlOmb, type VerificationServer } from "./control-omb.ts";
 import { agentBrowser, ensureUiBrowser, sessionEnv } from "./testing/control-omb-ui.ts";
 import { fixtureApi } from "./testing/preview-fixture.ts";
 import { fakeVnc } from "./testing/fake-vnc.ts";
 import { BASE_IMAGE_DIGEST, CUA_DRIVER_VERSION, IMAGE, IMAGE_LAYER_VERSION } from "../server/container-computer.ts";
+import { perBotLocalVmTarget } from "../server/container-computer.ts";
+import { CUA_SOCKET, cuaExecArgs, dockerWorkspaceMountIsSafe, OPENBOT_BASE_IMAGE_LABEL, OPENBOT_DRIVER_LABEL, OPENBOT_IMAGE_LAYER_LABEL, OPENBOT_MANAGED_LABEL, OPENBOT_TARGET_LABEL, OPENBOT_WORKSPACE_LABEL, type LocalVmTarget } from "../server/container-computer.ts";
+import { browserRecipientDataDir, browserRecipientOwnerId } from "../server/browser-profile-scope.ts";
+import { browserBundleSpec } from "../server/browser-bundle-release.ts";
+import { createServer, request, type Server } from "node:http";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { createHash, randomBytes } from "node:crypto";
+import type { Duplex } from "node:stream";
+import { waitForExit } from "../server/testing/cleanup.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
+async function verifySyntheticDesktopViewer(): Promise<void> {
 const scratch = mkdtempSync(join(tmpdir(), "omb-viewer-fixture-"));
 const bin = join(scratch, "bin");
 mkdirSync(bin);
@@ -279,4 +290,243 @@ process.on('SIGTERM',()=>{fs.appendFileSync(log,'close ');process.exit(0)});
   await fixture?.close();
   await desktop.close();
   rmSync(scratch, { recursive: true, force: true });
+}
+}
+
+type FixtureDocker = (...args: string[]) => Promise<string>;
+export const NATIVE_VIEWER_ACCEPTANCE_MS = 180_000;
+type NativeViewerFixtureState = { started: boolean; viewerId: string; backend: string; frames: number; waiting: boolean; failure: string; ended: boolean };
+
+export function nativeViewerFixtureProgress(state: NativeViewerFixtureState, elapsedMs: number) {
+  return { elapsedMs: Math.max(0, Math.floor(elapsedMs)), started: state.started === true, ready: Boolean(state.viewerId), backend: ["qutebrowser", "obscura", "chrome"].includes(state.backend) ? state.backend : "unknown", frameCount: Number.isSafeInteger(state.frames) && state.frames >= 0 ? state.frames : 0, waiting: state.waiting === true, failure: Boolean(state.failure), ended: state.ended === true };
+}
+
+export async function nativeFixtureDiagnostics(options: { target: LocalVmTarget; dataDir: string; imageId: string; guestId?: string; docker: FixtureDocker }) {
+  const guest = await inspectFixtureGuest(options.docker, options.target.containerName);
+  if (guest === undefined) return { guestPresent: false };
+  const id = nativeFixtureGuestId(guest, options.target, options.dataDir, options.imageId, options.guestId);
+  const detail = guest as { Created?: string; State?: { Status?: string; StartedAt?: string; FinishedAt?: string; Health?: { Status?: string } } };
+  const timestamp = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(value) ? value : undefined;
+  const result = { guestPresent: true, guestId: id, capturedAt: new Date().toISOString(), createdAt: timestamp(detail.Created), startedAt: timestamp(detail.State?.StartedAt), finishedAt: timestamp(detail.State?.FinishedAt), state: ["created", "running", "paused", "restarting", "removing", "exited", "dead"].includes(detail.State?.Status ?? "") ? detail.State!.Status : "unknown", health: ["starting", "healthy", "unhealthy"].includes(detail.State?.Health?.Status ?? "") ? detail.State!.Health!.Status : "unknown", cua: { reported: false, overall: "unknown", checks: 0 }, processes: [] as Array<{ pid: number; classification: string; state: string; startTicks: string }>, otherProcessCount: 0, processProbeFailed: false };
+  if (result.state !== "running") return result;
+  try {
+    const health = JSON.parse(await options.docker(...cuaExecArgs(["call", "health_report", "{}", "--socket", CUA_SOCKET], { container: id }))) as { overall?: string; checks?: unknown[] };
+    result.cua = { reported: true, overall: ["ok", "warning", "error", "degraded", "failed"].includes(health.overall ?? "") ? health.overall! : "unknown", checks: Array.isArray(health.checks) ? health.checks.length : 0 };
+  } catch {}
+  try {
+    const raw = JSON.parse(await options.docker("exec", id, "/opt/venv/bin/python", "-I", "-c", `import os,json
+rows=[]; other=0
+for name in os.listdir('/proc'):
+ if not name.isdecimal() or int(name)==os.getpid(): continue
+ try:
+  fields=open('/proc/'+name+'/stat').read().rsplit(')',1)[1].split()
+  argv=open('/proc/'+name+'/cmdline','rb').read(65536).split(bytes([0]))
+  executable=os.path.basename(argv[0].decode(errors='replace'))
+  kind='qutebrowser' if b'/usr/local/bin/qutebrowser' in argv else 'qt-webengine' if executable=='QtWebEngineProcess' else executable if executable in ['cua-driver','socat','Xvnc','Xtigervnc','supervisord','openbox'] else 'other'
+  if kind=='other': other+=1
+  elif len(rows)<128: rows.append({'pid':int(name),'classification':kind,'state':fields[0],'startTicks':fields[19]})
+ except (FileNotFoundError,ProcessLookupError,PermissionError): pass
+print(json.dumps({'processes':rows,'otherProcessCount':other}))`)) as { processes?: Array<{ pid?: unknown; classification?: unknown; state?: unknown; startTicks?: unknown }>; otherProcessCount?: unknown };
+    result.processes = (raw.processes ?? []).slice(0, 128).map(row => ({ pid: Number.isSafeInteger(row.pid) ? row.pid as number : 0, classification: ["qutebrowser", "qt-webengine", "cua-driver", "socat", "Xvnc", "Xtigervnc", "supervisord", "openbox"].includes(String(row.classification)) ? String(row.classification) : "other", state: typeof row.state === "string" && /^[RSDZTWXIP]$/.test(row.state) ? row.state : "unknown", startTicks: typeof row.startTicks === "string" && /^\d{1,20}$/.test(row.startTicks) ? row.startTicks : "unknown" }));
+    result.otherProcessCount = Number.isSafeInteger(raw.otherProcessCount) ? raw.otherProcessCount as number : 0;
+  } catch { result.processProbeFailed = true; }
+  return result;
+}
+
+async function inspectFixtureGuest(docker: FixtureDocker, reference: string): Promise<unknown | undefined> {
+  try {
+    const rows: unknown = JSON.parse(await docker("inspect", reference));
+    assert.ok(Array.isArray(rows) && rows.length === 1, "Expected exactly one inspected fixture guest.");
+    return rows[0];
+  } catch (error) {
+    const failure = error as { code?: unknown; stderr?: unknown };
+    if (failure.code === 1 && typeof failure.stderr === "string" && [`error: no such object: ${reference}`, `error: no such container: ${reference}`].includes(failure.stderr.trim().toLowerCase())) return undefined;
+    throw error;
+  }
+}
+
+export function nativeFixtureGuestId(value: unknown, target: LocalVmTarget, dataDir: string, imageId: string, capturedId?: string): string {
+  const guest = value as { Id?: string; Name?: string; Image?: string; Config?: { Image?: string; Labels?: Record<string, string> }; Mounts?: Parameters<typeof dockerWorkspaceMountIsSafe>[0] };
+  assert.ok(resolve(target.workspaceDir).startsWith(`${resolve(dataDir)}/`) && target.quteProfile && resolve(target.quteProfile.source).startsWith(`${resolve(dataDir)}/`), "Fixture guest mounts must belong to its disposable data directory.");
+  assert.match(imageId, /^sha256:[a-f0-9]{64}$/);
+  assert.match(guest?.Id ?? "", /^[a-f0-9]{64}$/);
+  if (capturedId) assert.equal(guest.Id, capturedId, "Fixture guest identity changed.");
+  assert.equal(guest.Name, `/${target.containerName}`);
+  assert.equal(guest.Image, imageId);
+  assert.equal(guest.Config?.Image, IMAGE);
+  const labels = guest.Config?.Labels;
+  for (const [key, expected] of Object.entries({ [OPENBOT_MANAGED_LABEL]: "1", [OPENBOT_WORKSPACE_LABEL]: "1", [OPENBOT_TARGET_LABEL]: target.label, [OPENBOT_DRIVER_LABEL]: CUA_DRIVER_VERSION, [OPENBOT_BASE_IMAGE_LABEL]: BASE_IMAGE_DIGEST, [OPENBOT_IMAGE_LAYER_LABEL]: IMAGE_LAYER_VERSION })) assert.equal(labels?.[key], expected, `Fixture guest label ${key} does not match.`);
+  assert.ok(dockerWorkspaceMountIsSafe(guest.Mounts, "linux", target.workspaceDir, "docker", target.quteProfile), "Fixture guest mounts do not match its owned profile.");
+  return guest.Id!;
+}
+
+export async function cleanupNativeViewerFixture(options: { harness?: VerificationServer; target?: LocalVmTarget; imageId?: string; guestId?: string; docker: FixtureDocker; directory: string }): Promise<void> {
+  const { harness, target, imageId, docker, directory } = options;
+  let cleanupGuestId = options.guestId;
+  try {
+    if (harness) {
+      await waitForExit(harness.child, { signal: "SIGTERM" });
+      assert.ok(harness.child.exitCode !== null || harness.child.signalCode !== null, "Fixture server exit could not be confirmed.");
+    }
+    if (target) {
+      assert.ok(harness && imageId, "Fixture guest cleanup is missing its captured owner or image.");
+      const guest = await inspectFixtureGuest(docker, target.containerName);
+      if (guest !== undefined) {
+        const id = nativeFixtureGuestId(guest, target, harness.info.dataDir, imageId, options.guestId);
+        cleanupGuestId = id;
+        await docker("rm", "-f", id);
+        assert.equal(await inspectFixtureGuest(docker, id), undefined, "Fixture guest removal could not be confirmed.");
+        console.log(JSON.stringify({ nativeViewerGuestRemoved: true, guestId: id }));
+      } else if (options.guestId) {
+        assert.equal(await inspectFixtureGuest(docker, options.guestId), undefined, "Captured fixture guest still exists.");
+      }
+    }
+    await harness?.close();
+    rmSync(directory, { recursive: true, force: true });
+  } catch (error) {
+    console.error(JSON.stringify({ nativeViewerCleanupFailed: true, container: target?.containerName, guestId: cleanupGuestId, retainedDataDir: harness?.info.dataDir, retainedFixtureHome: directory, serverLogPath: harness?.info.logPath, reason: String(error) }));
+    throw error;
+  }
+}
+
+async function verifyNativeProfileDesktop(): Promise<void> {
+  if (process.platform !== "linux" || process.arch !== "x64") throw new Error("Native viewer qualification requires Linux x64.");
+  const required = (name: string) => { const value = process.env[name]; if (!value?.startsWith("/")) throw new Error(`Set ${name} to an explicit absolute path.`); return value; };
+  const binaryPath = required("OMB_VERIFY_BROWSER_BINARY"), executablePath = required("OMB_VERIFY_BROWSER_CHROME"), obscuraBinaryPath = required("OMB_VERIFY_OBSCURA_BIN"), resourcesPath = required("OMB_VERIFY_NATIVE_RESOURCES"), runtimeBinaryPath = required("OMB_VERIFY_DOCKER_BIN");
+  const { createProxyHandler } = await import(pathToFileURL(join(root, "dist-companion/proxy.js")).href) as typeof import("../companion/src/proxy.ts");
+  const bundle = browserBundleSpec("linux-x64"), hash = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+  assert.equal(hash(binaryPath), bundle.engine.sha256); assert.equal(hash(executablePath), bundle.chrome.executableSha256);
+  assert.equal(hash(obscuraBinaryPath), bundle.obscura!.executableSha256); assert.equal(hash(join(dirname(obscuraBinaryPath), "obscura-worker")), bundle.obscura!.workerSha256);
+  const directory = mkdtempSync(join(tmpdir(), "openbot-real-viewer-")); mkdirSync(join(directory, "tmp"));
+  const run = promisify(execFile), docker = async (...args: string[]) => (await run(runtimeBinaryPath, args, { env: { HOME: directory, PATH: "/usr/bin:/bin" }, timeout: 15000, maxBuffer: 1024 * 1024 })).stdout.trim();
+  const diagnosticDocker = async (...args: string[]) => (await run(runtimeBinaryPath, args, { env: { HOME: directory, PATH: "/usr/bin:/bin" }, timeout: 5000, maxBuffer: 32 * 1024 })).stdout.trim();
+  let harness: VerificationServer | undefined, guestId: string | undefined, imageId: string | undefined, target: LocalVmTarget | undefined, ui: { binary: string; env: NodeJS.ProcessEnv } | undefined;
+  let proxy: ReturnType<typeof createProxyHandler> | undefined, renewal: ReturnType<typeof setInterval> | undefined;
+  const servers: Server[] = [], sockets = new Set<Duplex>(), streams: AbortController[] = [];
+  const viewStates: Array<{ state: NativeViewerFixtureState; startedAt: number }> = [];
+  let phase = "prerequisites", pageReads = 0; const submitted: string[] = [];
+  const listen = async (server: Server) => { servers.push(server); await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve)); return (server.address() as { port: number }).port; };
+  const wait = async (predicate: () => boolean | Promise<boolean>, ms = 15000) => { const deadline = Date.now() + ms; while (!await predicate()) { if (Date.now() >= deadline) throw new Error("Native viewer assertion did not settle within its deadline."); await new Promise(resolve => setTimeout(resolve, 100)); } };
+  try {
+    imageId = await docker("image", "inspect", "--format", "{{.Id}}", IMAGE); assert.match(imageId, /^sha256:[a-f0-9]{64}$/);
+    const nonce = randomBytes(12).toString("hex"), expectedText = `${nonce} 世界`;
+    const page = createServer((req, res) => {
+      if (req.url === "/submit" && req.method === "POST") { let value = ""; req.on("data", chunk => { value += chunk; }); req.on("end", () => { submitted.push(new URLSearchParams(value).get("name") ?? ""); res.end("ok"); }); return; }
+      if (req.url !== "/") { res.writeHead(404).end(); return; }
+      pageReads++; res.setHeader("content-type", "text/html"); res.end('<!doctype html><html><body style="background:rgb(19,165,103);height:100vh;margin:0"><form><input id="name" name="name" autofocus style="position:fixed;left:100px;top:100px;width:300px;height:60px;background:#fc0;font-size:28px"><button>Submit</button></form><script>document.querySelector("form").onsubmit=async e=>{e.preventDefault();await fetch("/submit",{method:"POST",body:new URLSearchParams(new FormData(e.target))});document.body.style.background="rgb(50,80,220)"}</script></body></html>');
+    });
+    const pagePort = await listen(page);
+    harness = await launchVerificationServer(process.env, undefined, undefined, { binaryPath, executablePath, native: { obscuraBinaryPath, resourcesPath, runtimeBinaryPath } });
+    console.log(JSON.stringify({ nativeViewerFixture: true, ...harness.info }));
+    const api = fixtureApi(harness.info.url), profile = `native-viewer-${nonce}`;
+    await runControlOmb(["new-bot", "--name", `Viewer A ${nonce}`, "--url", harness.info.url]); await runControlOmb(["new-bot", "--name", `Viewer B ${nonce}`, "--url", harness.info.url]);
+    const inventory = (await api("GET", "/api/bots?messages=0")).bots as Array<{ id: string; name: string; threadId: string; busy?: boolean }>;
+    const a = inventory.find(bot => bot.name === `Viewer A ${nonce}`)!, b = inventory.find(bot => bot.name === `Viewer B ${nonce}`)!; assert.ok(a && b);
+    const identity = { profileId: profile, partitionId: profile }, scope = { botId: a.id, profile: identity };
+    target = perBotLocalVmTarget(browserRecipientOwnerId(scope), browserRecipientDataDir(harness.info.dataDir, scope));
+    await api("PATCH", "/api/config", { features: { browser: true }, browserEngine: { engine: "dual", egress: { allow: [`127.0.0.1:${pagePort}`] } }, browserProfiles: [{ id: profile, name: "Isolated shared native viewer" }], localVm: { mode: "per-bot" } });
+    for (const bot of [a, b]) await api("PATCH", `/api/bots/${bot.id}`, { browser: true, browserProfile: profile, computer: "vm" });
+    const view = async (bot: typeof a) => {
+      const abort = new AbortController(); streams.push(abort);
+      const state: NativeViewerFixtureState = { started: false, viewerId: "", backend: "", frames: 0, waiting: false, failure: "", ended: false }, startedAt = Date.now(); viewStates.push({ state, startedAt });
+      const progress = () => console.log(JSON.stringify({ nativeViewerProgress: nativeViewerFixtureProgress(state, Date.now() - startedAt), acceptanceWindowMs: NATIVE_VIEWER_ACCEPTANCE_MS }));
+      const timer = setInterval(progress, 10_000), timeout = setTimeout(() => { state.failure = "Native viewer acceptance window expired."; abort.abort(); }, NATIVE_VIEWER_ACCEPTANCE_MS);
+      progress();
+      try {
+      const response = await fetch(`${harness!.info.url}/api/bots/${bot.id}/browser/live?threadId=${bot.threadId}`, { signal: abort.signal }); assert.equal(response.status, 200); state.started = true;
+      const decoder = new TextDecoder(); let pending = "";
+      void (async () => {
+        for await (const bytes of response.body!) {
+          pending += decoder.decode(bytes, { stream: true }); if (pending.length > 5 * 1024 * 1024) throw new Error("Oversized SSE fixture event.");
+          for (let boundary = pending.indexOf("\n\n"); boundary >= 0; boundary = pending.indexOf("\n\n")) {
+            const event = pending.slice(0, boundary); pending = pending.slice(boundary + 2);
+            const type = /^event: (.+)$/m.exec(event)?.[1], data = /^data: (.+)$/m.exec(event)?.[1]; if (!data) continue;
+            const value = JSON.parse(data);
+            if (type === "waiting") state.waiting = true;
+            if (type === "ready") { state.viewerId = typeof value.viewerId === "string" ? value.viewerId : ""; state.backend = ["qutebrowser", "obscura", "chrome"].includes(value.backend) ? value.backend : "unknown"; state.waiting = false; }
+            if (type === "error") state.failure = "Native viewer SSE reported a failure.";
+            if (type === "frame") { state.frames++; assert.ok(Buffer.from(value.data, "base64").length > 100); if (state.viewerId) void api("POST", `/api/bots/${bot.id}/browser/action?threadId=${bot.threadId}`, { type: "ack", viewerId: state.viewerId, seq: value.seq }).catch(() => {}); }
+          }
+        }
+        state.ended = true; if (!abort.signal.aborted) state.failure = "Native viewer SSE ended unexpectedly.";
+      })().catch(() => { state.ended = true; if (!abort.signal.aborted) state.failure = "Native viewer SSE parsing or transport failed."; });
+      await wait(() => { if (state.failure) throw new Error(state.failure); return Boolean(state.viewerId && state.frames); }, Math.max(1, NATIVE_VIEWER_ACCEPTANCE_MS - (Date.now() - startedAt)));
+      assert.equal(state.backend, "qutebrowser");
+      return { state, close: () => abort.abort(), action: (body: unknown) => api("POST", `/api/bots/${bot.id}/browser/action?threadId=${bot.threadId}`, { ...body as object, viewerId: state.viewerId }) };
+      } finally { clearInterval(timer); clearTimeout(timeout); progress(); }
+    };
+    phase = "native v1 startup"; const first = await view(a); guestId = nativeFixtureGuestId(await inspectFixtureGuest(docker, target.containerName), target, harness.info.dataDir, imageId);
+    phase = "allowed host loopback navigation"; await first.action({ type: "take" }); await first.action({ type: "navigate", url: `http://127.0.0.1:${pagePort}/` }); await wait(() => pageReads === 1); await first.action({ type: "release" });
+    phase = "shared actor handoff"; const second = await view(b); assert.equal(await docker("inspect", "--format", "{{.Id}}", target.containerName), guestId); assert.equal(pageReads, 1);
+    first.close(); second.close();
+    const creator = await view(a); creator.close();
+    await api("DELETE", `/api/bots/${a.id}`);
+    assert.equal(await docker("inspect", "--format", "{{.Id}}", target.containerName), guestId); assert.equal(pageReads, 1);
+    const token = randomBytes(32).toString("base64url"), device = { id: `fixture-${nonce}`, cloudDesktopAccess: true, browserControlAccess: true };
+    proxy = createProxyHandler({ harnessPort: Number(new URL(harness.info.url).port), authenticate: value => value === token ? device : null, redeem: () => ({ error: "Fixture device is already paired" }), serverName: () => "Isolated native viewer" });
+    const companion = createServer(proxy); companion.on("upgrade", proxy.upgrade); const companionPort = await listen(companion);
+    const paired = async (method: string, path: string, body?: unknown) => { const response = await fetch(`http://127.0.0.1:${companionPort}${path}`, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); const value = await response.json(); if (!response.ok) throw new Error(`Companion ${method} ${path.split("?")[0]} failed ${response.status}: ${JSON.stringify(value)}`); return value; };
+    phase = "surviving member direct desktop take"; const lease = randomBytes(24).toString("base64url"), control = `/api/bots/${b.id}/computer/control?threadId=${b.threadId}`;
+    assert.equal((await paired("POST", control, { action: "take", controlLeaseId: lease })).owned, true);
+    let renewFailed = false; renewal = setInterval(() => { void paired("POST", control, { action: "renew", controlLeaseId: lease }).then(value => { if (!value.owned) renewFailed = true; }, () => { renewFailed = true; }); }, 20000);
+    const joined = await paired("POST", `/api/bots/${b.id}/local-computer/join?threadId=${b.threadId}&controlLeaseId=${lease}`, {}), handle = joined.viewer as { id: string; basePath: string; metadataPath: string; socketPath: string };
+    assert.match(handle.id, /^[A-Za-z0-9_-]{32}$/); assert.equal((await fetch(`http://127.0.0.1:${companionPort}${handle.metadataPath}`)).status, 401);
+    assert.equal((await fetch(`http://127.0.0.1:${companionPort}${handle.metadataPath}`, { headers: { authorization: `Bearer ${token}`, origin: "http://untrusted.invalid" } })).status, 403);
+    const capability = randomBytes(24).toString("base64url"), prefix = `/qualified-viewer/${capability}/`; let adapterPort = 0;
+    const route = (url: string | undefined) => { const path = url?.startsWith(prefix) ? url.slice(prefix.length) : ""; return /^(?:vnc\.html|metadata|websockify|LICENSE\.txt|(?:core|vendor)\/(?:[\w-]+\/)*[\w.-]+\.js)$/.test(path) && !path.split("/").includes("..") ? `${handle.basePath}${path}` : null; };
+    const adapter = createServer((req, res) => {
+      const path = route(req.url); if (!path || req.method !== "GET" || req.headers.host !== `127.0.0.1:${adapterPort}`) { res.writeHead(404).end(); return; }
+      const upstream = request({ host: "127.0.0.1", port: companionPort, path, headers: { authorization: `Bearer ${token}` } }, response => { res.writeHead(response.statusCode ?? 502, response.headers); response.pipe(res); }); upstream.on("error", () => res.destroy()); res.once("close", () => upstream.destroy()); upstream.end();
+    });
+    adapter.on("upgrade", (req, socket, head) => {
+      const path = route(req.url); sockets.add(socket); socket.once("close", () => sockets.delete(socket)); socket.on("error", () => {});
+      if (path !== handle.socketPath || req.headers.host !== `127.0.0.1:${adapterPort}` || req.headers.origin !== `http://127.0.0.1:${adapterPort}`) { socket.destroy(); return; }
+      const upstream = request({ host: "127.0.0.1", port: companionPort, path, headers: { authorization: `Bearer ${token}`, connection: "Upgrade", upgrade: "websocket", "sec-websocket-key": String(req.headers["sec-websocket-key"]), "sec-websocket-version": "13" } });
+      upstream.on("error", () => socket.destroy()); upstream.once("response", response => { response.resume(); socket.destroy(); });
+      upstream.once("upgrade", (response, remote, remoteHead) => { sockets.add(remote); remote.once("close", () => { sockets.delete(remote); socket.destroy(); }); remote.on("error", () => socket.destroy()); socket.once("close", () => remote.destroy()); socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${response.headers["sec-websocket-accept"]}\r\n\r\n`); if (head.length) remote.write(head); if (remoteHead.length) socket.write(remoteHead); socket.pipe(remote).pipe(socket); }); upstream.end();
+    }); adapterPort = await listen(adapter);
+    const env = sessionEnv({ home: directory, session: `native-viewer-${process.pid}`, chrome: executablePath }); ui = { binary: binaryPath, env };
+    const command = (...args: string[]) => agentBrowser(binaryPath, env, args), evaluate = async <T = unknown>(script: string) => (await command("eval", script)).result as T;
+    phase = "trusted Companion noVNC render"; await command("open", `http://127.0.0.1:${adapterPort}${prefix}vnc.html`); await command("wait", "--fn", "document.getElementById('status').textContent === 'Connected'");
+    const colors = `(red,green,blue)=>{const c=document.querySelector('#screen canvas');if(!c||!c.width)return 0;const p=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let n=0;for(let i=0;i<p.length;i+=4)if(Math.abs(p[i]-red)<15&&Math.abs(p[i+1]-green)<15&&Math.abs(p[i+2]-blue)<15)n++;return n}`;
+    await command("wait", "--fn", `(${colors})(19,165,103)>2000`);
+    const point = await evaluate<{ x: number; y: number }>(`(()=>{const c=document.querySelector('#screen canvas'),p=c.getContext('2d').getImageData(0,0,c.width,c.height).data,r=c.getBoundingClientRect();for(let y=0;y<c.height;y++){let start=-1;for(let x=0;x<c.width;x++){const i=(y*c.width+x)*4,match=p[i]>240&&p[i+1]>190&&p[i+1]<220&&p[i+2]<20;if(match&&start<0)start=x;if(!match&&start>=0){if(x-start>100)return{x:r.left+(start+x)/2*r.width/c.width,y:r.top+y*r.height/c.height};start=-1}}}throw Error('Native input not visible')})()`);
+    phase = "native RFB pointer and Unicode input"; await command("mouse", "move", String(Math.round(point.x)), String(Math.round(point.y))); await command("mouse", "down", "left"); await command("mouse", "up", "left");
+    await command("fill", "#text", `${expectedText}\n`); await command("click", "#send"); await wait(() => submitted.length === 1); assert.deepEqual(submitted, [expectedText]);
+    await command("wait", "--fn", `(${colors})(50,80,220)>2000`);
+    await command("click", "#retry"); await command("wait", "--fn", "document.getElementById('status').textContent === 'Connected'"); await command("wait", "--fn", `(${colors})(50,80,220)>2000`);
+    assert.equal(pageReads, 1); assert.deepEqual(submitted, [expectedText]); assert.equal(renewFailed, false);
+    const screenshot = harness.info.logPath.replace(/\.log$/, "-native-companion.png"); await command("screenshot", screenshot);
+    phase = "captured handle release and profile stop/delete"; await paired("POST", `/api/bots/${b.id}/computer/viewer-close?viewerId=${handle.id}`, {});
+    await command("wait", "--fn", "document.getElementById('status').textContent === 'Disconnected'"); clearInterval(renewal); renewal = undefined;
+    assert.equal((await paired("POST", control, { action: "check", controlLeaseId: lease, observe: true })).owned, false);
+    await api("POST", `/api/bots/${b.id}/local-computer/stop`, {});
+    await api("PATCH", "/api/config", { browserProfiles: [] });
+    console.log(JSON.stringify({ ok: true, logPath: harness.info.logPath, screenshot, checks: ["actual hardened profile guest and shared live Qutebrowser across two assigned bots", "native v1 ready and actual frames", "surviving member takes desktop directly after creator deletion without an intervening browser viewer", "production Companion authenticated private handle", "trusted packaged noVNC renders actual guest pixels", "real RFB pointer/Unicode keyboard submits once", "reconnect preserves page and does not replay submission", "exact handle close releases captured lease"], limits: ["UI renderer is pinned Chrome Headless Shell", "same-host Docker qualification, not independent remote VPS or Android device proof"] }));
+  } catch (error) {
+    console.error(JSON.stringify({ nativeViewerPhase: phase, pageReads, submissions: submitted.length, guestId, serverLogPath: harness?.info.logPath, views: viewStates.map(({ state, startedAt }) => nativeViewerFixtureProgress(state, Date.now() - startedAt)) }));
+    if (harness && target && imageId) {
+      try { console.error(JSON.stringify({ nativeViewerGuestDiagnostics: await nativeFixtureDiagnostics({ target, dataDir: harness.info.dataDir, imageId, guestId, docker: diagnosticDocker }) })); }
+      catch { console.error(JSON.stringify({ nativeViewerGuestDiagnosticsUnavailable: true, container: target.containerName })); }
+    }
+    throw error;
+  } finally {
+    clearInterval(renewal); streams.forEach(stream => stream.abort());
+    if (ui) await agentBrowser(ui.binary, ui.env, ["close"], 10000).catch(() => {});
+    try {
+      await proxy?.closeViewers();
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      try {
+        await Promise.all(servers.map(server => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); })));
+      } finally {
+        await cleanupNativeViewerFixture({ harness, target, imageId, guestId, docker, directory });
+      }
+    }
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv.includes("--native-profile")) await verifyNativeProfileDesktop();
+  else await verifySyntheticDesktopViewer();
 }

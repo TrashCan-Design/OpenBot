@@ -1,7 +1,8 @@
 // Google Antigravity through its official ACP server: managed runtime, isolated Google profile,
 // model/mode configuration and OAuth.
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
-import { antigravityAccount } from "./antigravity-account.ts";
+import { antigravityMetadata, pauseAntigravityMetadata } from "./antigravity-account.ts";
+import { join } from "node:path";
 import type {
   DriverCreateInput,
   ModelCatalog,
@@ -15,6 +16,7 @@ import {
   AntigravityAuthController,
   antigravityProfileAuthenticated,
   prepareAntigravityProfile,
+  antigravityProfileDirectory,
   probeAntigravityModels,
   validateAntigravityRuntime,
 } from "./antigravity-acp.ts";
@@ -134,7 +136,6 @@ const support: AcpSupport = {
         state: "available",
         version: runtime.version,
         authenticated: await antigravityProfileAuthenticated(profile),
-        account: await antigravityAccount(profile.tokenPath),
       };
     } catch (error) {
       return { state: "unavailable", reason: error instanceof Error ? error.message : String(error) };
@@ -167,16 +168,20 @@ export const AntigravityDriver: ProviderDriver<AcpConfig> = {
     scheduleAntigravityTempSweep(input.instanceId);
     scheduleAntigravityTempSweep(VERIFICATION_TEMP_KEY);
     const auth = new AntigravityAuthController();
-    let installFailure: string | undefined;
+    let installFailure: string | undefined, disposed = false;
+    const metadataToken = join(antigravityProfileDirectory(input.instanceId), "antigravity-acp", "acp_token.json");
     const runtimeAndProfile = async () => {
+      if (disposed) throw new Error("Antigravity provider was disposed.");
       // A GUI launch's raw PATH may omit the official runtime the model picker found.
       const environment = { ...process.env, ...input.environment, PATH: augmentedPath() };
       const runtime = await resolveAntigravityRuntime(input.config.cli, environment);
+      if (disposed) throw new Error("Antigravity provider was disposed.");
       const profile = await prepareAntigravityProfile({
         instanceId: input.instanceId,
         runtime,
         baseEnv: environment,
       });
+      if (disposed) throw new Error("Antigravity provider was disposed.");
       return { runtime, profile };
     };
     return {
@@ -187,6 +192,8 @@ export const AntigravityDriver: ProviderDriver<AcpConfig> = {
       snapshot: async () => {
         const snapshot = await base.snapshot();
         if (snapshot.state === "available") installFailure = undefined;
+        const metadata = snapshot.state === "available" && !disposed ? await antigravityMetadata(metadataToken, { environment: { ...process.env, ...input.environment, PATH: augmentedPath() }, current: () => !disposed }) : undefined;
+        if (metadata?.account && !disposed) snapshot.account = metadata.account;
         return snapshot.state === "unavailable" && installFailure
           ? { ...snapshot, reason: installFailure }
           : snapshot;
@@ -211,8 +218,9 @@ export const AntigravityDriver: ProviderDriver<AcpConfig> = {
       completeAuthentication: async (flowId, callbackUrl) => auth.complete(flowId, callbackUrl),
       cancelAuthentication: async () => auth.cancel(),
       dispose: async () => {
-        auth.cancel();
-        await base.dispose();
+        disposed = true;
+        const resume = await pauseAntigravityMetadata(metadataToken);
+        try { await auth.cancel(); await base.dispose(); } finally { resume(); }
       },
     };
   },

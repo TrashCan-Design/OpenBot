@@ -33,6 +33,12 @@ const codex = (primary: [number, number], secondary: [number, number]) => row("c
 const report = (...providers: PlanProviderRow[]): PlanUsageReport => ({ fetchedAt: iso(NOW), providers });
 
 describe("engineLimitFromUsage", () => {
+  it("does not turn Antigravity model-group quotas into a fabricated whole-engine reset", () => {
+    const provider: PlanProviderRow = { ...claude([1, NOW], [1, NOW]), id: "agy", name: "Antigravity", driver: "antigravity", fiveHour: parseClaudeUsage({}).fiveHour, weekly: parseClaudeUsage({}).weekly,
+      models: [{ name: "Gemini Models", windows: [{ label: "5-hour", usedPercent: 100, remainingPercent: 0, resetsAt: iso(NOW + HOUR) }] }],
+    };
+    expect(engineLimitFromUsage(provider)).toBeNull();
+  });
   it("takes Claude's fullest window and its reset when nothing is at the limit", () => {
     expect(engineLimitFromUsage(claude([92, NOW + 2 * HOUR], [40, NOW + 50 * HOUR]))).toEqual({
       engine: "claude", name: "Claude", driver: "claude", window: "5-hour", usedPercent: 92, resetsAt: NOW + 2 * HOUR, blocked: false,

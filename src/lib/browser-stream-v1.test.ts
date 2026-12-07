@@ -40,6 +40,26 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("native v1 frames", () => {
+  it("keeps Obscura read-only in both input transports and accepts interactive controls after a fresh reconnect", async () => {
+    const post = vi.fn().mockResolvedValue({}), handlers = events({ onControl: vi.fn() }), onReadOnly = vi.fn();
+    const client = createLiveStreamClient("scout", { ...handlers, onReadOnly }, post);
+    const source = FixtureEventSource.instances.at(-1)!;
+    source.emit("ready", { viewerId: "native", backend: "obscura", readOnly: true });
+    source.emit("control", { held: false });
+    expect(onReadOnly).toHaveBeenCalledWith(true);
+    expect(handlers.onControl).toHaveBeenCalledWith(expect.objectContaining({ canOperate: false }));
+    expect(client.send({ type: "takeControl" })).toBe(false);
+    client.transport.send({ type: "text", text: "must not type" });
+    await expect(client.transport.take()).rejects.toThrow("read-only");
+    expect(post).not.toHaveBeenCalled(); client.stop();
+    const interactive = createLiveStreamClient("scout", { ...handlers, onReadOnly }, post);
+    FixtureEventSource.instances.at(-1)!.emit("ready", { viewerId: "interactive", backend: "qutebrowser" });
+    FixtureEventSource.instances.at(-1)!.emit("control", { held: false });
+    expect(onReadOnly).toHaveBeenLastCalledWith(false);
+    await interactive.transport.take();
+    expect(post).toHaveBeenCalledExactlyOnceWith({ type: "take" }, "interactive"); interactive.stop();
+  });
+
   it("reports the actual backend from ready and sizes native PNG frames", () => {
     const onBackend = vi.fn(), handlers = events();
     const client = createLiveStreamClient("scout", { ...handlers, onBackend }, vi.fn().mockResolvedValue({}));

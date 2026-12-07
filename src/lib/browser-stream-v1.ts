@@ -172,7 +172,7 @@ export function liveControl(value: { held?: unknown; owned?: unknown; controllin
  * The panel's size (`initialSize`, then each resize) goes with every connection and to the open view, so the page fills
  * the panel; a server without resizing refuses the action and its page keeps its own size.
  */
-export function createLiveStreamClient(botId: string, events: PreviewStreamEvents & { onBackend?(backend: "obscura" | "qutebrowser" | "chrome"): void }, post: LivePost, resume: LiveResume = { viewer: "" }, scope: Readonly<Record<string, string>> = {}, initialSize: { width: number; height: number } | null = null): LiveStreamClient {
+export function createLiveStreamClient(botId: string, events: PreviewStreamEvents & { onBackend?(backend: "obscura" | "qutebrowser" | "chrome"): void; onReadOnly?(readOnly: boolean): void }, post: LivePost, resume: LiveResume = { viewer: "" }, scope: Readonly<Record<string, string>> = {}, initialSize: { width: number; height: number } | null = null): LiveStreamClient {
   let stopped = false;
   /** Stopped because its retries ran out, not refused for good: coming back to the window tries again. */
   let revivable = false;
@@ -183,6 +183,7 @@ export function createLiveStreamClient(botId: string, events: PreviewStreamEvent
   let attempts = 0;
   let generation = 0;
   let control: PreviewStreamControl | null = null;
+  let readOnly = false;
   let viewport: { width: number; height: number } | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
   /** Inputs one request may carry: what this view's server said, 1 for one that takes no batches. */
@@ -261,6 +262,8 @@ export function createLiveStreamClient(botId: string, events: PreviewStreamEvent
     listen("ready", (data) => {
       if (typeof data.viewerId !== "string" || !data.viewerId) return;
       viewerId = data.viewerId;
+      readOnly = data.readOnly === true || data.backend === "obscura";
+      events.onReadOnly?.(readOnly);
       if (data.backend === "obscura" || data.backend === "qutebrowser" || data.backend === "chrome") events.onBackend?.(data.backend);
       inputBatch = Number.isSafeInteger(data.inputBatch) ? Math.max(1, Math.min(Number(data.inputBatch), 64)) : 1;
       resume.viewer = "";
@@ -294,9 +297,9 @@ export function createLiveStreamClient(botId: string, events: PreviewStreamEvent
       events.onViewport(viewport);
     });
     listen("control", (data) => {
-      const next = liveControl(data, generation);
+      const next = { ...liveControl(data, generation), canOperate: !readOnly };
       if (control && next.controller === control.controller && next.owned === control.owned && JSON.stringify(next.dialog) === JSON.stringify(control.dialog)) return;
-      control = next.controller === control?.controller ? next : liveControl(data, ++generation);
+      control = next.controller === control?.controller ? next : { ...liveControl(data, ++generation), canOperate: !readOnly };
       events.onControl?.(control);
     });
     live.addEventListener("error", (event) => {
@@ -371,6 +374,7 @@ export function createLiveStreamClient(botId: string, events: PreviewStreamEvent
     },
     transport: {
       send: (input) => {
+        if (readOnly) return;
         const action = viewerId ? liveAction(input) : null;
         if (action) for (const body of Array.isArray(action) ? action : [action]) queue.enqueue(body);
       },
@@ -379,6 +383,7 @@ export function createLiveStreamClient(botId: string, events: PreviewStreamEvent
       size: () => queue.size(),
       stopped: () => queue.stopped(),
       take: async () => {
+        if (readOnly) throw new Error("This browser view is read-only. Open Qutebrowser for interactive control.");
         if (!viewerId) throw new Error("The browser view is not connected. Reconnect it, then try again.");
         const reply = await postTo({ type: "take" }, viewerId) as { waited?: unknown } | null;
         return { waited: reply?.waited === true };

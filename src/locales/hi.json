@@ -1,4 +1,5 @@
 {
+  "browser.control.readOnly": "केवल पढ़ने के लिए",
   "highlevel.unavailable": "यहाँ उपलब्ध नहीं।",
   "postiz.description": "Postiz से सोशल मीडिया पोस्ट का ड्राफ़्ट बनाएँ, शेड्यूल करें और प्रकाशित करें।",
   "postiz.connect": "Postiz कनेक्ट करें",

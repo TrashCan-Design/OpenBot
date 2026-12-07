@@ -3264,6 +3264,7 @@
   "browser.passkey.lendPc": "Or open {app} on your PC: it shares its apps and screen with the Cloud by itself, so {name} can use the browser on that PC, where your passkey works.",
   "browser.passkey.learnMore": "Learn more",
   "browser.passkey.dismiss": "Dismiss",
+  "browser.control.readOnly": "Read-only",
   "browser.control.yours": "You’re using the browser",
   "browser.control.yoursHint": "{name}’s browser tools are paused while you use it. Control goes back to {name} after a few seconds without input.",
   "browser.control.waiting": "Waiting for {name} to finish…",

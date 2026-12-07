@@ -1,13 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { mkdtemp, writeFile, readFile, rm, lstat } from "node:fs/promises";
 import { createServer, createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { nativeGuestIsSafe, createNativeBrowserProvider, qutebrowserRuntimeSpec, qutebrowserGuestPrograms, openPrivateGuestProxy, approvedNativeController } from "./native-browser.ts";
+import { nativeGuestIsSafe, createNativeBrowserProvider, qutebrowserRuntimeSpec, qutebrowserGuestPrograms, openPrivateGuestProxy, approvedNativeController, waitForNativeProfileDesktopReady } from "./native-browser.ts";
 import { spawnCli, killCliTree } from "../procs.ts";
-import { perBotLocalVmTarget, OPENBOT_MANAGED_LABEL, OPENBOT_DRIVER_LABEL, OPENBOT_BASE_IMAGE_LABEL, OPENBOT_IMAGE_LAYER_LABEL, OPENBOT_WORKSPACE_LABEL, OPENBOT_TARGET_LABEL, BASE_IMAGE_DIGEST, CUA_DRIVER_VERSION } from "../container-computer.ts";
+import { perBotLocalVmTarget, OPENBOT_MANAGED_LABEL, OPENBOT_DRIVER_LABEL, OPENBOT_BASE_IMAGE_LABEL, OPENBOT_IMAGE_LAYER_LABEL, OPENBOT_WORKSPACE_LABEL, OPENBOT_TARGET_LABEL, BASE_IMAGE_DIGEST, CUA_DRIVER_VERSION, IMAGE, type CommandRunner } from "../container-computer.ts";
 
 const context = { botId: "fixture", session: "bot-fixture", threadId: "fixture-thread", dataDir: "/fixture" };
 const run = promisify(execFile);
@@ -21,6 +21,96 @@ function fixture() {
   ] };
   return { detail, image, target };
 }
+
+function readinessFixture(socketAt: number, healthyAt: number) {
+  const f = fixture(), calls: { args: string[]; at: number; timeout: number }[] = [];
+  const runner: CommandRunner = async (command, args, timeout = 10_000) => {
+    calls.push({ args, at: performance.now(), timeout });
+    if (command === "/usr/bin/which") { if (args[0] === "docker") return { stdout: "/usr/bin/docker" }; throw new Error("not installed"); }
+    if (command !== "docker") throw new Error("Unexpected fixture runtime");
+    if (args[0] === "info") return { stdout: "29.9.2" };
+    if (args[0] === "image") return { stdout: JSON.stringify([f.image]) };
+    if (args[0] === "inspect") return { stdout: JSON.stringify([{ ...f.detail, Config: { ...f.detail.Config, Image: IMAGE } }]) };
+    if (args.includes("--version")) return { stdout: `cua-driver ${CUA_DRIVER_VERSION}` };
+    if (args.includes("status")) { if (performance.now() < socketAt) throw new Error("socket unavailable"); return { stdout: "running" }; }
+    if (args.includes("health_report")) return { stdout: JSON.stringify({ schema_version: "1", overall: performance.now() >= healthyAt ? "ok" : "error", checks: [] }) };
+    if (args.includes("tail")) return { stdout: "" };
+    throw new Error(`Unexpected fixture command: ${args.join(" ")}`);
+  };
+  return { ...f, calls, runner };
+}
+
+describe("native profile desktop cold readiness", () => {
+  it("waits beyond 15 seconds for both the actual driver status and a valid health report", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const f = readinessFixture(20_000, 27_000); let ready = false;
+      const pending = waitForNativeProfileDesktopReady(f.runner, f.target, () => {}).then(() => { ready = true; });
+      await vi.advanceTimersByTimeAsync(15_000); expect(ready).toBe(false);
+      await vi.advanceTimersByTimeAsync(10_000); expect(ready).toBe(false);
+      expect(f.calls.some(call => call.args.includes("health_report"))).toBe(true);
+      await vi.advanceTimersByTimeAsync(10_000); await pending;
+      expect(ready).toBe(true);
+      expect(f.calls.filter(call => call.args.includes("health_report")).at(-1)!.at).toBeGreaterThanOrEqual(27_000);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("fails at the 60 second deadline even when a listening driver keeps returning unhealthy reports", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const f = readinessFixture(0, Infinity);
+      const failure = expect(waitForNativeProfileDesktopReady(f.runner, f.target, () => {})).rejects.toThrow("within 60 seconds");
+      await vi.runAllTimersAsync(); await failure;
+      expect(performance.now()).toBe(60_000);
+      expect(f.calls.filter(call => call.args.includes("health_report")).length).toBeGreaterThan(1);
+      expect(f.calls.every(call => call.timeout > 0 && call.timeout <= 60_000 - call.at)).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("caps a slow health command to the remaining readiness budget", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const f = readinessFixture(0, Infinity), healthTimeouts: number[] = [];
+      const runner: CommandRunner = async (command, args, timeout) => {
+        if (!args.includes("health_report")) return f.runner(command, args, timeout);
+        healthTimeouts.push(timeout!);
+        await new Promise(resolve => setTimeout(resolve, timeout));
+        throw new Error("health command timed out");
+      };
+      const failure = expect(waitForNativeProfileDesktopReady(runner, f.target, () => {})).rejects.toThrow("within 60 seconds");
+      await vi.runAllTimersAsync(); await failure;
+      expect(performance.now()).toBe(60_000);
+      expect(healthTimeouts.at(-1)).toBeLessThan(15_000);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("rechecks cancellation immediately after an awaited retry interval", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const f = readinessFixture(Infinity, Infinity); let live = true;
+      const failure = expect(waitForNativeProfileDesktopReady(f.runner, f.target, () => { if (!live) throw new Error("cancelled"); })).rejects.toThrow("cancelled");
+      await vi.advanceTimersByTimeAsync(0); const count = f.calls.length; live = false;
+      await vi.advanceTimersByTimeAsync(500); await failure;
+      expect(f.calls.length).toBe(count); expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("rejects a healthy result from a stale generation before any further guest command", async () => {
+    const f = readinessFixture(0, 0); let live = true, resolve!: () => void, entered!: () => void;
+    const gate = new Promise<void>(done => { resolve = done; }), started = new Promise<void>(done => { entered = done; });
+    const runner: CommandRunner = async (command, args, timeout) => {
+      const result = await f.runner(command, args, timeout);
+      if (args.includes("health_report")) { entered(); await gate; }
+      return result;
+    };
+    const failure = expect(waitForNativeProfileDesktopReady(runner, f.target, () => { if (!live) throw new Error("generation changed"); })).rejects.toThrow("generation changed");
+    await started; live = false; resolve(); await failure;
+    expect(f.calls.at(-1)!.args).toContain("health_report");
+  });
+});
 
 describe("native guest admission", () => {
   it("accepts only the exact bot's image, private network and two scoped mounts", () => {
@@ -95,4 +185,23 @@ it("closes the real private proxy and buffered sockets when its input pipe close
     await proxy.close(); expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
     expect(() => proxy.check()).toThrow();
   } finally { client.destroy(); await proxy.close(); for (const socket of sockets) socket.destroy(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+it("refuses unclaimed guest egress without destroying the physical helper and admits a later authorized actor", async () => {
+  let authorized = false, received = 0;
+  const peers = new Set<import("node:net").Socket>(), server = createServer(socket => { peers.add(socket); socket.on("data", bytes => { received += bytes.length; socket.write(bytes); }); socket.on("error", () => {}); socket.once("close", () => peers.delete(socket)); });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve)); const address = server.address(); if (!address || typeof address === "string") throw new Error("Fixture gate did not listen.");
+  const child = spawnCli("/usr/bin/python3", ["-I", "-u", "-c", qutebrowserGuestPrograms.proxy], { stdio: ["pipe", "pipe", "pipe"], box: false });
+  const proxy = await openPrivateGuestProxy(child, address.port, () => {}, () => { if (!authorized) throw new Error("actor has no claim"); });
+  const denied = createConnection({ host: "127.0.0.1", port: proxy.port }); denied.on("error", () => {});
+  let admitted: import("node:net").Socket | undefined;
+  try {
+    denied.write("must-not-reach-gate"); await expect.poll(() => denied.destroyed, { timeout: 2000 }).toBe(true);
+    expect(received).toBe(0); expect(proxy.alive()).toBe(true);
+    authorized = true; admitted = createConnection({ host: "127.0.0.1", port: proxy.port }); admitted.on("error", () => {});
+    const response = new Promise<string>(resolve => admitted!.once("data", bytes => resolve(bytes.toString()))); admitted.write("new-actor");
+    expect(await response).toBe("new-actor"); expect(received).toBe(9); expect(proxy.alive()).toBe(true);
+    authorized = false; admitted.write("refused-after-revocation"); await expect.poll(() => admitted!.destroyed, { timeout: 2000 }).toBe(true);
+    expect(received).toBe(9); expect(proxy.alive()).toBe(true);
+  } finally { denied.destroy(); admitted?.destroy(); await proxy.close(); for (const peer of peers) peer.destroy(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });

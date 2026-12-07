@@ -557,15 +557,16 @@ export class BrowserLive {
 
   private admitted<T>(viewer: Viewer, run: (spec: import("./browser-runtime.ts").BrowserSpawnSpec, guard: () => void) => Promise<T>, releasing = false, settleAfterClose = false): Promise<T> {
     const spec = { ...viewer.spec, args: [...viewer.spec.args ?? []], env: viewer.spec.env ?? {} };
-    let dispatched = false;
-    return withQutebrowserAdmission(spec, () => { if (!(releasing || settleAfterClose && dispatched ? viewer.isCurrent() : this.current(viewer))) throw new BrowserLiveError("This browser view closed.", 409); }, async guard => { guard(); dispatched = true; const result = await run(nativeViewerCommandSpec(spec), guard); guard(); return result; });
+    let dispatched = false; const human = this.controlling(viewer) || releasing && this.runtime.canControl(viewer.session, viewer.person) && Boolean(viewer.pressedKeys.size || viewer.pressedButtons.size);
+    const viewerCurrent = () => { if (!viewer.isCurrent() || !(this.controlling(viewer) || this.runtime.canControl(viewer.session, viewer.person) && (releasing && Boolean(viewer.pressedKeys.size || viewer.pressedButtons.size) || settleAfterClose && dispatched))) throw new BrowserLiveError("This browser view no longer controls the browser.", 409); };
+    return withQutebrowserAdmission(spec, () => { if (!(releasing || settleAfterClose && dispatched ? viewer.isCurrent() : this.current(viewer))) throw new BrowserLiveError("This browser view closed.", 409); }, async guard => { guard(); dispatched = true; const result = await run(nativeViewerCommandSpec(spec), guard); guard(); return result; }, human ? { viewerCurrent } : undefined);
   }
   private async command(viewer: Viewer, args: string[], timeout = COMMAND_TIMEOUT_MS, person = false): Promise<ObjectValue> {
     if (!this.current(viewer)) throw new BrowserLiveError("This browser view is no longer available.", 409);
     try {
       const reply = await this.admitted<{ data: ObjectValue } | { error: Error }>(viewer, async (commandSpec, guard) => {
         const { stdout } = await execute(commandSpec.command, [...args, "--json", "--no-webmcp"], {
-          env: browserRuntimeEnv({ ...commandSpec.env, AGENT_BROWSER_SESSION: viewer.session }), timeout, killSignal: "SIGKILL", maxBuffer: 1024 * 1024, encoding: "utf8", windowsHide: true, signal: viewer.abort.signal,
+          env: browserRuntimeEnv({ ...commandSpec.env, AGENT_BROWSER_SESSION: commandSpec.env.AGENT_BROWSER_SESSION ?? viewer.session }), timeout, killSignal: "SIGKILL", maxBuffer: 1024 * 1024, encoding: "utf8", windowsHide: true, signal: viewer.abort.signal,
         }).catch((error: unknown) => { if (engineAnsweredFailure(error)) return { stdout: (error as { stdout: string }).stdout }; throw error; });
         guard();
         const result = object(JSON.parse(stdout)), data = object(result?.data);

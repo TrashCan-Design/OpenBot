@@ -1,12 +1,13 @@
-import { createHash } from "node:crypto";
+import * as fs from "node:fs/promises";
+import { constants } from "node:fs";
+import { browserRecipientDataDir, browserRecipientOwnerId, prepareBrowserRecipientDataDir, type BrowserProfileIdentity } from "./browser-profile-scope.ts";
+import { createHash, randomUUID } from "node:crypto";
 import { join, posix } from "node:path";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { isValidSshAlias, isValidVpsBrowserDataDir, DATA_DIR, type AppConfig } from "./config.ts";
 import { augmentedPath } from "./env-path.ts";
-import { prepareVpsSsh } from "./vps-ssh.ts";
+import { prepareVpsSsh, type VpsSshSetup } from "./vps-ssh.ts";
 
-const run = promisify(execFile);
+import { runVpsCommand } from "./vps-tunnel.ts";
 
 export const purgeGuestBrowserProfileProgram = `import os,sys,json,stat,sqlite3,shutil
 profile=sys.argv[1]; record=json.loads(sys.argv[2])
@@ -84,7 +85,7 @@ export function qutebrowserProfileMount(botId: string, dataDir = DATA_DIR): { so
 export async function prepareLocalBrowserProfile(source: string, platform: NodeJS.Platform = process.platform): Promise<void> {
   if (platform !== "linux") throw new Error("Private native desktop profiles require verified Linux filesystem ACL tools.");
   const base = join(source, "..", "..");
-  await run("/usr/bin/python3", ["-I", "-c", prepareVpsBrowserProfileProgram, base, source, "local"], { timeout: 8_000, maxBuffer: 16_384 });
+  await runVpsCommand("/usr/bin/python3", ["-I", "-c", prepareVpsBrowserProfileProgram, base, source, "local"], { PATH: "/usr/bin:/bin" }, { timeoutMs: 6750, termGraceMs: 250 });
 }
 
 export function vpsBrowserProfileMount(cfg: AppConfig, botId: string): ReturnType<typeof qutebrowserProfileMount> | null {
@@ -124,7 +125,7 @@ export async function retainedBrowserProfilesExist(source: string, session?: str
     command = "ssh"; args = [...prepared.slice(0, -1), `python3 -I -c ${quote(retainedBrowserProfileProbeProgram)} ${quote(base)} ${quote(source)} ${quote(session ?? "")} remote`];
     env = { PATH: ssh.path, ...(process.env.HOME ? { HOME: process.env.HOME } : {}), ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}) };
   }
-  const { stdout } = await run(command, args, { timeout: 10_000, maxBuffer: 16_384, ...(env ? { env } : {}) });
+  const { stdout } = await runVpsCommand(command, args, env ?? { PATH: "/usr/bin:/bin" }, { timeoutMs: 8750, termGraceMs: 250 });
   const result: unknown = JSON.parse(stdout);
   if (typeof result !== "boolean") throw new Error("Retained browser profile inspection did not prove absence.");
   return result;
@@ -162,11 +163,84 @@ export function vpsBrowserProfileSshArgs(alias: string, base: string, source: st
   return [...(configPath ? ["-F", configPath] : []), "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "PermitLocalCommand=no", alias, `python3 -I -c ${quote(prepareVpsBrowserProfileProgram)} ${quote(base)} ${quote(source)}`];
 }
 
-export async function prepareVpsBrowserProfile(cfg: AppConfig, botId: string, alias: string): Promise<void> {
+export async function prepareVpsBrowserProfile(cfg: AppConfig, botId: string, alias: string, preparedSsh?: VpsSshSetup): Promise<void> {
   const mount = vpsBrowserProfileMount(cfg, botId);
   if (!mount) throw new Error("Set vps.browserDataDir to a private absolute directory on the VPS before enabling native browsing there.");
-  const ssh = prepareVpsSsh(DATA_DIR, augmentedPath());
-  const { stdout } = await run("ssh", vpsBrowserProfileSshArgs(alias, cfg.vps!.browserDataDir!, mount.source, ssh.configPath), { timeout: 10_000, maxBuffer: 16_384, env: { PATH: ssh.path, ...(process.env.HOME ? { HOME: process.env.HOME } : {}), ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}) } });
+  const ssh = preparedSsh ?? prepareVpsSsh(DATA_DIR, augmentedPath());
+  const { stdout } = await runVpsCommand("ssh", vpsBrowserProfileSshArgs(alias, cfg.vps!.browserDataDir!, mount.source, ssh.configPath), { PATH: ssh.path, ...(process.env.HOME ? { HOME: process.env.HOME } : {}), ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}) }, { timeoutMs: 8750, termGraceMs: 250 });
   const result = JSON.parse(stdout) as { source?: unknown; owner?: unknown };
   if (result.source !== mount.source || !Number.isInteger(result.owner) || Number(result.owner) < 0) throw new Error("Remote browser profile preparation did not prove its exact recipient.");
+}
+
+export interface NativeProfileBinding {
+  version: 1; partitionId: string; ownerId: string; computer: "vm" | "vps";
+  alias: string | null; remoteBase: string | null; daemonId: string;
+}
+
+function validBinding(value: unknown, profile: BrowserProfileIdentity): NativeProfileBinding {
+  const row = value as NativeProfileBinding;
+  const expected = browserRecipientOwnerId({ botId: "profile", profile });
+  if (!row || Object.keys(row).sort().join() !== ["version", "partitionId", "ownerId", "computer", "alias", "remoteBase", "daemonId"].sort().join() || row.version !== 1 || row.partitionId !== profile.partitionId || row.ownerId !== expected || !["vm", "vps"].includes(row.computer) || typeof row.daemonId !== "string" || !row.daemonId || row.daemonId.length > 256 || /[\r\n\0]/.test(row.daemonId) || (row.computer === "vm" ? row.alias !== null || row.remoteBase !== null : !isValidSshAlias(row.alias) || !isValidVpsBrowserDataDir(row.remoteBase))) throw new Error("The shared browser physical binding is invalid.");
+  return row;
+}
+
+async function profileBindingRoot(dataDir: string, profile: BrowserProfileIdentity, current: () => void) {
+  current(); const path = browserRecipientDataDir(dataDir, { botId: "profile", profile });
+  if (await fs.realpath(dataDir) !== dataDir) throw new Error("The shared browser data root is not canonical."); current();
+  for (const directory of [join(path, ".."), path]) {
+    let stat;
+    try { stat = await fs.lstat(directory); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+    current(); if (!stat.isDirectory() || stat.uid !== process.getuid!() || stat.mode & 0o077 || await fs.realpath(directory) !== directory) throw new Error("The shared browser binding directory is not private.");
+  }
+  const root = await fs.open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW), identity = await root.stat();
+  const verify = async () => { current(); const next = await fs.lstat(path); current(); if (!next.isDirectory() || next.dev !== identity.dev || next.ino !== identity.ino || next.uid !== process.getuid!() || next.mode & 0o077) throw new Error("The shared browser physical binding changed."); };
+  try {
+    const { stdout } = await runVpsCommand("/usr/bin/getfacl", ["-cpn", `/proc/${process.pid}/fd/${root.fd}/.`], { PATH: "/usr/bin:/bin" }, { timeoutMs: 1500, termGraceMs: 100 }); current();
+    if (stdout.trim().split("\n").sort().join("\n") !== ["group::---", "other::---", "user::rwx"].join("\n")) throw new Error("The shared browser physical binding has unrelated ACL access.");
+    await verify(); return { root, verify };
+  } catch (error) { await root.close(); throw error; }
+}
+
+async function closeProfileBinding(root: fs.FileHandle, file?: fs.FileHandle, temp?: string): Promise<void> {
+  let failure: unknown;
+  try {
+    if (file && temp) {
+      const original = await file.stat();
+      try {
+        const named = await fs.lstat(temp);
+        if (named.dev !== original.dev || named.ino !== original.ino) throw new Error("Shared browser temporary binding changed.");
+        await fs.unlink(temp);
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    }
+  } catch (error) { failure = error; }
+  const closed = await Promise.allSettled([file?.close(), root.close()]);
+  if (failure) throw failure;
+  if (closed.some(result => result.status === "rejected")) throw new Error("Shared browser binding descriptor cleanup failed.");
+}
+
+export async function readNativeProfileBinding(dataDir: string, profile: BrowserProfileIdentity, current: () => void): Promise<NativeProfileBinding | undefined> {
+  const held = await profileBindingRoot(dataDir, profile, current); if (!held) return;
+  let file: fs.FileHandle | undefined;
+  try {
+    const path = `/proc/${process.pid}/fd/${held.root.fd}/.physical-browser.json`;
+    try { file = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+    current(); const stat = await file.stat();
+    if (!stat.isFile() || stat.uid !== process.getuid!() || stat.mode & 0o077 || stat.nlink !== 1 || stat.size > 4096) throw new Error("The shared browser physical binding is not private.");
+    const result = validBinding(JSON.parse(await file.readFile("utf8")), profile); await held.verify();
+    const named = await fs.lstat(path); current(); if (named.dev !== stat.dev || named.ino !== stat.ino) throw new Error("The shared browser physical binding changed.");
+    return result;
+  } finally { await closeProfileBinding(held.root, file); }
+}
+
+export async function saveNativeProfileBinding(dataDir: string, profile: BrowserProfileIdentity, binding: NativeProfileBinding, current: () => void): Promise<void> {
+  validBinding(binding, profile); await prepareBrowserRecipientDataDir(dataDir, { botId: "profile", profile }, current);
+  const existing = await readNativeProfileBinding(dataDir, profile, current);
+  if (existing) { if (Object.entries(binding).some(([key, value]) => existing[key as keyof NativeProfileBinding] !== value)) throw new Error("This browser profile is bound to another desktop; explicitly delete its profile before moving it."); return; }
+  const held = await profileBindingRoot(dataDir, profile, current); if (!held) throw new Error("The shared browser binding directory disappeared.");
+  let file: fs.FileHandle | undefined; const temp = `/proc/${process.pid}/fd/${held.root.fd}/.binding-${randomUUID()}`;
+  try {
+    await held.verify(); file = await fs.open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    current(); await file.writeFile(JSON.stringify(binding)); await file.sync(); await held.verify();
+    await fs.link(temp, `/proc/${process.pid}/fd/${held.root.fd}/.physical-browser.json`); await fs.unlink(temp); await held.root.sync(); await held.verify();
+  } finally { await closeProfileBinding(held.root, file, temp); }
 }

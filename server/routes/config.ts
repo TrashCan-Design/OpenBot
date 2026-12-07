@@ -64,6 +64,7 @@ export interface ConfigRouteDeps {
   browserRuntime: Pick<BrowserRuntime, "heldBy">;
   usedBrowserSessions: Pick<Map<string, { command: string; env: Record<string, string> }>, "get" | "delete">;
   closeBrowser(session: string, spec: { command: string; env: Record<string, string> }): Promise<boolean>;
+  nativeProfileBusy?(profileId: string): boolean;
   /** After browserEngine.engine changed: closes the viewers and the browsers the other engine ran. */
   browserEngineSwitched(): void;
   decider: Pick<Decider, "testKey">;
@@ -187,6 +188,8 @@ export function createConfigRoutes(deps: ConfigRouteDeps): RouteHandler {
         const current = cfg.browserProfiles?.find((candidate) => candidate.id === profile.id);
         return current !== undefined && (current.browser ?? null) !== (profile.browser ?? null);
       }).map((profile) => profile.id);
+      const nativeProfileConflict = () => [...new Set([...removedBrowserProfileIds, ...browserChoiceChanged, ...(switchingBrowserEngine ? (cfg.browserProfiles ?? []).map(profile => profile.id) : [])])].some(id => deps.nativeProfileBusy?.(id));
+      if (nativeProfileConflict()) return json(res, 409, { error: "Stop the named browser desktop and release its control before changing or deleting its profile or engine." });
       const profileControlConflict = () => removedBrowserProfileIds.some((id) => {
         const target = browserProfilePartitionTarget(cfg, id);
         return target && browserRuntime.heldBy(browserSessionId("", target.partitionId));
@@ -484,6 +487,7 @@ export function createConfigRoutes(deps: ConfigRouteDeps): RouteHandler {
         patch.opencodeGo = { ...patch.opencodeGo, providerKeys: merged.keys };
       }
       const browserCleanupRequests: BrowserCleanupRequest[] = [];
+      if (nativeProfileConflict()) return json(res, 409, { error: "Stop the named browser desktop and release its control before changing or deleting its profile or engine." });
       if (profileControlConflict()) return json(res, 409, { error: "Release browser control before deleting its profile." });
       try {
         for (const profileId of removedBrowserProfileIds) {

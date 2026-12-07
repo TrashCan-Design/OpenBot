@@ -1,4 +1,4 @@
-import { boatCapableEngine } from "@/lib/remote-desktop";
+import { boatCapableEngine, nativeDesktopViewerForBot, openNativeDesktopViewer, type NativeDesktopViewerHandle } from "@/lib/remote-desktop";
 import { useEffect, useRef, useState } from "react";
 import { CalendarClock, CalendarDays, Globe, ImageOff, Loader2, Monitor, Plus, X } from "lucide-react";
 
@@ -8,18 +8,12 @@ import { usePageVisible } from "@/lib/page-visible";
 import { isRemoteScreenshotContention, remoteScreenshotSource } from "@/lib/remote-desktop";
 import type { Routine } from "@/lib/routines";
 import { scheduleLabel } from "@/lib/schedule-label";
+import { effectivePlace } from "@/lib/place";
 import { api, ApiError, useStore, type Bot } from "@/state/store";
 import { releaseComputerPanelFocus, useComputerPanelEntry } from "@/lib/computer-panel-focus";
 import { RoutineEditor } from "./RoutinesPage";
 import { BrowserPanel, type BrowserSignIn } from "./BrowserPanel";
 import { SignInBanner } from "./SignInRequestCard";
-import { productName } from "@/lib/brand";
-
-function viewerAddress(raw: unknown): string {
-  if (typeof raw !== "string" || !raw) throw new Error("The host did not return a live desktop link");
-  if (raw.startsWith("/vps-viewer/")) return new URL(raw, window.location.origin).toString();
-  return raw;
-}
 
 function routineScheduleLabel(routine: Routine) {
   if (routine.schedule.type === "cron" || routine.schedule.type === "limit_reset") return scheduleLabel(routine.schedule);
@@ -67,10 +61,18 @@ export function RemoteDesktopPanel({ bot }: { bot: Bot }) {
   const panelRef = useComputerPanelEntry(bot.id);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [frame, setFrame] = useState<string | null>(null);
+  const [previewFrame, setFrame] = useState<{ scope: string; source: string } | null>(null);
   const [previewPending, setPreviewPending] = useState(true);
   const [previewUnavailable, setPreviewUnavailable] = useState(false);
   const [viewerOpen, setViewerOpen] = useState(false);
+  const nativeContext = useRef<string | null>(null);
+  const viewerHandle = useRef<{ scope: string; handle: NativeDesktopViewerHandle } | null>(null);
+  const attempt = useRef<{ scope: string; abort: AbortController } | null>(null);
+  const task = bot.tasks?.find(candidate => candidate.threadId === bot.threadId), place = effectivePlace(bot, task);
+  const desktopAllowed = !bot.switchingTo && !bot.awaitingThreadSnapshot && !task?.private && (place === "cloud" || place === "auto");
+  const scope = JSON.stringify([bot.id, bot.threadId, bot.switchingTo, bot.awaitingThreadSnapshot, bot.computer, bot.cloudBackend, bot.vpsAlias, bot.vpsDesktopMode, bot.browserProfile, task?.surface, task?.private, task?.modelSelection ?? bot.modelSelection, bot.visibility]);
+  const frame = desktopAllowed && previewFrame?.scope === scope ? previewFrame.source : null;
+  const currentScope = useRef<string | null>(scope); currentScope.current = scope;
   const pageVisible = usePageVisible();
   const previewBusy = useRef(bot.busy);
   useEffect(() => { previewBusy.current = bot.busy; }, [bot.busy]);
@@ -99,53 +101,65 @@ export function RemoteDesktopPanel({ bot }: { bot: Bot }) {
 
   useEffect(() => {
     setFrame(null);
-    setPreviewPending(true);
-    setPreviewUnavailable(false);
-  }, [bot.id]);
+    setPreviewPending(desktopAllowed);
+    setPreviewUnavailable(!desktopAllowed);
+  }, [scope, desktopAllowed]);
+
+  useEffect(() => {
+    currentScope.current = scope;
+    setPending(false); setError(null); setViewerOpen(false); nativeContext.current = null;
+    return () => {
+      if (currentScope.current === scope) currentScope.current = null;
+      if (attempt.current?.scope === scope) { attempt.current.abort.abort(); attempt.current = null; }
+      if (viewerHandle.current?.scope === scope) { void viewerHandle.current.handle.close().catch(() => {}); viewerHandle.current = null; }
+    };
+  }, [scope]);
 
   useEffect(() => {
     const viewer = window.ogb?.desktopViewer;
     if (!viewer) return;
     let alive = true;
-    void viewer.currentState().then((state) => {
-      if (alive) setViewerOpen(state.open && state.contextId === bot.id);
-    }).catch(() => {});
-    const dispose = viewer.onState((state) => {
-      if (state.contextId === bot.id || !state.open) setViewerOpen(state.open && state.contextId === bot.id);
-    });
+    const changed = (state: { open: boolean; contextId: string | null }) => {
+      if (!alive) return;
+      if (state.open && nativeDesktopViewerForBot(state.contextId, bot.id, bot.threadId)) { nativeContext.current = state.contextId; setViewerOpen(true); }
+      else if (!state.open && state.contextId && state.contextId === nativeContext.current) { nativeContext.current = null; setViewerOpen(false); }
+    };
+    void viewer.currentState().then(changed).catch(() => {});
+    const dispose = viewer.onState(changed);
     return () => {
       alive = false;
       dispose();
     };
-  }, [bot.id]);
+  }, [bot.id, bot.threadId]);
 
   useEffect(() => {
-    if (view !== "desktop" || !pageVisible || viewerOpen || pending) return;
+    if (!desktopAllowed || view !== "desktop" || !pageVisible || viewerOpen || pending) return;
     const controller = new AbortController();
+    const current = () => !controller.signal.aborted && currentScope.current === scope;
     let requestRunning = false;
     let lastAttemptAt = -Infinity;
     let retryDelay: number | null = null;
     let contentionSince: number | null = null;
     const shoot = async () => {
-      if (requestRunning || controller.signal.aborted) return;
+      if (requestRunning || !current()) return;
       if (Date.now() - lastAttemptAt < (retryDelay ?? (previewBusy.current ? 4000 : 30_000))) return;
       requestRunning = true;
       retryDelay = null;
       try {
-        const source = remoteScreenshotSource(await api(`/api/bots/${bot.id}/computer/screenshot`, {
+        const source = remoteScreenshotSource(await api(`/api/bots/${bot.id}/computer/screenshot?${new URLSearchParams({ threadId: bot.threadId })}`, {
           method: "POST",
           body: "{}",
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(90_000)]),
         }));
-        if (!controller.signal.aborted && source) {
-          setFrame(source);
+        if (current() && source) {
+          setFrame({ scope, source });
           setPreviewUnavailable(false);
           contentionSince = null;
-        } else if (!controller.signal.aborted) {
+        } else if (current()) {
           setPreviewUnavailable(true);
         }
       } catch (cause) {
-        if (!controller.signal.aborted) {
+        if (current()) {
           if (cause instanceof ApiError && isRemoteScreenshotContention(cause)) {
             retryDelay = 1000;
             contentionSince ??= Date.now();
@@ -158,7 +172,7 @@ export function RemoteDesktopPanel({ bot }: { bot: Bot }) {
           }
         }
       } finally {
-        if (!controller.signal.aborted && retryDelay === null) setPreviewPending(false);
+        if (current() && retryDelay === null) setPreviewPending(false);
         requestRunning = false;
         lastAttemptAt = Date.now();
       }
@@ -169,43 +183,22 @@ export function RemoteDesktopPanel({ bot }: { bot: Bot }) {
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [bot.id, pageVisible, viewerOpen, pending, view]);
+  }, [scope, desktopAllowed, bot.id, bot.threadId, pageVisible, viewerOpen, pending, view]);
 
   const open = async () => {
+    if (attempt.current) return;
+    const mine = { scope, abort: new AbortController() }; attempt.current = mine;
     setPending(true);
     setError(null);
-    let tookControl = false;
     try {
       if (!window.ogb?.desktopViewer) throw new Error("The desktop viewer is unavailable in this build");
-      await api(`/api/bots/${bot.id}/computer/control`, {
-        method: "POST",
-        body: JSON.stringify({ action: "take" }),
-      });
-      tookControl = true;
-      const joined = await api(`/api/bots/${bot.id}/computer/join`, {
-        method: "POST",
-        body: "{}",
-      });
-      const opened = await window.ogb.desktopViewer.open(
-        viewerAddress(joined.joinUrl),
-        `${bot.name}'s live desktop`,
-        bot.id,
-      );
-      if (!opened) throw new Error(`${productName()} could not open the live desktop`);
+      const handle = await openNativeDesktopViewer({ botId: bot.id, threadId: bot.threadId, title: `${bot.name}'s live desktop`, viewer: window.ogb.desktopViewer, request: api, signal: mine.abort.signal, current: () => currentScope.current === scope && desktopAllowed });
+      if (currentScope.current !== scope || mine.abort.signal.aborted) { await handle.close(); return; }
+      viewerHandle.current = { scope, handle }; nativeContext.current = handle.contextId; setViewerOpen(true);
     } catch (cause) {
-      if (tookControl) {
-        await api(`/api/bots/${bot.id}/computer/control`, {
-          method: "POST",
-          body: JSON.stringify({ action: "release" }),
-        }).catch(() => {});
-      }
-      await api(`/api/bots/${bot.id}/computer/viewer-close`, {
-        method: "POST",
-        body: "{}",
-      }).catch(() => {});
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (currentScope.current === scope && !mine.abort.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setPending(false);
+      if (attempt.current === mine) { attempt.current = null; setPending(false); }
     }
   };
 
@@ -263,7 +256,7 @@ export function RemoteDesktopPanel({ bot }: { bot: Bot }) {
         <button
           type="button"
           onClick={() => void open()}
-          disabled={pending || !frame}
+          disabled={pending || !frame || !desktopAllowed}
           className="group relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-xl border border-hairline bg-black disabled:cursor-default"
           aria-label={frame ? `Open ${bot.name}'s live desktop` : "VPS preview unavailable"}
         >
@@ -292,7 +285,7 @@ export function RemoteDesktopPanel({ bot }: { bot: Bot }) {
         <button
           type="button"
           onClick={() => void open()}
-          disabled={pending}
+          disabled={pending || !desktopAllowed}
           className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-[13px] font-medium text-white hover:brightness-110 disabled:opacity-50"
         >
           {pending ? <Loader2 size={15} className="animate-spin" /> : <Monitor size={15} />}

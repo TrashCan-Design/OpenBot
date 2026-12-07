@@ -1,4 +1,4 @@
-import { boatCapableEngine, cloudEngineOf } from "@/lib/remote-desktop";
+import { boatCapableEngine, cloudEngineOf, nativeDesktopViewerForBot } from "@/lib/remote-desktop";
 import { canWorkOnCloud } from "../../shared/cloud-computer";
 import { viewerTargetId } from "../../shared/desktop-viewer";
 import { Switch } from "./SettingsPrimitives";
@@ -353,25 +353,20 @@ export function ComputerPanel({
     dispatch({ type: "signInFocusConsumed", requestId: requestedSignIn.requestId });
   }, [bot.id, dispatch, requestedSignIn]);
 
+  const nativeViewerContext = useRef<string | null>(null);
   useEffect(() => {
     let alive = true;
+    nativeViewerContext.current = null; setViewerOpen(false);
     const dv = window.ogb?.desktopViewer;
-    if (dv?.currentState) {
-      void dv
-        .currentState()
-        .then((s) => {
-          if (alive) setViewerOpen(s.open && s.contextId === bot.id);
-        })
-        .catch(() => {});
-    }
-    const off = dv?.onState((viewer) => {
-      if (viewer.contextId === bot.id) setViewerOpen(viewer.open);
-    });
-    return () => {
-      alive = false;
-      off?.();
+    const update = (viewer: { open: boolean; contextId: string | null }) => {
+      if (!alive) return;
+      if (viewer.open && nativeDesktopViewerForBot(viewer.contextId, bot.id, bot.threadId)) { nativeViewerContext.current = viewer.contextId; setViewerOpen(true); }
+      else if (!viewer.open && viewer.contextId !== null && nativeViewerContext.current === viewer.contextId) { nativeViewerContext.current = null; setViewerOpen(false); }
     };
-  }, [bot.id]);
+    if (dv?.currentState) void dv.currentState().then(update).catch(() => {});
+    const off = dv?.onState(update);
+    return () => { alive = false; off?.(); };
+  }, [bot.id, bot.threadId]);
 
   useAndroidTabFallback(bot.id, androidStatus, setPanelView);
   useEffect(() => {
@@ -642,10 +637,10 @@ export function ComputerPanel({
   }, [phase, threadPath, profileBot.busy, livePlace]);
 
   const control = state.computerControl[bot.id] ?? { held: false, helpReason: null };
-  const requestControl = useCallback(async (action: ComputerControlAction | "check", controlLeaseId?: string, signal?: AbortSignal) => {
-    const snap = computerControlSnapshotSchema.parse(await api(`/api/bots/${bot.id}/computer/control`, {
+  const requestControl = useCallback(async (action: ComputerControlAction | "check" | "renew", controlLeaseId?: string, signal?: AbortSignal) => {
+    const snap = computerControlSnapshotSchema.parse(await api(threadPath("computer/control"), {
       method: "POST",
-      body: JSON.stringify({ action, ...(controlLeaseId ? { controlLeaseId } : {}) }), signal,
+      body: JSON.stringify({ action, ...(controlLeaseId ? { controlLeaseId } : {}), ...(action === "check" ? { observe: true } : {}) }), signal,
     }));
     dispatch({
       type: "computerControl",
@@ -655,12 +650,12 @@ export function ComputerPanel({
       help: snap.help,
     });
     return snap;
-  }, [bot.id, dispatch]);
+  }, [bot.id, dispatch, threadPath]);
   const liveTarget = !computerStatusCurrent ? null
     : phase === "vm" && vmStatus?.viewer_url && vmStatus.target_key ? viewerTargetId({ key: vmStatus.target_key })
       : cloudPreviewReady && cloudBackend === "vps" ? `vps/${bot.id}` : null;
   const takeover = useComputerTakeover({
-    botId: bot.id, session: `${viewerConnectionKey}:${panelView}`, held: control.held, request: requestControl, shared: bot.vpsDesktopMode === "shared" && cloudBackend === "vps", check: id => requestControl("check", id),
+    botId: bot.id, threadId: bot.threadId, session: `${viewerConnectionKey}:${panelView}`, held: control.held, request: requestControl, shared: bot.vpsDesktopMode === "shared" && cloudBackend === "vps", check: id => requestControl("check", id),
     viewerClose: liveTarget?.startsWith("vps/") ? threadPath("computer/viewer-close") : null,
   });
   const liveHere = takeover.here && Boolean(liveTarget);
@@ -883,8 +878,8 @@ export function ComputerPanel({
     setError(null);
     try {
       await openProviderDesktop({
-        botId: bot.id, title: t("computer.viewerTitle", { name: bot.name }), held: control.held, request: requestControl,
-        join: (signal) => api(threadPath("computer/join"), { method: "POST", signal: AbortSignal.any([controller.signal, signal]) }),
+        botId: bot.id, threadId: bot.threadId, nativeRequest: api, title: t("computer.viewerTitle", { name: bot.name }), held: control.held, request: requestControl,
+        join: (signal, controlLeaseId) => api(`${threadPath("computer/join")}${controlLeaseId ? `&${new URLSearchParams({ controlLeaseId })}` : ""}`, { method: "POST", signal: AbortSignal.any([controller.signal, signal]) }),
         current: ownsConnection,
       });
     } catch (e) {
@@ -1319,10 +1314,10 @@ export function ComputerPanel({
         </div>
         <SharedVpsStatusLine active={panelView === "computer" && cloudBackend === "vps" && bot.vpsDesktopMode === "shared" && computerStatusCurrent} ready={vpsStatus?.ready === true} botId={bot.id} desktop={vpsStatus?.sharedDesktop} memoryBytes={vpsStatus?.memoryBytes} memoryHostBytes={vpsStatus?.memoryHostBytes} memoryDeferred={vpsStatus?.memoryDeferred} refresh={() => api(threadPath("computer"), { background: true }) as Promise<VpsComputerStatus>} onStatus={setVpsStatus} control={{ owned: takeover.here, pending: takeover.waiting, position: takeover.queuePosition, take: () => void takeControl(), release: () => void handBack(), cancel: takeover.leave }} />
         <div className={cn("relative flex aspect-[16/10] w-full items-center justify-center overflow-hidden rounded-xl bg-card", liveHere && "ring-2 ring-accent")}>
-          {liveHere && liveTarget ? (
+          {liveHere && liveTarget && takeover.leaseId ? (
             <Suspense fallback={<Loader2 size={18} className="animate-spin text-ink-secondary" />}>
               <LiveDesktop
-                target={liveTarget} threadId={bot.threadId} name={bot.name} poster={frameSrc}
+                target={liveTarget} threadId={bot.threadId} botId={bot.id} controlLeaseId={takeover.leaseId} name={bot.name} poster={frameSrc}
                 expanded={takeover.expanded} onExpandedChange={takeover.setExpanded}
                 onHandBack={() => void handBack()} handingBack={takeover.handingBack}
                 onUnreachable={() => { takeover.leave(); setError(new LocalizedPanelError("computer.err.openDesktop")); }}

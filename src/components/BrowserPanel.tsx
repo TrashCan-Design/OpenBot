@@ -44,6 +44,7 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
   const [attempt, setAttempt] = useState(0);
   const [connected, setConnected] = useState(false);
   const [backend, setBackend] = useState<"obscura" | "qutebrowser" | "chrome" | null>(null);
+  const [readOnly, setReadOnly] = useState(false);
   const [control, setControl] = useState<PreviewStreamControl | null>(null);
   const [tabs, setTabs] = useState<BrowserTab[]>([]);
   const [nav, setNav] = useState<BrowserNav>(NO_NAV);
@@ -113,13 +114,14 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
     if (stream) return createPreviewStreamClient({ access: browserStreamAccess(bot.id, window.location, scope), ...target }, events);
     const key = `${bot.id}\n${bot.browserProfile ?? ""}${scopedThread ? `\n${scopedThread}` : ""}`;
     if (resume.current.key !== key) resume.current = { key, viewer: "" };
-    return createLiveStreamClient(bot.id, { ...events, onBackend: setBackend }, (body, viewerId) => api(withBrowserScope(`/api/bots/${encodeURIComponent(bot.id)}/browser/action`, scope), {
+    return createLiveStreamClient(bot.id, { ...events, onBackend: setBackend, onReadOnly: setReadOnly }, (body, viewerId) => api(withBrowserScope(`/api/bots/${encodeURIComponent(bot.id)}/browser/action`, scope), {
       // 120 s matches the server's browser requestTimeoutMs.
       method: "POST", body: JSON.stringify({ ...body, viewerId }), timeoutMs: 120_000,
     }), resume.current, scope, { width: target.width, height: target.height });
   }, [bot.id, bot.browserProfile, scopedThread, stream]);
 
   const interact = useCallback((input: PreviewStreamInput) => {
+    if (controlRef.current?.canOperate === false) return;
     if (controlRef.current?.controller === "another-viewer") { setError(BROWSER_HELD_ELSEWHERE); return; }
     browserControl.current?.interact(input);
   }, []);
@@ -187,7 +189,7 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
   }, []);
 
   useEffect(() => { browserControl.current?.keep(kept || signInOpen); }, [kept, signInOpen]);
-  const takeControl = () => { setKept(true); browserControl.current?.keep(true); browserControl.current?.takeControl(); };
+  const takeControl = () => { if (!readOnly) { setKept(true); browserControl.current?.keep(true); browserControl.current?.takeControl(); } };
   const handBack = () => { setKept(false); browserControl.current?.handBack(); };
   const openSignInPage = () => {
     const url = signInPage.current;
@@ -266,7 +268,7 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
   };
 
   const heldElsewhere = control?.controller === "another-viewer";
-  const commandsReady = connected && !heldElsewhere;
+  const commandsReady = connected && !heldElsewhere && !readOnly;
   const you = control?.controller === "you";
   // A page nobody can see keeps the stream off. A viewer holding the browser keeps it: their hold pauses the bot, so
   // closing the view to save frames would hand the browser over while nobody watches.
@@ -276,7 +278,7 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
     setConnected(false);
     setError("");
   }, [shown]);
-  const typingReady = connected && you;
+  const typingReady = connected && you && !readOnly;
   const pipSupported = stream && supportsBrowserPictureInPicture();
   const passkeyWall = passkeyWallAt(nav.url);
   return <div ref={panel} className={maximized
@@ -288,6 +290,7 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
       tabs={tabs}
       nav={nav}
       connected={connected}
+      readOnly={readOnly}
       control={control}
       takeStatus={takeStatus}
       hint={t(kept || signInOpen ? "browser.control.keptHint" : "browser.control.yoursHint", { name: bot.name })}
@@ -324,7 +327,7 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
     />
     {error && <div role="alert" className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline/30 px-3 py-2 text-[12px] text-danger"><span>{error}</span>{!connected && <button className="shrink-0 underline" onClick={reconnect}>{t("browser.panel.reconnect")}</button>}</div>}
     {state.config?.browserEngine?.engine === "dual" && !connected && state.config.browserEngine.native ? <div role="status" className="shrink-0 border-b border-hairline/30 px-3 py-1 text-[11px] text-ink-secondary">{[...state.config.browserEngine.native.obscura.missing, ...state.config.browserEngine.native.qutebrowser.missing].join(" · ")}</div> : null}
-    {state.config?.browserEngine?.engine === "dual" && backend ? <div role="status" className="shrink-0 border-b border-hairline/30 px-3 py-1 text-[11px] text-ink-secondary">{backend === "qutebrowser" ? "Qutebrowser" : backend === "obscura" ? "Obscura" : "Chrome"}</div> : null}
+    {state.config?.browserEngine?.engine === "dual" && backend ? <div role="status" className="shrink-0 border-b border-hairline/30 px-3 py-1 text-[11px] text-ink-secondary">{backend === "qutebrowser" ? "Qutebrowser" : backend === "obscura" ? "Obscura" : "Chrome"}{readOnly ? ` · ${t("browser.control.readOnly")}` : ""}</div> : null}
     {takeStatus === "stale" && <div role="status" className="shrink-0 border-b border-hairline/30 px-3 py-1.5 text-[12px] text-accent-text">{t("browser.control.stale", { name: bot.name })}</div>}
     {passkeyWall && passkeyDismissed !== nav.url && <PasskeyNotice wall={passkeyWall} botName={bot.name} onDismiss={() => setPasskeyDismissed(nav.url)} />}
     <div className="relative flex min-h-0 flex-1 flex-col bg-inset/40">
@@ -338,7 +341,7 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
           onClient={onClient}
           onControl={onControl}
           onMessage={onMessage}
-          onConnectedChange={(next) => { setConnected(next); if (!next) setBackend(null); else if (stream) setBackend("chrome"); if (next) { setStarting(false); setGone(false); setError(""); } }}
+          onConnectedChange={(next) => { setConnected(next); if (!next) { setBackend(null); setReadOnly(false); } else if (stream) setBackend("chrome"); if (next) { setStarting(false); setGone(false); setError(""); } }}
           onFirstFrame={() => setStarting(false)}
           onUnauthorized={() => { if (stream) setFallback(true); else setGone(true); }}
           onGone={() => setGone(true)}

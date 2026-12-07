@@ -637,7 +637,7 @@ describe("server-owned browser MCP runtime", () => {
     expect(await value.closeIfIdle("s", 60_000)).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(await value.closeIfIdle("s", 20)).toBe(true);
-    expect(closeBrowser).toHaveBeenCalledWith("s", expect.objectContaining({ command: process.execPath }));
+    expect(closeBrowser).toHaveBeenCalledWith("s", expect.objectContaining({ command: process.execPath }), expect.any(Function));
     const next = await value.agentRpc("s", spec(), "tools/call", { name: "echo", arguments: { text: "again" } }) as { content: Array<{ text: string }> };
     expect(next.content[0].text).toMatch(/sat unused and was closed.*saved sign-ins are kept/);
     expect(next.content[1].text).toContain("again");
@@ -730,7 +730,7 @@ describe("server-owned browser MCP runtime", () => {
     expect(await value.closeIfIdle("left", 10, spec())).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 15));
     expect(await value.closeIfIdle("left", 10)).toBe(true);
-    expect(closeBrowser).toHaveBeenCalledWith("left", expect.objectContaining({ command: process.execPath }));
+    expect(closeBrowser).toHaveBeenCalledWith("left", expect.objectContaining({ command: process.execPath }), expect.any(Function));
     const mine = { ...spec(), env: { ...spec().env, AGENT_BROWSER_CDP: "9333" } };
     expect(await value.closeIfIdle("mine", 10, mine)).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 15));

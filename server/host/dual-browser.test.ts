@@ -20,6 +20,86 @@ function deferred() {
 }
 
 describe("dual browser host boundaries", () => {
+  it("re-admits only an existing actor before desktop takeover and rejects a concurrent foreign lease", async () => {
+    const first = { ...context(), profile: { profileId: "work", partitionId: randomUUID() } }, next = { ...first, botId: "next", threadId: randomUUID() }, pending = deferred();
+    const admit = vi.fn(async () => { await pending.promise; }), f = fixture({ admit }), changed = vi.fn();
+    const host = createDualBrowserHost({ provider: f.provider, retire: f.retire, closeViewers: vi.fn(), transfer: () => () => {}, actorChanged: changed });
+    await host.admitActor(first, () => {}); expect(f.provider.prepare).not.toHaveBeenCalled(); expect(admit).not.toHaveBeenCalled();
+    await host.prepare(first, input()); await host.admitActor(first, () => {}); expect(admit).not.toHaveBeenCalled();
+    let current = true;
+    const handoff = host.admitActor(next, () => { if (!current) throw new Error("foreign lease acquired"); });
+    const refused = expect(handoff).rejects.toThrow("foreign lease acquired");
+    await vi.waitFor(() => expect(admit).toHaveBeenCalledOnce()); current = false; pending.resolve(); await refused;
+    expect(host.context(first.session)).toEqual(first); expect(changed).toHaveBeenCalledOnce(); expect(f.provider.prepare).toHaveBeenCalledOnce();
+  });
+
+  it("exports a surviving member's exact shared recipient read-only without re-admitting or changing the active actor", async () => {
+    const first = { ...context(), profile: { profileId: "work", partitionId: randomUUID() } }, actor = { botId: "survivor", threadId: randomUUID() };
+    const admit = vi.fn(async () => {}), exported = vi.fn(async (_ctx, current: () => void) => current());
+    const f = fixture({ admit, export: exported }); let removed = false, lease = true;
+    const host = createDualBrowserHost({ provider: f.provider, retire: f.retire, closeViewers: vi.fn(), authority: ctx => () => { if (removed && ctx.botId === first.botId) throw new Error("actor removed"); } });
+    await host.prepare(first, input()); removed = true;
+    await host.exportSession(first.session, () => { if (!lease) throw new Error("lease revoked"); }, actor);
+    expect(exported).toHaveBeenCalledExactlyOnceWith({ ...first, ...actor }, expect.any(Function));
+    expect(host.context(first.session)).toEqual(first); expect(admit).not.toHaveBeenCalled();
+    lease = false; await expect(host.exportSession(first.session, () => { if (!lease) throw new Error("lease revoked"); }, actor)).rejects.toThrow("lease revoked");
+    expect(exported).toHaveBeenCalledOnce();
+    lease = true; await host.retireSession(first.session, () => { if (!lease) throw new Error("lease revoked"); }, actor);
+    expect(exported).toHaveBeenCalledTimes(2); expect(f.provider.teardown).toHaveBeenCalledExactlyOnceWith({ ...first, ...actor }, expect.any(Function));
+    expect(admit).not.toHaveBeenCalled(); expect(host.context(first.session)).toBeUndefined();
+  });
+
+  it("re-admits an assigned actor on one named profile without replacing its live browser", async () => {
+    const first = { ...context(), profile: { profileId: "work", partitionId: "retained-work" } };
+    const next = { ...first, botId: "second", threadId: randomUUID() };
+    const admit = vi.fn(async (_context: DualBrowserContext, current: () => void) => current());
+    const f = fixture({ admit }), changed = vi.fn();
+    const host = createDualBrowserHost({ provider: f.provider, retire: f.retire, closeViewers: vi.fn(), transfer: () => () => {}, actorChanged: changed });
+    const original = await host.prepare(first, input());
+    expect(await host.prepare(next, input(""))).toBe(original);
+    expect(admit).toHaveBeenCalledExactlyOnceWith(next, expect.any(Function));
+    expect(f.provider.prepare).toHaveBeenCalledOnce();
+    expect(f.provider.teardown).not.toHaveBeenCalled();
+    expect(host.context(first.session)).toEqual(next);
+    expect(changed).toHaveBeenCalledTimes(2);
+    await host.purgeBot(next.botId, () => {});
+    expect(host.context(first.session)).toEqual(next);
+  });
+
+  it("pins shared fallback across acting threads and delivers the notice only to the actual caller", async () => {
+    const first = { ...context(), profile: { profileId: "work", partitionId: randomUUID() } };
+    const next = { ...first, botId: "second", threadId: randomUUID() };
+    const f = fixture({ prepare: vi.fn(async () => { throw new DualBrowserUnavailableError("qutebrowser", "infrastructure unavailable"); }) });
+    expect(await f.host.prepare(first, input())).toEqual(chrome());
+    expect(f.notify).toHaveBeenCalledExactlyOnceWith(first.threadId, expect.stringContaining("three infrastructure attempts"));
+    expect(await f.host.prepare(next, input(""))).toEqual(chrome());
+    expect(f.provider.prepare).toHaveBeenCalledTimes(3);
+    expect(f.notify).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a different recipient and leaves the actor intact when shared admission is revoked", async () => {
+    const first = { ...context(), profile: { profileId: "work", partitionId: "work" } };
+    const f = fixture({ admit: async () => { throw new Error("membership revoked"); } });
+    const host = createDualBrowserHost({ provider: f.provider, retire: f.retire, closeViewers: vi.fn(), transfer: () => () => {} });
+    await host.prepare(first, input());
+    await expect(host.prepare({ ...first, botId: "second", threadId: randomUUID() }, input())).rejects.toThrow("membership revoked");
+    expect(host.context(first.session)).toEqual(first);
+    await expect(host.prepare({ ...first, profile: { profileId: "other", partitionId: "other" } }, input())).rejects.toThrow("another authentication context");
+    expect(f.provider.teardown).not.toHaveBeenCalled();
+  });
+
+  it("re-admits a current shared actor before exporting the prior actor's browser during a backend switch", async () => {
+    const first = { ...context(), profile: { profileId: "work", partitionId: randomUUID() } }, next = { ...first, botId: "survivor", threadId: randomUUID() };
+    let deleted = false;
+    const events: string[] = [];
+    const f = fixture({ admit: async (ctx, current) => { current(); expect(ctx.botId).toBe("survivor"); events.push("admit"); }, export: async (ctx, current) => { current(); expect(ctx.botId).toBe("survivor"); events.push("export"); } });
+    const host = createDualBrowserHost({ provider: f.provider, retire: f.retire, closeViewers: vi.fn(), transfer: () => () => {}, authority: ctx => () => { if (deleted && ctx.botId === first.botId) throw new Error("actor removed"); } });
+    await host.prepare(first, input()); deleted = true;
+    expect(await host.prepare(next, input("use Chrome"))).toEqual(chrome());
+    expect(events).toEqual(["admit", "export"]);
+    expect(f.provider.teardown).toHaveBeenCalledExactlyOnceWith(next, expect.any(Function));
+  });
+
   it("exports and retires a completed thread before preparing the same recipient for its next thread", async () => {
     const events: string[] = [], first = context(), next = { ...first, threadId: randomUUID() };
     const provider: DualBrowserProvider = { available: () => true, resolve: async (backend, ctx) => spec(ctx, backend), prepare: async (_backend, ctx) => { events.push(`prepare:${ctx.threadId}`); }, export: async ctx => { events.push(`export:${ctx.threadId}`); }, teardown: async ctx => { events.push(`close:${ctx.threadId}`); }, hydrate: async () => ({ hydratedCookies: 0 }) };

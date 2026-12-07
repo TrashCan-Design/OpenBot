@@ -1,4 +1,5 @@
 {
+  "browser.control.readOnly": "Nur lesen",
   "highlevel.unavailable": "Hier nicht verfügbar.",
   "postiz.description": "Social-Media-Beiträge mit Postiz entwerfen, planen und veröffentlichen.",
   "postiz.connect": "Postiz verbinden",

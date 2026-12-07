@@ -22,6 +22,8 @@ import { FileChoosers } from "../browser/cdp/files.ts";
 import { uploadableFiles } from "../browser-upload.ts";
 import { createBrowserHost, type BrowserHostDeps } from "./browser.ts";
 import { randomUUID } from "node:crypto";
+import { browserRecipientDataDir } from "../browser-profile-scope.ts";
+import * as browserAuthVault from "../browser/auth-vault.ts";
 
 vi.mock("../browser-engine.ts", async (original) => {
   const actual = await original<typeof import("../browser-engine.ts")>();
@@ -127,14 +129,32 @@ describe("dual browser host caller authorization", () => {
     expect(resolve).not.toHaveBeenCalled();
   });
 
-  it("refuses shared native profiles before routing, claiming or probing for both agents and viewers", async () => {
+  it("refuses unassigned named profiles before routing or probing for agents and viewers", async () => {
     const provider = dual(), resolve = vi.fn(provider.resolve); provider.resolve = resolve;
     const claimBrowser = vi.fn(() => true), { host, active } = setup("dual", { dualBrowser: provider, claimBrowser });
     const t = freshTurn(); active.set(t.threadId, t.generation);
-    await expect(host.browserIntegration("scout", "work", t)).rejects.toThrow("Shared browser profiles require Chrome");
-    await expect(host.browserViewerSpec("scout", "work", "team", () => {}, t.threadId)).rejects.toThrow("Shared browser profiles require Chrome");
-    await expect(host.prepareBrowserViewer("scout", "work", "team", () => {}, t.threadId)).rejects.toThrow("Shared browser profiles require Chrome");
+    await expect(host.browserIntegration("scout", "work", t)).rejects.toThrow("no longer owns");
+    await expect(host.browserViewerSpec("scout", "work", "team", () => {}, t.threadId)).rejects.toThrow("context changed");
+    await expect(host.prepareBrowserViewer("scout", "work", "team", () => {}, t.threadId)).rejects.toThrow("context changed");
     expect(resolve).not.toHaveBeenCalled(); expect(claimBrowser).not.toHaveBeenCalled();
+  });
+
+  it("prepares the assigned named recipient and revokes a viewer after the bot changes profiles", async () => {
+    const provider = dual(), prepare = vi.fn(provider.prepare); provider.prepare = prepare;
+    const { host, active, bots } = setup("dual", { dualBrowser: provider, claimBrowser: () => true });
+    const bot = bots[0] as { browserProfile?: string }; bot.browserProfile = "work";
+    const t = freshTurn(); active.set(t.threadId, t.generation);
+    await host.browserIntegration("scout", "work", t, "team", { promptText: "show me the browser" });
+    expect(prepare).toHaveBeenCalledWith("qutebrowser", expect.objectContaining({ botId: "scout", session: "p-work", profile: { profileId: "work", partitionId: "p-work" } }), expect.any(Object), expect.any(Function));
+    const planned = await host.browserViewerSpec("scout", "work", "team", () => {}, t.threadId);
+    expect(planned?.session).toBe("p-work");
+    bot.browserProfile = undefined;
+    await expect(host.prepareBrowserViewer("scout", "work", "team", () => {}, t.threadId)).rejects.toThrow("context changed");
+    await expect(host.exportBrowserSession("p-work")).rejects.toThrow("lifecycle authority changed");
+    bot.browserProfile = "work"; bots[0]!.browser = false;
+    await expect(host.exportBrowserSession("p-work")).rejects.toThrow("lifecycle authority changed");
+    bots.splice(0, 1);
+    await expect(host.exportBrowserSession("p-work")).rejects.toThrow("lifecycle authority changed");
   });
 
   it("purges a temporary native recipient even without a retained native spec", async () => {
@@ -145,11 +165,43 @@ describe("dual browser host caller authorization", () => {
     expect(purge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ session, botId: "scout" }), expect.any(Function));
   });
 
+  it("exports the exact captured task for a named desktop without retargeting to the bot's default thread", async () => {
+    let allowed = true;
+    const exported = vi.fn(async (_context, current: () => void) => { current(); await Promise.resolve(); current(); });
+    const provider = dual(); provider.export = exported;
+    const { host, bots, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => true });
+    Object.assign(bots[0]!, { browserProfile: "work", threadId: "default-thread" });
+    const turn = freshTurn(); active.set(turn.threadId, turn.generation);
+    await host.browserIntegration("scout", "work", turn, "team", { promptText: "show me the browser" });
+    const authorized = vi.fn((thread: string) => allowed && thread === "captured-task");
+    await host.exportBrowserForBot("scout", authorized, () => {}, "captured-task");
+    expect(exported).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ botId: "scout", threadId: "captured-task" }), expect.any(Function));
+    expect(authorized.mock.calls.every(([thread]) => thread === "captured-task")).toBe(true);
+    exported.mockImplementationOnce(async (_context, current) => { current(); await Promise.resolve(); allowed = false; current(); });
+    await expect(host.exportBrowserForBot("scout", authorized, () => {}, "captured-task")).rejects.toThrow("authorization expired");
+  });
+
   it("purges retained shared native profile recipients even when no native runtime is active", async () => {
-    const provider = dual(), purge = vi.fn(async (_context, current: () => void) => current()); provider.purge = purge;
+    const provider = dual(), purge = vi.fn(async (_context, current: () => void) => current()), purgeProfile = vi.fn(async (_dataDir, _profile, current: () => void) => current()); provider.purge = purge; provider.purgeProfile = purgeProfile;
     const { host } = setup("dual", { dualBrowser: provider });
     await host.eraseDeletedBrowser({ type: "openmausbot:browser-profile-deleted", requestId: randomUUID(), partitionId: "p-work" });
-    expect(purge).toHaveBeenCalledWith(expect.objectContaining({ session: "p-work", botId: "scout" }), expect.any(Function));
+    expect(purgeProfile).toHaveBeenCalledWith(expect.any(String), { profileId: "work", partitionId: "p-work" }, expect.any(Function));
+    expect(purge).not.toHaveBeenCalled();
+  });
+
+  it("purges cold named native state after switching to Chrome and refuses to acknowledge missing cleanup authority", async () => {
+    const profile = { profileId: "cold-profile", partitionId: randomUUID() }, directory = browserRecipientDataDir(DATA_DIR, { botId: "creator", profile });
+    const provider = dual(), purgeProfile = vi.fn(async () => {}); provider.purgeProfile = purgeProfile;
+    const { host, cfg } = setup("chrome", { dualBrowser: provider }); cfg.browserProfiles = [{ id: profile.profileId, name: "Cold", partitionId: profile.partitionId }];
+    const deleteVault = vi.spyOn(browserAuthVault, "deleteBrowserAuthVault");
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    try {
+      await expect(host.eraseDeletedBrowser({ type: "openmausbot:browser-profile-deleted", requestId: randomUUID(), partitionId: profile.partitionId })).resolves.toBe(true);
+      expect(purgeProfile).toHaveBeenCalledExactlyOnceWith(DATA_DIR, profile, expect.any(Function));
+      expect(deleteVault).not.toHaveBeenCalled();
+      delete provider.purgeProfile;
+      await expect(host.eraseDeletedBrowser({ type: "openmausbot:browser-profile-deleted", requestId: randomUUID(), partitionId: profile.partitionId })).rejects.toThrow("cleanup provider");
+    } finally { deleteVault.mockRestore(); rmSync(directory, { recursive: true, force: true }); }
   });
 
   it("permits a finished task's browser to retire before the next authorized task starts", async () => {
@@ -405,6 +457,16 @@ describe("what the memory guard sees of a bot's browser", () => {
 });
 
 describe("the person's lent computer's connection, for a bot's browser on My Cloud", () => {
+  it("never lends a prior actor's home connection to a native named profile, including after profile removal", () => {
+    const configure = vi.spyOn(browserEgress, "configure"), upstream = { open: async () => ({ refused: "port" as const }) };
+    const { cfg } = setup("dual", { cloudHome: true, device: () => upstream, lendRefusal: () => null });
+    const device = configure.mock.lastCall![0].device!; configure.mockRestore();
+    expect(device("p-work")).toBeNull();
+    cfg.browserProfiles = [];
+    expect(device("p-work")).toBeNull();
+    expect(device("bot-default")).toBe(upstream);
+  });
+
   it("is offered only while the last turn to hold that browser may use the lent computer", () => {
     const configure = vi.spyOn(browserEgress, "configure");
     const holders = new Map<string, TurnOwner>();

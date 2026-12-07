@@ -1,4 +1,5 @@
 {
+  "browser.control.readOnly": "唯讀",
   "whop.description": "透過 Whop 官方整合管理商品、結帳連結、會員資格與付款。",
   "whop.otherAppsSetup": "Whop 已連線。請設定或還原連線服務，以使用其他應用程式。",
   "whop.connect": "連線 Whop",

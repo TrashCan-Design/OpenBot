@@ -4,7 +4,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 
@@ -246,12 +246,27 @@ export function verificationServerArgs(childEnv: NodeJS.ProcessEnv): string[] {
   ];
 }
 
+export interface VerificationBrowser {
+  binaryPath: string;
+  executablePath: string;
+  native?: { obscuraBinaryPath: string; resourcesPath: string; runtimeBinaryPath: string };
+}
+
+export function verificationBrowserEnvironment(browser: VerificationBrowser): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { OMB_AGENT_BROWSER_PATH: browser.binaryPath, AGENT_BROWSER_EXECUTABLE_PATH: browser.executablePath };
+  if (browser.native) {
+    for (const path of Object.values(browser.native)) if (!isAbsolute(path) || path.includes("\0")) throw new ControlOmbError("Native verification requires explicitly selected absolute component paths");
+    Object.assign(env, { OPENBOT_OBSCURA_BIN: browser.native.obscuraBinaryPath, OPENBOT_RESOURCES_PATH: browser.native.resourcesPath, OPENBOT_AGENT_BROWSER_PATH: browser.binaryPath, OMB_EXTRA_PATH: dirname(browser.native.runtimeBinaryPath) });
+  }
+  return env;
+}
+
 /** Start one foreground-owned, fake-engine server with no access to user data. */
 export async function launchVerificationServer(
   parentEnv: NodeJS.ProcessEnv = process.env,
   signal?: AbortSignal,
   localVm?: { binDir: string; host: string; sshKey: string; staticDir: string },
-  browser?: { binaryPath: string; executablePath: string },
+  browser?: VerificationBrowser,
   /** A stand-in enterprise layer (the folder shape core loads) and the key
    * it should accept, so a recipe can prove entitled behaviour offline. */
   enterprise?: { dir: string; licenseKey: string },
@@ -334,10 +349,7 @@ export async function launchVerificationServer(
     OMB_STATIC_DIR: localVm.staticDir,
   });
   if (enterprise) Object.assign(childEnv, { OMB_ENTERPRISE_DIR: enterprise.dir, OMB_LICENSE_KEY: enterprise.licenseKey });
-  if (browser) Object.assign(childEnv, {
-    OMB_AGENT_BROWSER_PATH: browser.binaryPath,
-    AGENT_BROWSER_EXECUTABLE_PATH: browser.executablePath,
-  });
+  if (browser) Object.assign(childEnv, verificationBrowserEnvironment(browser));
   if (boatFixtureApi) childEnv.OMB_BOAT_API = boatFixtureApi;
   if (staticDir) childEnv.OMB_STATIC_DIR = staticDir;
   const child = spawn(process.execPath, verificationServerArgs(childEnv), {

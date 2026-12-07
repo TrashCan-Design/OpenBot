@@ -1,4 +1,5 @@
 {
+  "browser.control.readOnly": "Somente leitura",
   "whop.description": "Produtos, links de pagamento, assinaturas e pagamentos pela integração oficial do Whop.",
   "whop.otherAppsSetup": "O Whop está conectado. Configure ou restaure o serviço de conexão para usar os outros apps.",
   "whop.connect": "Conectar o Whop",

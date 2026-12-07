@@ -7,6 +7,7 @@ import path from "node:path";
 import {
   DESKTOP_COMPANION_FIELD,
   desktopCompanionAccess,
+  desktopCompanionApiTimeoutMs,
   desktopCompanionRendererArguments,
   desktopCompanionProxyTarget,
   normalizeTailscaleCompanionEndpoint,
@@ -18,6 +19,8 @@ import {
   withDesktopCompanionAccess,
   withoutDesktopCompanionAccess,
 } from "./desktop-companion-client.mjs";
+import { cleanupCompanionOriginEndpoint, createCompanionOriginEndpoint, createCompanionOriginGateway } from "./companion-origin-gateway.mjs";
+import { createProxyHandler, proxyHeadersTimeoutMs } from "../companion/src/proxy.ts";
 
 const token = `omb_${"a".repeat(43)}`;
 // The one opaque label the control plane puts in front of a managed domain.
@@ -38,6 +41,92 @@ afterEach(async () => {
   for (const socket of sockets.splice(0)) socket.destroy();
   await Promise.all(servers.splice(0).map((server) => new Promise((resolve) => server.close(resolve))));
   for (const directory of tempDirs.splice(0)) fs.rmSync(directory, { recursive: true, force: true });
+});
+
+describe("desktop companion request deadlines", () => {
+  it.each([
+    ["POST", "/api/bots/b1/computer/join", 205000],
+    ["POST", "/api/bots/b1/computer/provision?threadId=t", 205000],
+    ["POST", "/api/bots/b1/local-computer/join?threadId=t", 205000],
+    ["POST", "/api/bots/b1/local-computer/run", 205000],
+    ["POST", "/api/bots/b1/local-computer/start", 205000],
+    ["POST", "/api/bots/b1/computer/control?threadId=t", 125000],
+    ["POST", "/api/bots/b1/computer/viewer-close?viewerId=fixture", 125000],
+    ["POST", "/api/bots/b1/computer/screenshot?threadId=t", 95000],
+    ["GET", "/api/bots/b1/computer/join", 30000],
+    ["GET", "/api/bots/b1/computer/control", 30000],
+    ["GET", "/api/bots/b1/computer/viewer-close", 30000],
+    ["GET", "/api/bots/b1/computer/screenshot", 30000],
+    ["POST", "/api/bots/b1/computer/join/extra", 30000],
+    ["POST", "/api/bots/b1/computer/provisioning", 30000],
+    ["POST", "/api/bots/b1/local-computer/start/extra", 30000],
+    ["POST", "/api/bots/b1/computer/control-extra", 30000],
+    ["POST", "/api/bots/b1/computer/viewer-close/extra", 30000],
+    ["POST", "/api/bots/b1/computer/screenshot/extra", 30000],
+    ["POST", "/api/unknown", 30000],
+  ])("agrees across Electron and Companion for %s %s", (method, url, expected) => {
+    expect(desktopCompanionApiTimeoutMs(url, method)).toBe(expected);
+    expect(proxyHeadersTimeoutMs(url, undefined, method)).toBe(expected);
+  });
+
+  it("waits for delayed desktop control through the real Electron relay, origin gateway, private socket and Companion proxy", async () => {
+    const endpoint = createCompanionOriginEndpoint(), calls = [], ownedServers = [];
+    let gateway, proxy, delayedResponse, failure;
+    const listen = (server, address) => new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(address, () => { server.off("error", reject); resolve(server.address()); });
+    });
+    const close = server => new Promise((resolve, reject) => {
+      server.closeAllConnections?.();
+      server.close(error => error && error.code !== "ERR_SERVER_NOT_RUNNING" ? reject(error) : resolve());
+    });
+    const body = { action: "renew", controlLeaseId: "fixture-owned-lease-0123456789" }, route = "/api/bots/b1/computer/control?threadId=t", mutationToken = "fixture-harness-control";
+    try {
+      const harness = createServer((request, response) => {
+        const chunks = [];
+        request.on("data", chunk => chunks.push(chunk));
+        request.on("end", () => {
+          calls.push({ path: request.url, method: request.method, headers: request.headers, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+          delayedResponse = setTimeout(() => {
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify({ held: true, owned: true }));
+          }, 31000);
+        });
+      });
+      ownedServers.push(harness);
+      const harnessAddress = await listen(harness, { host: "127.0.0.1", port: 0 });
+      proxy = createProxyHandler({ harnessPort: harnessAddress.port, mutationToken: () => mutationToken,
+        authenticate: candidate => candidate === token ? { id: deviceId, cloudDesktopAccess: true, browserControlAccess: true } : null,
+        redeem: () => ({ error: "Fixture pairing disabled" }), serverName: () => "Fixture computer" });
+      const sidecar = createServer(proxy); ownedServers.push(sidecar); await listen(sidecar, endpoint.socketPath);
+      gateway = createCompanionOriginGateway({ target: endpoint, originPort: 0 });
+      const gatewayAddress = await gateway.start();
+      const gatewayOrigin = `http://127.0.0.1:${gatewayAddress.port}`;
+      const renderer = createServer((request, response) => proxyDesktopCompanionApi(request, response, { ...access, endpoint: gatewayOrigin }));
+      ownedServers.push(renderer); const rendererAddress = await listen(renderer, { host: "127.0.0.1", port: 0 });
+      const unauthenticated = await fetch(`${gatewayOrigin}${route}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      expect(unauthenticated.status).toBe(401); await unauthenticated.arrayBuffer(); expect(calls).toHaveLength(0);
+      const started = performance.now();
+      const response = await fetch(`http://127.0.0.1:${rendererAddress.port}${route}`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(45000),
+      });
+      expect(response.status).toBe(200); expect(await response.json()).toEqual({ held: true, owned: true });
+      expect(performance.now() - started).toBeGreaterThanOrEqual(31000);
+      expect(calls).toHaveLength(1); expect(calls[0]).toMatchObject({ path: route, method: "POST", body });
+      expect(calls[0].headers.authorization).toBeUndefined();
+      expect(calls[0].headers["x-openmausbot-companion-auth"]).toBe(mutationToken);
+      expect(calls[0].headers["x-openmausbot-companion-device"]).toBe(deviceId);
+    } catch (error) { failure = error; }
+    const cleaned = await Promise.allSettled([
+      Promise.resolve().then(() => { clearTimeout(delayedResponse); return proxy?.closeViewers(); }),
+      Promise.resolve().then(() => gateway?.close()),
+      ...ownedServers.map(close),
+    ]);
+    cleanupCompanionOriginEndpoint(endpoint);
+    if (failure) throw failure;
+    expect(cleaned.every(result => result.status === "fulfilled")).toBe(true);
+    if (endpoint.directory) expect(fs.existsSync(endpoint.directory)).toBe(false);
+  }, 50000);
 });
 
 describe("desktop companion endpoint", () => {

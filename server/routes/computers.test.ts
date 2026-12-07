@@ -1,6 +1,7 @@
 // The mocked removal stands in for docker-over-SSH: these tests pin which aliases may reach it.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 import type { AppConfig } from "../config.ts";
 import type { RequestAuth } from "../request-auth.ts";
@@ -8,6 +9,9 @@ import type { BotRecord } from "../store.ts";
 import * as vps from "../vps-computer.ts";
 import { createComputerRoutes, type ComputerRouteDeps } from "./computers.ts";
 import { PASS, type RouteContext } from "./table.ts";
+import { containerComputerStatus, perBotLocalVmTarget, SHARED_LOCAL_VM_TARGET } from "../container-computer.ts";
+
+vi.mock("../container-computer.ts", async importOriginal => ({ ...await importOriginal<typeof import("../container-computer.ts")>(), containerComputerStatus: vi.fn() }));
 
 vi.mock("../vps-computer.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../vps-computer.ts")>();
@@ -92,5 +96,61 @@ describe("POST /api/computers/vps/:name/remove", () => {
 
     expect(removed.status).toBe(200);
     expect(remove).toHaveBeenCalledWith(cfg, [], CONTAINER, CONTAINER);
+  });
+});
+
+describe("lease-bound Local VM joins", () => {
+  const lease = "fixture-control-lease-0123456789";
+  function joinFixture(shared = false) {
+    const bot = { id: "scout", threadId: "thread" } as BotRecord, target = shared ? SHARED_LOCAL_VM_TARGET : perBotLocalVmTarget(bot.id);
+    let owns = true;
+    const status = { ready: true, managed: true, container: "running", network: "loopback", target_key: target.key, viewer_port: shared ? 6901 : null, viewer_url: shared ? "http://127.0.0.1:6901/vnc.html#password=fixture" : "", imageMatches: true, security: "hardened", persistence: "durable" } as Awaited<ReturnType<typeof containerComputerStatus>>;
+    vi.mocked(containerComputerStatus).mockResolvedValue(status);
+    const deps = { cfg: { localVm: { mode: shared ? "shared" : "per-bot" } }, store: { bots: [bot], bot: () => bot }, routines: () => null, controlLeaseIdSchema: z.string().min(16).max(120).regex(/^[A-Za-z0-9_-]+$/),
+      computerPreviewBot: () => bot, computerPreviewSurface: async () => "vm", localVmTargetForStatus: () => target,
+      computerControl: { ownsLease: () => owns }, botComputerControlKey: () => "seat", localVmIdleFor: () => ({ touch() {} }),
+    } as unknown as ComputerRouteDeps;
+    const route = createComputerRoutes(deps);
+    const open = async (withThread = true) => {
+      const url = new URL(`http://fixture/api/bots/scout/local-computer/join?${withThread ? "threadId=thread&" : ""}controlLeaseId=${lease}`);
+      let sent: { status: number; body: any } | undefined;
+      await route({ req: { headers: { "content-type": "application/json", "x-openmausbot-companion": "1" } }, res: { setHeader() {} }, url, path: url.pathname, method: "POST", auth: { kind: "loopback", scopes: ["admin"] }, json: (_res: ServerResponse, status: number, body: unknown) => { sent = { status, body }; } } as unknown as RouteContext);
+      return sent!;
+    };
+    return { open, revoke: () => { owns = false; }, status, deps, bot };
+  }
+
+  it("returns an authenticated socket route for a native guest with no published viewer port", async () => {
+    const fixture = joinFixture(), result = await fixture.open();
+    expect(result.status).toBe(200);
+    expect(result.body.socketPath).toMatch(/^api\/desktop-viewer\/local\/bot-[a-f0-9]{64}\/websockify\?/);
+    expect(result.body.socketPath).toContain(`botId=scout&threadId=thread&controlLeaseId=${lease}`);
+    expect(result.body.joinUrl).toBeUndefined();
+  });
+
+  it("pins the resolved default thread in a paired join descriptor when the request omits it", async () => {
+    const result = await joinFixture().open(false);
+    expect(result.status).toBe(200);
+    expect(new URL(result.body.socketPath, "http://fixture").searchParams.get("threadId")).toBe("thread");
+  });
+
+  it("refuses an ordinary shared desktop and refuses a dedicated lease revoked during inspection", async () => {
+    const shared = joinFixture(true); vi.mocked(containerComputerStatus).mockClear();
+    expect((await shared.open()).status).toBe(409); expect(containerComputerStatus).not.toHaveBeenCalled();
+    const fixture = joinFixture();
+    vi.mocked(containerComputerStatus).mockImplementation(async () => { fixture.revoke(); return fixture.status; });
+    expect((await fixture.open()).status).toBe(409);
+  });
+
+  it("prepares a dedicated profile guest in pool mode under the captured lease before inspection", async () => {
+    const fixture = joinFixture(), order: string[] = [];
+    fixture.deps.cfg.localVm!.mode = "pool"; fixture.bot.browserProfile = "work";
+    fixture.deps.prepareProfileDesktop = vi.fn(async (_bot, thread, current) => { expect(thread).toBe("thread"); current(); order.push("prepare"); });
+    vi.mocked(containerComputerStatus).mockImplementation(async () => { order.push("inspect"); return fixture.status; });
+    expect((await fixture.open()).status).toBe(200);
+    expect(order).toEqual(["prepare", "inspect"]);
+    fixture.deps.prepareProfileDesktop = async (_bot, _thread, current) => { fixture.revoke(); current(); };
+    expect((await fixture.open()).status).toBe(409);
+    expect(order).toEqual(["prepare", "inspect"]);
   });
 });

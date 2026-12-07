@@ -4,6 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { desktopCompanionApiTimeoutMs } from "./desktop-companion-client.mjs";
 
 export const MANAGED_COMPANION_ORIGIN_HOST = "127.0.0.1";
 export const MANAGED_COMPANION_ORIGIN_PORT = 8812;
@@ -243,7 +244,7 @@ export function createCompanionOriginGateway({
   isTargetAlive = () => true,
   createServer = http.createServer,
   request = http.request,
-  upstreamTimeoutMs = 30_000,
+  upstreamTimeoutMs,
 } = {}) {
   if (!validCompanionOriginTarget(target)) {
     throw new Error("The companion origin target is invalid");
@@ -261,7 +262,7 @@ export function createCompanionOriginGateway({
         method: incoming.method,
         path: incoming.url,
         socketPath: target.socketPath,
-        timeout: upstreamTimeoutMs,
+        timeout: upstreamTimeoutMs ?? desktopCompanionApiTimeoutMs(incoming.url ?? "", incoming.method),
       },
       (response) => {
         upstream.setTimeout(0);
@@ -303,7 +304,7 @@ export function createCompanionOriginGateway({
       method: "GET",
       path: incoming.url,
       socketPath: target.socketPath,
-      timeout: upstreamTimeoutMs,
+      timeout: upstreamTimeoutMs ?? desktopCompanionApiTimeoutMs(incoming.url ?? "", incoming.method),
     });
     upstream.once("timeout", () => upstream.destroy(new Error("companion origin upgrade timed out")));
     upstream.once("upgrade", (response, remote, remoteHead) => {

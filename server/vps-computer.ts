@@ -1,6 +1,5 @@
 // BYO Linux VPS: Docker's SSH transport reaches the user's daemon; one Cua MCP container per bot.
 import { createHash, randomBytes } from "node:crypto";
-import { spawn } from "node:child_process";
 
 import {
   BASE_IMAGE,
@@ -28,11 +27,11 @@ import {
 import { PER_BOT_VPS_MEMORY, PIDS_LIMIT, considerSharedDesktopMemory, raisePidsLimit, sharedProvisionMemory } from "./container-limits.ts";
 import { DATA_DIR, isValidSshAlias, vpsSshAlias, type AppConfig } from "./config.ts";
 import { augmentedPath } from "./env-path.ts";
-import { killCliTree, spawnCli } from "./procs.ts";
-import { prepareVpsSsh } from "./vps-ssh.ts";
+
+import { prepareVpsSsh, type VpsSshSetup } from "./vps-ssh.ts";
 import { loadEnvironmentId } from "./environment.ts";
 import { SPAWNED_PROXIES } from "./proxy-paths.ts";
-import { loopbackAnswers, privateDockerIpv4, unusedLoopbackPort, vpsSshTunnelArgs } from "./vps-tunnel.ts";
+import { privateDockerIpv4, runVpsCommand, openVpsDesktopBridge, openVpsExecStream, type VpsDesktopBridge, type VpsPrivateStream } from "./vps-tunnel.ts";
 import { prepareVpsBrowserProfile, vpsBrowserProfileMount } from "./vps-browser-profile.ts";
 export { vpsSshTunnelArgs } from "./vps-tunnel.ts";
 
@@ -61,7 +60,7 @@ const COMMAND_TIMEOUT_KILL_GRACE_MS = COMMAND_TIMEOUT_TERM_GRACE_MS + 1_000;
 const CONTAINER_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/;
 const CONTAINER_ID = /^[a-f0-9]{12,64}$/i;
 const FULL_CONTAINER_ID = /^[a-f0-9]{64}$/i;
-const MANAGED_VPS_CONTAINER_NAME = /^(?:openbot-vps|openmausbot-vps)-[a-z0-9]{1,12}-[a-f0-9]{12}$/;
+const MANAGED_VPS_CONTAINER_NAME = /^(?:(?:openbot-vps|openmausbot-vps)-[a-z0-9]{1,12}-[a-f0-9]{12}|openbot-vps-profile-[a-f0-9]{64})$/;
 const IMAGE_ID = /^sha256:[a-f0-9]{64}$/i;
 const SCREENSHOT_PATH = "/tmp/openbot-vps-preview.png";
 const VIEWER_VERSION = "1";
@@ -89,10 +88,20 @@ const pendingScreenshots = new Map<string, Promise<VpsScreenshot>>();
 const viewerConnections = new Map<string, { privateIp: string; password: string }>();
 const REMOTE_VIEWER_GRACE_MS = 30_000;
 const NATIVE_VIEWER_LIFETIME_MS = 8 * 60 * 60_000;
-const desktopTunnels = new Map<
-  string,
-  { child: ReturnType<typeof spawn>; joinUrl: string; expiry: ReturnType<typeof setTimeout>; viewers: number; localViewer: boolean }
->();
+interface DesktopTunnel {
+  bridge: VpsDesktopBridge; alias: string; containerId: string; imageId: string; password: string;
+  joinUrl: string; expiry: ReturnType<typeof setTimeout>; viewers: number; localViewer: boolean;
+  endpoints: Set<VpsDesktopBridge>; open(current: () => void): Promise<VpsPrivateStream>;
+}
+const desktopTunnels = new Map<string, DesktopTunnel>();
+const closingDesktopTunnels = new Set<VpsDesktopBridge>();
+const closingDesktopTasks = new Map<VpsDesktopBridge, Promise<void>>();
+function retireDesktopBridge(bridge: VpsDesktopBridge): Promise<void> {
+  const pending = closingDesktopTasks.get(bridge); if (pending) return pending;
+  closingDesktopTunnels.add(bridge); const work = bridge.close(); closingDesktopTasks.set(bridge, work);
+  void work.then(() => { closingDesktopTasks.delete(bridge); closingDesktopTunnels.delete(bridge); }, () => closingDesktopTasks.delete(bridge));
+  return work;
+}
 
 function invalidateVpsStatus(key: string): void {
   statusCache.delete(key);
@@ -103,6 +112,7 @@ function invalidateVpsStatus(key: string): void {
 export interface VpsCommandOptions {
   input?: string;
   timeoutMs?: number;
+  termGraceMs?: number;
 }
 
 export type VpsCommandRunner = (
@@ -177,7 +187,10 @@ function containerNamePart(botId: string): string {
   return botId.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12) || "bot";
 }
 
+export function isProfileVpsContainerName(name: string): boolean { return /^openbot-vps-profile-[a-f0-9]{64}$/.test(name); }
+
 export function vpsContainerName(botId: string): string {
+  const profile = /^openbot-browser-profile-([a-f0-9]{64})$/.exec(botId); if (profile) return `openbot-vps-profile-${profile[1]}`;
   const hash = createHash("sha256").update(botId).digest("hex").slice(0, 12);
   return `${OPENBOT_VPS_CONTAINER_PREFIX}-${containerNamePart(botId)}-${hash}`;
 }
@@ -194,7 +207,8 @@ export function stopDesktopTunnel(botId: string): boolean {
   if (!tunnel) return false;
   desktopTunnels.delete(botId);
   clearTimeout(tunnel.expiry);
-  if (tunnel.child.exitCode === null && !tunnel.child.killed) tunnel.child.kill("SIGTERM");
+  for (const endpoint of tunnel.endpoints) void retireDesktopBridge(endpoint).catch(() => {});
+  void retireDesktopBridge(tunnel.bridge).catch(() => {});
   return true;
 }
 
@@ -208,123 +222,42 @@ export function closeVpsDesktopTunnel(botId: string) {
   return { closed: stopDesktopTunnel(botId) };
 }
 
-export function closeAllVpsDesktopTunnels(): void {
+export async function closeAllVpsDesktopTunnels(): Promise<void> {
   for (const botId of desktopTunnels.keys()) stopDesktopTunnel(botId);
+  const results = await Promise.allSettled([...closingDesktopTunnels].map(retireDesktopBridge));
+  if (results.some(result => result.status === "rejected")) throw new Error("Private VPS viewer cleanup is uncertain.");
 }
 
-export function vpsDesktopConnection(botId: string) {
-  const tunnel = desktopTunnels.get(botId);
-  if (!tunnel || tunnel.child.exitCode !== null || tunnel.child.killed) return;
-  const url = new URL(tunnel.joinUrl);
+export async function vpsDesktopConnection(botId: string, current: () => void = () => {}) {
+  current(); const tunnel = desktopTunnels.get(botId);
+  if (!tunnel || !tunnel.bridge.live()) return;
+  const check = () => { current(); if (desktopTunnels.get(botId) !== tunnel || !tunnel.bridge.live()) throw new Error("Private VPS viewer generation changed."); };
+  let retained = false, released = false;
+  const endpoint = await openVpsDesktopBridge({ current: check, open: async () => { check(); if (!retained) throw new Error("Private VPS viewer was not admitted."); return tunnel.open(check); } });
+  try { check(); } catch (error) { await endpoint.close(); throw error; }
+  tunnel.endpoints.add(endpoint);
+  const close = () => { tunnel.endpoints.delete(endpoint); void retireDesktopBridge(endpoint).catch(() => {}); };
+  const expiry = setTimeout(close, 10_000); expiry.unref();
   return {
-    port: Number(url.port),
-    password: new URLSearchParams(url.hash.slice(1)).get("password"),
-    live: () => desktopTunnels.get(botId) === tunnel && tunnel.child.exitCode === null && !tunnel.child.killed,
+    port: endpoint.port, password: tunnel.password,
+    live: () => { try { check(); return endpoint.live(); } catch { return false; } },
     retain: () => {
-      tunnel.viewers++;
+      check(); if (retained || released) return () => {};
+      retained = true; clearTimeout(expiry); tunnel.viewers++;
       if (!tunnel.localViewer) clearTimeout(tunnel.expiry);
-      let released = false;
       return () => {
-        if (released) return;
-        released = true;
-        tunnel.viewers--;
+        if (released) return; released = true; retained = false; tunnel.viewers--; close();
         if (!tunnel.viewers && !tunnel.localViewer && desktopTunnels.get(botId) === tunnel) {
-          tunnel.expiry = setTimeout(() => {
-            if (desktopTunnels.get(botId) === tunnel) stopDesktopTunnel(botId);
-          }, REMOTE_VIEWER_GRACE_MS);
-          tunnel.expiry.unref();
+          tunnel.expiry = setTimeout(() => stopDesktopTunnel(botId), REMOTE_VIEWER_GRACE_MS); tunnel.expiry.unref();
         }
       };
     },
   };
 }
 
-const STREAM_CAP_CHARS = 16 * 1024 * 1024;
-
-function tailCollector() {
-  const chunks: string[] = [];
-  let total = 0;
-  return {
-    push(chunk: string) {
-      chunks.push(chunk);
-      total += chunk.length;
-      for (;;) {
-        const first = chunks[0];
-        if (chunks.length < 2 || first === undefined || total - first.length < STREAM_CAP_CHARS) break;
-        chunks.shift();
-        total -= first.length;
-      }
-    },
-    text(): string {
-      return chunks.join("").slice(-STREAM_CAP_CHARS);
-    },
-  };
-}
-
 export function defaultRunner(args: string[], options: VpsCommandOptions = {}): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    // Docker's SSH transport runs the first `ssh` on PATH: the app's shim, which shares one connection.
-    const ssh = prepareVpsSsh(DATA_DIR, augmentedPath());
-    const child = spawnCli("docker", args, {
-      shell: false,
-      env: { ...process.env, PATH: ssh.path },
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    const stdout = tailCollector();
-    const stderr = tailCollector();
-    let settled = false;
-    let failure: Error | null = null;
-    let timeout: ReturnType<typeof setTimeout>;
-    const settle = (finish: () => void) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      finish();
-    };
-    const fail = (error: Error) => {
-      if (settled || failure) return;
-      failure = error;
-      clearTimeout(timeout);
-      // ssh can hold these pipes after Docker exits; stop only this command's process group (SSH masters detach from it).
-      const cleaned = () => {
-        child.stdin.destroy();
-        child.stdout.destroy();
-        child.stderr.destroy();
-        settle(() => reject(error));
-      };
-      void killCliTree(child, COMMAND_TIMEOUT_TERM_GRACE_MS).then(cleaned, cleaned);
-    };
-    timeout = setTimeout(() => fail(new Error("Docker-over-SSH command timed out")), options.timeoutMs ?? 120_000);
-    timeout.unref?.();
-
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      stdout.push(chunk);
-    });
-    child.stderr.on("data", (chunk: string) => {
-      stderr.push(chunk);
-    });
-    child.stdin.on("error", (error) => {
-      fail(new Error(`Docker-over-SSH stdin failed: ${error.message}`));
-    });
-    child.on("error", (error) => {
-      fail(new Error(`Docker-over-SSH could not start: ${error.message}`));
-    });
-    child.on("close", (code, signal) => {
-      if (failure) return;
-      settle(() => {
-        if (code === 0) return resolve({ stdout: stdout.text(), stderr: stderr.text() });
-        const detail = stderr.text().trim().slice(-1000);
-        reject(new Error(detail || `Docker-over-SSH exited ${code ?? signal ?? "without a status"}`));
-      });
-    });
-    try {
-      child.stdin.end(options.input);
-    } catch (error) {
-      fail(new Error(`Docker-over-SSH stdin failed: ${error instanceof Error ? error.message : String(error)}`));
-    }
-  });
+  const ssh = prepareVpsSsh(DATA_DIR, augmentedPath());
+  return runVpsCommand("docker", args, { ...process.env, PATH: ssh.path }, options);
 }
 
 function emptyStatus(botId: string, alias: string | null): VpsComputerStatus {
@@ -387,7 +320,7 @@ function hasNoPublishedPorts(config: {
   NetworkMode?: string;
   PortBindings?: Record<string, unknown> | null;
   PublishAllPorts?: boolean;
-} | undefined, networks?: Record<string, unknown> | null): boolean {
+} | undefined, networks?: Record<string, unknown> | null, ports?: Record<string, unknown[] | null> | null): boolean {
   if (!config) return false;
   const networkMode = (config.NetworkMode ?? "").toLowerCase();
   if (!["default", "bridge"].includes(networkMode)) return false;
@@ -395,6 +328,7 @@ function hasNoPublishedPorts(config: {
   if (attached.length !== 1 || !["default", "bridge"].includes(attached[0]!)) return false;
   return (
     config.PublishAllPorts !== true &&
+    !Object.values(ports ?? {}).some(value => value !== null && (!Array.isArray(value) || value.length > 0)) &&
     !Object.values(config.PortBindings ?? {}).some((value) => Array.isArray(value) && value.length > 0)
   );
 }
@@ -474,7 +408,7 @@ async function computeVpsComputerStatus(
       Id?: string;
       id?: string;
       Image?: string;
-      NetworkSettings?: { Networks?: Record<string, { IPAddress?: string }> | null };
+      NetworkSettings?: { Networks?: Record<string, { IPAddress?: string }> | null; Ports?: Record<string, unknown[] | null> | null };
       Mounts?: unknown;
       State?: { Running?: boolean };
     }>;
@@ -501,7 +435,7 @@ async function computeVpsComputerStatus(
     if (status.managed && status.container_id) raisePidsLimit(status.container_id, detail?.HostConfig?.PidsLimit, run);
     const memoryLock = vpsLockKey(cfg, botId);
     if (status.managed && botId.startsWith("openbot-shared-desktop:") && !(memoryLock && lifecycleLocks.has(memoryLock))) await considerSharedDesktopMemory(status, run);
-    status.network = hasNoPublishedPorts(detail?.HostConfig, detail?.NetworkSettings?.Networks) ? "private" : "unsafe";
+    status.network = hasNoPublishedPorts(detail?.HostConfig, detail?.NetworkSettings?.Networks, detail?.NetworkSettings?.Ports) ? "private" : "unsafe";
     status.mounts = hasNoHostMounts(detail ?? {}, botId, cfg) ? "none" : "unsafe";
     status.security = dockerSecurityIsHardened(detail?.HostConfig, { restartPolicy: "any" })
       ? "hardened"
@@ -718,6 +652,7 @@ async function scanManagedVpsAlias(
       if (environmentLabel !== vpsEnvironmentId() && !(environmentLabel === undefined && owner)) {
         continue;
       }
+      if (isProfileVpsContainerName(name)) continue;
       containerIds.set(name, id);
       instances.push({
         name,
@@ -977,6 +912,7 @@ export async function removeManagedVpsComputer(
   if (!MANAGED_VPS_CONTAINER_NAME.test(containerName)) {
     throw Object.assign(new Error("invalid managed VPS computer name"), { status: 400 });
   }
+  if (isProfileVpsContainerName(containerName)) throw Object.assign(new Error("Delete this dedicated browser guest through its browser profile."), { status: 409 });
   const key = `${alias}:${containerName}`;
   return withVpsLifecycleLock(key, async () => {
     invalidateVpsStatus(key);
@@ -1023,7 +959,9 @@ export async function vpsComputerAction(
   cfg: AppConfig,
   botId: string,
   runner: VpsCommandRunner = defaultRunner,
+  preparedSsh?: VpsSshSetup,
 ): Promise<VpsComputerStatus> {
+  if (action === "remove" && isProfileVpsContainerName(vpsContainerName(botId))) throw Object.assign(new Error("Delete this dedicated browser guest through its browser profile."), { status: 409 });
   cfg = snapshotVpsConfig(cfg);
   const alias = vpsSshAlias(cfg);
   if (!alias) throw Object.assign(new Error("VPS is not configured — add an SSH config alias in Settings → API keys"), { status: 409 });
@@ -1049,7 +987,7 @@ export async function vpsComputerAction(
           }
           if (!imageRef) throw Object.assign(new Error("The prepared VPS image could not be identified"), { status: 409 });
           const native = cfg.browserEngine?.engine === "dual" && !botId.startsWith("openbot-shared-desktop:");
-          if (native) await prepareVpsBrowserProfile(cfg, botId, alias);
+          if (native) await prepareVpsBrowserProfile(cfg, botId, alias, preparedSsh);
           await run(vpsContainerRunArgs(before.container_name, imageRef, undefined, await sharedProvisionMemory(botId, run), native ? botId : undefined, cfg));
         } else {
           assertUsableContainer(before);
@@ -1117,12 +1055,8 @@ export async function inspectVpsForAuto(
   finally { if (pendingAutoInspections.get(key) === entry) pendingAutoInspections.delete(key); }
 }
 
-function reuseLiveTunnel(
-  botId: string,
-  existing: { child: ReturnType<typeof spawn>; joinUrl: string; expiry: ReturnType<typeof setTimeout>; viewers: number; localViewer: boolean } | undefined,
-  remoteViewer: boolean,
-): { joinUrl: string; state: "running" } | null {
-  if (!existing || existing.child.exitCode !== null || existing.child.killed) return null;
+function reuseLiveTunnel(botId: string, existing: DesktopTunnel | undefined, remoteViewer: boolean): { joinUrl: string; state: "running" } | null {
+  if (!existing || !existing.bridge.live()) return null;
   if (!remoteViewer) existing.localViewer = true;
   if (!existing.viewers || existing.localViewer) {
     clearTimeout(existing.expiry);
@@ -1133,81 +1067,41 @@ function reuseLiveTunnel(
 }
 
 /** The loopback URL carries the container password in its fragment, which is never sent over HTTP. */
-export async function vpsComputerJoin(
-  cfg: AppConfig,
-  botId: string,
-  runner: VpsCommandRunner = defaultRunner,
-  remoteViewer = false,
-): Promise<{ joinUrl: string; state: "running" }> {
-  cfg = snapshotVpsConfig(cfg);
+export async function vpsComputerJoin(cfg: AppConfig, botId: string, runner: VpsCommandRunner = defaultRunner, remoteViewer = false, current: () => void = () => {}, physicalCurrent: () => void = () => {}): Promise<{ joinUrl: string; state: "running" }> {
+  const configured = cfg; cfg = snapshotVpsConfig(cfg);
   const alias = vpsSshAlias(cfg);
   if (!alias) throw Object.assign(new Error("VPS is not configured"), { status: 409 });
-
-  const reused = reuseLiveTunnel(botId, desktopTunnels.get(botId), remoteViewer);
-  if (reused) return reused;
-  stopDesktopTunnel(botId);
-
-  // Always re-inspect: a cached IP or password may predate a container replacement.
-  const status = await computeVpsComputerStatus(cfg, botId, runner);
-  if (!status.ready) {
-    throw Object.assign(new Error(status.problem ?? "The VPS computer is not ready"), { status: 409 });
-  }
+  const physical = () => { physicalCurrent(); if (vpsSshAlias(configured) !== alias) throw new Error("The VPS alias changed."); };
+  const guard = () => { current(); physical(); };
+  guard(); const status = await computeVpsComputerStatus(cfg, botId, runner); guard();
+  if (!status.ready || !status.container_id || !status.image_id) throw Object.assign(new Error(status.problem ?? "The VPS computer is not ready"), { status: 409 });
   const connection = viewerConnections.get(`${alias}:${status.container_name}`);
-  if (!connection) {
-    throw Object.assign(
-      new Error("This VPS computer predates secure live desktop access — replace its managed container once"),
-      { status: 409 },
-    );
-  }
-
-  const localPort = await unusedLoopbackPort();
-  const ssh = prepareVpsSsh(DATA_DIR, augmentedPath());
-  const child = spawn("ssh", vpsSshTunnelArgs(alias, localPort, connection.privateIp, ssh.configPath), {
-    shell: false,
-    env: { ...process.env, PATH: ssh.path },
-    stdio: ["ignore", "ignore", "pipe"],
-    windowsHide: true,
-  });
-  let failure: string | null = null;
-  let stderr = "";
-  child.stderr?.setEncoding("utf8");
-  child.stderr?.on("data", (chunk: string) => {
-    stderr = `${stderr}${chunk}`.slice(-1000);
-  });
-  child.once("error", (error) => {
-    failure = error.message;
-  });
-  child.once("close", (code) => {
-    const active = desktopTunnels.get(botId);
-    if (active?.child === child) {
-      clearTimeout(active.expiry);
-      desktopTunnels.delete(botId);
-    }
-    if (!failure) failure = stderr.trim() || `SSH viewer tunnel exited ${code ?? "without a status"}`;
-  });
-
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline && !failure) {
-    if (await loopbackAnswers(localPort)) break;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  if (failure || !(await loopbackAnswers(localPort))) {
-    if (child.exitCode === null && !child.killed) child.kill("SIGTERM");
-    const detail = failure || stderr.trim() || "the SSH port forward did not become ready";
-    throw Object.assign(new Error(`Could not open the VPS live desktop: ${detail}`), { status: 502 });
-  }
-
-  const raced = reuseLiveTunnel(botId, desktopTunnels.get(botId), remoteViewer);
-  if (raced) {
-    if (child.exitCode === null && !child.killed) child.kill("SIGTERM");
-    return raced;
-  }
+  if (!connection) throw Object.assign(new Error("The VPS computer has no verified private viewer password."), { status: 409 });
+  const matches = (entry: DesktopTunnel) => entry.alias === alias && entry.containerId === status.container_id && entry.imageId === status.image_id && entry.password === connection.password;
+  const existing = desktopTunnels.get(botId);
+  if (existing && matches(existing)) { const reused = reuseLiveTunnel(botId, existing, remoteViewer); if (reused) return reused; }
   stopDesktopTunnel(botId);
-  const joinUrl = `http://127.0.0.1:${localPort}/vnc.html#autoconnect=true&resize=scale&password=${encodeURIComponent(connection.password)}`;
-  const expiry = setTimeout(() => stopDesktopTunnel(botId), remoteViewer ? REMOTE_VIEWER_GRACE_MS : NATIVE_VIEWER_LIFETIME_MS);
-  expiry.unref?.();
-  desktopTunnels.set(botId, { child, joinUrl, expiry, viewers: 0, localViewer: !remoteViewer });
-  return { joinUrl, state: "running" };
+  const ssh = prepareVpsSsh(DATA_DIR, augmentedPath());
+  let tunnel: DesktopTunnel | undefined;
+  const check = () => { physical(); if (tunnel && desktopTunnels.get(botId) !== tunnel) throw new Error("The VPS viewer generation changed."); };
+  const open = async (authorized: () => void) => {
+    const live = () => { check(); authorized(); }; live();
+    const next = await computeVpsComputerStatus(cfg, botId, (args, options) => runner(args, { ...options, timeoutMs: Math.min(options?.timeoutMs ?? 2000, 2000), termGraceMs: 250 })); live();
+    if (!next.ready || next.container_id !== status.container_id || next.image_id !== status.image_id) throw new Error("The VPS viewer guest was replaced.");
+    const latest = viewerConnections.get(`${alias}:${next.container_name}`);
+    if (!latest || latest.password !== connection.password) throw new Error("The VPS viewer credential changed.");
+    return openVpsExecStream("docker", vpsDockerArgs(alias, ["exec", "-i", "-u", "cua", status.container_id!, "/usr/bin/socat", "STDIO", "TCP4:127.0.0.1:6901"]), { PATH: ssh.path, ...(process.env.HOME ? { HOME: process.env.HOME } : {}), ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}) }, live);
+  };
+  const bridge = await openVpsDesktopBridge({ current: check, open: () => open(check) });
+  try {
+    guard(); const raced = desktopTunnels.get(botId);
+    if (raced && matches(raced)) { const reused = reuseLiveTunnel(botId, raced, remoteViewer); if (reused) { await bridge.close(); return reused; } }
+    stopDesktopTunnel(botId);
+    const joinUrl = `http://127.0.0.1:${bridge.port}/vnc.html#autoconnect=true&resize=scale&password=${encodeURIComponent(connection.password)}`;
+    const expiry = setTimeout(() => stopDesktopTunnel(botId), remoteViewer ? REMOTE_VIEWER_GRACE_MS : NATIVE_VIEWER_LIFETIME_MS); expiry.unref();
+    tunnel = { bridge, alias, containerId: status.container_id, imageId: status.image_id, password: connection.password, joinUrl, expiry, viewers: 0, localViewer: !remoteViewer, endpoints: new Set(), open };
+    desktopTunnels.set(botId, tunnel); return { joinUrl, state: "running" };
+  } catch (error) { await bridge.close(); throw error; }
 }
 
 export function vpsContainerMcpArgs(alias: string, containerName: string): string[] {

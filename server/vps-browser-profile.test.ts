@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { vpsBrowserProfileMount, vpsBrowserProfileSshArgs, prepareVpsBrowserProfileProgram, prepareLocalBrowserProfile, discoverGuestBrowserProfilesProgram, purgeGuestBrowserProfileProgram, retainedBrowserProfilesExist, retainedBrowserProfileProbeProgram } from "./vps-browser-profile.ts";
+import { vpsBrowserProfileMount, vpsBrowserProfileSshArgs, prepareVpsBrowserProfileProgram, prepareLocalBrowserProfile, discoverGuestBrowserProfilesProgram, purgeGuestBrowserProfileProgram, retainedBrowserProfilesExist, retainedBrowserProfileProbeProgram, readNativeProfileBinding, saveNativeProfileBinding } from "./vps-browser-profile.ts";
+import { browserRecipientOwnerId, browserRecipientDataDir } from "./browser-profile-scope.ts";
 const run = promisify(execFile);
 
 describe("remote native profile planning", () => {
@@ -160,4 +161,35 @@ it("normalizes inherited default access before private guest use instead of weak
     expect(prepared).toContain("default:group::---"); expect(prepared).toContain("default:other::---");
     expect(await retainedBrowserProfilesExist(source)).toBe(false);
   } finally { await rm(base, { recursive: true, force: true }); }
+});
+
+it("persists a private profile-owned physical binding independently of creator and refuses a different daemon", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "openbot-profile-binding-")), profile = { profileId: "work", partitionId: "shared-work" };
+  const scope = { botId: "creator", profile }, binding = { version: 1 as const, partitionId: profile.partitionId, ownerId: browserRecipientOwnerId(scope), computer: "vps" as const, alias: "fixture-vps", remoteBase: "/srv/openbot-private", daemonId: "fixture-daemon" };
+  try {
+    expect(await readNativeProfileBinding(dataDir, profile, () => {})).toBeUndefined();
+    await saveNativeProfileBinding(dataDir, profile, binding, () => {});
+    expect(await readNativeProfileBinding(dataDir, profile, () => {})).toEqual(binding);
+    const directory = browserRecipientDataDir(dataDir, { botId: "other-member", profile });
+    expect(directory).toBe(browserRecipientDataDir(dataDir, scope));
+    expect((await lstat(join(directory, ".physical-browser.json"))).mode & 0o077).toBe(0);
+    await expect(saveNativeProfileBinding(dataDir, profile, { ...binding, daemonId: "other-daemon" }, () => {})).rejects.toThrow("bound to another desktop");
+    expect(await readNativeProfileBinding(dataDir, { profileId: "other", partitionId: "other-work" }, () => {})).toBeUndefined();
+  } finally { await rm(dataDir, { recursive: true, force: true }); }
+});
+
+it("refuses replaced or partial physical binding records without touching a foreign file", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "openbot-profile-binding-refusal-")), profile = { profileId: "work", partitionId: "shared-work" };
+  const binding = { version: 1 as const, partitionId: profile.partitionId, ownerId: browserRecipientOwnerId({ botId: "member", profile }), computer: "vm" as const, alias: null, remoteBase: null, daemonId: "fixture-daemon" };
+  const { writeFile, readFile } = await import("node:fs/promises");
+  try {
+    await saveNativeProfileBinding(dataDir, profile, binding, () => {});
+    const path = join(browserRecipientDataDir(dataDir, { botId: "member", profile }), ".physical-browser.json"), foreign = join(dataDir, "foreign");
+    await writeFile(foreign, "foreign recipient", { mode: 0o600 }); await rm(path); await symlink(foreign, path);
+    await expect(readNativeProfileBinding(dataDir, profile, () => {})).rejects.toThrow();
+    expect(await readFile(foreign, "utf8")).toBe("foreign recipient");
+    await rm(path); await writeFile(path, '{"version":', { mode: 0o600 });
+    await expect(readNativeProfileBinding(dataDir, profile, () => {})).rejects.toThrow();
+    expect(await readFile(foreign, "utf8")).toBe("foreign recipient");
+  } finally { await rm(dataDir, { recursive: true, force: true }); }
 });

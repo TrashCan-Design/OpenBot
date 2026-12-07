@@ -243,6 +243,12 @@ it.skipIf(Boolean(nativeSmokeSkip))(`verified Obscura 0.2.8 imports native state
     expect((navigated as { isError?: boolean }).isError).not.toBe(true);
     const snapshot = JSON.stringify(await client.rpc("tools/call", { name: "agent_browser_snapshot", arguments: {} }, 5000, current));
     expect(snapshot).toContain("Native fixture"); expect(snapshot).toContain("fixture-storage"); expect(snapshot).toMatch(/@n[0-9a-f]+_e\d+/);
+    const oldRef = snapshot.match(/@n[0-9a-f]+_e\d+/)![0];
+    expect(() => client!.invalidateReferences(() => { throw new Error("revoked actor"); })).toThrow("revoked actor");
+    client.invalidateReferences(current);
+    const rebound = JSON.stringify(await client.rpc("tools/call", { name: "agent_browser_snapshot", arguments: {} }, 5000, current));
+    expect(rebound).toContain("Native fixture"); expect(rebound).toContain("fixture-storage"); expect(rebound).not.toContain(oldRef);
+    await expect(client.rpc("tools/call", { name: "agent_browser_get_text", arguments: { selector: oldRef } }, 5000, current)).rejects.toThrow(/references expired/);
     expect(requests).toBeGreaterThan(0); expect(cookieSeen).toBe(true); expect(secureWithheld).toBe(true); expect(domainSeen).toBe(true);
     const beforeRefusal = requests, refusedTarget = `http://example.org:${address.port}/`;
     await client.hydrate(refusedTarget, current);

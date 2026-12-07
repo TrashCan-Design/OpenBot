@@ -10,7 +10,7 @@ import { GuidedTour } from "@/components/onboarding/GuidedTour";
 import { LiveCallHost } from "@/components/LiveCallHost";
 import { ThreadRefsProvider } from "@/components/ThreadRefs";
 import { initAnalytics } from "@/lib/analytics";
-import { parseComputerHelp } from "@/lib/computer-control";
+import { closeAllNativeDesktopViewers, nativeDesktopViewerStateClosed } from "@/lib/remote-desktop";
 import { Sidebar } from "@/components/Sidebar";
 import { ChatView } from "@/components/ChatView";
 import { GroupView } from "@/components/GroupView";
@@ -251,26 +251,11 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   }, [dispatch]);
 
   useEffect(() => {
-    return window.ogb?.desktopViewer?.onState((viewer) => {
-      if (viewer.open || !viewer.contextId) return;
-      const botId = viewer.contextId;
-      void fetch(`/api/bots/${botId}/computer/control`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "release" }),
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((snap) => {
-          if (snap) dispatch({ type: "computerControl", botId, held: snap.held === true, helpReason: snap.helpReason ?? null, help: parseComputerHelp(snap.help) });
-        })
-        .catch(() => {});
-      void fetch(`/api/bots/${botId}/computer/viewer-close`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: "{}",
-      }).catch(() => {});
+    const dispose = window.ogb?.desktopViewer?.onState((viewer) => {
+      if (!viewer.open && viewer.contextId) void nativeDesktopViewerStateClosed(viewer.contextId).catch(() => {});
     });
-  }, [dispatch]);
+    return () => { dispose?.(); void closeAllNativeDesktopViewers().catch(() => {}); };
+  }, []);
 
   const framed = windowFramed(capabilities);
   const strips = <>

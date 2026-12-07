@@ -11,6 +11,7 @@ import { removeTempDir } from "../testing/cleanup.ts";
 import * as procs from "../procs.ts";
 import * as envPath from "../env-path.ts";
 import * as managedRuntime from "./antigravity-runtime.ts";
+import * as accountMetadata from "./antigravity-account.ts";
 import {
   ANTIGRAVITY_AUTH_PREFIX,
   AntigravityAcpClient,
@@ -163,6 +164,34 @@ describe("Antigravity sign-in lifecycle", () => {
     }
   });
 
+  it("keeps inference readiness when isolated CLI metadata is unavailable and never calls Google from the app", async () => {
+    const fake = fakeRuntime(), fetcher = vi.fn(() => { throw new Error("No application Google API calls"); }); vi.stubGlobal("fetch", fetcher);
+    const instance = await AntigravityDriver.create({ instanceId: "metadata-unavailable", displayName: "Fixture", enabled: true, config: { cli: fake.executable, fullAuto: false }, environment: {} });
+    try { expect(await instance.snapshot()).toMatchObject({ state: "available" }); expect((await instance.snapshot()).account).toBeUndefined(); expect(instance.signOut).toBeUndefined(); expect(fetcher).not.toHaveBeenCalled(); }
+    finally { await instance.dispose(); vi.unstubAllGlobals(); }
+  });
+
+  it("drops metadata completing after the driver was disposed for a configuration change", async () => {
+    const fake = fakeRuntime(); let entered!: () => void, complete!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; }), finish = new Promise<void>(resolve => { complete = resolve; });
+    const metadata = vi.spyOn(accountMetadata, "antigravityMetadata").mockImplementation(async () => { entered(); await finish; return { account: { email: "discarded@example.test", method: "login" }, usage: { groups: [] } }; });
+    const retired = vi.spyOn(accountMetadata, "pauseAntigravityMetadata").mockResolvedValue(() => {});
+    const instance = await AntigravityDriver.create({ instanceId: "metadata-config-change", displayName: "Fixture", enabled: true, config: { cli: fake.executable, fullAuto: false }, environment: {} });
+    const pending = instance.snapshot(); await started; await instance.dispose(); complete();
+    expect((await pending).account).toBeUndefined(); expect(retired).toHaveBeenCalledTimes(1); expect(metadata).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not start authentication after disposal during runtime resolution", async () => {
+    const fake = fakeRuntime(), runtime = await resolveAntigravityRuntime(fake.executable);
+    let entered!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; }), ready = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(managedRuntime, "resolveAntigravityRuntime").mockImplementation(async () => { entered(); await ready; return runtime; });
+    const authenticate = vi.spyOn(AntigravityAuthController.prototype, "start");
+    const instance = await AntigravityDriver.create({ instanceId: "auth-disposed-startup", displayName: "Fixture", enabled: true, config: { cli: fake.executable, fullAuto: false }, environment: {} });
+    const pending = instance.startAuthentication!(); await started; await instance.dispose(); release();
+    await expect(pending).rejects.toThrow("disposed"); expect(authenticate).not.toHaveBeenCalled();
+  });
+
   it("uses the same discovered PATH for readiness and Google sign-in", async () => {
     const fake = fakeRuntime();
     const executable = join(fake.directory, process.platform === "win32" ? "agy_acp_server.exe" : "agy_acp_server.par");
@@ -212,13 +241,13 @@ createInterface({ input: process.stdin }).on('line', line => {
     try {
       const flow = await controller.start(runtime, profile);
       expect(flow.phase).toBe("waiting");
-      if (ending === "cancel") controller.cancel();
+      if (ending === "cancel") await controller.cancel();
       // Let rejected pending RPCs settle: Vitest must see no unhandled rejection.
       await new Promise((resolve) => setTimeout(resolve, 300));
       await expect(controller.complete(flow.flowId!, "http://127.0.0.1:54321/?code=test&state=fixture"))
         .rejects.toThrow(/no longer active/u);
     } finally {
-      controller.cancel();
+      await controller.cancel();
     }
   });
 });

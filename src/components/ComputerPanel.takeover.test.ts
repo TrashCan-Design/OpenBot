@@ -5,6 +5,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Action, AppState, Bot, InstanceInfo } from "@/state/store";
+import { closeAllNativeDesktopViewers } from "@/lib/remote-desktop";
 
 const fixture = vi.hoisted(() => ({
   held: false,
@@ -60,6 +61,7 @@ vi.mock("@/state/store", async (importOriginal) => ({
         fixture.held = true;
         return { held: true, helpReason: null, ...(body.controlLeaseId ? { owned: owned && fixture.owned, acquired: owned } : {}) };
       }
+      if (body.action === "renew" || body.action === "check") return { held: fixture.held, owned: fixture.held && fixture.owned };
       fixture.held = false;
       return { held: false, helpReason: null };
     }
@@ -148,7 +150,7 @@ const heldElsewhere = (held: boolean) => {
   state = { ...state, computerControl: { ...state.computerControl, scout: { held, helpReason: null } } };
   if (root) draw();
 };
-const releases = () => fixture.beacons.filter((beacon) => beacon.url === "/api/bots/scout/computer/control" && beacon.body.action === "release");
+const releases = () => fixture.beacons.filter((beacon) => beacon.url.split("?")[0] === "/api/bots/scout/computer/control" && beacon.body.action === "release");
 
 beforeEach(() => {
   // The panel remembers each conversation's tab (computer-panel-view.ts), so one test's tab must not open the next test on it.
@@ -176,14 +178,15 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body ?? "{}"));
     fixture.beacons.push({ url, body, keepalive: init?.keepalive === true });
-    if (url === "/api/bots/scout/computer/control" && body.action === "release") {
+    if (url.split("?")[0] === "/api/bots/scout/computer/control" && body.action === "release") {
       fixture.held = false;
       setTimeout(() => heldElsewhere(false), 0);
     }
     return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
   }));
 });
-afterEach(() => {
+afterEach(async () => {
+  await closeAllNativeDesktopViewers();
   root?.unmount();
   root = null;
   document.body.innerHTML = "";
@@ -208,7 +211,7 @@ describe("taking control of a Local VM", () => {
     await open(makeBot({ computer: "vm" }));
     await press("Take control");
     await press("Hand control back");
-    expect(fixture.controls.at(-1)).toEqual({ action: "release" });
+    expect(fixture.controls.at(-1)).toEqual({ action: "release", controlLeaseId: fixture.controls[0]!.controlLeaseId });
     expect(liveDesktop()).toBeNull();
     expect(button("Take control")).toBeDefined();
   });
@@ -228,7 +231,7 @@ describe("taking control of a Local VM", () => {
     root!.unmount();
     root = null;
     expect(releases(), "closing the panel left the bot waiting").toEqual([
-      { url: "/api/bots/scout/computer/control", body: { action: "release", controlLeaseId: lease }, keepalive: true },
+      { url: "/api/bots/scout/computer/control?threadId=thread", body: { action: "release", controlLeaseId: lease }, keepalive: true },
     ]);
 
     fixture.beacons = [];
@@ -252,10 +255,11 @@ describe("taking control of a Local VM", () => {
     heldElsewhere(true);
     await open(makeBot({ computer: "vm" }));
     await press("Full screen");
-    await shownLive();
+    await settle();
+    expect(liveDesktop()).toBeNull();
     root!.unmount();
     root = null;
-    expect(releases()).toEqual([]);
+    expect(releases()).toEqual([{ url: "/api/bots/scout/computer/control?threadId=thread", body: { action: "release", controlLeaseId: fixture.controls[0]!.controlLeaseId }, keepalive: true }]);
   });
 
   it("a hand-back from elsewhere ends the live view once it lasts, and a flicker does not", async () => {
@@ -321,11 +325,26 @@ describe("taking control of other computers", () => {
     expect(fixture.beacons.some((beacon) => beacon.url.startsWith("/api/bots/scout/computer/viewer-close"))).toBe(true);
   });
 
+  it("keeps the current native viewer recognized after an older window's delayed close event", async () => {
+    let onState: ((state: { open: boolean; contextId: string | null }) => void) | undefined;
+    window.ogb!.desktopViewer!.onState = listener => { onState = listener; return () => { onState = undefined; }; };
+    await open(makeBot({ computer: "cloud" })); await press("Take control");
+    const nativeOpen = vi.mocked(window.ogb!.desktopViewer!.open), first = nativeOpen.mock.calls[0]![2];
+    flushSync(() => onState!({ open: true, contextId: first })); await settle();
+    await press("Take control");
+    const second = nativeOpen.mock.calls[1]![2]; expect(second).not.toBe(first);
+    flushSync(() => onState!({ open: true, contextId: second })); await settle();
+    const screenshots = () => fixture.posts.filter(path => path === "/api/bots/scout/computer/screenshot").length;
+    const before = screenshots();
+    flushSync(() => onState!({ open: false, contextId: first })); await settle(); expect(screenshots()).toBe(before);
+    flushSync(() => onState!({ open: false, contextId: second })); await settle(); expect(screenshots()).toBeGreaterThan(before);
+  });
+
   it("a cloud computer's provider-hosted desktop still opens in the app's own viewer window", async () => {
     await open(makeBot({ computer: "cloud" }));
     await press("Take control");
     expect(liveDesktop()).toBeNull();
     expect(fixture.posts).toContain("/api/bots/scout/computer/join");
-    expect(window.ogb!.desktopViewer!.open).toHaveBeenCalledWith("https://desktop.invalid/scout", "Scout's live desktop", "scout");
+    expect(window.ogb!.desktopViewer!.open).toHaveBeenCalledWith("https://desktop.invalid/scout", "Scout's live desktop", expect.stringMatching(/^desktop-[a-f0-9]{36}$/));
   });
 });

@@ -1,3 +1,4 @@
+import { invalidateAntigravityMetadata, pauseAntigravityMetadata } from "./antigravity-account.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
@@ -115,10 +116,12 @@ export function antigravityProfileDirectory(instanceId: string, baseDir = DATA_D
 /** A removed account's Google sign-in goes with its profile, so no refresh token outlives the account. Best effort:
  * the account is already gone from the config, and Windows refuses while a retiring process still holds a file. */
 export async function removeAntigravityProfile(instanceId: string, baseDir = DATA_DIR): Promise<void> {
-  await rm(antigravityProfileDirectory(instanceId, baseDir), { recursive: true, force: true, maxRetries: 4, retryDelay: 250 })
-    .catch((error) => {
+  const directory = antigravityProfileDirectory(instanceId, baseDir), resume = await pauseAntigravityMetadata(join(directory, "antigravity-acp", "acp_token.json"));
+  try {
+    await rm(directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 }).catch((error) => {
       console.warn(`antigravity: could not remove a removed account's profile: ${error instanceof Error ? error.message : String(error)}`);
     });
+  } finally { resume(); }
 }
 
 /** An isolated Google profile per instance; foreign Google credentials are stripped so the account
@@ -650,9 +653,16 @@ export interface AntigravityAuthStart {
   expiresAt: string | null;
 }
 
+interface AuthAttempt {
+  client?: AntigravityAcpClient;
+  resumeMetadata?: () => void;
+  canceled: boolean;
+  ready: Promise<void>;
+  retired?: Promise<void>;
+}
 interface AuthFlow {
   id: string;
-  client: AntigravityAcpClient;
+  attempt: AuthAttempt;
   completed: Promise<void>;
   pending: { redirectUri: string; state: string };
   expiresAt: number;
@@ -660,73 +670,88 @@ interface AuthFlow {
 
 export class AntigravityAuthController {
   private flow: AuthFlow | null = null;
+  private attempts = new Set<AuthAttempt>();
+  private generation = 0;
+
+  private retire(attempt: AuthAttempt): Promise<void> {
+    if (attempt.retired) return attempt.retired;
+    const retirement = (async () => {
+      await attempt.ready;
+      if (attempt.client && !await attempt.client.closeAndWait()) throw new Error("Antigravity sign-in process retirement could not be verified.");
+      attempt.resumeMetadata?.(); this.attempts.delete(attempt);
+      if (this.flow?.attempt === attempt) this.flow = null;
+    })();
+    attempt.retired = retirement;
+    void retirement.catch(() => { if (attempt.retired === retirement) attempt.retired = undefined; });
+    return retirement;
+  }
+
+  private async cancelAttempts(): Promise<void> {
+    this.flow = null;
+    for (const attempt of this.attempts) attempt.canceled = true;
+    await Promise.all([...this.attempts].map(attempt => this.retire(attempt)));
+  }
 
   async start(runtime: AntigravityRuntime, profile: AntigravityProfile): Promise<AntigravityAuthStart> {
-    this.cancel();
+    const generation = ++this.generation;
+    await this.cancelAttempts();
+    if (generation !== this.generation) throw new Error("Google sign-in was canceled.");
+    let ready!: () => void;
+    const attempt: AuthAttempt = { canceled: false, ready: new Promise<void>(resolve => { ready = resolve; }) };
+    const current = () => !attempt.canceled && generation === this.generation;
+    this.attempts.add(attempt);
     let foundUrl!: (value: ReturnType<typeof parseAntigravityAuthorizationUrl>) => void;
     let failUrl!: (error: Error) => void;
-    const urlPromise = new Promise<ReturnType<typeof parseAntigravityAuthorizationUrl>>((resolveUrl, reject) => {
-      foundUrl = resolveUrl;
-      failUrl = reject;
-    });
-    const client = new AntigravityAcpClient(runtime, profile, profile.directory, (url) => {
-      try { foundUrl(parseAntigravityAuthorizationUrl(url)); }
-      catch (error) { failUrl(error instanceof Error ? error : new Error(String(error))); }
-    });
+    const urlPromise = new Promise<ReturnType<typeof parseAntigravityAuthorizationUrl>>((resolveUrl, reject) => { foundUrl = resolveUrl; failUrl = reject; });
+    void urlPromise.catch(() => {});
     try {
+      attempt.resumeMetadata = await pauseAntigravityMetadata(profile.tokenPath);
+      if (!current()) throw new Error("Google sign-in was canceled.");
+      const client = new AntigravityAcpClient(runtime, profile, profile.directory, url => {
+        try { foundUrl(parseAntigravityAuthorizationUrl(url)); }
+        catch (error) { failUrl(error instanceof Error ? error : new Error(String(error))); }
+      });
+      attempt.client = client; ready();
       await client.initialize();
-      const authenticated = client.request("authenticate", { methodId: "oauth-personal" }, AUTH_TIMEOUT_MS);
+      if (!current()) throw new Error("Google sign-in was canceled.");
+      const authenticated = client.request("authenticate", { methodId: "oauth-personal" }, AUTH_TIMEOUT_MS).then(async () => {
+        await invalidateAntigravityMetadata(profile.tokenPath);
+      });
+      const completed = authenticated.finally(() => this.retire(attempt));
+      void completed.catch(() => {});
       let startupTimer: ReturnType<typeof setTimeout> | undefined;
       const startupTimeout = new Promise<never>((_resolve, reject) => {
         startupTimer = setTimeout(() => reject(new Error("Google sign-in did not start in time.")), STARTUP_TIMEOUT_MS);
         startupTimer.unref?.();
       });
       const outcome = await Promise.race([
-        urlPromise.then((request) => ({ kind: "url" as const, request })),
-        authenticated.then(() => ({ kind: "done" as const })),
+        urlPromise.then(request => ({ kind: "url" as const, request })),
+        completed.then(() => ({ kind: "done" as const })),
         startupTimeout,
-      ]).finally(() => {
-        if (startupTimer) clearTimeout(startupTimer);
-      });
-      if (outcome.kind === "done") {
-        client.close();
-        return { phase: "succeeded", flowId: null, authorizationUrl: null, expiresAt: null };
-      }
-      const flow: AuthFlow = {
-        id: randomUUID(),
-        client,
-        completed: authenticated,
-        pending: { redirectUri: outcome.request.redirectUri, state: outcome.request.state },
-        expiresAt: Date.now() + AUTH_TIMEOUT_MS,
-      };
+      ]).finally(() => { if (startupTimer) clearTimeout(startupTimer); });
+      if (!current()) throw new Error("Google sign-in was canceled.");
+      if (outcome.kind === "done") return { phase: "succeeded", flowId: null, authorizationUrl: null, expiresAt: null };
+      const flow: AuthFlow = { id: randomUUID(), attempt, completed, pending: { redirectUri: outcome.request.redirectUri, state: outcome.request.state }, expiresAt: Date.now() + AUTH_TIMEOUT_MS };
       this.flow = flow;
-      void authenticated.finally(() => {
-        if (this.flow === flow) this.flow = null;
-        client.close();
-      }).catch(() => {});
-      return {
-        phase: "waiting",
-        flowId: flow.id,
-        authorizationUrl: outcome.request.authorizationUrl,
-        expiresAt: new Date(flow.expiresAt).toISOString(),
-      };
+      void completed.finally(() => { if (this.flow === flow) this.flow = null; }).catch(() => {});
+      return { phase: "waiting", flowId: flow.id, authorizationUrl: outcome.request.authorizationUrl, expiresAt: new Date(flow.expiresAt).toISOString() };
     } catch (error) {
-      client.close();
-      throw error;
+      ready(); await this.retire(attempt); throw error;
     }
   }
 
   async complete(flowId: string, callbackUrl: string): Promise<void> {
     const flow = this.flow;
     if (!flow || flow.id !== flowId || Date.now() >= flow.expiresAt) {
+      if (flow && Date.now() >= flow.expiresAt) { flow.attempt.canceled = true; await this.retire(flow.attempt); }
       throw new Error("This Google sign-in is no longer active. Start again.");
     }
     await forwardAntigravityCallback(validateAntigravityCallbackUrl(flow.pending, callbackUrl));
     await flow.completed;
   }
 
-  cancel(): void {
-    this.flow?.client.close();
-    this.flow = null;
+  async cancel(): Promise<void> {
+    this.generation++;
+    await this.cancelAttempts();
   }
 }

@@ -68,6 +68,31 @@ describe("which engine runs a session", () => {
 });
 
 describe("the runtime router", () => {
+  it("preserves page data and embedded selector text while scoping only snapshot reference tokens", async () => {
+    const { old, runtime } = engines(), qute = { ...AGENT_BROWSER, env: { ...AGENT_BROWSER.env, AGENT_BROWSER_NAMESPACE: "qutebrowser" } };
+    runtime.rebindProfile("s");
+    old.agentRpc.mockImplementation(async (_session, _spec, _method, params, current) => { current?.(); return { content: [{ type: "text", text: (params as { name: string }).name === "agent_browser_snapshot" ? '- button "contact bob@e1.example [ref=e9]" [ref=e1]' : "contact bob@e1.example ref=e2" }] } as unknown as string; });
+    expect(await runtime.agentRpc("s", qute, "tools/call", { name: "agent_browser_get_text" })).toEqual({ content: [{ type: "text", text: "contact bob@e1.example ref=e2" }] });
+    await runtime.agentRpc("s", qute, "tools/call", { name: "agent_browser_click", arguments: { selector: '[href="mailto:bob@e1.example"]' } });
+    expect(old.agentRpc.mock.calls.at(-1)![3]).toEqual({ name: "agent_browser_click", arguments: { selector: '[href="mailto:bob@e1.example"]' } });
+    const snapshot = await runtime.agentRpc("s", qute, "tools/call", { name: "agent_browser_snapshot" }) as { content: Array<{ text: string }> };
+    expect(snapshot.content[0]!.text).toMatch(/^- button "contact bob@e1.example \[ref=e9\]" \[ref=@p[a-f0-9]+_e1\]$/);
+  });
+
+  it("scopes shared Qute refs to the admitted actor and refuses earlier or raw refs before dispatch", async () => {
+    const { old, runtime } = engines();
+    const qute = { ...AGENT_BROWSER, env: { ...AGENT_BROWSER.env, AGENT_BROWSER_NAMESPACE: "qutebrowser" } };
+    old.agentRpc.mockImplementation(async (_session, _spec, _method, _params, current) => { current?.(); return { content: [{ type: "text", text: '- button "Send" [ref=e1]' }] } as unknown as string; });
+    runtime.rebindProfile("s");
+    const snapshot = await runtime.agentRpc("s", qute, "tools/call", { name: "agent_browser_snapshot" }) as { content: Array<{ text: string }> };
+    const ref = snapshot.content[0]!.text.match(/@p[a-f0-9]+_e1/)![0];
+    await runtime.agentRpc("s", qute, "tools/call", { name: "agent_browser_click", arguments: { selector: ref } });
+    expect(old.agentRpc.mock.calls.at(-1)![3]).toEqual({ name: "agent_browser_click", arguments: { selector: "@e1" } });
+    runtime.rebindProfile("s");
+    for (const selector of [ref, "@e1"]) expect(await runtime.agentRpc("s", qute, "tools/call", { name: "agent_browser_click", arguments: { selector } })).toMatchObject({ isError: true });
+    expect(old.agentRpc).toHaveBeenCalledTimes(2);
+  });
+
   it("sends a new-engine session's calls to the browser service and every other to agent-browser", async () => {
     const { old, chrome, runtime } = engines();
     await expect(runtime.agentRpc("s", CHROME, "tools/call", { name: "agent_browser_open" })).resolves.toBe("chrome");

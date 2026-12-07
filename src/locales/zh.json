@@ -1,4 +1,5 @@
 {
+  "browser.control.readOnly": "只读",
   "connectedWorkspaces.localTitle": "这台电脑上的环境",
   "connectedWorkspaces.missing": "不存在",
   "connectedWorkspaces.current": "当前",
