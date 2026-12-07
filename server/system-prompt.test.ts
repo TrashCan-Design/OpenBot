@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { soulSystemPrompt } from "./bot-folder.ts";
 import { BUILT_IN_BROWSER_SYSTEM_PROMPT } from "./browser-engine.ts";
+import { CHROME_BROWSER_SYSTEM_PROMPT } from "./browser/prompt.ts";
 import {
   longCommandsPrompt,
   buildSystemPrompt,
@@ -196,6 +197,11 @@ describe("computerPrompt", () => {
       expect(computerPrompt(kind).indexOf(SANDBOX_DESKTOP_INPUT)).toBeLessThan(computerPrompt(kind).indexOf(SIGN_IN_PROMPT));
     }
     expect(SANDBOX_DESKTOP_INPUT).toContain('delivery_mode "foreground" for keys, typing, scrolling and pixel clicks');
+    expect(SANDBOX_DESKTOP_INPUT).toContain("Obscura");
+    expect(SANDBOX_DESKTOP_INPUT).toContain("Qutebrowser");
+    expect(SANDBOX_DESKTOP_INPUT).toContain("agent_browser_*");
+    expect(SANDBOX_DESKTOP_INPUT).not.toContain('firefox "<url>"');
+    expect(SANDBOX_DESKTOP_INPUT).not.toContain("execute `firefox");
     expect(computerPrompt("local")).not.toContain(SANDBOX_DESKTOP_INPUT);
     expect(computerPrompt("box")).not.toContain(SANDBOX_DESKTOP_INPUT);
   });
@@ -208,6 +214,8 @@ describe("computerPrompt", () => {
     expect(computerPrompt("vm-shared")).toContain("a shared, isolated Cua sandbox");
     expect(computerPrompt("box")).toContain("You control the assigned cloud computer");
     expect(computerPrompt("vps")).toContain("self-hosted remote Linux computer");
+    expect(computerPrompt("vps")).toContain("This is the user's own VPS");
+    expect(computerPrompt("vps")).not.toMatch(/\bBoat\b/);
     expect(computerPrompt("local")).toContain("act on the user's computer");
     for (const kind of ["vm-private", "vm-shared", "box", "vps", "local"] as const) {
       expect(computerPrompt(kind).endsWith(SIGN_IN_PROMPT)).toBe(true);
@@ -309,7 +317,19 @@ describe("shared sentences", () => {
     expect(TRIGGER_PROMPT).toContain("give follow_up only when they asked for something to be done at that moment");
     expect(TRIGGER_PROMPT).not.toMatch(/pending|explicitly asks/);
     expect(CREDENTIAL_PROMPT).toContain("secure credential request");
+    expect(CREDENTIAL_PROMPT).toContain("select_computer");
+    expect(CREDENTIAL_PROMPT).not.toMatch(/\bBoat\b/);
     expect(CREDENTIAL_PROMPT).not.toContain("applied immediately");
+  });
+
+  it("describes dual-engine Obscura and Qutebrowser routing with Chrome fallback in the browser prompt", () => {
+    expect(CHROME_BROWSER_SYSTEM_PROMPT.startsWith(" ")).toBe(true);
+    expect(CHROME_BROWSER_SYSTEM_PROMPT.endsWith(SIGN_IN_PROMPT)).toBe(true);
+    expect(CHROME_BROWSER_SYSTEM_PROMPT).not.toContain("a real Chrome");
+    expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain("Obscura");
+    expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain("Qutebrowser");
+    expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain(":hint all");
+    expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain("Chrome");
   });
 });
 

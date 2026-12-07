@@ -139,6 +139,17 @@ describe("dual browser host caller authorization", () => {
     expect(resolve).not.toHaveBeenCalled(); expect(claimBrowser).not.toHaveBeenCalled();
   });
 
+  it("refuses non-team shared native profiles before routing, claiming or probing for both agents and viewers", async () => {
+    const provider = dual(), resolve = vi.fn(provider.resolve); provider.resolve = resolve;
+    const claimBrowser = vi.fn(() => true), { host, active, bots } = setup("dual", { dualBrowser: provider, claimBrowser });
+    (bots[0] as { browserProfile?: string }).browserProfile = "work";
+    const t = freshTurn(); active.set(t.threadId, t.generation);
+    await expect(host.browserIntegration("scout", "work", t, "member:p_ada")).rejects.toThrow("Shared native browser profiles are available only to team conversations");
+    await expect(host.browserViewerSpec("scout", "work", "member:p_ada", () => {}, t.threadId)).rejects.toThrow("Shared native browser profiles are available only to team conversations");
+    await expect(host.prepareBrowserViewer("scout", "work", "member:p_ada", () => {}, t.threadId)).rejects.toThrow("Shared native browser profiles are available only to team conversations");
+    expect(resolve).not.toHaveBeenCalled(); expect(claimBrowser).not.toHaveBeenCalled();
+  });
+
   it("prepares the assigned named recipient and revokes a viewer after the bot changes profiles", async () => {
     const provider = dual(), prepare = vi.fn(provider.prepare); provider.prepare = prepare;
     const { host, active, bots } = setup("dual", { dualBrowser: provider, claimBrowser: () => true });
