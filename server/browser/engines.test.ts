@@ -361,4 +361,19 @@ describe("runtime router thrown failures", () => {
     await normal.runtime.agentRpc("s", AGENT_BROWSER, "tools/call", {});
     expect(onError).not.toHaveBeenCalled();
   });
+
+  it("evicts profile epoch on confirmed close only when not rebound concurrently", async () => {
+    const { old, chrome, runtime } = engines();
+    const qute = { ...AGENT_BROWSER, env: { ...AGENT_BROWSER.env, AGENT_BROWSER_NAMESPACE: "qutebrowser" } };
+    let releaseClose!: () => void;
+    chrome.service.close.mockImplementationOnce(() => new Promise<undefined>((resolve) => { releaseClose = () => resolve(undefined); }));
+    runtime.rebindProfile("s");
+    const closing = runtime.close("s");
+    runtime.rebindProfile("s");
+    releaseClose();
+    await closing;
+    old.agentRpc.mockImplementationOnce(async (_session, _spec, _method, _params, current) => { current?.(); return { content: [{ type: "text", text: '- button "Send" [ref=e1]' }] } as unknown as string; });
+    const res = await runtime.agentRpc("s", qute, "tools/call", { name: "agent_browser_snapshot" }) as { content: Array<{ text: string }> };
+    expect(res.content[0]!.text).toMatch(/@p[a-f0-9]+_e1/);
+  });
 });

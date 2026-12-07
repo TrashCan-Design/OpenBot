@@ -46,11 +46,15 @@ export async function discoverExistingPerBotLocalVms(
     runtime: Runtime,
     target: LocalVmTarget,
   ) => Promise<boolean> = containerComputerExists,
+  targetsFor: (bot: LocalVmInventoryBot) => readonly LocalVmTarget[] = (bot) => [perBotLocalVmTarget(bot.id)],
 ): Promise<ExistingPerBotLocalVm[]> {
-  const candidates = [...new Map(bots.map((bot) => {
-    const target = perBotLocalVmTarget(bot.id);
-    return [target.key, { bot, target }] as const;
-  })).values()];
+  const deduped = new Map<string, ExistingPerBotLocalVm>();
+  for (const bot of bots) {
+    for (const target of targetsFor(bot)) {
+      if (!deduped.has(target.key)) deduped.set(target.key, { bot, target });
+    }
+  }
+  const candidates = [...deduped.values()];
   const existing = await Promise.all(
     candidates.map(({ target }) => exists(runtime, target)),
   );

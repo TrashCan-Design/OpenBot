@@ -499,4 +499,12 @@ describe("browsers on one computer", () => {
     expect(service.profiles()).toHaveLength(0);
     expect(dataDir).toBeTruthy();
   });
+
+  it("reports runs() as false once the underlying browser transport disconnects", async () => {
+    const { service, call, target, backend } = setup();
+    await call("agent_browser_open", { url: "https://example.com/form" });
+    expect(service.runs(target.session)).toBe(true);
+    backend.chrome.close();
+    expect(service.runs(target.session)).toBe(false);
+  });
 });

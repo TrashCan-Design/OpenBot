@@ -218,13 +218,21 @@ export async function captureBrowserProfileData(lock: BrowserProfileDataLock, cu
         catch (error) { if (missing(error)) { guard(); removed = true; return; } throw error; }
         throw new Error("The absent shared browser recipient was replaced.");
       }
-      const captured = recipient, entries: PinnedProfileEntry[] = [];
+      const captured = recipient, entries: PinnedProfileEntry[] = [], workspaceRoots: PinnedProfileEntry[] = [];
+      const workspaceDirNames = new Set(["vm-homes", "workspace"]);
       const inspect = async (directory: PinnedProfileEntry, depth: number): Promise<void> => {
         guard(); await verify(directory); guard();
         const names = await checked(fs.readdir(descriptorPath(directory))); guard();
         if (depth > 32 || entries.length + names.length > 1024) throw new Error("The shared browser cleanup tree exceeds its safety bound.");
         for (const name of names) {
-          guard(); const entry = await open(name, directory); guard(); entries.push(entry);
+          guard();
+          if (depth === 0 && workspaceDirNames.has(name)) {
+            const workspaceRoot = await open(name, directory); guard();
+            if (!workspaceRoot.directory) throw new Error("The shared browser cleanup entry is not privately owned.");
+            workspaceRoots.push(workspaceRoot);
+            continue;
+          }
+          const entry = await open(name, directory); guard(); entries.push(entry);
           if (entry.directory) await inspect(entry, depth + 1);
         }
       };
@@ -239,11 +247,81 @@ export async function captureBrowserProfileData(lock: BrowserProfileDataLock, cu
         guard(); await verify(entry); guard();
         await checked(entry.directory ? fs.rmdir(entryPath(entry)) : fs.unlink(entryPath(entry))); guard();
       }
+      const permissionDenied = (error: unknown) => ["EACCES", "EPERM", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "");
+      const streamDeleteWorkspace = async (directory: PinnedProfileEntry): Promise<boolean> => {
+        guard(); await verify(directory); guard();
+        const names = await checked(fs.readdir(descriptorPath(directory))); guard();
+        let allRemoved = true;
+        for (let offset = 0; offset < names.length; offset += 64) {
+          const batch = names.slice(offset, offset + 64);
+          for (const name of batch) {
+            guard(); await verify(directory); guard();
+            const childPath = `${descriptorPath(directory)}/${name}`;
+            let named: Awaited<ReturnType<typeof fs.lstat>>;
+            try { named = await checked(fs.lstat(childPath, { bigint: true })); }
+            catch (error) { if (missing(error)) continue; throw error; }
+            if (named.isDirectory()) {
+              let childHandle: fs.FileHandle;
+              try {
+                childHandle = await fs.open(childPath, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+              } catch (error) {
+                guard();
+                if (missing(error)) continue;
+                if (permissionDenied(error)) { allRemoved = false; continue; }
+                throw error;
+              }
+              guard();
+              let childEmpty = false;
+              try {
+                let held = await checked(childHandle.stat({ bigint: true }));
+                const childMount = await mount(childHandle, guard);
+                if (held.dev !== named.dev || held.ino !== named.ino || held.dev !== directory.dev || childMount !== directory.mount) throw new Error("The shared browser cleanup entry or mount changed.");
+                if (held.uid === BigInt(process.getuid!()) && (held.mode & 0o700n) !== 0o700n) {
+                  await checked(childHandle.chmod(Number(held.mode & 0o777n) | 0o700));
+                  held = await checked(childHandle.stat({ bigint: true }));
+                }
+                const subEntry: PinnedProfileEntry = { parent: directory, name, handle: childHandle, dev: held.dev, ino: held.ino, mode: held.mode, uid: held.uid, mount: childMount, directory: true };
+                childEmpty = await streamDeleteWorkspace(subEntry);
+              } finally {
+                await childHandle.close();
+              }
+              guard();
+              if (childEmpty) {
+                try { await checked(fs.rmdir(childPath)); }
+                catch (error) { if (!missing(error)) { if (permissionDenied(error)) allRemoved = false; else throw error; } }
+              } else {
+                allRemoved = false;
+              }
+            } else {
+              try { await checked(fs.unlink(childPath)); }
+              catch (error) { if (!missing(error)) { if (permissionDenied(error)) allRemoved = false; else throw error; } }
+            }
+          }
+        }
+        return allRemoved;
+      };
+      let workspaceRetained = false;
+      for (const workspaceRoot of workspaceRoots) {
+        try {
+          const empty = await streamDeleteWorkspace(workspaceRoot);
+          guard(); await verify(workspaceRoot); guard();
+          if (empty) {
+            try { await checked(fs.rmdir(entryPath(workspaceRoot))); }
+            catch (error) { if (!missing(error)) { if (permissionDenied(error)) workspaceRetained = true; else throw error; } }
+          } else {
+            workspaceRetained = true;
+          }
+        } catch (error) {
+          if (permissionDenied(error)) workspaceRetained = true;
+          else throw error;
+        }
+      }
       guard(); await verify(captured); guard();
       let bindingRemoved = false;
       try {
         if (binding) { await verify(binding); guard(); await fs.unlink(entryPath(binding)); bindingRemoved = true; guard(); }
-        await fs.rmdir(entryPath(captured)); removed = true; guard();
+        if (!workspaceRetained) await fs.rmdir(entryPath(captured));
+        removed = true; guard();
       } catch (error) {
         if (bindingRemoved && !removed && bindingBytes) {
           try {

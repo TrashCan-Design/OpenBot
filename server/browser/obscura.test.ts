@@ -45,6 +45,23 @@ describe("native process environment", () => {
       expect(() => obscuraProcessEnv({ SSL_CERT_FILE: ca })).toThrow(/trusted host/);
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
+  it("inspects Windows DACL/owner privacy and fails closed when process.getuid is unavailable or ACLs cannot be proved", async () => {
+    const directory = await mkdtemp("/tmp/openbot-native-env-win32-"); await chmod(directory, 0o700);
+    try {
+      const ca = `${directory}/roots.pem`; await writeFile(ca, "fixture-public-ca", { mode: 0o600 });
+      // On win32 without an explicit verifier (or when PowerShell fails on non-Windows), fail closed.
+      expect(() => obscuraProcessEnv({ SSL_CERT_FILE: ca }, { platform: "win32" })).toThrow(/trusted host/);
+      expect(() => obscuraProcessEnv({ SSL_CERT_FILE: ca }, { platform: "win32", isWin32Private: () => false })).toThrow(/trusted host/);
+      expect(obscuraProcessEnv({ SSL_CERT_FILE: ca, SSL_CERT_DIR: directory }, { platform: "win32", isWin32Private: () => true })).toMatchObject({ SSL_CERT_FILE: ca, SSL_CERT_DIR: directory });
+      const descriptor = Object.getOwnPropertyDescriptor(process, "getuid");
+      Object.defineProperty(process, "getuid", { value: undefined, configurable: true });
+      try {
+        expect(() => obscuraProcessEnv({ SSL_CERT_FILE: ca }, { platform: "linux" })).toThrow(/trusted host/);
+      } finally {
+        if (descriptor) Object.defineProperty(process, "getuid", descriptor);
+      }
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
 });
 
 describe("native MCP adapter contract", () => {

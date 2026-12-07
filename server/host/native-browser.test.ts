@@ -1,13 +1,27 @@
 import { describe, expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
-import { mkdtemp, writeFile, readFile, rm, lstat } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, rm, lstat, chmod } from "node:fs/promises";
 import { createServer, createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { nativeGuestIsSafe, createNativeBrowserProvider, qutebrowserRuntimeSpec, qutebrowserGuestPrograms, openPrivateGuestProxy, approvedNativeController, waitForNativeProfileDesktopReady } from "./native-browser.ts";
+
+const { vpsRunnerHook } = vi.hoisted(() => ({ vpsRunnerHook: { fn: null as null | ((command: string, args: string[], env: NodeJS.ProcessEnv, options: { input?: string; timeoutMs?: number; termGraceMs?: number } | undefined, actual: (command: string, args: string[], env: NodeJS.ProcessEnv, options?: { input?: string; timeoutMs?: number; termGraceMs?: number }) => Promise<{ stdout: string; stderr: string }>) => Promise<{ stdout: string; stderr: string }>) } }));
+vi.mock("../vps-tunnel.ts", async () => {
+  const actual = await vi.importActual<typeof import("../vps-tunnel.ts")>("../vps-tunnel.ts");
+  return {
+    ...actual,
+    runVpsCommand: (command: string, args: string[], env: NodeJS.ProcessEnv, options?: { input?: string; timeoutMs?: number; termGraceMs?: number }) =>
+      vpsRunnerHook.fn ? vpsRunnerHook.fn(command, args, env, options, actual.runVpsCommand) : actual.runVpsCommand(command, args, env, options),
+  };
+});
+
+import { nativeGuestIsSafe, createNativeBrowserProvider, qutebrowserRuntimeSpec, qutebrowserGuestPrograms, openPrivateGuestProxy, approvedNativeController, waitForNativeProfileDesktopReady, provisionNativeProfileGuest } from "./native-browser.ts";
 import { spawnCli, killCliTree } from "../procs.ts";
-import { perBotLocalVmTarget, OPENBOT_MANAGED_LABEL, OPENBOT_DRIVER_LABEL, OPENBOT_BASE_IMAGE_LABEL, OPENBOT_IMAGE_LAYER_LABEL, OPENBOT_WORKSPACE_LABEL, OPENBOT_TARGET_LABEL, BASE_IMAGE_DIGEST, CUA_DRIVER_VERSION, IMAGE, type CommandRunner } from "../container-computer.ts";
+import { perBotLocalVmTarget, OPENBOT_MANAGED_LABEL, OPENBOT_DRIVER_LABEL, OPENBOT_BASE_IMAGE_LABEL, OPENBOT_IMAGE_LAYER_LABEL, OPENBOT_WORKSPACE_LABEL, OPENBOT_TARGET_LABEL, BASE_IMAGE_DIGEST, CUA_DRIVER_VERSION, IMAGE, IMAGE_LAYER_VERSION, MANAGED_LABEL, DRIVER_LABEL, BASE_IMAGE_LABEL, IMAGE_LAYER_LABEL, managedImageDockerfile, type CommandRunner } from "../container-computer.ts";
+import { browserRecipientDataDir, browserRecipientOwnerId } from "../browser-profile-scope.ts";
+import { vpsBrowserProfileMount } from "../vps-browser-profile.ts";
+import { OPENBOT_VPS_MANAGED_LABEL, OPENBOT_VPS_CONTAINER_LABEL, OPENBOT_VPS_VIEWER_LABEL, vpsContainerName } from "../vps-computer.ts";
 
 const context = { botId: "fixture", session: "bot-fixture", threadId: "fixture-thread", dataDir: "/fixture" };
 const run = promisify(execFile);
@@ -109,6 +123,179 @@ describe("native profile desktop cold readiness", () => {
     const failure = expect(waitForNativeProfileDesktopReady(runner, f.target, () => { if (!live) throw new Error("generation changed"); })).rejects.toThrow("generation changed");
     await started; live = false; resolve(); await failure;
     expect(f.calls.at(-1)!.args).toContain("health_report");
+  });
+
+  it("forwards stdin Dockerfile input when provisioning a cold VPS profile desktop", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "openbot-native-vps-prov-"));
+    await chmod(dataDir, 0o700);
+    const profile = { profileId: "work", partitionId: "p-vps-cold" };
+    const ownerId = browserRecipientOwnerId({ botId: "profile", profile });
+    const containerName = vpsContainerName(ownerId);
+    const cfg = { vps: { sshAlias: "prod-vps", browserDataDir: "/var/lib/openbot-vps" } };
+    const mount = vpsBrowserProfileMount(cfg, ownerId)!;
+    const imageId = `sha256:${"d".repeat(64)}`;
+    let built = false, created = false;
+    const buildInputs: (string | undefined)[] = [];
+    vpsRunnerHook.fn = async (command, args, env, options, actual) => {
+      if (command === "ssh") {
+        return { stdout: JSON.stringify({ source: mount.source, owner: 1000 }), stderr: "" };
+      }
+      if (command !== "/usr/bin/docker" && command !== "/usr/local/bin/docker") {
+        return actual(command, args, env, options);
+      }
+      if (args.includes("info")) return { stdout: JSON.stringify("daemon-vps-1"), stderr: "" };
+      if (args.includes("image") && args.includes("inspect")) {
+        if (!built) throw new Error(`No such image: ${IMAGE}`);
+        return { stdout: JSON.stringify([{ Id: imageId, Config: { Labels: { [MANAGED_LABEL]: "1", [DRIVER_LABEL]: CUA_DRIVER_VERSION, [BASE_IMAGE_LABEL]: BASE_IMAGE_DIGEST, [IMAGE_LAYER_LABEL]: IMAGE_LAYER_VERSION } } }]), stderr: "" };
+      }
+      if (args.includes("pull")) return { stdout: "pulled\n", stderr: "" };
+      if (args.includes("build")) {
+        buildInputs.push(options?.input);
+        built = true;
+        return { stdout: "built\n", stderr: "" };
+      }
+      if (args.includes("inspect")) {
+        if (!created) throw new Error(`No such object: ${containerName}`);
+        return {
+          stdout: JSON.stringify([{
+            Id: "e".repeat(64),
+            Image: imageId,
+            State: { Running: true },
+            Config: {
+              Image: IMAGE,
+              Env: ["VNC_PW=secret1234"],
+              Labels: {
+                [OPENBOT_VPS_MANAGED_LABEL]: "1", [OPENBOT_VPS_CONTAINER_LABEL]: containerName, [OPENBOT_VPS_VIEWER_LABEL]: "1",
+                [MANAGED_LABEL]: "1", [DRIVER_LABEL]: CUA_DRIVER_VERSION, [BASE_IMAGE_LABEL]: BASE_IMAGE_DIGEST, [IMAGE_LAYER_LABEL]: IMAGE_LAYER_VERSION,
+              },
+            },
+            HostConfig: { NetworkMode: "bridge", Privileged: false, CapDrop: ["ALL"], CapAdd: ["SETUID", "SETGID"], IpcMode: "private", CgroupnsMode: "private", Binds: [], VolumesFrom: [], PortBindings: {}, PublishAllPorts: false },
+            NetworkSettings: { Ports: {}, Networks: { bridge: { IPAddress: "172.17.0.9" } } },
+            Mounts: [{ Type: "bind", Source: mount.source, Destination: mount.destination, RW: true }],
+          }]),
+          stderr: "",
+        };
+      }
+      if (args.includes("run")) { created = true; return { stdout: containerName, stderr: "" }; }
+      if (args.includes("exec")) {
+        if (args.at(-1) === "--version") return { stdout: `cua-driver ${CUA_DRIVER_VERSION}`, stderr: "" };
+        if (args.includes("status")) return { stdout: "running", stderr: "" };
+        if (args.includes("health_report")) return { stdout: JSON.stringify({ schema_version: "1", overall: "ok", checks: [] }), stderr: "" };
+        if (args.includes("get_desktop_state")) return { stdout: "{}", stderr: "" };
+      }
+      throw new Error(`Unexpected VPS command: ${command} ${args.join(" ")}`);
+    };
+    try {
+      await provisionNativeProfileGuest({
+        dataDir,
+        profile,
+        computer: "vps",
+        cfg,
+        vpsAlias: "prod-vps",
+        vpsSsh: { path: process.env.PATH ?? "/usr/bin:/bin", configPath: "/tmp/ssh-cfg" },
+      }, () => {});
+      expect(buildInputs).toEqual([managedImageDockerfile()]);
+    } finally {
+      vpsRunnerHook.fn = null;
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces vmLifecycle capacity/registration and shares one 60s provisioning deadline across status, run, and readiness", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "openbot-native-vm-prov-"));
+    await chmod(dataDir, 0o700);
+    const profile = { profileId: "work", partitionId: "p-vm-cap" };
+    const scope = { botId: "profile", profile };
+    const ownerId = browserRecipientOwnerId(scope);
+    const recipientDir = browserRecipientDataDir(dataDir, scope);
+    const target = perBotLocalVmTarget(ownerId, recipientDir);
+    const imageId = `sha256:${"f".repeat(64)}`;
+    const events: string[] = [];
+    let running = false, unhealthy = false, slowRun = false;
+    let onRunEntered: (() => void) | undefined;
+
+    vpsRunnerHook.fn = async (command, args, env, options, actual) => {
+      if (command !== "/usr/bin/docker" && command !== "/usr/local/bin/docker") {
+        return actual(command, args, env, options);
+      }
+      if (args[0] === "info") return { stdout: args.includes("{{json .ID}}") ? JSON.stringify("daemon-local-1") : "29.9.2", stderr: "" };
+      if (args[0] === "image" && args[1] === "inspect") {
+        return { stdout: JSON.stringify([{ Id: imageId, Config: { Labels: { [MANAGED_LABEL]: "1", [DRIVER_LABEL]: CUA_DRIVER_VERSION, [BASE_IMAGE_LABEL]: BASE_IMAGE_DIGEST, [IMAGE_LAYER_LABEL]: IMAGE_LAYER_VERSION } } }]), stderr: "" };
+      }
+      if (args[0] === "inspect") {
+        if (!running) throw new Error("No such object");
+        return {
+          stdout: JSON.stringify([{
+            Config: {
+              Image: IMAGE,
+              Env: ["VNC_PW=secret1234"],
+              Labels: {
+                [OPENBOT_MANAGED_LABEL]: "1", [OPENBOT_DRIVER_LABEL]: CUA_DRIVER_VERSION, [OPENBOT_BASE_IMAGE_LABEL]: BASE_IMAGE_DIGEST,
+                [OPENBOT_IMAGE_LAYER_LABEL]: IMAGE_LAYER_VERSION, [OPENBOT_WORKSPACE_LABEL]: "1", [OPENBOT_TARGET_LABEL]: target.label,
+              },
+            },
+            Image: imageId,
+            State: { Running: true },
+            HostConfig: { Privileged: false, CapDrop: ["ALL"], CapAdd: ["SETUID", "SETGID"], IpcMode: "private", CgroupnsMode: "private", PortBindings: {} },
+            NetworkSettings: { Ports: {} },
+            Mounts: [
+              { Type: "bind", Source: target.workspaceDir, Destination: "/home/cua/workspace", RW: true },
+              { Type: "bind", Source: target.quteProfile!.source, Destination: target.quteProfile!.destination, RW: true },
+            ],
+          }]),
+          stderr: "",
+        };
+      }
+      if (args[0] === "run") {
+        events.push("run");
+        onRunEntered?.();
+        if (slowRun) await new Promise((resolve) => setTimeout(resolve, 35_000));
+        running = true;
+        return { stdout: target.containerName, stderr: "" };
+      }
+      if (args.includes("--version")) return { stdout: `cua-driver ${CUA_DRIVER_VERSION}`, stderr: "" };
+      if (args.includes("status")) return { stdout: "running", stderr: "" };
+      if (args.includes("health_report")) return { stdout: JSON.stringify({ schema_version: "1", overall: unhealthy ? "error" : "ok", checks: [] }), stderr: "" };
+      if (args.includes("tail")) return { stdout: "", stderr: "" };
+      throw new Error(`Unexpected local command: ${args.join(" ")}`);
+    };
+
+    try {
+      await expect(provisionNativeProfileGuest({
+        dataDir, profile, computer: "vm", cfg: {},
+        vmLifecycle: {
+          acquireProvision: () => { events.push("acquire"); return () => events.push("release"); },
+          assertWithinMaxInstances: async () => { events.push("check-max"); throw new Error("max instances reached"); },
+          noteTarget: () => events.push("note"),
+        },
+      }, () => {})).rejects.toThrow("max instances reached");
+      expect(events).toEqual(["acquire", "check-max", "release"]);
+
+      events.length = 0;
+      await provisionNativeProfileGuest({
+        dataDir, profile, computer: "vm", cfg: {},
+        vmLifecycle: {
+          acquireProvision: () => { events.push("acquire"); return () => events.push("release"); },
+          assertWithinMaxInstances: async () => { events.push("check-max"); },
+          noteTarget: (noted) => events.push(`note:${noted.key}`),
+        },
+      }, () => {});
+      expect(events).toEqual(["acquire", "check-max", "run", "release", `note:${target.key}`]);
+
+      running = false; unhealthy = true; slowRun = true;
+      const runEntered = new Promise<void>((resolve) => { onRunEntered = resolve; });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const base = performance.now();
+      const failure = expect(provisionNativeProfileGuest({ dataDir, profile, computer: "vm", cfg: {} }, () => {})).rejects.toThrow("within 60 seconds");
+      await runEntered;
+      await vi.runAllTimersAsync();
+      await failure;
+      expect(performance.now() - base).toBe(60_000);
+    } finally {
+      vi.useRealTimers();
+      vpsRunnerHook.fn = null;
+      await rm(dataDir, { recursive: true, force: true });
+    }
   });
 });
 

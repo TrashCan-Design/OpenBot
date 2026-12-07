@@ -321,8 +321,8 @@ export class BrowserService {
   }
 
   #unused(profile: ProfileState, idleMs: number): boolean {
-    return profile.run !== null && !profile.starting && !profile.stopping && profile.calls === 0
-      && profile.control.owner === null && profile.control.agents === 0 && !this.#lanes.held(profile.key) && Date.now() - profile.lastUsed >= idleMs;
+    return profile.run !== null && !profile.run.closing && !profile.starting && !profile.stopping && profile.calls === 0
+      && profile.control.owner === null && !profile.control.closing && !profile.control.releasing && profile.control.agents === 0 && profile.control.humans === 0 && !this.#lanes.held(profile.key) && Date.now() - profile.lastUsed >= idleMs;
   }
 
   /** The least recently used unwatched idle browser makes room; with none, the call waits, then is told why it cannot start. */
@@ -343,7 +343,7 @@ export class BrowserService {
 
   runs(session: string): boolean {
     const profile = this.#bySession(session);
-    return Boolean(profile && (profile.run || profile.starting));
+    return Boolean(profile && ((profile.run && !profile.run.closing && profile.run.browser.connected) || profile.starting));
   }
 
   /** Closes a session's browser now unless a call, an agent or a person is using it. */
@@ -377,7 +377,10 @@ export class BrowserService {
     const profile = this.#profiles.get(key);
     if (profile) {
       await this.#stop(profile, null, { erase: true });
-      this.#profiles.delete(key);
+      const closedEpoch = profile.epoch;
+      if (this.#profiles.get(key) === profile && profile.epoch === closedEpoch && !profile.run && !profile.starting && !profile.opening) {
+        this.#profiles.delete(key);
+      }
       this.#holds.drop(profile.session);
     } else {
       this.#eraseFiles(key);

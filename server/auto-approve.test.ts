@@ -87,12 +87,14 @@ describe("autoVerdict", () => {
   });
 
   it("allows a web search under Approve for me, by the tool's bare name", () => {
-    for (const tool of ["WebSearch", "web_search", "mcp__claude__WebSearch", "search_web"]) {
+    for (const tool of ["WebSearch", "web_search", "mcp__claude__WebSearch", "mcp__agent_browser__web_search", "mcp__my.server-1__WebSearch", "search_web"]) {
       expect(autoVerdict("auto", tool), tool).toEqual({
         approve: `approved ${tool} (web search)`,
         source: "web-search",
       });
     }
+    expect(autoVerdict("auto", "mcp__server__nested__web_search")).toEqual({ approve: null, source: "native-approval" });
+    expect(autoVerdict("full", "mcp__agent_browser__ask_user")).toEqual({ approve: null, source: "no-grant" });
   });
 
   it("still cards a fetch, a bare search, and a command under Approve for me", () => {

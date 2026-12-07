@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ContainerComputerStatus, LocalVmTarget } from "./container-computer.ts";
-import { createLocalVmUpdater, localVmUpdateNeed, vpsDesktopOutdated } from "./desktop-updates.ts";
+import { createLocalVmUpdater, localVmUpdateNeed, recoverLocalVms, vpsDesktopOutdated } from "./desktop-updates.ts";
 
 const status = (over: Partial<ContainerComputerStatus>) => ({
   runtime: "docker", daemonUp: true, image: true, imageMatches: true, managed: true, container: "running",
@@ -98,5 +98,32 @@ describe("createLocalVmUpdater", () => {
     expect(announced).toHaveLength(1);
     expect(announced[0]).toMatch(/^Updating this bot's desktop to the new version/);
     held = false;
+  });
+});
+
+describe("recoverLocalVms", () => {
+  it("enumerates profile-owned VM targets during startup recovery even in shared mode", async () => {
+    const profileTarget: LocalVmTarget = { key: "bot:profile-1", containerName: "openbot-computer-profile-1", workspaceDir: "/nonexistent-profile", viewerPort: null, label: "profile-1" };
+    const seen = new Set<string>();
+    const noted: string[] = [];
+    const armed: string[] = [];
+    await recoverLocalVms({
+      mode: "shared",
+      seats: 1,
+      bots: [],
+      seen,
+      profileTargets: [profileTarget, profileTarget],
+      runtimeStatus: async () => ({ runtime: "docker", available: ["docker"], daemonUp: true }),
+      exists: async (_runtime, target) => target.key === profileTarget.key,
+      status: async (target) => ({
+        runtime: "docker", daemonUp: true, image: true, imageMatches: true,
+        managed: true, container: "running", create_supported: true, ready: true, problem: null,
+        target_key: target.key,
+      } as ContainerComputerStatus),
+      note: (target) => noted.push(target.key),
+      armIdle: (target) => armed.push(target.key),
+    });
+    expect(noted).toEqual(["shared", "bot:profile-1"]);
+    expect(armed).toEqual(["shared", "bot:profile-1"]);
   });
 });

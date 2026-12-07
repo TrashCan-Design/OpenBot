@@ -139,7 +139,7 @@ export class ChromeEngine {
   }
 
   #running(): boolean {
-    return this.service.profiles().some((profile) => profile.run || profile.starting) || this.#registry.list().length > 0;
+    return this.service.profiles().some((profile) => Boolean(profile.run && !profile.run.closing && profile.run.browser.connected) || Boolean(profile.starting)) || this.#registry.list().length > 0;
   }
 
   /** Whether this engine ever made a profile in this data folder. */
@@ -160,8 +160,10 @@ export class ChromeEngine {
   async erase(request: { kind: "bot" | "profile"; id: string; partitionId: string }): Promise<boolean> {
     const key = request.kind === "bot" ? `bot:${request.id}` : `shared:${request.partitionId}`;
     if (!this.#everUsed()) return true;
+    const targetSessions = [...this.#targets.entries()].filter(([, value]) => value === key).map(([session]) => session);
     try {
       await this.service.erase(key);
+      for (const session of targetSessions) if (this.#targets.get(session) === key) this.#targets.delete(session);
       return true;
     } catch (error) {
       this.#options.log?.(`browser cleanup: could not erase ${key}: ${error instanceof Error ? error.message : String(error)}`);
@@ -288,11 +290,17 @@ export class RuntimeRouter {
   }
 
   async close(session: string): Promise<void> {
+    const closedEpoch = this.#profileEpochs.get(session);
     await Promise.all([this.#chrome.service.close(session), this.#old.close(session)]);
+    if (closedEpoch !== undefined && this.#profileEpochs.get(session) === closedEpoch) this.#profileEpochs.delete(session);
   }
 
   async closeAll(): Promise<void> {
+    const closedEpochs = new Map(this.#profileEpochs);
     await Promise.all([this.#chrome.close(), this.#old.closeAll()]);
+    for (const [session, epoch] of closedEpochs) {
+      if (this.#profileEpochs.get(session) === epoch) this.#profileEpochs.delete(session);
+    }
   }
 }
 

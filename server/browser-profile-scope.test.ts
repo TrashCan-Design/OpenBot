@@ -235,6 +235,30 @@ describe.skipIf(process.platform !== "linux")("explicit shared recipient cleanup
     await expect(withBrowserProfileDataLock(alias, first.profile, () => {}, async () => "unexpected")).rejects.toThrow(/canonical/);
     expect(await readdir(dataDir)).toEqual([]);
   });
+  it("separates secret-state cleanup from workspace files so >1,024 workspace entries, symlinks, and mode diffs never block profile deletion", async () => {
+    const dataDir = await root(), directory = await prepareBrowserRecipientDataDir(dataDir, first, () => {});
+    const external = await root();
+    await writeFile(join(external, "retained"), "outside", { mode: 0o600 });
+    await mkdir(join(directory, "auth-vault"), { mode: 0o700 });
+    await writeFile(join(directory, "auth-vault", "session.enc"), "ciphertext", { mode: 0o600 });
+    await writeFile(join(directory, ".physical-browser.json"), "binding", { mode: 0o600 });
+    const home = join(directory, "vm-homes", "guest-home");
+    await mkdir(home, { recursive: true, mode: 0o700 });
+    await symlink(external, join(home, "linked-dir"));
+    await writeFile(join(home, "public-mode.txt"), "readable", { mode: 0o644 });
+    const readonlySub = join(home, "ro-sub");
+    await mkdir(readonlySub, { mode: 0o700 });
+    await writeFile(join(readonlySub, "file"), "inside-ro", { mode: 0o600 });
+    await chmod(readonlySub, 0o500);
+    for (let batch = 0; batch < 12; batch++) {
+      const sub = join(home, `batch-${batch}`);
+      await mkdir(sub, { mode: 0o700 });
+      await Promise.all(Array.from({ length: 100 }, (_, i) => writeFile(join(sub, `f-${i}`), "x", { mode: 0o644 })));
+    }
+    await removeProfile(dataDir);
+    await expect(lstat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(join(external, "retained"), "utf8")).toBe("outside");
+  });
   it("keeps FIFO ownership through a cancelled waiter and releases failed transactions", async () => {
     const dataDir = await root(), entered = deferred(), finish = deferred(), order: string[] = []; let live = true;
     const firstRun = withBrowserProfileDataLock(dataDir, first.profile, () => {}, async () => { entered.resolve(); await finish.promise; order.push("first"); });

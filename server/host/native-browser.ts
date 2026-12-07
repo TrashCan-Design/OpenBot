@@ -14,7 +14,7 @@ import { createObscuraSession, resolveObscuraBinary, obscuraProcessEnv, purgeObs
 import type { NativeProfileAclTools } from "../browser/native-state.ts";
 import { browserEgress } from "../browser/egress/registry.ts";
 import { openQutebrowserExportTransport } from "../browser-dual-transport.ts";
-import { IMAGE, OPENBOT_IMAGE_LAYER_LABEL, dockerSecurityIsHardened, imageLabelsMatch, containerOwnershipLabelsMatch, qutebrowserProfileMount, perBotLocalVmTarget, containerComputerAction, containerComputerStatus, type CommandRunner, type LocalVmTarget } from "../container-computer.ts";
+import { IMAGE, OPENBOT_IMAGE_LAYER_LABEL, dockerSecurityIsHardened, imageLabelsMatch, containerOwnershipLabelsMatch, qutebrowserProfileMount, perBotLocalVmTarget, containerComputerAction, containerComputerStatus, type CommandRunner, type ContainerComputerStatus, type LocalVmTarget, type Runtime } from "../container-computer.ts";
 import { OPENBOT_VPS_CONTAINER_LABEL, OPENBOT_VPS_MANAGED_LABEL, vpsContainerName, vpsDockerArgs, vpsComputerAction } from "../vps-computer.ts";
 import { vpsBrowserProfileMount, purgeGuestBrowserProfileProgram, discoverGuestBrowserProfilesProgram, retainedBrowserProfilesExist, readNativeProfileBinding, saveNativeProfileBinding, type NativeProfileBinding } from "../vps-browser-profile.ts";
 import { DATA_DIR, vpsSshAlias, type AppConfig } from "../config.ts";
@@ -153,14 +153,15 @@ export interface NativeBrowserProviderOptions {
   key32?: Buffer;
   obscuraCandidates?: readonly string[];
   aclTools?: NativeProfileAclTools;
+  vmLifecycle?: NativeProfileVmLifecycle;
 }
 
 function guestArgs(guest: Guest, command: readonly string[], interactive = false): string[] {
   return [...guest.prefix, "exec", ...(interactive ? ["-i"] : []), "-u", "cua", guest.id, ...command];
 }
 function guestCliEnv(path = augmentedPath()) { return { PATH: path, ...(process.env.HOME ? { HOME: process.env.HOME } : {}), ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}) }; }
-function nativeCommand(command: string, args: string[], env: NodeJS.ProcessEnv, timeout: number) {
-  return runVpsCommand(command, args, env, { timeoutMs: Math.max(1, timeout - 1250), termGraceMs: 250 });
+function nativeCommand(command: string, args: string[], env: NodeJS.ProcessEnv, timeout: number, input?: string) {
+  return runVpsCommand(command, args, env, { timeoutMs: Math.max(1, timeout - 1250), termGraceMs: 250, ...(input !== undefined ? { input } : {}) });
 }
 async function guestDocker(guest: Guest, args: string[], timeout = 5_000): Promise<string> {
   return (await nativeCommand(guest.command, [...guest.prefix, ...args], guest.env, timeout)).stdout;
@@ -324,14 +325,22 @@ async function cdpProxy(guest: Guest, port: number, path: string, record: Record
   } };
 }
 
-export interface NativeProfileGuestOptions { dataDir: string; profile: BrowserProfileIdentity; computer: "vm" | "vps"; cfg: AppConfig; vpsAlias?: string | null; vpsSsh?: VpsSshSetup }
+export interface NativeProfileVmLifecycle {
+  /** Acquires the host's per-bot VM provisioning gate before creating a missing container. */
+  acquireProvision?(target: LocalVmTarget): (() => void) | Promise<() => void>;
+  /** Enforces the host's per-bot/profile VM limit before creating a missing container. */
+  assertWithinMaxInstances?(runtime: Runtime, target: LocalVmTarget): Promise<void>;
+  /** Registers a provisioned/started VM target with the host's seen/idle tracking. */
+  noteTarget?(target: LocalVmTarget, status?: ContainerComputerStatus): void;
+}
+
+export interface NativeProfileGuestOptions { dataDir: string; profile: BrowserProfileIdentity; computer: "vm" | "vps"; cfg: AppConfig; vpsAlias?: string | null; vpsSsh?: VpsSshSetup; vmLifecycle?: NativeProfileVmLifecycle }
 
 export function provisionNativeProfileGuest(input: NativeProfileGuestOptions, current: () => void): Promise<void> {
   return withBrowserProfileDataLock(input.dataDir, input.profile, current, () => provisionNativeProfileGuestOwned(input, current));
 }
 
-export async function waitForNativeProfileDesktopReady(runner: CommandRunner, target: LocalVmTarget, current: () => void): Promise<void> {
-  const deadline = performance.now() + 60_000;
+export async function waitForNativeProfileDesktopReady(runner: CommandRunner, target: LocalVmTarget, current: () => void, deadline = performance.now() + 60_000): Promise<void> {
   const check = () => {
     current();
     if (performance.now() >= deadline) throw new Error("The shared browser desktop did not become ready within 60 seconds.");
@@ -363,19 +372,47 @@ async function provisionNativeProfileGuestOwned(input: NativeProfileGuestOptions
   const daemonId: unknown = JSON.parse((await nativeCommand(command, [...prefix, "info", "--format", "{{json .ID}}"], env, 5000)).stdout); current();
   const binding: NativeProfileBinding = { version: 1, partitionId: input.profile.partitionId, ownerId, computer: input.computer, alias: remote ? input.vpsAlias! : null, remoteBase: remote ? input.cfg.vps!.browserDataDir! : null, daemonId: daemonId as string };
   await saveNativeProfileBinding(input.dataDir, input.profile, binding, current); current();
-  if (remote) await vpsComputerAction("provision", { ...input.cfg, browserEngine: { ...input.cfg.browserEngine, engine: "dual" }, vps: { ...input.cfg.vps, sshAlias: input.vpsAlias! } }, ownerId, async (args, settings) => { current(); const result = await nativeCommand(command, args, env, settings?.timeoutMs ?? 120_000); current(); return result; }, ssh);
+  if (remote) await vpsComputerAction("provision", { ...input.cfg, browserEngine: { ...input.cfg.browserEngine, engine: "dual" }, vps: { ...input.cfg.vps, sshAlias: input.vpsAlias! } }, ownerId, async (args, settings) => { current(); const result = await nativeCommand(command, args, env, settings?.timeoutMs ?? 120_000, settings?.input); current(); return result; }, ssh);
   else {
     const target = perBotLocalVmTarget(ownerId, dataDir);
-    const runner: CommandRunner = async (binary, args, timeout = 10_000) => {
+    const deadline = performance.now() + 60_000;
+    const withinBudget = () => {
       current();
+      if (performance.now() >= deadline) throw new Error("The shared browser desktop did not become ready within 60 seconds.");
+    };
+    const runner: CommandRunner = async (binary, args, timeout = 10_000) => {
+      withinBudget();
       if (binary === "/usr/bin/which") { if (args[0] !== "docker") throw new Error("Unverified native runtime."); return { stdout: command }; }
       if (binary !== "docker" && binary !== command) throw new Error("Unverified native runtime.");
-      const result = await nativeCommand(command, args, env, timeout); current(); return result;
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) throw new Error("The shared browser desktop did not become ready within 60 seconds.");
+      const result = await nativeCommand(command, args, env, Math.min(timeout, remaining)); withinBudget(); return result;
     };
-    let status = await containerComputerStatus(runner, "linux", target); current();
-    if (status.container === "missing") { status = await containerComputerAction("run", runner, "linux", target); current(); }
-    else if (status.container === "stopped") { status = await containerComputerAction("start", runner, "linux", target); current(); }
-    if (!status.ready) await waitForNativeProfileDesktopReady(runner, target, current);
+    let status = await containerComputerStatus(runner, "linux", target); withinBudget();
+    if (status.container === "missing") {
+      const releaseProvision = await input.vmLifecycle?.acquireProvision?.(target);
+      try {
+        withinBudget();
+        status = await containerComputerStatus(runner, "linux", target); withinBudget();
+        if (status.container === "missing") {
+          if (status.runtime) await input.vmLifecycle?.assertWithinMaxInstances?.(status.runtime, target);
+          withinBudget();
+          status = await containerComputerAction("run", runner, "linux", target); withinBudget();
+        } else if (status.container === "stopped") {
+          status = await containerComputerAction("start", runner, "linux", target); withinBudget();
+        }
+      } finally {
+        releaseProvision?.();
+      }
+    } else if (status.container === "stopped") {
+      status = await containerComputerAction("start", runner, "linux", target); withinBudget();
+    }
+    input.vmLifecycle?.noteTarget?.(target, status);
+    if (!status.ready) {
+      await waitForNativeProfileDesktopReady(runner, target, current, deadline);
+      const readyStatus = await containerComputerStatus(runner, "linux", target, { skipFrameWait: true }).catch(() => undefined);
+      input.vmLifecycle?.noteTarget?.(target, readyStatus ?? { ...status, ready: true });
+    }
   }
   current();
 }
@@ -579,7 +616,7 @@ export function createNativeBrowserProvider(options: NativeBrowserProviderOption
   const provisionProfileOwned = async (context: DualBrowserContext, current: () => void): Promise<void> => {
     if (!context.profile) throw new Error("Explicit browser profile provisioning requires a profile recipient.");
     const computer = computerFor(context), alias = computer === "vps" ? options.vpsAlias ? options.vpsAlias(context.botId) : vpsSshAlias(options.cfg) : null;
-    await provisionNativeProfileGuestOwned({ dataDir: context.dataDir, profile: context.profile, computer: computer === "vps" ? "vps" : "vm", cfg: options.cfg, vpsAlias: alias, vpsSsh: ssh }, current);
+    await provisionNativeProfileGuestOwned({ dataDir: context.dataDir, profile: context.profile, computer: computer === "vps" ? "vps" : "vm", cfg: options.cfg, vpsAlias: alias, vpsSsh: ssh, vmLifecycle: options.vmLifecycle }, current);
   };
   const prepareOwned = async (backend: DualBrowserBackend, context: DualBrowserContext, spec: BrowserSpawnSpec, current: () => void): Promise<void> => {
       current();

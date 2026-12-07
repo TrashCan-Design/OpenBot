@@ -2,6 +2,7 @@
 // them by itself: prepare the new image once, then recreate each old desktop while nothing uses it, keeping its durable folder
 // and website sign-ins. Until then the bot's own place is unavailable: a turn never moves its work to this computer instead.
 import {
+  containerComputerExists,
   containerRuntimeStatus,
   localVmWorkspaceExists,
   perBotLocalVmTarget,
@@ -9,6 +10,7 @@ import {
   SHARED_LOCAL_VM_TARGET,
   type ContainerComputerStatus,
   type LocalVmTarget,
+  type Runtime,
 } from "./container-computer.ts";
 import { discoverExistingPerBotLocalVms, discoverExistingPoolLocalVms, shouldArmLocalVmIdle, type LocalVmInventoryBot } from "./local-vm-inventory.ts";
 import { keepFirefoxProfileBeforeRemove, keepInstalledAppsBeforeRemove } from "./local-vm-profiles.ts";
@@ -235,6 +237,10 @@ export async function recoverLocalVms(input: {
   status(target: LocalVmTarget): Promise<ContainerComputerStatus | null>;
   note(target: LocalVmTarget, status: ContainerComputerStatus | null): void;
   armIdle(target: LocalVmTarget): void;
+  profileTargets?: readonly LocalVmTarget[];
+  discoverTargetsFor?(bot: LocalVmInventoryBot): readonly LocalVmTarget[];
+  runtimeStatus?: typeof containerRuntimeStatus;
+  exists?: (runtime: Runtime, target: LocalVmTarget) => Promise<boolean>;
 }): Promise<void> {
   const settle = async (targets: LocalVmTarget[]) => {
     const statuses = await Promise.all(targets.map((target) => input.status(target)));
@@ -243,15 +249,34 @@ export async function recoverLocalVms(input: {
       if (shouldArmLocalVmIdle(statuses[index])) input.armIdle(target);
     });
   };
-  if (input.mode === "shared") return settle([SHARED_LOCAL_VM_TARGET]);
-  const workspaces = input.mode === "pool"
-    ? Array.from({ length: input.seats }, (_, seat) => poolLocalVmTarget(seat))
-    : input.bots.map((bot) => perBotLocalVmTarget(bot.id));
+  const uniqueProfiles = [...new Map((input.profileTargets ?? []).map((target) => [target.key, target])).values()];
+  const targetsFor = input.discoverTargetsFor ?? ((bot: LocalVmInventoryBot) => [perBotLocalVmTarget(bot.id)]);
+  const workspaces = input.mode === "shared"
+    ? uniqueProfiles
+    : [
+        ...(input.mode === "pool"
+          ? Array.from({ length: input.seats }, (_, seat) => poolLocalVmTarget(seat))
+          : input.bots.flatMap((bot) => targetsFor(bot))),
+        ...uniqueProfiles,
+      ];
   for (const target of workspaces) if (localVmWorkspaceExists(target)) input.seen.add(target.key);
-  const runtime = await containerRuntimeStatus().catch(() => null);
+  if (input.mode === "shared") {
+    await settle([SHARED_LOCAL_VM_TARGET]);
+    if (uniqueProfiles.length === 0) return;
+  }
+  const runtime = await (input.runtimeStatus ?? containerRuntimeStatus)().catch(() => null);
   if (!runtime?.runtime || !runtime.daemonUp) return;
-  const existing = input.mode === "pool"
-    ? await discoverExistingPoolLocalVms(input.seats, runtime.runtime).catch(() => [])
-    : (await discoverExistingPerBotLocalVms(input.bots, runtime.runtime).catch(() => [])).map(({ target }) => target);
-  await settle(existing);
+  const exists = input.exists ?? containerComputerExists;
+  const base = input.mode === "shared"
+    ? []
+    : input.mode === "pool"
+      ? await discoverExistingPoolLocalVms(input.seats, runtime.runtime, exists).catch(() => [])
+      : (await discoverExistingPerBotLocalVms(input.bots, runtime.runtime, exists, targetsFor).catch(() => [])).map(({ target }) => target);
+  const seenKeys = new Set(base.map((target) => target.key));
+  const missingProfiles = uniqueProfiles.filter((target) => !seenKeys.has(target.key));
+  const existingProfiles = missingProfiles.length > 0
+    ? (await Promise.all(missingProfiles.map((target) => exists(runtime.runtime!, target).catch(() => false))))
+        .flatMap((present, index) => (present ? [missingProfiles[index]!] : []))
+    : [];
+  await settle([...base, ...existingProfiles]);
 }

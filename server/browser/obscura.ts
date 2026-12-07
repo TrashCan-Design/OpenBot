@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import * as fs from "node:fs/promises";
@@ -18,15 +19,49 @@ const pins = [
 ] as const;
 const verified = new Map<string, string>();
 
-export function obscuraProcessEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+function win32EntryIsPrivate(path: string): boolean {
+  try {
+    const command = [
+      "$ErrorActionPreference = 'Stop'",
+      "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+      "$acl = Get-Acl -LiteralPath $env:OPENBOT_TLS_PATH",
+      "$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
+      "$allowed = @($me, 'S-1-5-18', 'S-1-5-32-544')",
+      "$bad = $acl.Access | Where-Object {",
+      "  $_.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and",
+      "  ($_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value -notin $allowed)",
+      "}",
+      "if ($owner -ne $me -or $bad) { exit 1 }",
+    ].join("; ");
+    execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], {
+      env: { ...process.env, OPENBOT_TLS_PATH: path },
+      stdio: "ignore",
+      timeout: 3000,
+      windowsHide: true,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function obscuraProcessEnv(
+  overrides: NodeJS.ProcessEnv = {},
+  options?: { platform?: NodeJS.Platform; isWin32Private?: (path: string) => boolean },
+): NodeJS.ProcessEnv {
   const base = browserRuntimeEnv({});
   const env = Object.fromEntries(Object.entries(base).map(([name, value]) => [name, overrides[name] ?? value]));
+  const platform = options?.platform ?? process.platform;
   for (const name of ["SSL_CERT_FILE", "SSL_CERT_DIR"] as const) {
     const value = overrides[name]?.trim();
     if (!value) continue;
     if (!isAbsolute(value)) throw new Error("Native TLS trust settings require absolute host paths.");
     const path = realpathSync(value), stat = lstatSync(path);
-    if ((name === "SSL_CERT_FILE" ? !stat.isFile() || stat.size > 16 * 1024 * 1024 : !stat.isDirectory()) || (stat.uid !== 0 && stat.uid !== process.getuid?.()) || (stat.mode & 0o022) !== 0) throw new Error("Native TLS trust settings require trusted host entries.");
+    const shapeOk = name === "SSL_CERT_FILE" ? stat.isFile() && stat.size <= 16 * 1024 * 1024 : stat.isDirectory();
+    const privateOk = platform === "win32"
+      ? (options?.isWin32Private ?? win32EntryIsPrivate)(path)
+      : typeof process.getuid === "function" && (stat.uid === 0 || stat.uid === process.getuid()) && (stat.mode & 0o022) === 0;
+    if (!shapeOk || !privateOk) throw new Error("Native TLS trust settings require trusted host entries.");
     env[name] = path;
   }
   return env;
@@ -111,7 +146,6 @@ async function retireNativeProfile(directory: string, owner: NativeProfileProces
   if (resolveObscuraBinary([owner.executable]) !== owner.executable) throw new Error("Native process retirement requires the qualified executable pair.");
   const executable = await fs.lstat(owner.executable, { bigint: true }), lifetime = await fs.lstat(`${directory}.lock`, { bigint: true });
   for (const [signal, budget] of [["SIGTERM", 1500], ["SIGKILL", 1000]] as const) {
-    authority(current); if (!await ownedNativeProcess(owner, directory, executable, lifetime)) return;
     authority(current); if (!await ownedNativeProcess(owner, directory, executable, lifetime)) return;
     try { process.kill(owner.pid, signal); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
     const until = performance.now() + budget;
