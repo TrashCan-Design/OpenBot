@@ -52,6 +52,8 @@ export interface ChromeEngineOptions {
   idleMs(): number;
   egressNotice(key: string): string | null;
   log?: (line: string) => void;
+  onClosing?(target: BrowserTarget): (() => void) | undefined;
+  onStarted?(target: BrowserTarget): void;
 }
 
 /** The new engine: one Chrome launcher (no agent-browser wrapper), the browser service, its live views and its sweep. */
@@ -100,6 +102,8 @@ export class ChromeEngine {
       maxRunning,
       idleMs: options.idleMs,
       egressNotice: options.egressNotice,
+      onClosing: options.onClosing,
+      onStarted: options.onStarted,
       ...(options.log ? { log: options.log } : {}),
     });
     this.live = new LiveV1({ service: this.service, target: (session) => this.target(session) });

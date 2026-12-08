@@ -161,6 +161,14 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     egressPort: (key) => browserEgress.open(key),
     egressNotice: (key) => browserEgress.takeNotice(key),
     idleMs,
+    onClosing: target => {
+      const previous = usedBrowserSessions.get(target.session);
+      if (!previous || chromeTarget(target.session, previous)?.key !== target.key) return;
+      return () => { if (usedBrowserSessions.get(target.session) === previous) usedBrowserSessions.delete(target.session); };
+    },
+    onStarted: target => {
+      if (!usedBrowserSessions.has(target.session)) usedBrowserSessions.set(target.session, chromeEngine.spec(target.session, target.key));
+    },
     log: (line) => console.warn(line),
   });
   const lendRefusal = deps.lendRefusal ?? ((): LendRefusal => "unproven");
@@ -361,12 +369,14 @@ export function createBrowserHost(deps: BrowserHostDeps) {
       if (botId && existsSync(join(DATA_DIR, "auth-vault"))) await deleteBrowserAuthVault(DATA_DIR, botId, session, current);
       temporaryBrowserSessions.delete(key); usedBrowserSessions.delete(session); return;
     }
-    temporaryBrowserSessions.delete(key);
-    usedBrowserSessions.delete(session);
     if (chromeTarget(session, spec)) {
       await chromeEngine.service.close(session);
+      if (usedBrowserSessions.get(session) === spec) usedBrowserSessions.delete(session);
+      if (!usedBrowserSessions.has(session) && temporaryBrowserSessions.get(key) === session) temporaryBrowserSessions.delete(key);
       return;
     }
+    temporaryBrowserSessions.delete(key);
+    usedBrowserSessions.delete(session);
     const engine = browserEngineStatus();
     if (engine.kind !== "ready") return;
     const closed = await clearBrowserSessionState(engine.binaryPath, session, {
@@ -600,6 +610,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     if (!chromeTarget(session, spec)) { const closed = await closeBrowserSession(spec.command, browserRuntimeEnv({ ...spec.env, AGENT_BROWSER_SESSION: session })); current?.(); return closed; }
     await chromeEngine.service.close(session);
     current?.();
+    if (usedBrowserSessions.get(session) === spec) usedBrowserSessions.delete(session);
     return true;
   }
   /** After browserEngine.engine changed: viewers reconnect and each bot's next call starts its browser on the engine now chosen. */
@@ -607,10 +618,10 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     browserLive.closeAll();
     for (const [session, spec] of usedBrowserSessions) {
       if (attachesToChrome(spec.env)) continue;
-      usedBrowserSessions.delete(session);
       void closeBrowser(session, spec).then((closed) => {
+        if (closed && usedBrowserSessions.get(session) === spec) usedBrowserSessions.delete(session);
         if (!closed) console.warn(`browser ${session}: could not close it after the browser engine changed`);
-      });
+      }).catch(() => console.warn(`browser ${session}: could not close it after the browser engine changed`));
     }
     if (browserEngineKind(cfg) !== "chrome") void chromeEngine.service.closeAll().catch(() => undefined);
     chromeEngine.start({ inUse: browserEngineKind(cfg) === "chrome", prepare: builtInBrowserEnabled(cfg) });
@@ -619,6 +630,11 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     if (spec?.env.AGENT_BROWSER_NAMESPACE === "obscura" || spec?.env.AGENT_BROWSER_NAMESPACE === "qutebrowser") return dualBrowsers.spec(session)?.args[0] === spec.args?.[0] && dualBrowsers.spec(session)?.command === spec.command;
     if (chromeTarget(session, spec)) return chromeEngine.service.runs(session);
     return existsSync(browserDaemonFile(browserRuntimeEnv({ ...spec?.env, AGENT_BROWSER_SESSION: session }), ".pid"));
+  }
+  function browserSessionLive(session: string): boolean {
+    const spec = usedBrowserSessions.get(session);
+    const target = chromeTarget(session, spec) ?? chromeEngine.target(session);
+    return Boolean(target && chromeEngine.service.busy(target)) || Boolean(spec && browserRunning(session, spec));
   }
   /** The browser a thread's bot would start; a temporary one has no session until its first call. My Chrome is the person's own. */
   function threadBrowser(threadId: string): { session: string | undefined; spec: Spec | undefined } | null {
@@ -800,6 +816,6 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     currentBrowserSession, forgetTemporaryBrowser, myChromeAvailable, lentChromeSummary, usesMyChrome, browserSessionSpec, browserIntegration,
     browserReady, currentBrowserSpec, browserViewerSpec, prepareBrowserViewer, restartBrowserViewer, admitBrowserDesktop, purgeNativeBotBrowsers, loginInput, browserSystemPrompt, signedInSitesRefusal, closeBrowser, browserEngineSwitched,
     eraseDeletedBrowser, engineSummary, engineBrowsers, browserAudience, browserSessionsOf, signedInSitesTarget, uploadPaths,
-    eraseAudienceBrowsers,
+    eraseAudienceBrowsers, browserSessionLive,
   };
 }

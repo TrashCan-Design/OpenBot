@@ -24,6 +24,10 @@ import { createBrowserHost, type BrowserHostDeps } from "./browser.ts";
 import { randomUUID } from "node:crypto";
 import { browserRecipientDataDir } from "../browser-profile-scope.ts";
 import * as browserAuthVault from "../browser/auth-vault.ts";
+import { LocalBackend } from "../browser/backends.ts";
+import { BrowserService } from "../browser/service.ts";
+import { FakeBackend } from "../browser/testing/fake-chrome.ts";
+import { profileDesktopMutationBusy } from "./browser-profile-desktop.ts";
 
 vi.mock("../browser-engine.ts", async (original) => {
   const actual = await original<typeof import("../browser-engine.ts")>();
@@ -433,7 +437,7 @@ describe("the bots' browser host with browserEngine.engine set to chrome", () =>
     const browser = await host.browserIntegration("scout", undefined, turn);
     cfg.browserEngine = { engine: "agent-browser" };
     host.browserEngineSwitched();
-    expect(host.usedBrowserSessions.has(browser!.session)).toBe(false);
+    await vi.waitFor(() => expect(host.usedBrowserSessions.has(browser!.session)).toBe(false));
     expect(host.browserSystemPrompt(undefined)).toBe(BUILT_IN_BROWSER_SYSTEM_PROMPT);
   });
 });
@@ -985,5 +989,98 @@ describe("a Team Cloud's boxed browsers and the files a turn uploads", () => {
     const plain = setup(undefined, { cloudHome: true }).host;
     expect(await plain.uploadPaths([{ file, name: null }], session, { command: "agent-browser", env: {} }), "unboxed, the file is given as it is").toEqual([file]);
     rmSync(work, { recursive: true, force: true });
+  });
+});
+
+
+describe("confirmed Chrome host lifetime", () => {
+  async function fixture(mode: "explicit" | "fallback", run: (fixture: {
+    host: Host; service: BrowserService; browser: NonNullable<Awaited<ReturnType<Host["browserIntegration"]>>>;
+    busy(): boolean; reopen(): ReturnType<Host["browserIntegration"]>;
+  }) => Promise<void>) {
+    const backend = new FakeBackend(), open = vi.spyOn(LocalBackend.prototype, "open").mockImplementation(request => backend.open(request));
+    const services: BrowserService[] = [];
+    const original = BrowserService.prototype.agentRpc;
+    const rpc = vi.spyOn(BrowserService.prototype, "agentRpc").mockImplementation(function(this: BrowserService, ...args) {
+      services.push(this); return original.apply(this, args);
+    });
+    const resolve = vi.fn(async () => { throw Object.assign(new Error("fixture native connection refused"), { code: "ECONNREFUSED" }); });
+    const notify = vi.fn(async () => {});
+    const provider: NonNullable<BrowserHostDeps["dualBrowser"]> = {
+      available: () => true, resolve, prepare: async () => {}, export: async () => {},
+      hydrate: async () => ({ hydratedCookies: 0 }), teardown: async () => {},
+    };
+    const { host, cfg, bots, active } = setup("dual", { dualBrowser: provider, notifyBrowserFallback: notify, claimBrowser: () => true });
+    cfg.browserProfiles![0]!.partitionId = randomUUID();
+    Object.assign(bots[0]!, { browserProfile: "work", computer: "vm" });
+    const turn = { threadId: randomUUID(), generation: randomUUID() }; active.set(turn.threadId, turn.generation);
+    const reopen = () => host.browserIntegration("scout", "work", turn, "team", { promptText: mode === "explicit" ? "use chrome" : "show me the browser" });
+    try {
+      const browser = (await reopen())!;
+      expect(browser.spec.command).toBe("omb-cdp");
+      expect(resolve).toHaveBeenCalledTimes(mode === "fallback" ? 3 : 0);
+      expect(notify).toHaveBeenCalledTimes(mode === "fallback" ? 1 : 0);
+      expect(host.browserSessionLive(browser.session)).toBe(false);
+      await host.browserRuntime.agentRpc(browser.session, browser.spec, "tools/call", { name: "agent_browser_open", arguments: { url: "https://example.com/fixture" } });
+      const busy = () => profileDesktopMutationBusy(cfg, DATA_DIR, "work", bots as unknown as Store["bots"], {
+        sessionLive: partition => host.browserSessionLive(partition), resourceBusy: () => false, controlHeld: () => false, memberBusy: () => false,
+      });
+      expect(host.browserSessionLive(browser.session)).toBe(true); expect(busy()).toBe(true);
+      await run({ host, service: services.at(-1)!, browser, busy, reopen });
+    } finally { await host.browserRuntime.closeAll(); open.mockRestore(); rpc.mockRestore(); }
+  }
+
+  for (const mode of ["explicit", "fallback"] as const) {
+    for (const action of ["close", "idle", "stop"] as const) {
+      it(`permits profile mutation after ${mode} Chrome ${action} through the actual host and service`, async () => {
+        await fixture(mode, async ({ host, service, browser, busy }) => {
+          if (action === "close") expect(await host.closeBrowser(browser.session, browser.spec)).toBe(true);
+          else if (action === "idle") { service.profiles()[0]!.lastUsed = 0; expect(await service.closeIdle(1)).toEqual([browser.spec.args![0]]); }
+          else await host.browserRuntime.close(browser.session);
+          expect(host.usedBrowserSessions.has(browser.session)).toBe(false);
+          expect(host.browserSessionLive(browser.session)).toBe(false); expect(busy()).toBe(false);
+          await host.browserRuntime.agentRpc(browser.session, browser.spec, "tools/call", { name: "agent_browser_status", arguments: {} });
+          expect(host.usedBrowserSessions.get(browser.session)).toEqual(browser.spec);
+          expect(host.usedBrowserSessions.get(browser.session)).not.toBe(browser.spec);
+          expect(host.browserSessionLive(browser.session)).toBe(true); expect(busy()).toBe(true);
+        });
+      });
+    }
+  }
+
+  it("does not evict a newer same-profile entry when an old close completes", async () => {
+    await fixture("explicit", async ({ host, service, browser, busy, reopen }) => {
+      const opened = service.profiles()[0]!.run!.opened, original = opened.close.bind(opened);
+      let finish!: () => void;
+      const gate = new Promise<void>(resolve => { finish = resolve; });
+      opened.close = async () => { await gate; await original(); };
+      const closing = host.closeBrowser(browser.session, browser.spec);
+      expect(busy()).toBe(true);
+      const next = (await reopen())!;
+      expect(next.spec).not.toBe(browser.spec);
+      finish(); await closing;
+      expect(host.usedBrowserSessions.get(next.session)).toBe(next.spec);
+      await host.browserRuntime.agentRpc(next.session, next.spec, "tools/call", { name: "agent_browser_status", arguments: {} });
+      expect(host.browserSessionLive(next.session)).toBe(true); expect(busy()).toBe(true);
+    });
+  });
+
+  it("retains the exact cached entry and mutation barrier after an unconfirmed close", async () => {
+    await fixture("fallback", async ({ host, service, browser, busy }) => {
+      const profile = service.profiles()[0]!, opened = profile.run!.opened, original = opened.close.bind(opened);
+      opened.close = async () => { throw new Error("fixture close uncertain"); };
+      try {
+        await expect(host.closeBrowser(browser.session, browser.spec)).rejects.toThrow("close uncertain");
+        await expect(service.erase(profile.key)).rejects.toThrow("close uncertain");
+        expect(existsSync(profile.downloadDir)).toBe(true);
+        expect(host.usedBrowserSessions.get(browser.session)).toBe(browser.spec);
+        expect(profile.control.uncertain).toBe(true);
+        expect(host.browserSessionLive(browser.session)).toBe(true); expect(busy()).toBe(true);
+        await expect(service.running(profile)).rejects.toThrow("close could not be confirmed");
+        await expect(host.browserRuntime.agentRpc(browser.session, browser.spec, "tools/call", { name: "agent_browser_status", arguments: {} })).resolves.toMatchObject({ isError: true });
+      } finally { opened.close = original; }
+      await host.closeBrowser(browser.session, browser.spec);
+      expect(host.browserSessionLive(browser.session)).toBe(false); expect(busy()).toBe(false);
+    });
   });
 });
