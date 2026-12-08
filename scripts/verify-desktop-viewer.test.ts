@@ -4,10 +4,29 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
 import { once } from "node:events";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { spawnCli, killCliTree } from "../server/procs.ts";
+import { SHARED_LOCAL_VM_TARGET } from "../server/container-computer.ts";
+import { OPENBOT_VPS_CONTAINER_PREFIX, VPS_CONTAINER_PREFIX, vpsContainerName } from "../server/vps-computer.ts";
 import { syntheticViewerDockerScript, withViewerControlLease } from "./verify-desktop-viewer.ts";
 
 afterEach(() => vi.useRealTimers());
+
+it.each([
+  ["shared", SHARED_LOCAL_VM_TARGET.containerName],
+  ["VPS", vpsContainerName("viewer-fixture")],
+  ["legacy VPS", vpsContainerName("viewer-fixture").replace(OPENBOT_VPS_CONTAINER_PREFIX, VPS_CONTAINER_PREFIX)],
+])("inspects the production %s container name in a real synthetic Docker child", async (_kind, name) => {
+  const directory = await mkdtemp(join(tmpdir(), "openbot-synthetic-viewer-name-")), binary = join(directory, "docker");
+  try {
+    await writeFile(binary, syntheticViewerDockerScript(43210, join(directory, "channels.log")), { mode: 0o700 });
+    const { stdout } = await promisify(execFile)(process.execPath, [binary, "inspect", name]);
+    expect(JSON.parse(stdout)).toMatchObject([{ State: { Running: true } }]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 it("runs independent private exec streams and closes only the ended connection", async () => {
   const directory = await mkdtemp(join(tmpdir(), "openbot-synthetic-viewer-")), log = join(directory, "channels.log"), binary = join(directory, "docker");

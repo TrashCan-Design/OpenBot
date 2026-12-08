@@ -11,7 +11,8 @@ import { agentBrowser, ensureUiBrowser, sessionEnv } from "./testing/control-omb
 import { fixtureApi } from "./testing/preview-fixture.ts";
 import { fakeVnc } from "./testing/fake-vnc.ts";
 import { BASE_IMAGE_DIGEST, CUA_DRIVER_VERSION, IMAGE, IMAGE_LAYER_VERSION } from "../server/container-computer.ts";
-import { perBotLocalVmTarget } from "../server/container-computer.ts";
+import { perBotLocalVmTarget, SHARED_LOCAL_VM_TARGET } from "../server/container-computer.ts";
+import { OPENBOT_VPS_CONTAINER_PREFIX, VPS_CONTAINER_PREFIX } from "../server/vps-computer.ts";
 import { CUA_SOCKET, cuaExecArgs, dockerWorkspaceMountIsSafe, OPENBOT_BASE_IMAGE_LABEL, OPENBOT_DRIVER_LABEL, OPENBOT_IMAGE_LAYER_LABEL, OPENBOT_MANAGED_LABEL, OPENBOT_TARGET_LABEL, OPENBOT_WORKSPACE_LABEL, type LocalVmTarget } from "../server/container-computer.ts";
 import { browserRecipientDataDir, browserRecipientOwnerId } from "../server/browser-profile-scope.ts";
 import { browserBundleSpec } from "../server/browser-bundle-release.ts";
@@ -61,7 +62,7 @@ if (args[0] === 'exec' && args.slice(-3).join(' ') === '/usr/bin/socat STDIO TCP
   peer.once('close', () => { fs.appendFileSync(${JSON.stringify(tunnelLog)}, 'close '); process.exit(0); });
   process.stdin.pipe(peer).pipe(process.stdout);
   process.once('SIGTERM', () => peer.destroy());
-} else if (args[0] === 'inspect' && /^openmausbot-vps-/.test(args[1])) result = [{
+} else if (args[0] === 'inspect' && ${JSON.stringify([OPENBOT_VPS_CONTAINER_PREFIX, VPS_CONTAINER_PREFIX])}.some(prefix => args[1]?.startsWith(prefix + '-'))) result = [{
   Id:'b'.repeat(64), Image:imageId, State:{Running:true}, Mounts:[],
   Config:{Image:${JSON.stringify(IMAGE)}, Env:['VNC_PW=fixture-password'], Labels:{...labels,
     'com.openmausbot.vps':'1', 'com.openmausbot.container':args[1], 'com.openmausbot.vps-viewer':'1'}},
@@ -74,7 +75,7 @@ else if (args[0] === 'exec') result = args.includes('--version') ? 'cua-driver $
   : args.includes('health_report') ? {schema_version:'1',overall:'ok',checks:[]} : {};
 else if (args[0] === 'info') result = 'fixture';
 else if (args[0] === 'image' && args[1] === 'inspect') result = [{Id:imageId,Config:{Labels:labels}}];
-else if (args[0] === 'inspect' && args[1] === 'openmausbot-computer') result = [{
+else if (args[0] === 'inspect' && args[1] === ${JSON.stringify(SHARED_LOCAL_VM_TARGET.containerName)}) result = [{
   Config:{Image:${JSON.stringify(IMAGE)},Labels:labels,Env:['VNC_PW=fixture-password']},
   State:{Running:true},Image:imageId,
   HostConfig:{PortBindings:{'6901/tcp':[{HostIp:'127.0.0.1',HostPort:'${desktopPort}'}]}},
@@ -221,7 +222,7 @@ process.exit(1);
   await command("screenshot", phoneScreenshot);
   assert.equal(await evaluate("(() => { const r = document.querySelector('section').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight; })()"), true);
   await evaluate("document.documentElement.dataset.skin = 'daylight'");
-  await command("wait", "--fn", "getComputedStyle(document.getElementById('retry')).color === 'rgb(87, 87, 87)'");
+  await command("wait", "--fn", "getComputedStyle(document.getElementById('retry')).color === 'rgb(85, 85, 85)'");
   assert.equal(await evaluate(matchingBackgrounds), true);
   const lightScreenshot = join(evidenceDir, `viewer-${process.pid}-light.png`);
   await command("screenshot", lightScreenshot);
