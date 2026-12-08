@@ -190,7 +190,7 @@ posixOnly("VPS turn routing e2e (fake ACP fleet + fake docker over SSH)", () => 
   beforeAll(async () => {
     chmodSync(FAKE_CLI, 0o755);
     home = mkdtempSync(join(tmpdir(), "omb-vps-routing-"));
-    mkdirSync(join(home, ".openmausbot"), { recursive: true });
+    mkdirSync(join(home, ".openmausbot"), { recursive: true, mode: 0o700 });
     const fakeBin = join(home, "fakebin");
     mkdirSync(fakeBin, { recursive: true });
     gateFile = join(home, "turn.gate");
@@ -331,7 +331,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     const takeover = await api("POST", `/api/bots/${alpha.id}/computer/control`, { action: "take", controlLeaseId: lease });
     expect(takeover.body).toMatchObject({ held: true, owned: true });
     expect((await api("GET", `/api/bots/${beta.id}/computer`)).body.sharedDesktop.controller).toBe("person");
-    expect((await api("POST", `/api/bots/${beta.id}/computer/join`, {})).status).toBe(200);
+    expect((await api("POST", `/api/bots/${beta.id}/computer/join`, {})).status).toBe(409);
+    const joined = await api("POST", `/api/bots/${beta.id}/computer/join?controlLeaseId=${lease}`, {});
+    expect(joined.status, JSON.stringify(joined.body)).toBe(200);
+    expect(joined.body.socketPath).toContain(`botId=${beta.id}&threadId=${beta.threadId}&controlLeaseId=${lease}`);
     const observed = await api("POST", `/api/bots/${beta.id}/computer/screenshot`, {});
     expect(observed.status).toBe(200);
     expect(observed.body.inputPermitted).toBe(false);
@@ -673,7 +676,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       const echo = snapshot.messages.find((m: any) => m.kind === "text" && m.text?.startsWith("echo: ")).text;
       expect(echo).toContain("self-hosted remote Linux computer");
       expect(echo).toContain("This is the user's own VPS");
-      expect(echo).toContain("using it does not require a Boat API key");
+      expect(echo).toContain("configured directly on their host without any third-party cloud-sandbox API key");
+      expect(echo).not.toMatch(/\bBoat\b/);
       expect(echo).toContain("wiped whenever its container is recreated");
 
       // SAFETY: the fake ACP CLI wrote this dump from session/new's mcpServers; fake-acp-cli.ts pins the shape.

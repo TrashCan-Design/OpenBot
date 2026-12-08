@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import vm from "node:vm";
 
+import { openBotDataDir } from "./openbot-data-path.mjs";
 import { serverChildLaunch } from "./server-child-launch.mjs";
 
 const bootstrapSource = fileURLToPath(new URL("../scripts/desktop-server-entry.mjs", import.meta.url));
@@ -237,4 +239,63 @@ test("nothing is pruned when Node keeps its cache somewhere else", (t) => {
   const result = runEntry(dir, cacheRoot, { NODE_COMPILE_CACHE: path.join(dir, "elsewhere") });
   assert.equal(result.status, 0, result.stderr);
   assert.ok(existsSync(stale));
+});
+
+const mainSource = readFileSync(new URL("./main.mjs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+
+test("desktop data-directory configuration prefers a nonempty primary value and retains legacy installations", () => {
+  const start = mainSource.indexOf("function desktopDataDir() {");
+  const source = mainSource.slice(start, mainSource.indexOf("async function stopUtilityServer", start));
+  for (const [env, expected] of [
+    [{ OPENBOT_DATA_DIR: "/primary", OMB_DATA_DIR: "/legacy" }, "/primary"],
+    [{ OPENBOT_DATA_DIR: "/primary" }, "/primary"],
+    [{ OMB_DATA_DIR: "/legacy" }, "/legacy"],
+    [{ OPENBOT_DATA_DIR: "", OMB_DATA_DIR: "/legacy" }, "/legacy"],
+    [{ OPENBOT_DATA_DIR: "", OMB_DATA_DIR: "" }, "/fixture-home/.openmausbot"],
+    [{}, "/fixture-home/.openmausbot"],
+  ]) {
+    assert.equal(vm.runInNewContext(`${source}; desktopDataDir()`, {
+      process: { env }, app: { getPath: () => "/fixture-home" },
+      openBotDataDir: (home, configured) => openBotDataDir(home, configured, candidate => candidate.endsWith("/.openmausbot")),
+    }), expected);
+  }
+});
+
+test("the desktop parent pins both child data-directory names and retains its private bootstrap boundary", async () => {
+  const start = mainSource.indexOf("async function startServerOn(port,");
+  const source = mainSource.slice(start, mainSource.indexOf("  let resolveServerExit;", start)) + "\n}";
+  let childEnv;
+  const context = {
+    desktopShutdownStarted: false,
+    serverChildLaunch: () => ({ entry: "/fixture/desktop-entry.mjs", compileCacheDir: null }),
+    app: { getPath: () => "/fixture-user-data", getVersion: () => "0.1.144" },
+    process: { resourcesPath: "/fixture-resources", env: {
+      OPENBOT_DATA_DIR: "/ambient-primary", OMB_DATA_DIR: "/ambient-legacy",
+      OMB_DESKTOP_PARENT: "0", OMB_DESKTOP_LAUNCH_ID: "ambient-launch", OMB_BROWSER_CONNECTION: "ambient-connection",
+    } },
+    managedComposioChildEnvironment: (_url, _credentials, env) => env,
+    composioBrokerUrl: () => "", secureCredentials: {},
+    desktopDataDirLease: { utilityServerLeaseEnvironment: () => ({ OPENMAUSBOT_INTERNAL_DATA_DIR_LEASE: "fixture-lease" }) },
+    desktopLaunchId: "fixture-launch", path, credentialStoreUnavailable: false,
+    workspaceCredentialEnv: () => ({}), slog: () => {},
+    utilityProcess: { fork: (_entry, _argv, options) => { childEnv = options.env; throw new Error("captured fixture fork"); } },
+  };
+  await assert.rejects(vm.runInNewContext(`${source}; startServerOn(8799, "/selected-workspace")`, context), /captured fixture fork/);
+  assert.equal(childEnv.OPENBOT_DATA_DIR, "/selected-workspace");
+  assert.equal(childEnv.OMB_DATA_DIR, "/selected-workspace");
+  assert.equal(childEnv.OMB_DESKTOP_PARENT, "1");
+  assert.equal(childEnv.OMB_DESKTOP_LAUNCH_ID, "fixture-launch");
+  assert.equal(childEnv.OPENMAUSBOT_INTERNAL_DATA_DIR_LEASE, "fixture-lease");
+  assert.equal("OMB_BROWSER_CONNECTION" in childEnv, false);
+});
+
+test("desktop mutation capabilities keep the server's accepted private IPC wire format", () => {
+  const start = mainSource.indexOf("function syncDesktopMutationToken(proc) {");
+  const source = mainSource.slice(start, mainSource.indexOf("const savePhoneSecretOnce", start));
+  const sent = [];
+  vm.runInNewContext(`${source}; syncDesktopMutationToken(proc)`, {
+    desktopMutationToken: "a".repeat(43), companionMutationToken: "b".repeat(43), slog: () => {},
+    proc: { postMessage: message => sent.push(JSON.parse(JSON.stringify(message))) },
+  });
+  assert.deepEqual(sent, [{ type: "openmausbot:desktop-mutation-token", token: "a".repeat(43), companionToken: "b".repeat(43) }]);
 });

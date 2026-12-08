@@ -16,6 +16,7 @@ const MAX_ERROR_BYTES = 64 * 1024;
 /** Losing either argument makes the renderer unsafe or makes a live relay look local. */
 export function desktopCompanionRendererArguments(localOrigin, remoteAccess) {
   return [
+    `--openbot-local-origin=${localOrigin}`,
     `--omb-local-origin=${localOrigin}`,
     ...(remoteAccess ? ["--openbot-remote-client", "--openmausbot-remote-client"] : []),
   ];

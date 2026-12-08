@@ -132,9 +132,11 @@ describe("desktop companion request deadlines", () => {
 describe("desktop companion endpoint", () => {
   it("preserves the local-origin boundary while marking companion client mode", () => {
     expect(desktopCompanionRendererArguments("http://127.0.0.1:8799", null)).toEqual([
+      "--openbot-local-origin=http://127.0.0.1:8799",
       "--omb-local-origin=http://127.0.0.1:8799",
     ]);
     expect(desktopCompanionRendererArguments("http://127.0.0.1:8798", access)).toEqual([
+      "--openbot-local-origin=http://127.0.0.1:8798",
       "--omb-local-origin=http://127.0.0.1:8798",
       "--openbot-remote-client",
       "--openmausbot-remote-client",
