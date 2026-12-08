@@ -128,6 +128,11 @@ export class ComputerControl {
     return this.changed(botId);
   }
 
+  releaseUnleased(botId: string): ControlSnapshot {
+    const entry = this.entries.get(botId);
+    return entry && entry.controlLeaseId !== null ? this.snapshot(botId) : this.release(botId);
+  }
+
   /** A newer or legacy holder is observed but never disturbed. */
   releaseLease(botId: string, controlLeaseId: string): ControlLeaseReleaseResult {
     const entry = this.entries.get(botId);

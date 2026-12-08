@@ -206,6 +206,56 @@ describe("remote native window lifetime", () => {
     expect(apiMock.mock.calls.some(([, init]) => JSON.parse(String(init.body)).action === "release")).toBe(true);
     expect(apiMock.mock.calls.find(([path]) => path.includes("viewer-close"))?.[0]).toContain("viewerId=");
   });
+
+  it("enables local VM previews and joins via local-computer when place is vm or auto resolves to vm", async () => {
+    visibility.visible = true;
+    const native = nativeViewer();
+    const original = apiMock.getMockImplementation()!;
+    let autoSurface = "vm";
+    apiMock.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path.startsWith("/api/bots/scout/computer?")) return { surface: autoSurface };
+      if (path.includes("/local-computer/screenshot")) return { image: "data:image/png;base64,Vk0=" };
+      return original(path, init!);
+    });
+    await open(makeBot({ computer: "vm" }));
+    expect(document.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,Vk0=");
+    expect(takeControl().disabled).toBe(false);
+    flushSync(() => takeControl().click());
+    await settle();
+    expect(apiMock.mock.calls.some(([path]) => path.startsWith("/api/bots/scout/local-computer/join?"))).toBe(true);
+    expect(native.viewer.open).toHaveBeenCalledOnce();
+    await closeAllNativeDesktopViewers();
+    apiMock.mockClear();
+
+    autoSurface = "vm";
+    renderBot(makeBot({ computer: undefined, threadId: "auto-vm-thread", tasks: [{ threadId: "auto-vm-thread", title: "Auto", createdAt: 1, approvalMode: "ask" }] }));
+    await settle();
+    expect(document.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,Vk0=");
+    flushSync(() => takeControl().click());
+    await settle();
+    expect(apiMock.mock.calls.some(([path]) => path.startsWith("/api/bots/scout/local-computer/join?"))).toBe(true);
+  });
+
+  it("disables VM controls when computerMcp is unavailable", async () => {
+    visibility.visible = true;
+    const noVm = { ...engine("claude"), capabilities: { computerMcp: false, browserMcp: true } } as InstanceInfo;
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    flushSync(() => root!.render(createElement(BotEditorStore, {
+      value: {
+        state: { ...initialState, instances: [noVm], config: { box: { configured: true } } as AppState["config"] } as AppState,
+        dispatch: vi.fn(),
+        flushBotPatches: async () => null,
+        refreshInstances: async () => {},
+        refreshModels: async () => {},
+      },
+      children: createElement(RemoteDesktopPanel, { bot: makeBot({ computer: "vm" }), key: "scout" }),
+    })));
+    await settle();
+    expect(takeControl().disabled).toBe(true);
+    expect(apiMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("remote desktop panel entry focus", () => {

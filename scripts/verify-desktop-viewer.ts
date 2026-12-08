@@ -23,24 +23,45 @@ import type { Duplex } from "node:stream";
 import { waitForExit } from "../server/testing/cleanup.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-async function verifySyntheticDesktopViewer(): Promise<void> {
-const scratch = mkdtempSync(join(tmpdir(), "omb-viewer-fixture-"));
-const bin = join(scratch, "bin");
-mkdirSync(bin);
-mkdirSync(join(scratch, "tmp"));
-const desktop = await fakeVnc();
-let fixture: VerificationServer | undefined;
-let browser: { binary: string; env: NodeJS.ProcessEnv } | undefined;
-try {
-  // This executable answers only read-only inspection. No command can reach
-  // the machine's real Docker installation, even during fixture startup.
-  writeFileSync(join(bin, "docker"), `#!${process.execPath}
+export async function withViewerControlLease(request: (action: "take" | "renew" | "release", lease: string) => Promise<{ held?: boolean; owned?: boolean; released?: boolean }>, run: (lease: string) => Promise<void>): Promise<void> {
+  const lease = randomBytes(18).toString("hex");
+  let timer: ReturnType<typeof setInterval> | undefined, pending: Promise<void> | undefined, renewalFailure: unknown;
+  const renew = async () => { const snapshot = await request("renew", lease); assert.equal(snapshot.owned, true); assert.equal(snapshot.held, true); };
+  try {
+    const taken = await request("take", lease); assert.equal(taken.held, true); assert.equal(taken.owned, true);
+    await renew();
+    timer = setInterval(() => {
+      if (pending) return;
+      pending = renew().catch(error => { renewalFailure = error; }).finally(() => { pending = undefined; });
+    }, 20_000);
+    timer.unref?.();
+    await run(lease);
+    await pending;
+    if (renewalFailure) throw renewalFailure;
+  } finally {
+    clearInterval(timer);
+    await pending;
+    const released = await request("release", lease);
+    assert.ok(released.released === true || released.owned === false || released.held === false);
+  }
+}
+
+export function syntheticViewerDockerScript(desktopPort: number, tunnelLog: string): string {
+  return `#!${process.execPath}
 let args = process.argv.slice(2);
 if (args[0] === "-H") args = args.slice(2);
 const labels = ${JSON.stringify({ "com.openmausbot.local-vm": "1", "com.openmausbot.cua-driver": CUA_DRIVER_VERSION, "com.openmausbot.cua-base": BASE_IMAGE_DIGEST, "com.openmausbot.image-layer": IMAGE_LAYER_VERSION, "com.openmausbot.workspace": "1" })};
 let result;
 const imageId = 'sha256:' + 'a'.repeat(64);
-if (args[0] === 'inspect' && /^openmausbot-vps-/.test(args[1])) result = [{
+if (args[0] === 'exec' && args.slice(-3).join(' ') === '/usr/bin/socat STDIO TCP4:127.0.0.1:6901') {
+  const fs = require('node:fs');
+  const peer = require('node:net').connect(${desktopPort}, '127.0.0.1');
+  peer.once('connect', () => fs.appendFileSync(${JSON.stringify(tunnelLog)}, 'open '));
+  peer.once('error', () => process.exit(1));
+  peer.once('close', () => { fs.appendFileSync(${JSON.stringify(tunnelLog)}, 'close '); process.exit(0); });
+  process.stdin.pipe(peer).pipe(process.stdout);
+  process.once('SIGTERM', () => peer.destroy());
+} else if (args[0] === 'inspect' && /^openmausbot-vps-/.test(args[1])) result = [{
   Id:'b'.repeat(64), Image:imageId, State:{Running:true}, Mounts:[],
   Config:{Image:${JSON.stringify(IMAGE)}, Env:['VNC_PW=fixture-password'], Labels:{...labels,
     'com.openmausbot.vps':'1', 'com.openmausbot.container':args[1], 'com.openmausbot.vps-viewer':'1'}},
@@ -56,29 +77,30 @@ else if (args[0] === 'image' && args[1] === 'inspect') result = [{Id:imageId,Con
 else if (args[0] === 'inspect' && args[1] === 'openmausbot-computer') result = [{
   Config:{Image:${JSON.stringify(IMAGE)},Labels:labels,Env:['VNC_PW=fixture-password']},
   State:{Running:true},Image:imageId,
-  HostConfig:{PortBindings:{'6901/tcp':[{HostIp:'127.0.0.1',HostPort:'${desktop.port}'}]}},
-  NetworkSettings:{Ports:{'6901/tcp':[{HostIp:'127.0.0.1',HostPort:'${desktop.port}'}]}}
+  HostConfig:{PortBindings:{'6901/tcp':[{HostIp:'127.0.0.1',HostPort:'${desktopPort}'}]}},
+  NetworkSettings:{Ports:{'6901/tcp':[{HostIp:'127.0.0.1',HostPort:'${desktopPort}'}]}}
 }];
 else if (args[0] === 'ps') result = '';
 else process.exit(1);
-process.stdout.write(typeof result === 'string' ? result : JSON.stringify(result));
-`, { mode: 0o700 });
-  // Stand in for SSH with an owned loopback TCP forward. It cannot dial a VPS.
+if (result !== undefined) process.stdout.write(typeof result === 'string' ? result : JSON.stringify(result));
+`;
+}
+
+
+async function verifySyntheticDesktopViewer(): Promise<void> {
+const scratch = mkdtempSync(join(tmpdir(), "omb-viewer-fixture-"));
+const bin = join(scratch, "bin");
+mkdirSync(bin);
+mkdirSync(join(scratch, "tmp"));
+const desktop = await fakeVnc();
+let fixture: VerificationServer | undefined;
+let browser: { binary: string; env: NodeJS.ProcessEnv } | undefined;
+try {
+  // This executable answers only read-only inspection. No command can reach
+  // the machine's real Docker installation, even during fixture startup.
+  writeFileSync(join(bin, "docker"), syntheticViewerDockerScript(desktop.port, join(scratch, "tunnels.log")), { mode: 0o700 });
   writeFileSync(join(bin, "ssh"), `#!${process.execPath}
-const net = require('node:net');
-const fs = require('node:fs');
-const args = process.argv.slice(2);
-const forward = args[args.indexOf('-L') + 1];
-if (!args.includes('-N') || !/^127\\.0\\.0\\.1:[0-9]+:172\\.17\\.0\\.5:6901$/.test(forward)) process.exit(1);
-const log = ${JSON.stringify(join(scratch, "tunnels.log"))};
-const server = net.createServer(socket => {
-  const peer = net.connect(${desktop.port}, '127.0.0.1');
-  socket.on('error',()=>peer.destroy()); peer.on('error',()=>socket.destroy());
-  socket.on('close',()=>peer.destroy()); peer.on('close',()=>socket.destroy());
-  socket.pipe(peer).pipe(socket);
-});
-server.listen(Number(forward.split(':')[1]),'127.0.0.1',()=>fs.appendFileSync(log,'open '));
-process.on('SIGTERM',()=>{fs.appendFileSync(log,'close ');process.exit(0)});
+process.exit(1);
 `, { mode: 0o700 });
   fixture = await launchVerificationServer(process.env, undefined, {
     binDir: bin, host: "ssh://127.0.0.1:1", sshKey: join(scratch, "unused-key"), staticDir: join(root, "dist"),
@@ -108,7 +130,8 @@ process.on('SIGTERM',()=>{fs.appendFileSync(log,'close ');process.exit(0)});
   assert.equal(status.viewer_url.includes("password"), false);
   const matchingBackgrounds = "getComputedStyle(document.querySelector('#screen > div')).backgroundColor === getComputedStyle(document.querySelector('main')).backgroundColor";
   assert.equal(await evaluate(matchingBackgrounds), true);
-  const evidenceDir = process.env.OMB_UI_EVIDENCE_DIR ? resolve(root, process.env.OMB_UI_EVIDENCE_DIR) : dirname(fixture.info.logPath);
+  const evidenceDirEnv = process.env.OPENBOT_UI_EVIDENCE_DIR ?? process.env.OMB_UI_EVIDENCE_DIR;
+  const evidenceDir = evidenceDirEnv ? resolve(root, evidenceDirEnv) : dirname(fixture.info.logPath);
   mkdirSync(evidenceDir, { recursive: true });
   const desktopScreenshot = join(evidenceDir, `viewer-${process.pid}-desktop.png`);
   await command("wait", "--fn", "document.getAnimations().every(a => a.playState !== 'running')");
@@ -245,19 +268,24 @@ process.on('SIGTERM',()=>{fs.appendFileSync(log,'close ');process.exit(0)});
   await evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true}))");
   await nextConnection;
   await command("wait", "--fn", "document.getElementById('status').textContent === 'Desktop connected'");
-  // Exercise the real VPS join route, SSH process lifecycle and the same UI.
   await runControlOmb(["new-bot", "--name", "VPS fixture", "--url", fixture.info.url]);
   const { bots } = await api("GET", "/api/bots?messages=0");
   const vpsBot = bots.find((bot: { name: string }) => bot.name === "VPS fixture");
   await api("PATCH", "/api/config", { vps: { sshAlias: "viewer-fixture" } });
   await api("PATCH", `/api/bots/${vpsBot.id}`, { computer: "cloud", cloudBackend: "vps" });
+  const vpsControlPath = `/api/bots/${vpsBot.id}/computer/control?threadId=${encodeURIComponent(vpsBot.threadId)}`;
+  await withViewerControlLease(async (action, lease) => action === "release"
+    ? api("POST", vpsControlPath, { action, controlLeaseId: lease })
+    : evaluate(`fetch(${JSON.stringify(vpsControlPath)},{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:${JSON.stringify(action)},controlLeaseId:${JSON.stringify(lease)}})}).then(async r=>{if(!r.ok)throw new Error(await r.text());return r.json()})`), async vpsLease => {
   // Two tabs opening at once share one join instead of the second being refused.
-  const [joined] = await evaluate<{joinUrl:string}[]>(`Promise.all([0, 1].map(() => fetch('/api/bots/${vpsBot.id}/computer/join',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}).then(async r=>{if(!r.ok)throw new Error(await r.text());return r.json()})))`);
+  const [joined] = await evaluate<{joinUrl:string}[]>(`Promise.all([0, 1].map(() => fetch('/api/bots/${vpsBot.id}/computer/join?threadId=${encodeURIComponent(vpsBot.threadId)}&controlLeaseId=${vpsLease}',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}).then(async r=>{if(!r.ok)throw new Error(await r.text());return r.json()})))`);
   const viewer = new URL(joined.joinUrl, fixture.info.url);
   assert.equal(viewer.pathname, "/desktop-viewer");
   const target = new URLSearchParams(viewer.hash.slice(1));
   assert.equal(target.get("target"), `vps/${vpsBot.id}`);
-  assert.ok(target.get("threadId"));
+  assert.equal(target.get("threadId"), vpsBot.threadId);
+  assert.equal(target.get("botId"), vpsBot.id);
+  assert.equal(target.get("controlLeaseId"), vpsLease);
   assert.equal(target.has("password"), false);
   await command("click", "#clipboard");
   desktop.sendClipboard("Only on the previous desktop");
@@ -275,13 +303,17 @@ process.on('SIGTERM',()=>{fs.appendFileSync(log,'close ');process.exit(0)});
   await command("click", "#retry");
   await nextConnection;
   await command("wait", "--fn", "document.getElementById('status').textContent === 'Desktop connected'");
-  assert.equal(readFileSync(join(scratch, "tunnels.log"), "utf8").split("open").length - 1, 1);
+  const transportLog = readFileSync(join(scratch, "tunnels.log"), "utf8");
+  assert.equal(transportLog.split("open").length - 1, 2);
+  assert.ok(transportLog.includes("close "));
   const beforeLogout = desktop.connections();
   assert.equal(await evaluate("fetch('/api/auth/session').then(r=>r.json()).then(s=>s.kind)"), "session");
   assert.equal(await evaluate("fetch('/api/auth/logout',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}).then(r=>r.status)"), 200);
   await command("wait", "--fn", "document.getElementById('status').textContent.includes('disconnected')");
   assert.ok(beforeLogout >= 2);
-  console.log(JSON.stringify({ ok: true, checks: ["built noVNC renders RFB pixels", "paired status uses app URL", "keyboard, Unicode and Ctrl-Alt-Del", "clipboard sync without Send, including clearing", "matching desktop backgrounds in both themes", "Foundry accent text", "95% fit, full-height fullscreen and fit restoration", "balanced collapsed margins and compact panel header", "native tooltips and reduced-motion panels", "phone and landscape viewports", "reconnect", "page exit aborts pending connection and restore reconnects", "VPS join, synthetic SSH forward and reconnect", "logout closes socket"], logPath: fixture.info.logPath, screenshots: [desktopScreenshot, clipboardScreenshot, phoneScreenshot, lightScreenshot, foundryScreenshot] }));
+
+  });
+  console.log(JSON.stringify({ ok: true, checks: ["built noVNC renders RFB pixels", "paired status uses app URL", "keyboard, Unicode and Ctrl-Alt-Del", "clipboard sync without Send, including clearing", "matching desktop backgrounds in both themes", "Foundry accent text", "95% fit, full-height fullscreen and fit restoration", "balanced collapsed margins and compact panel header", "native tooltips and reduced-motion panels", "phone and landscape viewports", "reconnect", "page exit aborts pending connection and restore reconnects", "VPS lease take/renew/join/release, synthetic private exec streams and reconnect", "logout closes socket"], logPath: fixture.info.logPath, screenshots: [desktopScreenshot, clipboardScreenshot, phoneScreenshot, lightScreenshot, foundryScreenshot] }));
 } catch (error) {
   if (browser) console.error(await agentBrowser(browser.binary, browser.env, ["eval", "document.body.innerText"]).catch(() => "Browser unavailable"));
   throw error;
@@ -391,8 +423,8 @@ export async function cleanupNativeViewerFixture(options: { harness?: Verificati
 
 async function verifyNativeProfileDesktop(): Promise<void> {
   if (process.platform !== "linux" || process.arch !== "x64") throw new Error("Native viewer qualification requires Linux x64.");
-  const required = (name: string) => { const value = process.env[name]; if (!value?.startsWith("/")) throw new Error(`Set ${name} to an explicit absolute path.`); return value; };
-  const binaryPath = required("OMB_VERIFY_BROWSER_BINARY"), executablePath = required("OMB_VERIFY_BROWSER_CHROME"), obscuraBinaryPath = required("OMB_VERIFY_OBSCURA_BIN"), resourcesPath = required("OMB_VERIFY_NATIVE_RESOURCES"), runtimeBinaryPath = required("OMB_VERIFY_DOCKER_BIN");
+  const required = (name: string, legacy: string) => { const value = process.env[name] ?? process.env[legacy]; if (!value?.startsWith("/")) throw new Error(`Set ${name} to an explicit absolute path.`); return value; };
+  const binaryPath = required("OPENBOT_VERIFY_BROWSER_BINARY", "OMB_VERIFY_BROWSER_BINARY"), executablePath = required("OPENBOT_VERIFY_BROWSER_CHROME", "OMB_VERIFY_BROWSER_CHROME"), obscuraBinaryPath = required("OPENBOT_VERIFY_OBSCURA_BIN", "OMB_VERIFY_OBSCURA_BIN"), resourcesPath = required("OPENBOT_VERIFY_NATIVE_RESOURCES", "OMB_VERIFY_NATIVE_RESOURCES"), runtimeBinaryPath = required("OPENBOT_VERIFY_DOCKER_BIN", "OMB_VERIFY_DOCKER_BIN");
   const { createProxyHandler } = await import(pathToFileURL(join(root, "dist-companion/proxy.js")).href) as typeof import("../companion/src/proxy.ts");
   const bundle = browserBundleSpec("linux-x64"), hash = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
   assert.equal(hash(binaryPath), bundle.engine.sha256); assert.equal(hash(executablePath), bundle.chrome.executableSha256);

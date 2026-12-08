@@ -8,7 +8,7 @@ import { usePageVisible } from "@/lib/page-visible";
 import { isRemoteScreenshotContention, remoteScreenshotSource } from "@/lib/remote-desktop";
 import type { Routine } from "@/lib/routines";
 import { scheduleLabel } from "@/lib/schedule-label";
-import { effectivePlace } from "@/lib/place";
+import { effectivePlace, placeOffered } from "@/lib/place";
 import { api, ApiError, useStore, type Bot } from "@/state/store";
 import { releaseComputerPanelFocus, useComputerPanelEntry } from "@/lib/computer-panel-focus";
 import { RoutineEditor } from "./RoutinesPage";
@@ -69,8 +69,14 @@ export function RemoteDesktopPanel({ bot }: { bot: Bot }) {
   const viewerHandle = useRef<{ scope: string; handle: NativeDesktopViewerHandle } | null>(null);
   const attempt = useRef<{ scope: string; abort: AbortController } | null>(null);
   const task = bot.tasks?.find(candidate => candidate.threadId === bot.threadId), place = effectivePlace(bot, task);
-  const desktopAllowed = !bot.switchingTo && !bot.awaitingThreadSnapshot && !task?.private && (place === "cloud" || place === "auto");
-  const scope = JSON.stringify([bot.id, bot.threadId, bot.switchingTo, bot.awaitingThreadSnapshot, bot.computer, bot.cloudBackend, bot.vpsAlias, bot.vpsDesktopMode, bot.browserProfile, task?.surface, task?.private, task?.modelSelection ?? bot.modelSelection, bot.visibility]);
+  const selectedInstance = state.instances.find((instance) => instance.instanceId === (task?.modelSelection ?? bot.modelSelection).instanceId);
+  const localVmAvailable = placeOffered("vm", state.config) && state.config?.managedPolicy?.computers?.localVm !== false && Boolean(selectedInstance?.snapshot.state === "available" && selectedInstance.capabilities?.computerMcp);
+  const [autoSurface, setAutoSurface] = useState<{ scope: string; surface: "cloud" | "vm" | "local" | "browser" | "off" } | null>(null);
+  const scope = JSON.stringify([bot.id, bot.threadId, bot.switchingTo, bot.awaitingThreadSnapshot, bot.computer, bot.cloudBackend, bot.vpsAlias, bot.vpsDesktopMode, bot.browserProfile, task?.surface, task?.private, task?.modelSelection ?? bot.modelSelection, bot.visibility, localVmAvailable]);
+  const blocked = Boolean(bot.switchingTo || bot.awaitingThreadSnapshot || task?.private);
+  const resolvingAuto = !blocked && place === "auto" && autoSurface?.scope !== scope;
+  const resolvedSurface = blocked ? null : place === "auto" ? (autoSurface?.scope === scope ? autoSurface.surface : null) : place;
+  const desktopAllowed = !blocked && (resolvedSurface === "cloud" || (resolvedSurface === "vm" && localVmAvailable));
   const frame = desktopAllowed && previewFrame?.scope === scope ? previewFrame.source : null;
   const currentScope = useRef<string | null>(scope); currentScope.current = scope;
   const pageVisible = usePageVisible();
@@ -100,10 +106,28 @@ export function RemoteDesktopPanel({ bot }: { bot: Bot }) {
   );
 
   useEffect(() => {
+    if (blocked || place !== "auto") return;
+    const controller = new AbortController();
+    void api(`/api/bots/${bot.id}/computer?${new URLSearchParams({ threadId: bot.threadId })}`, { signal: controller.signal })
+      .then((status) => {
+        if (controller.signal.aborted) return;
+        const surface = status?.surface;
+        setAutoSurface({
+          scope,
+          surface: surface === "cloud" || surface === "vm" || surface === "local" || surface === "browser" || surface === "off" ? surface : "off",
+        });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setAutoSurface({ scope, surface: "off" });
+      });
+    return () => controller.abort();
+  }, [scope, blocked, place, bot.id, bot.threadId]);
+
+  useEffect(() => {
     setFrame(null);
-    setPreviewPending(desktopAllowed);
-    setPreviewUnavailable(!desktopAllowed);
-  }, [scope, desktopAllowed]);
+    setPreviewPending(desktopAllowed || resolvingAuto);
+    setPreviewUnavailable(!desktopAllowed && !resolvingAuto);
+  }, [scope, desktopAllowed, resolvingAuto]);
 
   useEffect(() => {
     currentScope.current = scope;
@@ -146,7 +170,8 @@ export function RemoteDesktopPanel({ bot }: { bot: Bot }) {
       requestRunning = true;
       retryDelay = null;
       try {
-        const source = remoteScreenshotSource(await api(`/api/bots/${bot.id}/computer/screenshot?${new URLSearchParams({ threadId: bot.threadId })}`, {
+        const screenshotArea = resolvedSurface === "vm" ? "local-computer" : "computer";
+        const source = remoteScreenshotSource(await api(`/api/bots/${bot.id}/${screenshotArea}/screenshot?${new URLSearchParams({ threadId: bot.threadId })}`, {
           method: "POST",
           body: "{}",
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(90_000)]),
@@ -183,7 +208,7 @@ export function RemoteDesktopPanel({ bot }: { bot: Bot }) {
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [scope, desktopAllowed, bot.id, bot.threadId, pageVisible, viewerOpen, pending, view]);
+  }, [scope, desktopAllowed, resolvedSurface, bot.id, bot.threadId, pageVisible, viewerOpen, pending, view]);
 
   const open = async () => {
     if (attempt.current) return;
@@ -192,7 +217,7 @@ export function RemoteDesktopPanel({ bot }: { bot: Bot }) {
     setError(null);
     try {
       if (!window.ogb?.desktopViewer) throw new Error("The desktop viewer is unavailable in this build");
-      const handle = await openNativeDesktopViewer({ botId: bot.id, threadId: bot.threadId, title: `${bot.name}'s live desktop`, viewer: window.ogb.desktopViewer, request: api, signal: mine.abort.signal, current: () => currentScope.current === scope && desktopAllowed });
+      const handle = await openNativeDesktopViewer({ botId: bot.id, threadId: bot.threadId, title: `${bot.name}'s live desktop`, surface: resolvedSurface === "vm" ? "vm" : "cloud", viewer: window.ogb.desktopViewer, request: api, signal: mine.abort.signal, current: () => currentScope.current === scope && desktopAllowed });
       if (currentScope.current !== scope || mine.abort.signal.aborted) { await handle.close(); return; }
       viewerHandle.current = { scope, handle }; nativeContext.current = handle.contextId; setViewerOpen(true);
     } catch (cause) {

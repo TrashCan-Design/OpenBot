@@ -1,4 +1,4 @@
-import { boatCapableEngine, cloudEngineOf, nativeDesktopViewerForBot } from "@/lib/remote-desktop";
+import { activeNativeDesktopViewer, boatCapableEngine, cloudEngineOf, nativeDesktopViewerForBot, type NativeDesktopViewerHandle } from "@/lib/remote-desktop";
 import { canWorkOnCloud } from "../../shared/cloud-computer";
 import { viewerTargetId } from "../../shared/desktop-viewer";
 import { Switch } from "./SettingsPrimitives";
@@ -353,15 +353,15 @@ export function ComputerPanel({
     dispatch({ type: "signInFocusConsumed", requestId: requestedSignIn.requestId });
   }, [bot.id, dispatch, requestedSignIn]);
 
-  const nativeViewerContext = useRef<string | null>(null);
+  const nativeViewer = useRef<{ contextId: string; generation: number; handle: NativeDesktopViewerHandle } | null>(null);
   useEffect(() => {
     let alive = true;
-    nativeViewerContext.current = null; setViewerOpen(false);
+    nativeViewer.current = null; setViewerOpen(false);
     const dv = window.ogb?.desktopViewer;
     const update = (viewer: { open: boolean; contextId: string | null }) => {
       if (!alive) return;
-      if (viewer.open && nativeDesktopViewerForBot(viewer.contextId, bot.id, bot.threadId)) { nativeViewerContext.current = viewer.contextId; setViewerOpen(true); }
-      else if (!viewer.open && viewer.contextId !== null && nativeViewerContext.current === viewer.contextId) { nativeViewerContext.current = null; setViewerOpen(false); }
+      if (viewer.open && nativeDesktopViewerForBot(viewer.contextId, bot.id, bot.threadId)) { nativeViewer.current = activeNativeDesktopViewer(bot.id, bot.threadId) ?? null; setViewerOpen(true); }
+      else if (!viewer.open && viewer.contextId !== null && nativeViewer.current?.contextId === viewer.contextId) { nativeViewer.current = null; setViewerOpen(false); }
     };
     if (dv?.currentState) void dv.currentState().then(update).catch(() => {});
     const off = dv?.onState(update);
@@ -909,8 +909,11 @@ export function ComputerPanel({
 
   const handBack = async () => {
     setError(null);
-    void window.ogb?.desktopViewer?.close(bot.id);
-    await takeover.handBack().catch((cause) => setError(cause instanceof Error ? cause : String(cause)));
+    const capture = nativeViewer.current ?? activeNativeDesktopViewer(bot.id, bot.threadId);
+    try {
+      if (capture) await capture.handle.close();
+      await takeover.handBack();
+    } catch (cause) { setError(cause instanceof Error ? cause : String(cause)); }
   };
 
   const run = (kind: "sleep" | "provision") => {

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { BotRecord, Message } from "../store.ts";
+import { createSignInSettle } from "./sign-in-settle.ts";
 import { ComputerControl } from "../computer-control.ts";
-import { computerControlRequest } from "./computer-control-request.ts";
+import { computerControlRequest, releaseUnscopedComputerControl } from "./computer-control-request.ts";
 
 afterEach(() => vi.useRealTimers());
 describe("captured desktop control requests", () => {
@@ -162,4 +164,27 @@ describe("guarded shared-profile handoff before control", () => {
     await expect(computerControlRequest({ controls, key: "shared", action: "take", lease: "owner", changing: false, current() {}, async export() {}, async beforeTake() { throw new Error("admission refused"); } })).rejects.toThrow("admission refused");
     expect(controls.snapshot("shared").held).toBe(false);
   });
+});
+
+
+it.each(["done", "cancelled"] as const)("does not let an older sign-in %s release a newer ordinary VM or VPS viewer lease", async outcome => {
+  const controls = new ComputerControl();
+  for (const key of ["ordinary-vm-bot", "ordinary-vps-bot", "computer:vm:profile", "computer:vps:fixture:profile"]) {
+    controls.acquireLease(key, "old-window", { armed: true });
+    controls.releaseLease(key, "old-window"); controls.acquireLease(key, "new-window", { armed: true });
+    const bot = { id: "bot", threadId: "old-thread" } as BotRecord;
+    const message = { id: "old-card", at: 1, role: "bot", kind: "signin", signIn: { site: "fixture", url: "https://fixture.invalid", place: "vm" } } as Message;
+    const settlement = createSignInSettle({
+      store: { bot: () => bot, activePath: () => [message], patchMessage: (_thread, _id, patch) => Object.assign(message, patch) },
+      signInMessage: () => message, answerCardNode: () => true, releaseCardNode() {}, resumableCards: () => [], parkedDirect: () => undefined,
+      settleHelp: () => [key], handBackBrowser() {}, releaseComputer: target => releaseUnscopedComputerControl(controls, target), computerKey: () => key,
+    });
+    expect(settlement.settle(bot.id, bot.threadId, message.id, outcome).status).toBe(200);
+    expect(message.signIn?.[outcome === "done" ? "done" : "cancelled"]).toBe(true);
+    expect(controls.ownsLease(key, "new-window")).toBe(true);
+    const manual = await computerControlRequest({ controls, key, action: "release", changing: false, current() {}, async export() {} });
+    expect(manual.body).toMatchObject({ held: false });
+  }
+  controls.take("unleased-legacy-bot"); releaseUnscopedComputerControl(controls, "unleased-legacy-bot");
+  expect(controls.snapshot("unleased-legacy-bot").held).toBe(false);
 });

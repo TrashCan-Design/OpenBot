@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { boatCapableEngine, isActiveTurnRefusal, isRemoteScreenshotContention, remoteScreenshotSource } from "@/lib/remote-desktop";
 import type { InstanceInfo } from "@/state/store";
 import { CLOUD_COMPUTER_BUSY_ERROR } from "../../shared/computer-contention";
-import { openNativeDesktopViewer, closeAllNativeDesktopViewers, nativeDesktopViewerForBot, nativeDesktopViewerStateClosed } from "@/lib/remote-desktop";
+import { openNativeDesktopViewer, closeAllNativeDesktopViewers, nativeDesktopViewerForBot, nativeDesktopViewerStateClosed, activeNativeDesktopViewer, closeNativeDesktopViewerForBot } from "@/lib/remote-desktop";
 
 describe("remote VPS preview", () => {
   it("runs the cloud computer on the bot's own engine, never on a swapped-in Boat runner", () => {
@@ -38,11 +38,14 @@ describe("remote VPS preview", () => {
       .toBe("data:image/png;base64,aGVsbG8=");
     expect(remoteScreenshotSource({ png: "aGVsbG8=", format: "jpeg" }))
       .toBe("data:image/jpeg;base64,aGVsbG8=");
+    expect(remoteScreenshotSource({ image: "data:image/png;base64,aGVsbG8=" }))
+      .toBe("data:image/png;base64,aGVsbG8=");
   });
 
   it("rejects malformed formats and payloads", () => {
     expect(remoteScreenshotSource({ png: "<svg onload=alert(1)>", format: "png" })).toBeNull();
     expect(remoteScreenshotSource({ png: "aGVsbG8=", format: "image/svg+xml" })).toBeNull();
+    expect(remoteScreenshotSource({ image: "data:image/svg+xml;base64,aGVsbG8=" })).toBeNull();
     expect(remoteScreenshotSource({ format: "png" })).toBeNull();
     expect(remoteScreenshotSource(null)).toBeNull();
   });
@@ -246,5 +249,39 @@ describe("captured native desktop windows", () => {
     } else await handle.close();
     expect(fixture.calls.at(-1)?.body).toMatchObject({ action: "check", observe: true });
     expect(await nativeDesktopViewerStateClosed(handle.contextId)).toBeUndefined();
+  });
+
+  it("routes local VM joins to local-computer/join while keeping control/viewer-close on computer/*", async () => {
+    const fixture = nativeFixture(); fixtures.push(fixture);
+    const handle = await openNativeDesktopViewer({ ...fixture.options, surface: "vm" });
+    expect(fixture.calls.map(call => call.path.split("?")[0])).toEqual([
+      "/api/bots/scout/computer/control",
+      "/api/bots/scout/computer/control",
+      "/api/bots/scout/local-computer/join",
+    ]);
+    await handle.close();
+    expect(fixture.calls.slice(3).map(call => call.path.split("?")[0])).toEqual([
+      "/api/bots/scout/computer/viewer-close",
+      "/api/bots/scout/computer/control",
+    ]);
+  });
+
+  it("tracks active generation per bot/thread capture and ignores stale generation closes", async () => {
+    const fixture = nativeFixture(); fixtures.push(fixture);
+    const first = await openNativeDesktopViewer(fixture.options);
+    const second = await openNativeDesktopViewer(fixture.options);
+    expect(second.generation).toBeGreaterThan(first.generation);
+    expect(activeNativeDesktopViewer("scout", "actual-task / selected")).toMatchObject({
+      contextId: second.contextId,
+      generation: second.generation,
+      handle: second,
+    });
+    expect(await closeNativeDesktopViewerForBot("scout", "actual-task / selected", first.generation)).toBeUndefined();
+    expect(fixture.nativeContext).toBe(second.contextId);
+    expect(await closeNativeDesktopViewerForBot("scout", "other-thread")).toBeUndefined();
+    expect(fixture.nativeContext).toBe(second.contextId);
+    const closed = await closeNativeDesktopViewerForBot("scout", "actual-task / selected", second.generation);
+    expect(closed?.botId).toBe("scout");
+    expect(fixture.nativeContext).toBeNull();
   });
 });

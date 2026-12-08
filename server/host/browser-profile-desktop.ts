@@ -3,10 +3,11 @@ import { browserProfilePartitionTarget, type AppConfig } from "../config.ts";
 import { vpsSshAliasForBot } from "../vps-hosts.ts";
 import { browserRecipientDataDir, browserRecipientOwnerId, type BrowserProfileIdentity } from "../browser-profile-scope.ts";
 
-import { perBotLocalVmTarget } from "../container-computer.ts";
+import { discoverExistingPerBotLocalVms, localVmInventoryEntry, type LocalVmInventoryBot } from "../local-vm-inventory.ts";
+import { perBotLocalVmTarget, type LocalVmTarget, type ContainerComputerStatus, type Runtime } from "../container-computer.ts";
 import type { BotRecord } from "../store.ts";
 import { createNativeDesktopAdmission, type NativeDesktopAdmissionDeps } from "./native-browser-admission.ts";
-import { createNativeBrowserProvider } from "./native-browser.ts";
+import { createNativeBrowserProvider, type NativeProfileVmLifecycle } from "./native-browser.ts";
 import type { DualBrowserContext } from "./dual-browser.ts";
 import { vpsDesktopConnection } from "../vps-computer.ts";
 import type { DesktopTarget } from "../routes/desktop-viewer.ts";
@@ -17,7 +18,16 @@ export function profileTeamThreadAuthorized(botId: string, audience: string, has
   return audience === "team" && (hasTask || members.includes(botId));
 }
 
-type ProfileBot = Pick<BotRecord, "id" | "browser" | "browserProfile" | "cloudBackend" | "vpsDesktopMode" | "vpsAlias">;
+type ProfileBot = Pick<BotRecord, "id" | "browser" | "browserProfile" | "computer" | "cloudBackend" | "vpsDesktopMode" | "vpsAlias"> & Partial<Pick<BotRecord, "threadId" | "tasks">>;
+
+export function effectiveSurface(_config: AppConfig, bot: ProfileBot, threadId?: string): string {
+  if (bot.computer === "off") return "off";
+  const selectedThread = threadId ?? bot.threadId;
+  const taskSurface = selectedThread ? bot.tasks?.find(task => task.threadId === selectedThread)?.surface : undefined;
+  if (taskSurface) return taskSurface;
+  if (bot.computer) return bot.computer;
+  return bot.cloudBackend === "vps" ? "cloud" : "vm";
+}
 
 export function nativeProfileForBot(config: AppConfig, bot: ProfileBot | null | undefined): BrowserProfileIdentity | undefined {
   if (!bot || bot.browser === false || browserEngineKind(config) !== "dual" || !bot.browserProfile || bot.browserProfile === "guest") return;
@@ -26,22 +36,78 @@ export function nativeProfileForBot(config: AppConfig, bot: ProfileBot | null | 
   return browserProfilePartitionTarget(config, profile.id) ?? undefined;
 }
 
-export function profileDesktop(config: AppConfig, dataDir: string, bot: ProfileBot | null | undefined) {
+export function profileDesktop(config: AppConfig, dataDir: string, bot: ProfileBot | null | undefined, threadId?: string) {
   const profile = nativeProfileForBot(config, bot);
   if (!profile || !bot) return;
   const scope = { botId: bot.id, profile }, ownerId = browserRecipientOwnerId(scope);
   const target = perBotLocalVmTarget(ownerId, browserRecipientDataDir(dataDir, scope));
-  const alias = bot.cloudBackend === "vps" ? vpsSshAliasForBot(config, bot) : null;
-  const resource = bot.cloudBackend === "vps" ? `computer:vps:${alias ?? "unconfigured"}:${ownerId}` : `computer:vm:${target.key}`;
+  const usesVps = effectiveSurface(config, bot, threadId) === "cloud" && bot.cloudBackend === "vps";
+  const alias = usesVps ? vpsSshAliasForBot(config, bot) : null;
+  const resource = usesVps ? `computer:vps:${alias ?? "unconfigured"}:${ownerId}` : `computer:vm:${target.key}`;
   return { profile, ownerId, target, alias, resource, controlKey: resource };
 }
 
+export function createProfileVmLifecycle(deps: {
+  busy(): boolean;
+  setProvisionBusy(busy: boolean): void;
+  count(runtime: Parameters<NonNullable<NativeProfileVmLifecycle["assertWithinMaxInstances"]>>[0]): Promise<number>;
+  maxInstances(): number;
+  note: NonNullable<NativeProfileVmLifecycle["noteTarget"]>;
+}): NativeProfileVmLifecycle {
+  return {
+    acquireProvision: () => {
+      if (deps.busy()) throw Object.assign(new Error("A Local VM is already being prepared. Try again when it finishes."), { status: 409 });
+      deps.setProvisionBusy(true);
+      let released = false;
+      return () => { if (!released) { released = true; deps.setProvisionBusy(false); } };
+    },
+    assertWithinMaxInstances: async runtime => {
+      if (await deps.count(runtime) >= deps.maxInstances()) throw Object.assign(new Error("The Local VM instance limit has been reached. Stop and remove an unused desktop first."), { status: 409 });
+    },
+    noteTarget: deps.note,
+  };
+}
+
+export function profileLocalVmInventory(config: AppConfig, dataDir: string, bots: readonly BotRecord[]) {
+  const profiles = (config.browserProfiles ?? []).flatMap(profile => {
+    const physical = profileDesktop(config, dataDir, { id: "profile-inventory", browserProfile: profile.id });
+    return physical ? [{ bot: { id: physical.ownerId, name: profile.name, computer: "vm" as const }, target: physical.target }] : [];
+  });
+  const profileTargets = profiles.map(entry => entry.target);
+  const targetsFor = (bot: LocalVmInventoryBot) => {
+    const retained = profiles.find(entry => entry.bot.id === bot.id);
+    if (retained) return [retained.target];
+    const member = bots.find(candidate => candidate.id === bot.id), physical = profileDesktop(config, dataDir, member);
+    return physical ? [perBotLocalVmTarget(bot.id), physical.target] : [perBotLocalVmTarget(bot.id)];
+  };
+  return { bots: [...bots, ...profiles.map(entry => entry.bot)], targetsFor, profileTargets };
+}
+
+export async function profileLocalVmInventoryEntries(config: AppConfig, dataDir: string, bots: readonly BotRecord[], runtime: Runtime, deps: {
+  exists?: Parameters<typeof discoverExistingPerBotLocalVms>[2];
+  status(target: LocalVmTarget): Promise<ContainerComputerStatus>;
+  note(target: LocalVmTarget, status: ContainerComputerStatus): void;
+  inUse(target: LocalVmTarget): boolean;
+  describe(target: LocalVmTarget, status: ContainerComputerStatus): ContainerComputerStatus;
+}) {
+  const inventory = profileLocalVmInventory(config, dataDir, bots);
+  const existing = await discoverExistingPerBotLocalVms(inventory.bots, runtime, deps.exists, inventory.targetsFor);
+  const statuses = await Promise.all(existing.map(({ target }) => deps.status(target)));
+  return existing.flatMap(({ bot, target }, index) => {
+    const status = statuses[index];
+    if (!status) return [];
+    deps.note(target, status);
+    const entry = localVmInventoryEntry(bot, deps.describe(target, status), deps.inUse(target));
+    return entry ? [entry] : [];
+  });
+}
+
 /** A recipient cannot silently move between members' physical desktops. */
-export function assertProfileDesktopMembers(config: AppConfig, dataDir: string, bot: ProfileBot, members: readonly ProfileBot[]): void {
-  const expected = profileDesktop(config, dataDir, bot);
+export function assertProfileDesktopMembers(config: AppConfig, dataDir: string, bot: ProfileBot, members: readonly ProfileBot[], threadId?: string): void {
+  const expected = profileDesktop(config, dataDir, bot, threadId);
   if (!expected) return;
   for (const member of members) {
-    const actual = profileDesktop(config, dataDir, member);
+    const actual = profileDesktop(config, dataDir, member.id === bot.id ? bot : member, member.id === bot.id ? threadId : undefined);
     if (actual?.profile.partitionId === expected.profile.partitionId && actual.resource !== expected.resource) throw new Error("Bots sharing a browser profile must use the same Linux desktop host.");
   }
 }
@@ -73,7 +139,7 @@ export async function runProfileDesktopAction(deps: {
 export function createProfileDesktopLifecycle(deps: {
   config: AppConfig;
   dataDir: string;
-  bot(id: string): BotRecord | null | undefined;
+  bot(id: string, threadId?: string): BotRecord | null | undefined;
   bots(): readonly BotRecord[];
   authorized(bot: BotRecord, thread: string): boolean;
   session(bot: BotRecord): string;
@@ -84,13 +150,13 @@ export function createProfileDesktopLifecycle(deps: {
   stop(bot: BotRecord, physical: NonNullable<ReturnType<typeof profileDesktop>>): Promise<void>;
 }) {
   async function prepare(bot: BotRecord, threadId: string | undefined, current: () => void): Promise<void> {
-    const physical = profileDesktop(deps.config, deps.dataDir, bot); if (!physical) return;
     const thread = threadId ?? bot.threadId;
+    const physical = profileDesktop(deps.config, deps.dataDir, bot, thread); if (!physical) return;
     const guard = () => {
-      current(); const fresh = deps.bot(bot.id), target = profileDesktop(deps.config, deps.dataDir, fresh);
+      current(); const fresh = deps.bot(bot.id), target = profileDesktop(deps.config, deps.dataDir, fresh, thread);
       if (!fresh || target?.resource !== physical.resource || target.profile.profileId !== physical.profile.profileId || !deps.authorized(fresh, thread)) throw new Error("The shared profile desktop assignment changed.");
     };
-    guard(); assertProfileDesktopMembers(deps.config, deps.dataDir, bot, deps.bots());
+    guard(); assertProfileDesktopMembers(deps.config, deps.dataDir, bot, deps.bots(), thread);
     await deps.provision({ botId: bot.id, threadId: thread, session: deps.session(bot), dataDir: deps.dataDir, profile: physical.profile }, guard); guard();
   }
   async function action(bot: BotRecord, action: "run" | "start" | "stop", current: () => void): Promise<void> {
@@ -136,7 +202,7 @@ export function profileDesktopMutationBusy(config: AppConfig, dataDir: string, p
 interface ProfileDesktopHostDeps {
   config: AppConfig;
   dataDir: string;
-  bot(id: string): BotRecord | null | undefined;
+  bot(id: string, threadId?: string): BotRecord | null | undefined;
   bots(): readonly BotRecord[];
   localTarget(botId: string, threadId: string): ReturnType<typeof perBotLocalVmTarget>;
   desktopOwner(bot: BotRecord): string;
@@ -146,20 +212,21 @@ interface ProfileDesktopHostDeps {
   threadAuthorized(bot: BotRecord, threadId: string): boolean;
   session(bot: BotRecord, threadId: string): string;
   busy(context: DualBrowserContext, bot: BotRecord): boolean;
+  vmLifecycle?: NativeProfileVmLifecycle;
   admission: Pick<NativeDesktopAdmissionDeps, "resources" | "generations" | "audienceOf" | "boundComputer" | "bind">;
 }
 
 export function createProfileDesktopAdmission(deps: ProfileDesktopHostDeps) {
   function actorCurrent(context: DualBrowserContext): void {
     if (!context.profile) return;
-    const bot = deps.bot(context.botId), profile = nativeProfileForBot(deps.config, bot);
+    const bot = deps.bot(context.botId, context.threadId), profile = nativeProfileForBot(deps.config, bot);
     if (!bot || context.dataDir !== deps.dataDir || profile?.profileId !== context.profile.profileId || profile.partitionId !== context.profile.partitionId ||
       deps.admission.audienceOf(context.threadId) !== "team" || !deps.threadAuthorized(bot, context.threadId) || deps.session(bot, context.threadId) !== context.session) throw new Error("The shared browser actor or conversation is no longer assigned.");
   }
   function physicalActor(context: DualBrowserContext): BotRecord {
-    const bot = deps.bot(context.botId);
+    const bot = deps.bot(context.botId, context.threadId);
     if (bot && (!context.profile || nativeProfileForBot(deps.config, bot)?.partitionId === context.profile.partitionId)) {
-      assertProfileDesktopMembers(deps.config, deps.dataDir, bot, deps.bots()); return bot;
+      assertProfileDesktopMembers(deps.config, deps.dataDir, bot, deps.bots(), context.threadId); return bot;
     }
     const member = context.profile && deps.bots().find(candidate => nativeProfileForBot(deps.config, candidate)?.partitionId === context.profile!.partitionId);
     if (!member) throw new Error("The browser has no assigned desktop member.");
@@ -169,7 +236,8 @@ export function createProfileDesktopAdmission(deps: ProfileDesktopHostDeps) {
     ...deps.admission,
     resource: context => {
       const bot = physicalActor(context);
-      return profileDesktop(deps.config, deps.dataDir, bot)?.resource ?? (bot.cloudBackend === "vps"
+      const usesVps = effectiveSurface(deps.config, bot, context.threadId) === "cloud" && bot.cloudBackend === "vps";
+      return profileDesktop(deps.config, deps.dataDir, bot, context.threadId)?.resource ?? (usesVps
         ? `computer:vps:${vpsSshAliasForBot(deps.config, bot)}:${deps.desktopOwner(bot)}` : `computer:vm:${deps.localTarget(bot.id, context.threadId).key}`);
     },
     humanHeld: (context, resource) => deps.personHeld(resource) || deps.controlHeld(physicalActor(context)) || deps.browserHeld(context.session),
@@ -192,8 +260,13 @@ export function createProfileDesktopAdmission(deps: ProfileDesktopHostDeps) {
 export function createProfileDesktopHost(deps: ProfileDesktopHostDeps) {
   const admission = createProfileDesktopAdmission(deps);
   const provider = createNativeBrowserProvider({
-    ...admission, cfg: deps.config, localTarget: deps.localTarget,
-    botComputer: botId => { const bot = deps.bot(botId); return bot?.cloudBackend === "vps" ? "vps" : bot?.computer; },
+    ...admission, cfg: deps.config, localTarget: deps.localTarget, vmLifecycle: deps.vmLifecycle,
+    botComputer: (botId, threadId) => {
+      const bot = deps.bot(botId, threadId);
+      if (!bot) return undefined;
+      const surface = effectiveSurface(deps.config, bot, threadId);
+      return surface === "cloud" && bot.cloudBackend === "vps" ? "vps" : surface;
+    },
     vpsAlias: botId => { const bot = deps.bot(botId); return bot ? vpsSshAliasForBot(deps.config, bot) : null; },
     vpsMode: botId => deps.bot(botId)?.vpsDesktopMode ?? "per-bot",
   });
@@ -203,7 +276,7 @@ export function createProfileDesktopHost(deps: ProfileDesktopHostDeps) {
 export function profileDesktopViewers(deps: {
   config: AppConfig;
   dataDir: string;
-  bot(id: string): BotRecord | null | undefined;
+  bot(id: string, threadId?: string): BotRecord | null | undefined;
   targets(): ReturnType<typeof perBotLocalVmTarget>[];
   targetFor(botId: string, threadId?: string): ReturnType<typeof perBotLocalVmTarget>;
   local(target: ReturnType<typeof perBotLocalVmTarget>): DesktopTarget;
@@ -214,7 +287,10 @@ export function profileDesktopViewers(deps: {
   threadExists(botId: string, threadId: string): boolean;
   shared: { allows(alias: string, session: string): boolean; owns(alias: string, lease: string): boolean; touchCurrent(alias: string): void };
 }) {
-  const sharedAlias = (bot: BotRecord) => !nativeProfileForBot(deps.config, bot) && bot.cloudBackend === "vps" && bot.vpsDesktopMode === "shared" ? vpsSshAliasForBot(deps.config, bot) : null;
+  const usesVpsFor = (bot: BotRecord | null | undefined, threadId?: string) =>
+    Boolean(bot && effectiveSurface(deps.config, bot, threadId) === "cloud" && bot.cloudBackend === "vps");
+  const sharedAlias = (bot: BotRecord, threadId?: string) =>
+    !nativeProfileForBot(deps.config, bot) && usesVpsFor(bot, threadId) && bot.vpsDesktopMode === "shared" ? vpsSshAliasForBot(deps.config, bot) : null;
   return {
     requiresLease(id: string): boolean {
       if (id.startsWith("vps/")) return Boolean(nativeProfileForBot(deps.config, deps.bot(id.slice(4))));
@@ -223,23 +299,23 @@ export function profileDesktopViewers(deps: {
         return scoped?.target.key === target.key;
       }));
     },
-    authorize(id: string, auth: RequestAuth): boolean {
-      const bot = id.startsWith("vps/") ? deps.bot(id.slice(4)) : undefined, alias = bot && sharedAlias(bot);
+    authorize(id: string, auth: RequestAuth, threadId?: string): boolean {
+      const bot = id.startsWith("vps/") ? deps.bot(id.slice(4), threadId) : undefined, alias = bot && sharedAlias(bot, threadId);
       return !alias || deps.shared.allows(alias, auth.kind === "session" ? auth.session.id : "loopback");
     },
-    target(id: string): DesktopTarget | undefined {
+    target(id: string, threadId?: string): DesktopTarget | undefined {
       if (id.startsWith("vps/")) {
-        const botId = id.slice(4), bot = deps.bot(botId);
-        if (bot?.cloudBackend !== "vps") return;
-        const owner = deps.owner(bot), alias = vpsSshAliasForBot(deps.config, bot), key = deps.controlKey(bot);
+        const botId = id.slice(4), bot = deps.bot(botId, threadId);
+        if (!usesVpsFor(bot, threadId)) return;
+        const owner = deps.owner(bot!), alias = vpsSshAliasForBot(deps.config, bot!), key = deps.controlKey(bot!);
         const current = () => {
-          const fresh = deps.bot(botId);
-          if (!fresh || fresh.cloudBackend !== "vps" || deps.owner(fresh) !== owner || vpsSshAliasForBot(deps.config, fresh) !== alias || deps.controlKey(fresh) !== key) throw new Error("The VPS desktop assignment changed.");
+          const fresh = deps.bot(botId, threadId);
+          if (!usesVpsFor(fresh, threadId) || deps.owner(fresh!) !== owner || vpsSshAliasForBot(deps.config, fresh!) !== alias || deps.controlKey(fresh!) !== key) throw new Error("The VPS desktop assignment changed.");
         };
         return { key: JSON.stringify([id, alias, owner, key]), resolve: async () => {
           current(); const connection = await vpsDesktopConnection(owner, current);
           if (!connection) throw Object.assign(new Error("VPS viewer is not open"), { status: 409 });
-          const shared = sharedAlias(bot);
+          const shared = sharedAlias(bot!, threadId);
           return shared ? { ...connection, touch: () => deps.shared.touchCurrent(shared), live: () => connection.live() && deps.held(key) } : connection;
         } };
       }
@@ -247,16 +323,19 @@ export function profileDesktopViewers(deps: {
       return target && deps.local(target);
     },
     lease(id: string, botId: string, lease: string, threadId?: string): (() => boolean) | undefined {
-      const bot = deps.bot(botId);
+      const bot = deps.bot(botId, threadId);
       if (!bot) return;
       const selectedThread = threadId ?? bot.threadId;
       if (!deps.threadExists(botId, selectedThread)) return;
-      const key = deps.controlKey(bot), owner = deps.owner(bot), alias = vpsSshAliasForBot(deps.config, bot), shared = sharedAlias(bot);
-      if (bot.cloudBackend === "vps" ? id !== `vps/${botId}` : viewerTargetId(deps.targetFor(botId, selectedThread)) !== id) return;
+      const usesVps = usesVpsFor(bot, selectedThread);
+      const key = deps.controlKey(bot), owner = deps.owner(bot), alias = usesVps ? vpsSshAliasForBot(deps.config, bot) : null, shared = usesVps ? sharedAlias(bot, selectedThread) : null;
+      if (usesVps ? id !== `vps/${botId}` : viewerTargetId(deps.targetFor(botId, selectedThread)) !== id) return;
       const holds = () => {
-        const fresh = deps.bot(botId);
+        const fresh = deps.bot(botId, selectedThread);
         if (!fresh || deps.controlKey(fresh) !== key || deps.owner(fresh) !== owner || !deps.threadExists(botId, selectedThread)) return false;
-        if (fresh.cloudBackend === "vps") return id === `vps/${botId}` && vpsSshAliasForBot(deps.config, fresh) === alias && (shared ? deps.shared.owns(shared, lease) : deps.owns(key, lease));
+        const freshUsesVps = usesVpsFor(fresh, selectedThread);
+        if (freshUsesVps !== usesVps) return false;
+        if (freshUsesVps) return id === `vps/${botId}` && vpsSshAliasForBot(deps.config, fresh) === alias && (shared ? deps.shared.owns(shared, lease) : deps.owns(key, lease));
         return viewerTargetId(deps.targetFor(botId, selectedThread)) === id && deps.owns(key, lease);
       };
       return holds() ? Object.assign(holds, { threadId: selectedThread }) : undefined;

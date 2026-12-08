@@ -523,3 +523,81 @@ it("counts an unbound desktop viewer only for its exact resolved target", async 
   viewer.closeForOwner(admin.session.id);
   expect(viewer.hasActiveViewer("test-bot", "local/shared")).toBe(false);
 });
+
+it("allows loopback host panels on leased shared/pool Local VMs while keeping companion requests refused", async () => {
+  let loopbackPort = 0;
+  const loopbackHandler = async (req: Parameters<typeof resolveRequestAuth>[0], res: Parameters<typeof json>[0]) => {
+    const url = new URL(req.url!, `http://127.0.0.1:${loopbackPort}`);
+    const gate = resolveRequestAuth(req, { sessions, cookieName: "test_session", url, streamPath: "/api/events", trustLocalBrowser: true });
+    if (!gate.auth) return json(res, gate.status, { error: gate.error });
+    await viewer.route({ req, res, url, path: url.pathname, method: req.method!, auth: gate.auth, json, readBody });
+  };
+  const loopbackApp = createServer((req, res) => void loopbackHandler(req, res));
+  viewer.attach(loopbackApp, loopbackHandler);
+  loopbackPort = await listen(loopbackApp);
+  const loopbackGet = (path: string, extra: Record<string, string> = {}) =>
+    new Promise<{ status: number; body: unknown }>((resolve, reject) => {
+      const req = request({
+        hostname: "127.0.0.1", port: loopbackPort, path,
+        headers: { host: `127.0.0.1:${loopbackPort}`, origin: `http://127.0.0.1:${loopbackPort}`, ...extra },
+      }, res => {
+        let text = "";
+        res.on("data", chunk => text += chunk);
+        res.on("end", () => resolve({ status: res.statusCode!, body: JSON.parse(text) }));
+      });
+      req.once("error", reject);
+      req.end();
+    });
+  const loopbackOpen = (path: string, extra: Record<string, string> = {}) =>
+    new Promise<{ status: number; socket?: Duplex; body?: string }>((resolve, reject) => {
+      const req = request({
+        hostname: "127.0.0.1", port: loopbackPort, path,
+        headers: {
+          host: `127.0.0.1:${loopbackPort}`, origin: `http://127.0.0.1:${loopbackPort}`,
+          Upgrade: "websocket", Connection: "Upgrade", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version": "13",
+          ...extra,
+        },
+      });
+      req.once("upgrade", (_res, socket) => { peers.add(socket); resolve({ status: 101, socket }); });
+      req.once("response", res => {
+        let body = "";
+        res.on("data", chunk => body += chunk);
+        res.on("end", () => resolve({ status: res.statusCode!, body }));
+      });
+      req.once("error", reject);
+      req.end();
+    });
+  try {
+    for (const target of [viewerTargetId(SHARED_LOCAL_VM_TARGET), viewerTargetId(poolLocalVmTarget(1))]) {
+      leases.add(leaseKey(target, "test-bot", lease));
+      const query = `botId=test-bot&threadId=th-1&controlLeaseId=${lease}`;
+      expect((await loopbackGet(`/api/desktop-viewer/${target}?${query}`)).body).toEqual({ password: "fixture-secret" });
+      const opened = await loopbackOpen(`/api/desktop-viewer/${target}/websockify?${query}`);
+      expect(opened.status).toBe(101);
+      opened.socket?.destroy();
+      for (const header of ["x-openbot-companion", "x-openmausbot-companion"]) {
+        expect((await loopbackGet(`/api/desktop-viewer/${target}?${query}`, { [header]: "1" })).status).toBe(409);
+        expect((await loopbackOpen(`/api/desktop-viewer/${target}/websockify?${query}`, { [header]: "1" })).status).toBe(409);
+      }
+    }
+  } finally {
+    viewer.closeForOwner("loopback");
+    for (const peer of peers) peer.destroy();
+    peers.clear();
+    await new Promise<void>(resolve => { loopbackApp.close(() => resolve()); loopbackApp.closeAllConnections(); });
+  }
+});
+
+
+it("passes the captured lease thread to target lookup and every liveness recheck", async () => {
+  const threads: Array<string | undefined> = [], target = "vps/test-bot", lease = "thread-target-lease-0123456789";
+  const scoped = createDesktopViewer({
+    target: (_id, thread) => { threads.push(thread); return { key: "scoped-target", resolve: async () => ({ port: desktopPort, password: "fixture" }) }; },
+    live: () => true, lease: () => Object.assign(() => true, { threadId: "captured-thread" }),
+  });
+  const req = { headers: { host: "127.0.0.1:8799", origin: "http://127.0.0.1:8799" } };
+  const url = new URL(`http://127.0.0.1:8799/api/desktop-viewer/${target}?botId=test-bot&controlLeaseId=${lease}`);
+  let status: number | undefined;
+  await scoped.route({ req, res: { setHeader() {} }, url, path: url.pathname, method: "GET", auth: { kind: "loopback", scopes: ["admin"] }, json: (_res: unknown, code: number) => { status = code; } } as unknown as Parameters<typeof scoped.route>[0]);
+  expect(status).toBe(200); expect(threads.length).toBeGreaterThanOrEqual(3); expect(new Set(threads)).toEqual(new Set(["captured-thread"])); scoped.closeAll();
+});

@@ -7,7 +7,10 @@ import type { BotRecord } from "../store.ts";
 import type { Audience } from "../audience.ts";
 import type { DualBrowserContext } from "./dual-browser.ts";
 import type { AppConfig } from "../config.ts";
-import { assertProfileDesktopMembers, assertProfileDesktopAudience, createProfileDesktopAdmission, createProfileDesktopLifecycle, nativeProfileForBot, profileControlMembers, profileDesktop, profileDesktopIsWatched, profileDesktopMutationBusy, profileResourceIsChanging, profileTeamThreadAuthorized, runProfileDesktopAction } from "./browser-profile-desktop.ts";
+import { recoverLocalVms } from "../desktop-updates.ts";
+import { discoverExistingPerBotLocalVms } from "../local-vm-inventory.ts";
+import { viewerTargetId } from "../../shared/desktop-viewer.ts";
+import { createProfileVmLifecycle, profileLocalVmInventory, profileLocalVmInventoryEntries, createProfileDesktopHost, assertProfileDesktopMembers, assertProfileDesktopAudience, createProfileDesktopAdmission, createProfileDesktopLifecycle, effectiveSurface, nativeProfileForBot, profileControlMembers, profileDesktop, profileDesktopIsWatched, profileDesktopMutationBusy, profileDesktopViewers, profileResourceIsChanging, profileTeamThreadAuthorized, runProfileDesktopAction } from "./browser-profile-desktop.ts";
 
 const config: AppConfig = { browserEngine: { engine: "dual" }, browserProfiles: [{ id: "shared", name: "Shared" }, { id: "other", name: "Other" }, { id: "personal", name: "Personal", browser: "chrome" }], vps: { sshAlias: "linux-host" } };
 
@@ -255,4 +258,133 @@ it("blocks orphan VPS profile mutations through actual control-change observatio
     controls.acquireLease(key, "next", { armed: true }); expect(busy()).toBe(true);
     controls.releaseLease(key, "next"); expect(busy()).toBe(false);
   } finally { controls.release(key); controls.release(`${key}-different`); f.admission.closeAll(); vi.useRealTimers(); }
+});
+
+it("resolves VM over stale cloudBackend=vps in profileDesktop, viewer leases, and rechecks after Cloud -> VM switch", () => {
+  const f = profileFixture();
+  const bot = { ...f.a, computer: "vm" as const, cloudBackend: "vps" as const, vpsDesktopMode: "shared" as const };
+  f.bots.set(bot.id, bot);
+  expect(effectiveSurface(f.cfg, bot)).toBe("vm");
+  const vmDesktop = profileDesktop(f.cfg, f.dataDir, bot)!;
+  expect(vmDesktop.resource).toBe(`computer:vm:${vmDesktop.target.key}`);
+  const vmViewerId = viewerTargetId(vmDesktop.target);
+  const lease = "cloud-to-vm-lease-0123456789";
+  f.controls.acquireLease(vmDesktop.controlKey, lease, { armed: true });
+  try {
+    const viewers = profileDesktopViewers({
+      config: f.cfg, dataDir: f.dataDir, bot: id => f.bots.get(id),
+      targets: () => [vmDesktop.target],
+      targetFor: () => vmDesktop.target,
+      local: target => ({ key: target.key, resolve: async () => ({ port: 1, password: null }) }),
+      owner: candidate => candidate.id,
+      controlKey: candidate => profileDesktop(f.cfg, f.dataDir, candidate)?.controlKey ?? candidate.id,
+      held: key => f.controls.snapshot(key).held,
+      owns: (key, candidate) => f.controls.ownsLease(key, candidate),
+      threadExists: (botId, threadId) => f.threads.get(botId)?.has(threadId) === true,
+      shared: { allows: () => false, owns: () => false, touchCurrent: () => {} },
+    });
+    expect(viewers.target(`vps/${bot.id}`)).toBeUndefined();
+    expect(viewers.lease(`vps/${bot.id}`, bot.id, lease)).toBeUndefined();
+    const holds = viewers.lease(vmViewerId, bot.id, lease);
+    expect(holds?.()).toBe(true);
+    // Switching back to cloud invalidates the open VM lease on recheck.
+    f.bots.set(bot.id, { ...bot, computer: "cloud" });
+    expect(holds?.()).toBe(false);
+    // Switching back to VM via task surface pin also resolves VM even if bot.computer is auto.
+    f.bots.set(bot.id, { ...bot, computer: undefined, tasks: [{ threadId: bot.threadId, title: "t", createdAt: 1, resumeCursors: {}, surface: "vm" }] });
+    expect(effectiveSurface(f.cfg, f.bots.get(bot.id)!)).toBe("vm");
+    expect(viewers.lease(vmViewerId, bot.id, lease)?.()).toBe(true);
+  } finally {
+    f.controls.releaseLease(vmDesktop.controlKey, lease);
+    f.admission.closeAll();
+  }
+});
+
+
+it("shares the ordinary provision gate, checks capacity and notes the physical target", async () => {
+  let ordinaryBusy = true, count = 2;
+  const note = vi.fn(), target = perBotLocalVmTarget("profile-owner");
+  const lifecycle = createProfileVmLifecycle({ busy: () => ordinaryBusy, setProvisionBusy: busy => { ordinaryBusy = busy; }, count: async () => count, maxInstances: () => 2, note });
+  expect(() => lifecycle.acquireProvision!(target)).toThrow("already being prepared");
+  ordinaryBusy = false;
+  const release = await lifecycle.acquireProvision!(target);
+  expect(ordinaryBusy).toBe(true);
+  expect(() => lifecycle.acquireProvision!(perBotLocalVmTarget("other-profile"))).toThrow("already being prepared");
+  await expect(lifecycle.assertWithinMaxInstances!("docker", target)).rejects.toMatchObject({ status: 409 });
+  count = 1; await lifecycle.assertWithinMaxInstances!("docker", target);
+  lifecycle.noteTarget!(target); expect(note).toHaveBeenCalledWith(target);
+  release(); expect(ordinaryBusy).toBe(false);
+  const nextRelease = await lifecycle.acquireProvision!(target); release(); expect(ordinaryBusy).toBe(true); nextRelease();
+});
+
+it.each(["shared", "pool", "per-bot"] as const)("counts and recovers retained named profiles exactly once in %s mode", async mode => {
+  const a = profileBot("a"), b = profileBot("b"), inventory = profileLocalVmInventory(config, "/fixture", [a, b]);
+  const physical = profileDesktop(config, "/fixture", a)!, retained = profileDesktop(config, "/fixture", { id: "departed", browserProfile: "other" })!;
+  const present = new Set([physical.target.key, retained.target.key]), inspected: string[] = [];
+  const exists = vi.fn(async (_runtime, target) => { inspected.push(target.key); return present.has(target.key); });
+  const discovered = await discoverExistingPerBotLocalVms(inventory.bots, "docker", exists, inventory.targetsFor);
+  expect(discovered.map(entry => entry.target.key).sort()).toEqual([...present].sort());
+  expect(inspected.filter(key => key === physical.target.key)).toHaveLength(1);
+  expect(inventory.profileTargets).toHaveLength(2);
+  const armed = vi.fn(), note = vi.fn();
+  await recoverLocalVms({ mode, seats: 2, bots: inventory.bots, seen: new Set(), profileTargets: inventory.profileTargets, discoverTargetsFor: inventory.targetsFor,
+    runtimeStatus: async () => ({ runtime: "docker", daemonUp: true }) as Awaited<ReturnType<typeof import("../container-computer.ts").containerRuntimeStatus>>,
+    exists, status: async () => ({ container: "running", managed: true }) as Awaited<ReturnType<typeof import("../container-computer.ts").containerComputerStatus>>,
+    note, armIdle: armed,
+  });
+  for (const target of [physical.target, retained.target]) expect(armed.mock.calls.filter(([actual]) => actual.key === target.key)).toHaveLength(1);
+  expect(profileLocalVmInventory(config, "/fixture", []).profileTargets.map(target => target.key)).toEqual(inventory.profileTargets.map(target => target.key));
+  expect(profileLocalVmInventory({ ...config, browserEngine: { engine: "chrome" } }, "/fixture", []).profileTargets).toEqual([]);
+});
+
+it("passes the selected thread projection into the native provider's actual route lookup", async () => {
+  const f = profileFixture(), task = "vm-task", bot = { ...f.a, computer: "cloud" as const, cloudBackend: "vps" as const, tasks: [{ threadId: task, surface: "vm" as const }] } as BotRecord;
+  const lookup = vi.fn((_id: string, thread?: string) => thread === task ? { ...bot, threadId: task, computer: "vm" as const } : bot);
+  const host = createProfileDesktopHost({ config: f.cfg, dataDir: f.dataDir, bot: lookup, bots: () => [bot], localTarget: () => f.physical.target,
+    desktopOwner: member => member.id, controlHeld: () => false, browserHeld: () => false, personHeld: () => false,
+    threadAuthorized: () => true, session: () => f.session(bot), busy: () => false,
+    admission: { resources: f.resources, generations: f.generations, audienceOf: () => "team", boundComputer: () => undefined, bind: async () => {} },
+  });
+  try {
+    await host.provider.resolve("obscura", { ...f.context(bot), threadId: task }).catch(() => {});
+    expect(lookup).toHaveBeenCalledWith(bot.id, task);
+    expect(effectiveSurface(f.cfg, lookup(bot.id, task), task)).toBe("vm");
+  } finally { host.close(); }
+});
+
+
+it("binds VM and VPS task viewers to the projected surface and revokes an old target after pin or audience changes", async () => {
+  const f = profileFixture(), vmThread = "vm-task", cloudThread = "cloud-task";
+  const bot = { ...f.a, computer: "cloud" as const, cloudBackend: "vps" as const, tasks: [{ threadId: vmThread, surface: "vm" }, { threadId: cloudThread, surface: "cloud" }] } as BotRecord;
+  const projected = (_id: string, thread?: string) => ({ ...bot, threadId: thread ?? bot.threadId });
+  const physical = profileDesktop(f.cfg, f.dataDir, bot, vmThread)!, lease = "task-viewer-lease-0123456789";
+  const authorized = new Set([vmThread, cloudThread]);
+  f.controls.acquireLease(physical.controlKey, lease, { armed: true });
+  const viewers = profileDesktopViewers({ config: f.cfg, dataDir: f.dataDir, bot: projected, targets: () => [physical.target], targetFor: () => physical.target,
+    local: target => ({ key: target.key, resolve: async () => ({ port: 1, password: null }) }), owner: member => member.id,
+    controlKey: member => profileDesktop(f.cfg, f.dataDir, member)!.controlKey, held: key => f.controls.snapshot(key).held, owns: (key, id) => f.controls.ownsLease(key, id),
+    threadExists: (_id, thread) => authorized.has(thread), shared: { allows: () => false, owns: () => false, touchCurrent() {} },
+  });
+  try {
+    expect(() => assertProfileDesktopMembers(f.cfg, f.dataDir, bot, [bot], vmThread)).not.toThrow();
+    const id = viewerTargetId(physical.target), holds = viewers.lease(id, bot.id, lease, vmThread);
+    expect(holds?.()).toBe(true); expect(viewers.target(`vps/${bot.id}`, vmThread)).toBeUndefined();
+    const remote = viewers.target(`vps/${bot.id}`, cloudThread)!; expect(remote).toBeDefined();
+    authorized.delete(vmThread); expect(holds?.()).toBe(false); authorized.add(vmThread);
+    bot.tasks![0].surface = "cloud"; expect(holds?.()).toBe(false);
+    bot.tasks![1].surface = "vm";
+    await expect(remote.resolve()).rejects.toThrow("assignment changed");
+  } finally { f.controls.release(physical.controlKey); f.admission.closeAll(); }
+});
+
+
+it("publishes one safe inventory row per shared physical profile and notes its status", async () => {
+  const a = profileBot("a"), b = profileBot("b"), target = profileDesktop(config, "/fixture", a)!.target;
+  const note = vi.fn(), status = { container: "running", managed: true, ready: true, problem: null, viewer_url: "secret-password", commands: ["private-path"] } as unknown as Awaited<ReturnType<typeof import("../container-computer.ts").containerComputerStatus>>;
+  const entries = await profileLocalVmInventoryEntries(config, "/fixture", [a, b], "docker", {
+    exists: async (_runtime, candidate) => candidate.key === target.key, status: async () => status, note, inUse: () => true, describe: (_target, snapshot) => snapshot,
+  });
+  expect(entries).toHaveLength(1); expect(entries[0]).toMatchObject({ botId: "a", inUse: true, ready: true });
+  expect(note).toHaveBeenCalledExactlyOnceWith(target, status);
+  expect(JSON.stringify(entries)).not.toMatch(/secret-password|private-path|workspaceDir|quteProfile/);
 });

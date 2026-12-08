@@ -11,6 +11,7 @@ function subscribeLocation(listener: () => void) {
   return () => window.removeEventListener("hashchange", listener);
 }
 const locationHash = () => location.hash;
+const pendingLeaseReleases = new Map<string, ReturnType<typeof setTimeout>>();
 
 export function DesktopViewer() {
   const screen = useRef<HTMLDivElement>(null);
@@ -38,14 +39,31 @@ export function DesktopViewer() {
 
   useEffect(() => {
     if (!botId || !controlLeaseId) return;
+    const key = `${botId}\0${controlLeaseId}\0${threadId ?? ""}`;
+    const pending = pendingLeaseReleases.get(key);
+    if (pending !== undefined) {
+      clearTimeout(pending);
+      pendingLeaseReleases.delete(key);
+    }
     let released = false;
     const release = () => {
       if (released) return; released = true;
+      pendingLeaseReleases.delete(key);
       const query = threadId ? `?${new URLSearchParams({ threadId })}` : "";
       void fetch(`/api/bots/${encodeURIComponent(botId)}/computer/control${query}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "release", controlLeaseId }), keepalive: true }).catch(() => {});
     };
     window.addEventListener("pagehide", release);
-    return () => { window.removeEventListener("pagehide", release); release(); };
+    return () => {
+      window.removeEventListener("pagehide", release);
+      if (released) return;
+      const existing = pendingLeaseReleases.get(key);
+      if (existing !== undefined) clearTimeout(existing);
+      const timer = setTimeout(() => {
+        if (pendingLeaseReleases.get(key) === timer) pendingLeaseReleases.delete(key);
+        release();
+      }, 50);
+      pendingLeaseReleases.set(key, timer);
+    };
   }, [botId, controlLeaseId, threadId]);
 
   useEffect(() => {

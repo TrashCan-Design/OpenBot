@@ -392,3 +392,15 @@ it("refuses unclaimed guest egress without destroying the physical helper and ad
     expect(received).toBe(9); expect(proxy.alive()).toBe(true);
   } finally { denied.destroy(); admitted?.destroy(); await proxy.close(); for (const peer of peers) peer.destroy(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });
+
+
+it("resolves native routes with the captured thread while preserving one-argument providers", async () => {
+  const computer = vi.fn((_id: string, thread?: string) => thread === "selected-task" ? "vm" : "vps"), localTarget = vi.fn(() => perBotLocalVmTarget("fixture"));
+  const provider = createNativeBrowserProvider({ cfg: {}, botComputer: computer, localTarget, obscuraCandidates: ["/missing/openbot-obscura"] });
+  const selected = { ...context, threadId: "selected-task" };
+  await expect(provider.resolve("obscura", selected)).rejects.toMatchObject({ retryable: false });
+  expect(computer).toHaveBeenCalledWith(context.botId, selected.threadId);
+  expect(localTarget).toHaveBeenCalledWith(context.botId, selected.threadId);
+  const legacy = createNativeBrowserProvider({ cfg: {}, botComputer: () => "vm", localTarget, obscuraCandidates: ["/missing/openbot-obscura"] });
+  await expect(legacy.resolve("obscura", selected)).rejects.toMatchObject({ retryable: false });
+});

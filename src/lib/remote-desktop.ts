@@ -20,7 +20,10 @@ export function isActiveTurnRefusal(error: unknown): boolean {
 
 export function remoteScreenshotSource(raw: unknown): string | null {
   if (!raw || typeof raw !== "object") return null;
-  const frame = raw as { png?: unknown; format?: unknown };
+  const frame = raw as { png?: unknown; format?: unknown; image?: unknown };
+  if (typeof frame.image === "string" && /^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(frame.image)) {
+    return frame.image;
+  }
   if (typeof frame.png !== "string" || !frame.png || !/^[A-Za-z0-9+/=]+$/.test(frame.png)) return null;
   if (frame.format !== "png" && frame.format !== "jpeg") return null;
   return `data:${frame.format === "jpeg" ? "image/jpeg" : "image/png"};base64,${frame.png}`;
@@ -43,12 +46,14 @@ export interface NativeDesktopViewerClosed {
 }
 export interface NativeDesktopViewerHandle {
   readonly contextId: string;
+  readonly generation: number;
   close(): Promise<NativeDesktopViewerClosed | undefined>;
 }
 interface NativeDesktopViewerOptions {
   botId: string;
   threadId: string;
   title: string;
+  surface?: "cloud" | "vm";
   request(path: string, init: RequestInit): Promise<unknown>;
   viewer: { open(url: string, title: string, contextId: string): Promise<boolean>; close(contextId: string): Promise<boolean> };
   current(): boolean;
@@ -59,6 +64,8 @@ interface NativeDesktopViewerOptions {
 interface NativeDesktopCapture {
   options: NativeDesktopViewerOptions;
   contextId: string;
+  generation: number;
+  handle: NativeDesktopViewerHandle;
   lease?: string;
   viewerId?: string;
   abort: AbortController;
@@ -79,7 +86,8 @@ const record = (value: unknown): Record<string, unknown> | undefined => value &&
 const desktopChanged = () => new DOMException("The selected desktop changed", "AbortError");
 const desktopPath = (capture: NativeDesktopCapture, action: string, viewerId?: string) => {
   const query = new URLSearchParams({ threadId: capture.options.threadId, ...(capture.lease ? { controlLeaseId: capture.lease } : {}), ...(viewerId ? { viewerId } : {}) });
-  return `/api/bots/${capture.options.botId}/computer/${action}?${query}`;
+  const area = action === "join" && capture.options.surface === "vm" ? "local-computer" : "computer";
+  return `/api/bots/${capture.options.botId}/${area}/${action}?${query}`;
 };
 function desktopCurrent(capture: NativeDesktopCapture): void {
   if (capture.closed || capture.options.signal?.aborted || !capture.options.current()) throw desktopChanged();
@@ -152,6 +160,19 @@ export function nativeDesktopViewerForBot(contextId: string | null, botId: strin
   const capture = contextId ? nativeDesktopViewers.get(contextId) : undefined;
   return Boolean(capture && !capture.closed && capture.options.botId === botId && (threadId === undefined || capture.options.threadId === threadId));
 }
+export function activeNativeDesktopViewer(botId: string, threadId?: string): { contextId: string; generation: number; handle: NativeDesktopViewerHandle } | undefined {
+  let best: NativeDesktopCapture | undefined;
+  for (const capture of nativeDesktopViewers.values()) {
+    if (capture.finished || capture.options.botId !== botId || (threadId !== undefined && capture.options.threadId !== threadId)) continue;
+    if (!best || capture.generation > best.generation) best = capture;
+  }
+  return best ? { contextId: best.contextId, generation: best.generation, handle: best.handle } : undefined;
+}
+export async function closeNativeDesktopViewerForBot(botId: string, threadId?: string, generation?: number): Promise<NativeDesktopViewerClosed | undefined> {
+  const active = activeNativeDesktopViewer(botId, threadId);
+  if (!active || (generation !== undefined && active.generation !== generation)) return undefined;
+  return active.handle.close();
+}
 export async function nativeDesktopViewerStateClosed(contextId: string): Promise<NativeDesktopViewerClosed | undefined> {
   const capture = nativeDesktopViewers.get(contextId);
   return capture ? closeDesktopCapture(capture) : undefined;
@@ -182,7 +203,8 @@ export async function openNativeDesktopViewer(input: NativeDesktopViewerOptions)
   const revision = ++nativeDesktopRevision;
   await closeAllNativeDesktopViewers();
   if (revision !== nativeDesktopRevision) throw desktopChanged();
-  const capture: NativeDesktopCapture = { options: { ...options }, contextId: `desktop-${randomDesktopId()}`, ...(options.takeControl === false ? {} : { lease: randomDesktopId() }), abort: new AbortController(), renewing: false, closed: false, nativeAttempted: false };
+  const contextId = `desktop-${randomDesktopId()}`;
+  const capture: NativeDesktopCapture = { options: { ...options }, contextId, generation: revision, handle: { contextId, generation: revision, close: () => closeDesktopCapture(capture) }, ...(options.takeControl === false ? {} : { lease: randomDesktopId() }), abort: new AbortController(), renewing: false, closed: false, nativeAttempted: false };
   const abort = () => { void closeDesktopCapture(capture).catch(() => {}); };
   options.signal?.addEventListener("abort", abort, { once: true });
   capture.disposeAbort = () => options.signal?.removeEventListener("abort", abort);
@@ -218,6 +240,6 @@ export async function openNativeDesktopViewer(input: NativeDesktopViewerOptions)
     void opening.then(opened => { nativeWindowPending = false; if (opened && capture.closed) retireLateDesktopCapture(capture); }, () => { nativeWindowPending = false; });
     if (!await desktopBounded(() => opening, 15000, capture.abort.signal)) throw new Error("Could not open the live desktop");
     desktopCurrent(capture);
-    return { contextId: capture.contextId, close: () => closeDesktopCapture(capture) };
+    return capture.handle;
   } catch (error) { await closeDesktopCapture(capture); throw error; }
 }

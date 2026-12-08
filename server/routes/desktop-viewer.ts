@@ -37,12 +37,12 @@ export function desktopViewerUrl(target: string, threadId?: string, control?: { 
 interface Viewer { live?: () => boolean; socket: Socket; closed?: Promise<void>; close: () => void; owner?: string; botId?: string; targetId?: string; controlLeaseId?: string; threadId?: string }
 
 export function createDesktopViewer(deps: {
-  target: (id: string) => DesktopTarget | undefined;
+  target: (id: string, threadId?: string) => DesktopTarget | undefined;
   live: (auth: RequestAuth) => boolean;
-  authorize?: (id: string, auth: RequestAuth) => boolean;
+  authorize?: (id: string, auth: RequestAuth, threadId?: string) => boolean;
   requiresLease?: (id: string) => boolean;
   /** Binds a viewer to a control lease: answers only while `controlLeaseId` holds `botId`'s computer and the target is
-   * that computer. Shared and pool targets are refused: a bot hold cannot reserve their desktop. */
+   * that computer. Remote clients cannot reserve a shared or pooled desktop with a bot hold. */
   lease?: (id: string, botId: string, controlLeaseId: string, threadId?: string) => ((() => boolean) & { threadId?: string }) | undefined;
   /** The server's shared upgrade gate; a viewer made without one keeps its own. */
   upgrades?: Upgrades;
@@ -60,7 +60,6 @@ export function createDesktopViewer(deps: {
     if (method !== "GET") return json(res, 405, { error: "method not allowed" });
     // Also enforced at this boundary: admin and same-origin only.
     if (!auth.scopes.includes("admin") || !isSameOrigin(req)) return json(res, 403, { error: "forbidden" });
-    if (deps.authorize && !deps.authorize(match[1], auth)) return json(res, 403, { error: "forbidden" });
     // A lease-bound viewer: both names or neither, holding before anything is inspected, rechecked on every liveness pass.
     const botId = url.searchParams.get("botId");
     const controlLeaseId = url.searchParams.get("controlLeaseId");
@@ -74,14 +73,18 @@ export function createDesktopViewer(deps: {
     }
     if (botId === null && threadId !== undefined) return json(res, 400, { error: "threadId needs botId and controlLeaseId" });
     if (botId === null && deps.requiresLease?.(match[1])) return json(res, 409, { error: "Take control of this shared browser desktop before opening its viewer." });
+    const isCompanion = req.headers["x-openbot-companion"] === "1" || req.headers["x-openmausbot-companion"] === "1" || auth.kind !== "loopback";
     // A saved or constructed socket URL must not bypass the join refusal: a bot's lease does not exclude other users of a shared desktop.
-    if (botId !== null && (match[1] === "local/shared" || match[1].startsWith("local/pool-"))) {
+    if (isCompanion && botId !== null && (match[1] === "local/shared" || match[1].startsWith("local/pool-"))) {
       return json(res, 409, { error: `Phone control is not available in ${match[1] === "local/shared" ? "shared" : "pool"} mode. Select per-bot mode in Settings → Computers.` });
     }
     const bound = botId === null ? undefined : deps.lease!(match[1], botId, controlLeaseId!, threadId);
     if (botId !== null && !bound) return json(res, 409, { error: "Take control of this computer first" });
+    const selectedThread = bound?.threadId ?? threadId;
+    const authorized = () => deps.authorize?.(match[1], auth, selectedThread) ?? true;
+    if (!authorized()) return json(res, 403, { error: "forbidden" });
     const holds = () => bound?.() ?? true;
-    const target = deps.target(match[1]);
+    const target = deps.target(match[1], selectedThread);
     if (!target) return json(res, 404, { error: "Desktop not found" });
     const pending = upgrades.pending(req);
     if (pending && stopped) { pending.socket.destroy(); return; }
@@ -112,8 +115,8 @@ export function createDesktopViewer(deps: {
     };
     // Inspection may outlive a closed tab or the handshake deadline.
     if (res.destroyed || upgrade?.socket.destroyed) { await dispose(); return; }
-    const live = () => deps.live(auth) && (deps.authorize?.(match[1], auth) ?? true) &&
-      deps.target(match[1])?.key === target.key && (connection.live?.() ?? true);
+    const live = () => deps.live(auth) && authorized() &&
+      deps.target(match[1], selectedThread)?.key === target.key && (connection.live?.() ?? true);
     if (!live()) { await dispose(); return json(res, 401, { error: "Viewer access expired" }); }
     if (!holds()) { await dispose(); return json(res, 409, { error: "Take control of this computer first" }); }
     if (upgrade) upgrade.live = () => live() && holds();
@@ -124,7 +127,7 @@ export function createDesktopViewer(deps: {
     if (!match[2]) {
       const password = connection.password;
       await dispose();
-      if (!deps.live(auth) || !(deps.authorize?.(match[1], auth) ?? true) || deps.target(match[1])?.key !== target.key || !holds()) return json(res, 409, { error: "Viewer access expired" });
+      if (!deps.live(auth) || !authorized() || deps.target(match[1], selectedThread)?.key !== target.key || !holds()) return json(res, 409, { error: "Viewer access expired" });
       return json(res, 200, { password });
     }
     if (!upgrade || !pending) { await dispose(); return json(res, 426, { error: "WebSocket upgrade required" }); }

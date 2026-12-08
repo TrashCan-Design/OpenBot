@@ -423,7 +423,7 @@ import { spillToolResult } from "./tool-result-spill.ts";
 import { gatedLocalComputer } from "./local-computer.ts";
 import { desktopComputer, thisComputerNotReady } from "./desktop-computer.ts";
 import { askToUseYourComputer, cancelYourComputerAsks, dismissStaleYourComputerCards, yourComputerCallFrom, yourComputerWaiting } from "./your-computer-consent.ts"; import { createComputerAsksHost } from "./host/computer-asks-host.ts";
-import { discoverExistingPerBotLocalVms, localVmInventoryEntry } from "./local-vm-inventory.ts";
+import { discoverExistingPerBotLocalVms } from "./local-vm-inventory.ts";
 import { createLocalVmUpdater, LOCAL_VM_UPDATING_PROBLEM, recoverLocalVms, VPS_OUTDATED_HINT, vpsDesktopOutdated, withoutHostWhileUpdating } from "./desktop-updates.ts";
 import { keepInstalledAppsBeforeRemove } from "./local-vm-profiles.ts";
 import { localVmStopReason, recordLocalVmIdleStop } from "./local-vm-stop-reason.ts";
@@ -453,7 +453,7 @@ import { loginSite } from "../shared/logins.ts";
 import { browserRestartRefusal } from "./browser-live.ts";
 import { browserEngineStatus, browserSessionId } from "./browser-engine.ts";
 import { chromeLauncher } from "./browser/chrome/launcher.ts";
-import { profileDesktop, profileTeamThreadAuthorized, nativeProfileForBot, assertProfileDesktopAudience, profileControlMembers, createProfileDesktopLifecycle, profileDesktopIsWatched, profileDesktopMutationBusy, profileResourceIsChanging, createProfileDesktopHost, profileDesktopViewers } from "./host/browser-profile-desktop.ts";
+import { profileLocalVmInventoryEntries, createProfileVmLifecycle, profileLocalVmInventory, effectiveSurface, profileDesktop, profileTeamThreadAuthorized, nativeProfileForBot, assertProfileDesktopAudience, profileControlMembers, createProfileDesktopLifecycle, profileDesktopIsWatched, profileDesktopMutationBusy, profileResourceIsChanging, createProfileDesktopHost, profileDesktopViewers } from "./host/browser-profile-desktop.ts";
 import { computerControlRequest, releaseUnscopedComputerControl } from "./host/computer-control-request.ts";
 import { createBrowserHost, personHoldsDesktopSeat } from "./host/browser.ts";
 import { createShutdownExit } from "./host/shutdown-exit.ts";
@@ -2438,7 +2438,7 @@ function profileLifecycleChanging(bot: BotRecord): boolean {
   return boatLifecycleBusyBots.has(bot.id) || boatLifecycleBusyBots.has(botComputerControlKey(bot)) || Boolean(profile && (boatLifecycleBusyBots.has(profile.ownerId) || localVmLifecycleBusy.has(profile.target.key))) || Boolean(profile && (localVmImageBusy || localVmModeChangeBusy));
 }
 const profileResourceChanging = (resource: string) => profileResourceIsChanging(cfg, DATA_DIR, resource, store.bots, bot => currentBrowserSession(bot.id, bot.browserProfile, "team"), profileLifecycleChanging);
-const profileDesktopWatched = (botId: string) => profileDesktopIsWatched(cfg, DATA_DIR, store.bot(botId), store.bots, member => desktopViewer.hasActiveViewer(member.id, member.cloudBackend === "vps" ? `vps/${member.id}` : viewerTargetId(localVmTargetForStatus(member.id))));
+const profileDesktopWatched = (botId: string) => profileDesktopIsWatched(cfg, DATA_DIR, store.bot(botId), store.bots, member => desktopViewer.hasActiveViewer(member.id, effectiveSurface(cfg, member) === "cloud" && member.cloudBackend === "vps" ? `vps/${member.id}` : viewerTargetId(localVmTargetForStatus(member.id))));
 const { prepare: prepareProfileDesktop, action: actionProfileDesktop } = createProfileDesktopLifecycle({
   config: cfg, dataDir: DATA_DIR, bot: id => store.bot(id), bots: () => store.bots, authorized: profileThreadAuthorized, session: bot => currentBrowserSession(bot.id, bot.browserProfile, "team"),
   provision: (context, current) => { if (!nativeDesktopHost.provider.provisionProfile) throw new Error("Shared profile provisioning is unavailable."); return nativeDesktopHost.provider.provisionProfile(context, current); },
@@ -2448,13 +2448,18 @@ const { prepare: prepareProfileDesktop, action: actionProfileDesktop } = createP
   },
   close: async (session, check, actor) => { const spec = usedBrowserSessions.get(session); return !spec || await closeBrowser(session, spec, check, { botId: actor.id, threadId: actor.threadId }); },
   claim: physical => { const release = claimBotComputerLifecycle(physical.ownerId); localVmLifecycleBusy.add(physical.target.key); return () => { localVmLifecycleBusy.delete(physical.target.key); release(); }; },
-  stop: async (bot, physical) => { if (bot.cloudBackend === "vps") await vps.vpsComputerAction("stop", vpsConfigForBot(cfg, bot), physical.ownerId); else await containerComputerAction("stop", undefined, undefined, physical.target); },
+  stop: async (bot, physical) => { if (effectiveSurface(cfg, bot) === "cloud" && bot.cloudBackend === "vps") await vps.vpsComputerAction("stop", vpsConfigForBot(cfg, bot), physical.ownerId); else await containerComputerAction("stop", undefined, undefined, physical.target); },
 });
-const nativeDesktopHost = createProfileDesktopHost({ config: cfg, dataDir: DATA_DIR, bot: id => store.bot(id), bots: () => store.bots, localTarget: localVmTargetForStatus,
+const nativeDesktopHost = createProfileDesktopHost({ config: cfg, dataDir: DATA_DIR, bot: (id, thread) => thread ? botForThread(id, thread) : store.bot(id), bots: () => store.bots, localTarget: localVmTargetForStatus,
   desktopOwner: bot => vpsDesktopOwnerId(bot, vpsSshAliasForBot(cfg, bot)), controlHeld: bot => computerControl.snapshot(botComputerControlKey(bot)).held,
   browserHeld: session => browserRuntime.heldBy(session) !== null, personHeld: personHoldsSeat,
   threadAuthorized: (bot, thread) => profileThreadAuthorized(bot, thread), session: (bot, thread) => currentBrowserSession(bot.id, bot.browserProfile, teamHost.browserAudience(thread)),
-  busy: (context, bot) => { if (bot.cloudBackend === "vps") return boatLifecycleBusyBots.has(vpsDesktopOwnerId(bot, vpsSshAliasForBot(cfg, bot))); const target = localVmTargetForStatus(bot.id, context.threadId), lease = localVmLeaseFor(target).current(localVmOwnerBusy), thread = turnResources.holder(`browser:${context.session}`)?.threadId ?? context.threadId; return localVmImageBusy || localVmModeChangeBusy || localVmLifecycleBusy.has(target.key) || Boolean(lease && lease.threadId !== thread); },
+  busy: (context, bot) => { if (effectiveSurface(cfg, bot, context.threadId) === "cloud" && bot.cloudBackend === "vps") return boatLifecycleBusyBots.has(vpsDesktopOwnerId(bot, vpsSshAliasForBot(cfg, bot))); const target = localVmTargetForStatus(bot.id, context.threadId), lease = localVmLeaseFor(target).current(localVmOwnerBusy), thread = turnResources.holder(`browser:${context.session}`)?.threadId ?? context.threadId; return localVmImageBusy || localVmModeChangeBusy || localVmLifecycleBusy.has(target.key) || Boolean(lease && lease.threadId !== thread); },
+  vmLifecycle: createProfileVmLifecycle({
+    busy: () => localVmImageBusy || localVmProvisionBusy || localVmModeChangeBusy,
+    setProvisionBusy: busy => { localVmProvisionBusy = busy; }, count: existingPerBotLocalVmCount, maxInstances: () => localVmMaxInstances(cfg),
+    note: (target, status) => { noteLocalVmSeen(target, status); localVmIdleFor(target).touch(); },
+  }),
   admission: { resources: turnResources, generations: activeInternalGenerationByThread, audienceOf: teamHost.browserAudience, boundComputer: owner => { const bound = turnComputerResources.get(owner.threadId); return bound?.owner.generation === owner.generation ? bound.resource : undefined; }, bind: (owner, resource) => bindTurnComputer(owner, resource, true) },
 });
 const {
@@ -4669,7 +4674,7 @@ function audienceChanged(): void {
 const upgrades = createUpgrades();
 const desktopViewer = createDesktopViewer({
   upgrades,
-  ...profileDesktopViewers({ config: cfg, dataDir: DATA_DIR, bot: id => store.bot(id),
+  ...profileDesktopViewers({ config: cfg, dataDir: DATA_DIR, bot: (id, thread) => thread ? botForThread(id, thread) : store.bot(id),
     targets: () => [SHARED_LOCAL_VM_TARGET, ...store.bots.map(bot => perBotLocalVmTarget(bot.id)), ...store.bots.flatMap(bot => { const profile = profileDesktop(cfg, DATA_DIR, bot); return profile ? [profile.target] : []; }), ...Array.from({ length: localVmMaxInstances(cfg) }, (_, seat) => poolLocalVmTarget(seat))],
     targetFor: localVmTargetForStatus, local: target => localDesktopTarget(target, { status: target => containerComputerStatus(undefined, undefined, target, { probeDesktop: false }), touch: target => localVmIdleFor(target).touch() }),
     owner: bot => vpsDesktopOwnerId(bot, vpsSshAliasForBot(cfg, bot)), controlKey: botComputerControlKey, held: key => computerControl.snapshot(key).held, owns: (key, lease) => computerControl.ownsLease(key, lease),
@@ -6322,8 +6327,10 @@ function releaseLocalVmThread(threadId: string): void {
   localVmThreadTargets.delete(threadId);
 }
 
+const recoveryVmInventory = profileLocalVmInventory(cfg, DATA_DIR, store.bots);
 void recoverLocalVms({
-  mode: localVmMode(cfg), seats: localVmMaxInstances(cfg), bots: store.bots, seen: localVmSeen,
+  mode: localVmMode(cfg), seats: localVmMaxInstances(cfg), bots: recoveryVmInventory.bots, seen: localVmSeen,
+  profileTargets: recoveryVmInventory.profileTargets, discoverTargetsFor: recoveryVmInventory.targetsFor,
   status: (target) => containerComputerStatus(undefined, undefined, target).catch(() => null),
   note: noteLocalVmSeen, armIdle: (target) => localVmIdleFor(target).touch(),
 }).then(() => localVmUpdates.sweep()).catch(() => {});
@@ -6338,18 +6345,10 @@ async function localVmInventoryPayload() {
       problem: runtime.runtime ? `Start ${runtime.runtime} first` : "Install a supported container runtime first",
     };
   }
-  const existing = await discoverExistingPerBotLocalVms(store.bots, runtime.runtime);
-  const statuses = await Promise.all(existing.map(({ target }) =>
-    containerComputerStatus(undefined, undefined, target),
-  ));
-  const instances = existing.flatMap(({ bot, target }, index) => {
-    const status = statuses[index];
-    if (!status) return [];
-    noteLocalVmSeen(target, status);
-    const inUse = localVmActiveThreads.has(target.key) ||
-      localVmLeaseFor(target).current(localVmOwnerBusy) !== null;
-    const entry = localVmInventoryEntry(bot, localVmUpdates.describe(target, status), inUse);
-    return entry ? [entry] : [];
+  const instances = await profileLocalVmInventoryEntries(cfg, DATA_DIR, store.bots, runtime.runtime, {
+    status: target => containerComputerStatus(undefined, undefined, target), note: noteLocalVmSeen,
+    inUse: target => localVmActiveThreads.has(target.key) || localVmLeaseFor(target).current(localVmOwnerBusy) !== null,
+    describe: localVmUpdates.describe,
   });
   return { instances, maxInstances: localVmMaxInstances(cfg), available: true, problem: null };
 }
@@ -11797,7 +11796,8 @@ async function readyLocalVmForTurn(botId: string, target: LocalVmTarget, isCurre
   localVmLifecycleBusy.add(target.key);
   // Fence before the first await, so two concurrent turns cannot both pass the per-bot limit between count and create.
   const pooled = target.key.startsWith("pool:");
-  const ownsProvision = !pooled && !localVmProvisionBusy;
+  const nativeProfile = nativeProfileForBot(cfg, store.bot(botId));
+  const ownsProvision = !nativeProfile && !pooled && !localVmProvisionBusy;
   if (ownsProvision) localVmProvisionBusy = true;
   let status: ContainerComputerStatus;
   try {
@@ -11806,9 +11806,9 @@ async function readyLocalVmForTurn(botId: string, target: LocalVmTarget, isCurre
     if (!isCurrent()) return status;
     const action = localVmWakeAction(status);
     if (status.ready || !action || !status.runtime) return status;
-    if (action === "run" && !pooled && !ownsProvision) return status;
+    if (action === "run" && !nativeProfile && !pooled && !ownsProvision) return status;
 
-    if (action === "run" && target.key.startsWith("bot:")) {
+    if (action === "run" && !nativeProfile && target.key.startsWith("bot:")) {
       const count = await existingPerBotLocalVmCount(status.runtime);
       if (!isCurrent() || count >= localVmMaxInstances(cfg)) return status;
     }
@@ -11840,14 +11840,13 @@ async function readyLocalVmForTurn(botId: string, target: LocalVmTarget, isCurre
 }
 
 async function existingPerBotLocalVmCount(runtime: Runtime) {
-  return (await discoverExistingPerBotLocalVms(store.bots, runtime)).length;
+  const inventory = profileLocalVmInventory(cfg, DATA_DIR, store.bots);
+  return (await discoverExistingPerBotLocalVms(inventory.bots, runtime, undefined, inventory.targetsFor)).length;
 }
 
 async function perBotLocalVmCountForModeChange(): Promise<number | null> {
-  const targets = [...new Map(store.bots.map((bot) => {
-    const target = perBotLocalVmTarget(bot.id);
-    return [target.key, target] as const;
-  })).values()];
+  const inventory = profileLocalVmInventory(cfg, DATA_DIR, store.bots);
+  const targets = [...new Map(inventory.bots.flatMap(bot => inventory.targetsFor(bot)).map(target => [target.key, target])).values()];
   if (targets.length === 0) return 0;
   const runtime = await containerRuntimeStatus();
   if (!runtime.runtime || !runtime.daemonUp) {
@@ -15537,7 +15536,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             return json(res, 409, { error: "the VPS computer is being used by this bot — interrupt the turn first" });
           }
           if (m[2] === "join") {
-            const remote = Boolean(sharedAlias) || auth.kind !== "loopback" || req.headers["x-openmausbot-companion"] === "1" || Boolean(nativeProfileForBot(cfg, bot));
+            const remote = Boolean(sharedAlias) || auth.kind !== "loopback" || req.headers["x-openbot-companion"] === "1" || req.headers["x-openmausbot-companion"] === "1" || Boolean(nativeProfileForBot(cfg, bot));
             const lease = url.searchParams.has("controlLeaseId") ? controlLeaseIdSchema.parse(url.searchParams.get("controlLeaseId")) : undefined, controlKey = botComputerControlKey(bot), alias = vpsSshAliasForBot(cfg, bot);
             const current = () => { const fresh = computerPreviewBot(botId, url); if (req.aborted || res.destroyed || !fresh || fresh.threadId !== bot.threadId || fresh.cloudBackend !== "vps" || vpsSshAliasForBot(cfg, fresh) !== alias || vpsDesktopOwnerId(fresh, alias) !== desktopId || botComputerControlKey(fresh) !== controlKey || auth.kind === "session" && !sessions.isLive(auth.session.id) || remote && (!lease || (sharedAlias ? !sharedVpsSeat.owns(sharedAlias, lease, auth.kind === "session" ? auth.session.id : "loopback") : !computerControl.ownsLease(controlKey, lease)))) throw Object.assign(new Error("Take control of the current computer before opening its viewer."), { status: 409 }); };
             current(); await prepareProfileDesktop(bot, bot.threadId, current); current();
@@ -15545,7 +15544,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               if (!store.bots.some(member => member.cloudBackend === "vps" && vpsSshAliasForBot(cfg, member) === alias && vpsDesktopOwnerId(member, alias) === desktopId)) throw new Error("The VPS physical desktop no longer has an assigned member.");
             }); current();
             const scope = new URLSearchParams({ botId, threadId: bot.threadId, controlLeaseId: lease ?? "" });
-            return json(res, 200, remote ? { socketPath: `api/desktop-viewer/vps/${botId}/websockify?${scope}`, ...(req.headers["x-openmausbot-companion"] === "1" ? {} : { joinUrl: desktopViewerUrl(`vps/${botId}`, bot.threadId, { botId, controlLeaseId: lease! }) }) } : result);
+            return json(res, 200, remote ? { socketPath: `api/desktop-viewer/vps/${botId}/websockify?${scope}`, ...(req.headers["x-openbot-companion"] === "1" || req.headers["x-openmausbot-companion"] === "1" ? {} : { joinUrl: desktopViewerUrl(`vps/${botId}`, bot.threadId, { botId, controlLeaseId: lease! }) }) } : result);
           }
           const action = m[2] === "provision" ? "provision" : m[2] === "remove" ? "remove" : "stop";
           return json(res, 200, await vps.vpsComputerAction(action, vpsConfigForBot(cfg, bot), desktopId));

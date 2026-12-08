@@ -136,11 +136,13 @@ describe("desktop companion endpoint", () => {
     ]);
     expect(desktopCompanionRendererArguments("http://127.0.0.1:8798", access)).toEqual([
       "--omb-local-origin=http://127.0.0.1:8798",
+      "--openbot-remote-client",
       "--openmausbot-remote-client",
     ]);
   });
 
   it("accepts managed HTTPS and cleartext only for Tailscale MagicDNS", () => {
+    expect(normalizeDesktopCompanionEndpoint(`${LABEL}.openbot.com`)).toBe("");
     expect(normalizeTailscaleCompanionEndpoint("host.example-tailnet.ts.net")).toBe(
       "http://host.example-tailnet.ts.net:8810",
     );
@@ -194,9 +196,13 @@ describe("desktop companion endpoint", () => {
   });
 
   it("validates, adds, and removes the encrypted credential document field", () => {
-    const hostedAccess = { ...access, endpoint: `https://${LABEL}.openmausbot.com` };
+    const hostedAccess = { ...access, endpoint: `https://${LABEL}.openmausbot.com`, token: `openbot_${"a".repeat(43)}` };
     expect(desktopCompanionAccess({ [DESKTOP_COMPANION_FIELD]: hostedAccess })).toEqual(
       hostedAccess,
+    );
+    const legacyHostedAccess = { ...access, endpoint: `https://${LABEL}.openmausbot.com` };
+    expect(desktopCompanionAccess({ [DESKTOP_COMPANION_FIELD]: legacyHostedAccess })).toEqual(
+      legacyHostedAccess,
     );
     const secondDomain = { ...access, endpoint: `https://${LABEL}.mausbot.si` };
     expect(desktopCompanionAccess({ [DESKTOP_COMPANION_FIELD]: secondDomain })).toEqual(

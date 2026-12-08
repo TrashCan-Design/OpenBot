@@ -1,8 +1,8 @@
 import type { ComputerControl } from "../computer-control.ts";
 
-export function releaseUnscopedComputerControl(controls: Pick<ComputerControl, "release">, key: string): void {
+export function releaseUnscopedComputerControl(controls: Pick<ComputerControl, "releaseUnleased">, key: string): void {
   // A sign-in card carries no lease and cannot release shared native desktop control.
-  if (!/^computer:(vm|vps):/.test(key)) controls.release(key);
+  if (!/^computer:(vm|vps):/.test(key)) controls.releaseUnleased(key);
 }
 
 export async function computerControlRequest(input: {

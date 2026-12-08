@@ -137,7 +137,7 @@ export function nativeGuestIsSafe(detail: GuestInspection | undefined, image: Gu
 
 export interface NativeBrowserProviderOptions {
   cfg: AppConfig;
-  botComputer(botId: string): string | undefined;
+  botComputer(botId: string, threadId?: string): string | undefined;
   localTarget(botId: string, threadId: string): LocalVmTarget;
   vpsAlias?(botId: string): string | null;
   vpsMode?(botId: string): string;
@@ -420,7 +420,7 @@ async function provisionNativeProfileGuestOwned(input: NativeProfileGuestOptions
 export function createNativeBrowserProvider(options: NativeBrowserProviderOptions): DualBrowserProvider {
   const ssh = options.vpsSsh ?? prepareVpsSsh(DATA_DIR, augmentedPath());
   const owned = new Map<string, Owned>();
-  const computerFor = (context: DualBrowserContext) => context.profile ? options.botComputer(context.botId) === "vps" ? "vps" : "vm" : options.botComputer(context.botId);
+  const computerFor = (context: DualBrowserContext) => context.profile ? options.botComputer(context.botId, context.threadId) === "vps" ? "vps" : "vm" : options.botComputer(context.botId, context.threadId);
   const localFor = (context: DualBrowserContext) => context.profile ? perBotLocalVmTarget(browserRecipientOwnerId(context), browserRecipientDataDir(context.dataDir, context)) : options.localTarget(context.botId, context.threadId);
   const route = (context: DualBrowserContext) => {
     const computer = computerFor(context);
