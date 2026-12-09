@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { execFile, type ChildProcess } from "node:child_process";
 import { constants } from "node:fs";
+import type { Stats } from "node:fs";
 import * as fs from "node:fs/promises";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { augmentedPath } from "../env-path.ts";
@@ -14,7 +15,7 @@ export interface AntigravityCliUsage {
   groups: { name: string; windows: { window: "5h" | "weekly"; remainingFraction: number; resetsAt: string | null }[] }[];
 }
 export interface AntigravityMetadata { usage: AntigravityCliUsage; account?: AntigravityIdentity }
-export interface WindowsAclInfo { me: string; owner: string; rules: ReadonlyArray<{ sid: string; type: string }> }
+export interface WindowsAclInfo { me: string; owner: string; rules: ReadonlyArray<{ sid: string; type: string; rights?: number }> }
 export interface AntigravityMetadataOptions { environment?: NodeJS.ProcessEnv; executable?: string; timeoutMs?: number; now?: () => number; current?: () => boolean; inspectWindowsAcl?: (path: string) => Promise<WindowsAclInfo> }
 export function antigravityTokenPath(home: string, cli = false): string {
   return cli ? join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token") : join(home, "antigravity-acp", "acp_token.json");
@@ -66,19 +67,24 @@ export function parseAntigravityCliUsage(value: unknown): AntigravityCliUsage | 
 }
 
 const TRUSTED_WINDOWS_SIDS = new Set(["S-1-5-18", "S-1-5-32-544"]);
+const WINDOWS_EXECUTABLE_WRITE_RIGHTS = 2 | 4 | 16 | 64 | 256 | 65_536 | 262_144 | 524_288 | 0x10000000 | 0x40000000 | 0x02000000;
 
-export function isWindowsAclPrivate(info: unknown): boolean {
+export function isWindowsAclPrivate(info: unknown, executable = false): boolean {
   const data = record(info);
   const me = data?.me, owner = data?.owner, rawRules = data?.rules;
   const rules = Array.isArray(rawRules) ? rawRules : record(rawRules) ? [rawRules] : null;
-  if (typeof me !== "string" || !me.startsWith("S-1-") || owner !== me || !rules || !rules.length) return false;
+  if (typeof me !== "string" || !me.startsWith("S-1-") || (owner !== me && !(executable && typeof owner === "string" && TRUSTED_WINDOWS_SIDS.has(owner))) || !rules || !rules.length) return false;
   let ownerAllowed = false;
   for (const rawRule of rules) {
     const rule = record(rawRule);
     if (!rule || typeof rule.sid !== "string" || (rule.type !== "Allow" && rule.type !== "Deny")) return false;
     if (rule.type === "Allow") {
       if (rule.sid === me) ownerAllowed = true;
-      else if (!TRUSTED_WINDOWS_SIDS.has(rule.sid)) return false;
+      else if (!TRUSTED_WINDOWS_SIDS.has(rule.sid)) {
+        const rights = rule.rights;
+        if (!executable || typeof rights !== "number" || !Number.isSafeInteger(rights) || rights < 0 || rights > 0xffffffff || rights & WINDOWS_EXECUTABLE_WRITE_RIGHTS) return false;
+      }
+      if (executable) ownerAllowed = true;
     }
   }
   return ownerAllowed;
@@ -94,7 +100,7 @@ function readWindowsAcl(path: string): Promise<WindowsAclInfo> {
     "$acl = Get-Acl -LiteralPath $p",
     "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
     "$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
-    "$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { @{ sid = $_.IdentityReference.Value; type = $_.AccessControlType.ToString() } })",
+    "$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { @{ sid = $_.IdentityReference.Value; type = $_.AccessControlType.ToString(); rights = [int64]$_.FileSystemRights } })",
     "@{ me = $me; owner = $owner; rules = $rules } | ConvertTo-Json -Compress -Depth 4",
   ].join("; ");
   return new Promise((resolveAcl, rejectAcl) => {
@@ -108,7 +114,7 @@ function readWindowsAcl(path: string): Promise<WindowsAclInfo> {
   });
 }
 
-async function privateStat(path: string, directory: boolean, boundary = false, inspectAcl = readWindowsAcl) {
+export async function antigravityPrivateStat(path: string, directory: boolean, boundary = false, inspectAcl = readWindowsAcl) {
   const stat = await fs.lstat(path);
   if ((directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024) || stat.isSymbolicLink()) throw new Error("Private Antigravity profile unavailable.");
   if (process.platform === "win32") {
@@ -120,18 +126,27 @@ async function privateStat(path: string, directory: boolean, boundary = false, i
   if (await fs.realpath(path) !== path) throw new Error("Canonical Antigravity profile required.");
   return stat;
 }
-async function privateJson(path: string, inspectAcl = readWindowsAcl): Promise<{ raw: string; value: Record<string, unknown> }> {
-  const before = await privateStat(path, false, false, inspectAcl), handle = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+export async function antigravityExecutableTrusted(path: string, stat: Stats, inspectAcl = readWindowsAcl): Promise<boolean> {
+  if (!stat.isFile()) return false;
+  if (process.platform === "win32") return isWindowsAclPrivate(await inspectAcl(path).catch(() => undefined), true);
+  return !!process.getuid && !(stat.mode & 0o022) && (stat.uid === 0 || stat.uid === process.getuid());
+}
+export async function antigravityPrivateRead(path: string, inspectAcl = readWindowsAcl): Promise<string> {
+  const before = await antigravityPrivateStat(path, false, false, inspectAcl), handle = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const held = await handle.stat();
     if (held.dev !== before.dev || held.ino !== before.ino || held.size > 1024 * 1024) throw new Error("Antigravity credential changed.");
     const buffer = Buffer.alloc(1024 * 1024 + 1), bytes = await handle.read(buffer, 0, buffer.length, 0);
     if (bytes.bytesRead > 1024 * 1024) throw new Error("Antigravity credential exceeds its bound.");
-    const raw = buffer.subarray(0, bytes.bytesRead).toString("utf8"), after = await privateStat(path, false, false, inspectAcl);
+    const raw = buffer.subarray(0, bytes.bytesRead).toString("utf8"), after = await antigravityPrivateStat(path, false, false, inspectAcl);
     if (after.dev !== held.dev || after.ino !== held.ino || after.mtimeMs !== held.mtimeMs || after.size !== Buffer.byteLength(raw)) throw new Error("Antigravity credential changed.");
-    const value = record(JSON.parse(raw)); if (!value) throw new Error("Antigravity credential unavailable.");
-    return { raw, value };
+    return raw;
   } finally { await handle.close(); }
+}
+async function privateJson(path: string, inspectAcl = readWindowsAcl): Promise<{ raw: string; value: Record<string, unknown> }> {
+  const raw = await antigravityPrivateRead(path, inspectAcl), value = record(JSON.parse(raw));
+  if (!value) throw new Error("Antigravity credential unavailable.");
+  return { raw, value };
 }
 function cachedIdentity(value: unknown): AntigravityIdentity | undefined {
   if (typeof value !== "string" || value.length > 254) return;
@@ -142,8 +157,8 @@ function cachedIdentity(value: unknown): AntigravityIdentity | undefined {
 async function credentials(tokenPath: string, inspectAcl = readWindowsAcl) {
   const cliProfile = basename(tokenPath) === "antigravity-oauth-token" && basename(dirname(tokenPath)) === "antigravity-cli" && basename(dirname(dirname(tokenPath))) === ".gemini";
   const home = cliProfile ? dirname(dirname(dirname(tokenPath))) : dirname(dirname(tokenPath));
-  await privateStat(home, true, true, inspectAcl);
-  for (const directory of [dirname(tokenPath), join(home, ".gemini"), join(home, ".gemini", "antigravity-cli")]) await privateStat(directory, true, false, inspectAcl);
+  await antigravityPrivateStat(home, true, true, inspectAcl);
+  for (const directory of [dirname(tokenPath), join(home, ".gemini"), join(home, ".gemini", "antigravity-cli")]) await antigravityPrivateStat(directory, true, false, inspectAcl);
   const cli = await privateJson(antigravityTokenPath(home, true), inspectAcl);
   const acp = cliProfile ? cli : await privateJson(tokenPath, inspectAcl);
   const token = record(cli.value.token), refresh = cliProfile ? token?.refresh_token : acp.value.refresh_token;
@@ -167,7 +182,7 @@ async function executable(options: AntigravityMetadataOptions, home: string) {
     if (!isAbsolute(name) || !trusted(name)) continue;
     try {
       const file = await fs.realpath(name), stat = await fs.stat(file);
-      if (!trusted(file) || !stat.isFile() || process.getuid && (stat.mode & 0o022 || stat.uid !== 0 && stat.uid !== process.getuid())) continue;
+      if (!trusted(file) || !await antigravityExecutableTrusted(file, stat, options.inspectWindowsAcl)) continue;
       await fs.access(file, constants.X_OK);
       return { file, identity: JSON.stringify([file, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.mode]), path };
     } catch {}

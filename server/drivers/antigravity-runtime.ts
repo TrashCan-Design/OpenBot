@@ -22,6 +22,7 @@ import { extractZipMember, readZipDirectory } from "../zip-archive.ts";
 import { augmentedPath } from "../env-path.ts";
 import { serverMayRunFrom } from "../bot-box/program-trust.ts";
 import { under } from "../bot-box/plan.ts";
+import { antigravityExecutableTrusted } from "./antigravity-account.ts";
 import {
   resolveAntigravityReleaseAsset,
   type AntigravityReleaseAsset,
@@ -96,7 +97,27 @@ export interface AntigravityInstallOptions {
 }
 
 const installs = new Map<string, Promise<AntigravityRuntime>>();
-const cliProbes = new Map<string, { result: Promise<AntigravityRuntime | null>; expires: number; retired: boolean }>();
+interface CliProbe {
+  result: Promise<AntigravityRuntime | null>;
+  expires: number;
+  retired: boolean;
+  retryAfter: number;
+  retire?: () => Promise<boolean>;
+  retirement?: Promise<void>;
+}
+const cliProbes = new Map<string, CliProbe>();
+
+async function retryProbeRetirement(probe: CliProbe): Promise<void> {
+  if (probe.retirement) return probe.retirement;
+  if (probe.retired || !probe.retire || probe.retryAfter > Date.now()) return;
+  probe.retryAfter = Date.now() + 60_000;
+  const pending = (async () => {
+    if (!await Promise.resolve().then(() => probe.retire!()).catch(() => false)) return;
+    probe.retired = true; probe.retire = undefined; probe.expires = 0;
+  })();
+  probe.retirement = pending;
+  try { await pending; } finally { if (probe.retirement === pending) probe.retirement = undefined; }
+}
 
 function runtimeRoot(baseDir = DATA_DIR): string {
   return join(antigravityRuntimesRoot(baseDir), `${process.platform}-${process.arch}`);
@@ -165,11 +186,18 @@ async function cliRuntime(candidate: string, source: "override" | "path", baseDi
     const profileRoot = join(baseDir, "providers", "antigravity"), canonicalProfiles = await realpath(profileRoot).catch(() => profileRoot);
     if (!serverMayRunFrom(candidate) || under(candidate, profileRoot) || under(candidate, canonicalProfiles)) return null;
     const executablePath = await realpath(candidate), info = await stat(executablePath);
-    if (!serverMayRunFrom(executablePath) || under(executablePath, profileRoot) || under(executablePath, canonicalProfiles) || !info.isFile() || process.getuid && (info.mode & 0o022 || info.uid !== 0 && info.uid !== process.getuid())) return null;
+    if (!serverMayRunFrom(executablePath) || under(executablePath, profileRoot) || under(executablePath, canonicalProfiles) || !await antigravityExecutableTrusted(executablePath, info)) return null;
     await access(executablePath, constants.X_OK);
     const key = JSON.stringify([executablePath, info.dev, info.ino, info.size, info.mtimeMs]);
     let probe = cliProbes.get(key);
+    if (probe) { await retryProbeRetirement(probe); probe = cliProbes.get(key); }
     if (probe && probe.expires <= Date.now()) { cliProbes.delete(key); probe = undefined; }
+    if (!probe) {
+      if (cliProbes.size >= 16) {
+        await Promise.all([...cliProbes.values()].map(retryProbeRetirement));
+      }
+      probe = cliProbes.get(key);
+    }
     if (!probe) {
       if (cliProbes.size >= 16) {
         const oldest = [...cliProbes].find(([, entry]) => entry.retired)?.[0];
@@ -177,10 +205,17 @@ async function cliRuntime(candidate: string, source: "override" | "path", baseDi
         cliProbes.delete(oldest);
       }
       const runtime: AntigravityRuntime = { executablePath, harnessPath: executablePath, source, version: null, kind: "cli" };
-      const entry = { result: Promise.resolve<AntigravityRuntime | null>(null), expires: Infinity, retired: false };
+      const entry: CliProbe = { result: Promise.resolve<AntigravityRuntime | null>(null), expires: Infinity, retired: false, retryAfter: Infinity };
       entry.result = import("./antigravity-acp.ts").then(async ({ inspectAntigravityRuntime }) => {
         const version = await inspectAntigravityRuntime(runtime); entry.retired = true; return { ...runtime, version };
-      }).catch(error => { entry.retired = error?.antigravityRuntimeRetired === true; entry.expires = entry.retired ? Date.now() + 60_000 : Infinity; return null; });
+      }).catch(error => {
+        entry.retired = error?.antigravityRuntimeRetired === true;
+        entry.expires = entry.retired ? Date.now() + 60_000 : Infinity;
+        if (!entry.retired && typeof error?.antigravityRuntimeRetire === "function") {
+          entry.retire = error.antigravityRuntimeRetire; entry.retryAfter = Date.now() + 60_000;
+        }
+        return null;
+      });
       probe = entry;
       cliProbes.set(key, probe);
     }

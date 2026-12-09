@@ -1,9 +1,9 @@
-import { antigravityTokenPath, invalidateAntigravityMetadata, pauseAntigravityMetadata } from "./antigravity-account.ts";
+import { antigravityPrivateRead, antigravityPrivateStat, antigravityTokenPath, invalidateAntigravityMetadata, pauseAntigravityMetadata, type WindowsAclInfo } from "./antigravity-account.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 
 import { DATA_DIR, stripWorkspaceCredentialEnv } from "../config.ts";
 import { writeFileAtomic } from "../atomic.ts";
@@ -143,17 +143,19 @@ export async function prepareAntigravityProfile(input: {
   profileDirectory?: string;
   tempDirectory?: string;
   platform?: NodeJS.Platform;
+  inspectWindowsAcl?: (path: string) => Promise<WindowsAclInfo>;
 }): Promise<AntigravityProfile> {
   const directory = resolve(input.profileDirectory ?? antigravityProfileDirectory(input.instanceId, input.baseDir));
   if (input.runtime.kind === "cli") {
     for (const path of [directory, join(directory, ".gemini"), join(directory, ".gemini", "antigravity-cli")]) {
       await mkdir(path, { recursive: true, mode: 0o700 });
       const info = await lstat(path);
-      if (!info.isDirectory() || info.isSymbolicLink() || await realpath(path) !== path || process.getuid && info.uid !== process.getuid()) throw new Error("A canonical private Antigravity CLI profile is required.");
-      if (process.getuid) await chmod(path, 0o700);
+      if (!info.isDirectory() || info.isSymbolicLink() || await realpath(path) !== path || process.platform !== "win32" && (!process.getuid || info.uid !== process.getuid())) throw new Error("A canonical private Antigravity CLI profile is required.");
+      if (process.platform !== "win32") await chmod(path, 0o700);
+      await antigravityPrivateStat(path, true, true, input.inspectWindowsAcl);
     }
     const token = antigravityTokenPath(directory, true), info = await lstat(token).catch(error => { if (error?.code === "ENOENT") return undefined; throw error; });
-    if (info && (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size > 1024 * 1024 || process.getuid && (info.uid !== process.getuid() || info.mode & 0o077))) throw new Error("Private Antigravity CLI credentials are required.");
+    if (info) await antigravityPrivateStat(token, false, false, input.inspectWindowsAcl).catch(() => { throw new Error("Private Antigravity CLI credentials are required."); });
   }
   const acpDirectory = join(directory, "antigravity-acp");
   await mkdir(acpDirectory, { recursive: true, mode: 0o700 });
@@ -222,12 +224,14 @@ export async function prepareAntigravityProfile(input: {
   };
 }
 
-export async function antigravityProfileAuthenticated(profile: AntigravityProfile): Promise<boolean> {
+export async function antigravityProfileAuthenticated(profile: AntigravityProfile, inspectWindowsAcl?: (path: string) => Promise<WindowsAclInfo>): Promise<boolean> {
   try {
-    const info = await stat(profile.tokenPath);
-    if (!info.isFile() || info.size <= 0 || info.size > 1024 * 1024) return false;
-    await readFile(profile.tokenPath, { encoding: "utf8" });
-    return true;
+    await antigravityPrivateStat(profile.directory, true, true, inspectWindowsAcl);
+    const parent = dirname(profile.tokenPath);
+    if (parent !== join(profile.directory, "antigravity-acp") && parent !== join(profile.directory, ".gemini", "antigravity-cli")) return false;
+    if (parent !== join(profile.directory, "antigravity-acp")) await antigravityPrivateStat(join(profile.directory, ".gemini"), true, false, inspectWindowsAcl);
+    await antigravityPrivateStat(parent, true, false, inspectWindowsAcl);
+    return (await antigravityPrivateRead(profile.tokenPath, inspectWindowsAcl)).length > 0;
   } catch {
     return false;
   }
@@ -669,13 +673,14 @@ export function isValidAntigravityInitializeResult(
 }
 
 export async function inspectAntigravityRuntime(runtime: AntigravityRuntime, expectedVersion?: string): Promise<string> {
-  const profileDirectory = await mkdtemp(join(tmpdir(), "openbot-antigravity-verify-"));
+  let profileDirectory: string | undefined;
   let client: AntigravityAcpClient | undefined;
   let tempDirectory: string | undefined;
   let failed = false;
   let failure: unknown;
   let version = "";
   try {
+    profileDirectory = await mkdtemp(join(await realpath(tmpdir()), "openbot-antigravity-verify-"));
     const profile = await prepareAntigravityProfile({
       instanceId: `verify-${randomUUID()}`,
       runtime,
@@ -693,20 +698,10 @@ export async function inspectAntigravityRuntime(runtime: AntigravityRuntime, exp
     failed = true;
     failure = error;
   }
-  // The caller is about to rename this executable's directory: touch nothing before a confirmed close.
-  let stopped = !client;
-  try {
-    if (client) {
-      stopped = await client.closeAndWait();
-      if (!stopped) throw new Error("Antigravity did not shut down after runtime verification.");
-    }
-  } catch (error) {
-    if (!failed) {
-      failed = true;
-      failure = error;
-    }
-  }
-  if (stopped) {
+  const retire = async (): Promise<boolean> => {
+    // The caller can rename this executable's directory only after confirmed tree retirement.
+    if (client && !await client.closeAndWait()) return false;
+    if (!profileDirectory) return true;
     await rm(profileDirectory, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 })
       .catch((error) => {
         console.warn(`antigravity: could not remove verification files ${profileDirectory}: ${error instanceof Error ? error.message : String(error)}`);
@@ -716,8 +711,19 @@ export async function inspectAntigravityRuntime(runtime: AntigravityRuntime, exp
         console.warn(`antigravity: could not clear verification files: ${error instanceof Error ? error.message : String(error)}`);
       });
     }
+    return true;
+  };
+  let stopped = false;
+  try {
+    stopped = await retire();
+    if (!stopped) throw new Error("Antigravity did not shut down after runtime verification.");
+  } catch (error) {
+    if (!failed) { failed = true; failure = error; }
   }
-  if (failed) throw Object.assign(failure instanceof Error ? failure : new Error("Antigravity runtime inspection failed."), { antigravityRuntimeRetired: stopped });
+  if (failed) throw Object.assign(new Error(failure instanceof Error ? failure.message : "Antigravity runtime inspection failed.", { cause: failure }), {
+    antigravityRuntimeRetired: stopped,
+    ...(!stopped ? { antigravityRuntimeRetire: retire } : {}),
+  });
   return version;
 }
 
