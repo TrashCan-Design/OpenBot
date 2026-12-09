@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
-import { mkdtemp, writeFile, readFile, rm, lstat, chmod } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, rm, lstat, chmod, mkdir } from "node:fs/promises";
 import { createServer, createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,7 +19,7 @@ vi.mock("../vps-tunnel.ts", async () => {
 import { nativeGuestIsSafe, createNativeBrowserProvider, qutebrowserRuntimeSpec, qutebrowserGuestPrograms, openPrivateGuestProxy, approvedNativeController, waitForNativeProfileDesktopReady, provisionNativeProfileGuest } from "./native-browser.ts";
 import { spawnCli, killCliTree } from "../procs.ts";
 import { perBotLocalVmTarget, OPENBOT_MANAGED_LABEL, OPENBOT_DRIVER_LABEL, OPENBOT_BASE_IMAGE_LABEL, OPENBOT_IMAGE_LAYER_LABEL, OPENBOT_WORKSPACE_LABEL, OPENBOT_TARGET_LABEL, BASE_IMAGE_DIGEST, CUA_DRIVER_VERSION, IMAGE, IMAGE_LAYER_VERSION, MANAGED_LABEL, DRIVER_LABEL, BASE_IMAGE_LABEL, IMAGE_LAYER_LABEL, managedImageDockerfile, type CommandRunner } from "../container-computer.ts";
-import { browserRecipientDataDir, browserRecipientOwnerId } from "../browser-profile-scope.ts";
+import { browserRecipientDataDir, browserRecipientOwnerId, prepareBrowserRecipientDataDir } from "../browser-profile-scope.ts";
 import { vpsBrowserProfileMount } from "../vps-browser-profile.ts";
 import { OPENBOT_VPS_MANAGED_LABEL, OPENBOT_VPS_CONTAINER_LABEL, OPENBOT_VPS_VIEWER_LABEL, vpsContainerName } from "../vps-computer.ts";
 
@@ -317,6 +317,26 @@ describe("native guest admission", () => {
     for (const change of [{ Source: "/foreign" }, { Destination: "/home/cua/workspace/private" }, { RW: false }, { Type: "volume" }]) {
       expect(nativeGuestIsSafe({ ...detail, Mounts: [detail.Mounts[0], { ...detail.Mounts[1], ...change }] }, image, context, target)).toBe(false);
     }
+  });
+  it("refuses successful profile purge acknowledgement while its workspace is retained and completes a retry", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "openbot-profile-purge-"));
+    const profile = { profileId: "retained", partitionId: "p-retained" };
+    const provider = createNativeBrowserProvider({ cfg: {}, botComputer: () => "off", obscuraCandidates: ["/nonexistent/openbot-fixture-obscura"] });
+    try {
+      const directory = await prepareBrowserRecipientDataDir(dataDir, { botId: "profile", profile }, () => {});
+      const workspace = join(directory, "workspace");
+      let deep = workspace;
+      await mkdir(workspace, { mode: 0o700 });
+      for (let depth = 0; depth < 40; depth++) { deep = join(deep, "d"); await mkdir(deep, { mode: 0o700 }); }
+      await writeFile(join(deep, "work"), "retained", { mode: 0o600 });
+      await writeFile(join(directory, ".browser-auth-key"), "secret", { mode: 0o600 });
+      await expect(provider.purgeProfile!(dataDir, profile, () => {})).rejects.toThrow("workspace was retained; profile cleanup remains pending");
+      await expect(lstat(join(directory, ".browser-auth-key"))).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(join(deep, "work"), "utf8")).toBe("retained");
+      await rm(workspace, { recursive: true });
+      await provider.purgeProfile!(dataDir, profile, () => {});
+      await expect(lstat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally { await rm(dataDir, { recursive: true, force: true }); }
   });
   it("reports missing prerequisites without starting or registering an invented client", async () => {
     const provider = createNativeBrowserProvider({ cfg: {}, botComputer: () => "off", localTarget: () => { throw new Error("unexpected local target lookup"); }, obscuraCandidates: ["/nonexistent/openbot-fixture-obscura"] });

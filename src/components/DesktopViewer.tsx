@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronLeft, ChevronRight, Clipboard, Keyboard, Maximize, Minimize, Monitor, RefreshCw, Send, X, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/cn";
 import type RFB from "@novnc/novnc";
@@ -11,7 +11,42 @@ function subscribeLocation(listener: () => void) {
   return () => window.removeEventListener("hashchange", listener);
 }
 const locationHash = () => location.hash;
-const pendingLeaseReleases = new Map<string, ReturnType<typeof setTimeout>>();
+interface ViewerLease { users: Set<symbol>; generation: number; released: boolean; release(): void }
+const viewerLeases = new Map<string, ViewerLease>();
+
+function useViewerLease(botId: string | null, controlLeaseId: string | null, threadId: string | null) {
+  useLayoutEffect(() => {
+    if (!botId || !controlLeaseId) return;
+    const key = JSON.stringify([botId, controlLeaseId, threadId]);
+    let lease = viewerLeases.get(key);
+    if (!lease) {
+      const owned: ViewerLease = { users: new Set(), generation: 0, released: false, release() {
+        if (owned.released) return;
+        owned.released = true;
+        window.removeEventListener("pagehide", owned.release);
+        if (!owned.users.size) viewerLeases.delete(key);
+        const query = threadId ? `?${new URLSearchParams({ threadId })}` : "";
+        void fetch(`/api/bots/${encodeURIComponent(botId)}/computer/control${query}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "release", controlLeaseId }), keepalive: true }).catch(() => {});
+      } };
+      lease = owned;
+      viewerLeases.set(key, owned);
+      window.addEventListener("pagehide", owned.release);
+    }
+    const owned = lease, user = Symbol();
+    owned.users.add(user);
+    owned.generation++;
+    return () => {
+      owned.users.delete(user);
+      if (owned.users.size) return;
+      const generation = ++owned.generation;
+      queueMicrotask(() => {
+        if (owned.users.size || owned.generation !== generation) return;
+        owned.release();
+        if (viewerLeases.get(key) === owned) viewerLeases.delete(key);
+      });
+    };
+  }, [botId, controlLeaseId, threadId]);
+}
 
 export function DesktopViewer() {
   const screen = useRef<HTMLDivElement>(null);
@@ -37,34 +72,7 @@ export function DesktopViewer() {
   const threadId = params.get("threadId");
   const botId = params.get("botId"), controlLeaseId = params.get("controlLeaseId");
 
-  useEffect(() => {
-    if (!botId || !controlLeaseId) return;
-    const key = `${botId}\0${controlLeaseId}\0${threadId ?? ""}`;
-    const pending = pendingLeaseReleases.get(key);
-    if (pending !== undefined) {
-      clearTimeout(pending);
-      pendingLeaseReleases.delete(key);
-    }
-    let released = false;
-    const release = () => {
-      if (released) return; released = true;
-      pendingLeaseReleases.delete(key);
-      const query = threadId ? `?${new URLSearchParams({ threadId })}` : "";
-      void fetch(`/api/bots/${encodeURIComponent(botId)}/computer/control${query}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "release", controlLeaseId }), keepalive: true }).catch(() => {});
-    };
-    window.addEventListener("pagehide", release);
-    return () => {
-      window.removeEventListener("pagehide", release);
-      if (released) return;
-      const existing = pendingLeaseReleases.get(key);
-      if (existing !== undefined) clearTimeout(existing);
-      const timer = setTimeout(() => {
-        if (pendingLeaseReleases.get(key) === timer) pendingLeaseReleases.delete(key);
-        release();
-      }, 50);
-      pendingLeaseReleases.set(key, timer);
-    };
-  }, [botId, controlLeaseId, threadId]);
+  useViewerLease(botId, controlLeaseId, threadId);
 
   useEffect(() => {
     setClipboard("");

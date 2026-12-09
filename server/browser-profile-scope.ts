@@ -103,7 +103,8 @@ export async function prepareBrowserRecipientDataDir(dataDir: string, scope: Bro
 }
 
 export interface BrowserProfileDataLock { readonly dataDir: string; readonly profile: BrowserProfileIdentity }
-export interface CapturedBrowserProfileData { remove(current: () => void): Promise<void>; close(): Promise<void> }
+export type BrowserProfileDataRemoval = { removed: true; workspaceRetained: false } | { removed: false; workspaceRetained: true };
+export interface CapturedBrowserProfileData { remove(current: () => void): Promise<BrowserProfileDataRemoval>; close(): Promise<void> }
 const profileTransactions = new Map<string, Promise<void>>();
 const activeTransactions = new WeakMap<BrowserProfileDataLock, () => void>();
 
@@ -207,15 +208,15 @@ export async function captureBrowserProfileData(lock: BrowserProfileDataLock, cu
     async remove(authority) {
       removalAuthority = authority;
       const guard = () => { check(); if (closed) throw new Error("The shared browser cleanup capture closed."); };
-      guard(); if (removed) return;
+      guard(); if (removed) return { removed: true, workspaceRetained: false };
       if (!recipient) {
         await verify(parent ?? root); guard();
         if (!parent) {
           try { parent = await open("browser-profiles", root, true); }
-          catch (error) { if (missing(error)) { guard(); removed = true; return; } throw error; }
+          catch (error) { if (missing(error)) { guard(); removed = true; return { removed: true, workspaceRetained: false }; } throw error; }
         }
         try { await checked(fs.lstat(`${descriptorPath(parent)}/${digest}`)); }
-        catch (error) { if (missing(error)) { guard(); removed = true; return; } throw error; }
+        catch (error) { if (missing(error)) { guard(); removed = true; return { removed: true, workspaceRetained: false }; } throw error; }
         throw new Error("The absent shared browser recipient was replaced.");
       }
       const captured = recipient, entries: PinnedProfileEntry[] = [], workspaceRoots: PinnedProfileEntry[] = [];
@@ -247,9 +248,10 @@ export async function captureBrowserProfileData(lock: BrowserProfileDataLock, cu
         guard(); await verify(entry); guard();
         await checked(entry.directory ? fs.rmdir(entryPath(entry)) : fs.unlink(entryPath(entry))); guard();
       }
-      const permissionDenied = (error: unknown) => ["EACCES", "EPERM", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "");
-      const streamDeleteWorkspace = async (directory: PinnedProfileEntry): Promise<boolean> => {
+      const workspaceUnavailable = (error: unknown) => ["EACCES", "EPERM", "EROFS", "EMFILE", "ENFILE"].includes((error as NodeJS.ErrnoException).code ?? "");
+      const streamDeleteWorkspace = async (directory: PinnedProfileEntry, depth = 0): Promise<boolean> => {
         guard(); await verify(directory); guard();
+        if (depth >= 32) return false;
         const names = await checked(fs.readdir(descriptorPath(directory))); guard();
         let allRemoved = true;
         for (let offset = 0; offset < names.length; offset += 64) {
@@ -267,12 +269,12 @@ export async function captureBrowserProfileData(lock: BrowserProfileDataLock, cu
               } catch (error) {
                 guard();
                 if (missing(error)) continue;
-                if (permissionDenied(error)) { allRemoved = false; continue; }
+                if (workspaceUnavailable(error)) { allRemoved = false; continue; }
                 throw error;
               }
-              guard();
               let childEmpty = false;
               try {
+                guard();
                 let held = await checked(childHandle.stat({ bigint: true }));
                 const childMount = await mount(childHandle, guard);
                 if (held.dev !== named.dev || held.ino !== named.ino || held.dev !== directory.dev || childMount !== directory.mount) throw new Error("The shared browser cleanup entry or mount changed.");
@@ -281,20 +283,20 @@ export async function captureBrowserProfileData(lock: BrowserProfileDataLock, cu
                   held = await checked(childHandle.stat({ bigint: true }));
                 }
                 const subEntry: PinnedProfileEntry = { parent: directory, name, handle: childHandle, dev: held.dev, ino: held.ino, mode: held.mode, uid: held.uid, mount: childMount, directory: true };
-                childEmpty = await streamDeleteWorkspace(subEntry);
+                childEmpty = await streamDeleteWorkspace(subEntry, depth + 1);
               } finally {
                 await childHandle.close();
               }
               guard();
               if (childEmpty) {
                 try { await checked(fs.rmdir(childPath)); }
-                catch (error) { if (!missing(error)) { if (permissionDenied(error)) allRemoved = false; else throw error; } }
+                catch (error) { if (!missing(error)) { if (workspaceUnavailable(error)) allRemoved = false; else throw error; } }
               } else {
                 allRemoved = false;
               }
             } else {
               try { await checked(fs.unlink(childPath)); }
-              catch (error) { if (!missing(error)) { if (permissionDenied(error)) allRemoved = false; else throw error; } }
+              catch (error) { if (!missing(error)) { if (workspaceUnavailable(error)) allRemoved = false; else throw error; } }
             }
           }
         }
@@ -307,21 +309,23 @@ export async function captureBrowserProfileData(lock: BrowserProfileDataLock, cu
           guard(); await verify(workspaceRoot); guard();
           if (empty) {
             try { await checked(fs.rmdir(entryPath(workspaceRoot))); }
-            catch (error) { if (!missing(error)) { if (permissionDenied(error)) workspaceRetained = true; else throw error; } }
+            catch (error) { if (!missing(error)) { if (workspaceUnavailable(error)) workspaceRetained = true; else throw error; } }
           } else {
             workspaceRetained = true;
           }
         } catch (error) {
-          if (permissionDenied(error)) workspaceRetained = true;
+          if (workspaceUnavailable(error)) workspaceRetained = true;
           else throw error;
         }
       }
       guard(); await verify(captured); guard();
+      if (workspaceRetained) return { removed: false, workspaceRetained: true };
       let bindingRemoved = false;
       try {
         if (binding) { await verify(binding); guard(); await fs.unlink(entryPath(binding)); bindingRemoved = true; guard(); }
-        if (!workspaceRetained) await fs.rmdir(entryPath(captured));
+        await fs.rmdir(entryPath(captured));
         removed = true; guard();
+        return { removed: true, workspaceRetained: false };
       } catch (error) {
         if (bindingRemoved && !removed && bindingBytes) {
           try {

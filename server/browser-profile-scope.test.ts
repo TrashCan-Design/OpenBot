@@ -1,5 +1,5 @@
 import { chmod, lstat, mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
@@ -80,7 +80,7 @@ function deferred() { let resolve!: () => void; const promise = new Promise<void
 async function removeProfile(dataDir: string, scope = first) {
   return withBrowserProfileDataLock(dataDir, scope.profile, () => {}, async lock => {
     const captured = await captureBrowserProfileData(lock, () => {});
-    try { await captured.remove(() => {}); } finally { await captured.close(); }
+    try { return await captured.remove(() => {}); } finally { await captured.close(); }
   });
 }
 
@@ -258,6 +258,50 @@ describe.skipIf(process.platform !== "linux")("explicit shared recipient cleanup
     await removeProfile(dataDir);
     await expect(lstat(directory)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await readFile(join(external, "retained"), "utf8")).toBe("outside");
+  });
+  it("bounds descriptors in deep workspaces, cleans secrets, preserves the binding and completes a later retry", async () => {
+    const dataDir = await root(), directory = await prepareBrowserRecipientDataDir(dataDir, first, () => {});
+    const workspace = join(directory, "workspace"), binding = join(directory, ".physical-browser.json");
+    await mkdir(workspace, { mode: 0o700 });
+    let deep = workspace;
+    for (let depth = 0; depth < 80; depth++) { deep = join(deep, "d"); await mkdir(deep, { mode: 0o700 }); }
+    await writeFile(join(deep, "work"), "retained-work", { mode: 0o600 });
+    await writeFile(binding, "verified-binding", { mode: 0o600 });
+    await writeFile(join(directory, ".browser-auth-key"), "secret-key", { mode: 0o600 });
+    await mkdir(join(directory, "auth-vault"), { mode: 0o700 });
+    await writeFile(join(directory, "auth-vault", "state.enc"), "encrypted-state", { mode: 0o600 });
+    const baseline = readdirSync(`/proc/${process.pid}/fd`).length;
+    let maximum = baseline;
+    await withBrowserProfileDataLock(dataDir, first.profile, () => {}, async lock => {
+      const captured = await captureBrowserProfileData(lock, () => {});
+      try {
+        expect(await captured.remove(() => { maximum = Math.max(maximum, readdirSync(`/proc/${process.pid}/fd`).length); })).toEqual({ removed: false, workspaceRetained: true });
+      } finally { await captured.close(); }
+    });
+    expect(maximum - baseline).toBeLessThanOrEqual(42);
+    expect(readdirSync(`/proc/${process.pid}/fd`).length).toBeLessThanOrEqual(baseline);
+    expect(await readdir(directory)).toEqual([".physical-browser.json", "workspace"]);
+    expect(await readFile(binding, "utf8")).toBe("verified-binding");
+    expect(await readFile(join(deep, "work"), "utf8")).toBe("retained-work");
+    await rm(workspace, { recursive: true });
+    expect(await removeProfile(dataDir)).toEqual({ removed: true, workspaceRetained: false });
+    await expect(lstat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+  it("retains inaccessible workspace ownership while cleaning secrets and retries after permissions are restored", async () => {
+    const dataDir = await root(), directory = await prepareBrowserRecipientDataDir(dataDir, first, () => {});
+    const workspace = join(directory, "workspace"), inaccessible = join(workspace, "foreign"), binding = join(directory, ".physical-browser.json");
+    await mkdir(inaccessible, { recursive: true, mode: 0o700 });
+    await writeFile(join(inaccessible, "work"), "retained-work", { mode: 0o600 });
+    await writeFile(binding, "verified-binding", { mode: 0o600 });
+    await writeFile(join(directory, ".browser-auth-key"), "secret", { mode: 0o600 });
+    await run("sudo", ["-n", "chown", "65534:65534", inaccessible]);
+    try {
+      expect(await removeProfile(dataDir)).toEqual({ removed: false, workspaceRetained: true });
+      expect(await readFile(binding, "utf8")).toBe("verified-binding");
+      await expect(lstat(join(directory, ".browser-auth-key"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally { await run("sudo", ["-n", "chown", `${process.getuid!()}:${process.getgid!()}`, inaccessible]); }
+    expect(await removeProfile(dataDir)).toEqual({ removed: true, workspaceRetained: false });
+    await expect(lstat(directory)).rejects.toMatchObject({ code: "ENOENT" });
   });
   it("keeps FIFO ownership through a cancelled waiter and releases failed transactions", async () => {
     const dataDir = await root(), entered = deferred(), finish = deferred(), order: string[] = []; let live = true;

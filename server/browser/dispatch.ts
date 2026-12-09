@@ -404,9 +404,10 @@ export async function executeTool(context: ToolContext, call: ToolCall): Promise
     }
     case "agent_browser_dialog": {
       const tab = tabOf(context, call.input.tab);
-      if (context.control.owner !== null) throw new Error(BROWSER_CONTROL_REFUSAL);
-      const answered = await tab.page.answerDialog({ accept: call.input.accept, ...(call.input.promptText === undefined ? {} : { promptText: call.input.promptText }) });
-      return textResult(`${call.input.accept ? "Accepted" : "Dismissed"} the ${answered.type} dialog.`);
+      return context.control.agent(tab, async () => {
+        const answered = await tab.page.answerDialog({ accept: call.input.accept, ...(call.input.promptText === undefined ? {} : { promptText: call.input.promptText }) });
+        return textResult(`${call.input.accept ? "Accepted" : "Dismissed"} the ${answered.type} dialog.`);
+      });
     }
     case "agent_browser_tabs": {
       const { action, url, tab: which } = call.input;

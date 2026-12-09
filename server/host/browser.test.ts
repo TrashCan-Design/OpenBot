@@ -27,6 +27,7 @@ import * as browserAuthVault from "../browser/auth-vault.ts";
 import { LocalBackend } from "../browser/backends.ts";
 import { BrowserService } from "../browser/service.ts";
 import { FakeBackend } from "../browser/testing/fake-chrome.ts";
+import { BrowserCleanupCoordinator, requireBrowserCleanupAcknowledged } from "../browser-lifecycle-cleanup.ts";
 import { profileDesktopMutationBusy } from "./browser-profile-desktop.ts";
 
 vi.mock("../browser-engine.ts", async (original) => {
@@ -219,6 +220,30 @@ describe("dual browser host caller authorization", () => {
     } finally { deleteVault.mockRestore(); rmSync(directory, { recursive: true, force: true }); }
   });
 
+  it("keeps retained profile cleanup journaled, reports pending cleanup and acknowledges only a successful retry", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "openbot-retained-cleanup-")), file = join(directory, "browser-cleanups.json");
+    let retained = true;
+    const provider = dual();
+    provider.purgeProfile = async () => { if (retained) throw new Error("The shared browser workspace was retained; profile cleanup remains pending."); };
+    const { host } = setup("dual", { dualBrowser: provider });
+    let coordinator!: BrowserCleanupCoordinator;
+    coordinator = new BrowserCleanupCoordinator({ file, send(request) {
+      void host.eraseDeletedBrowser(request).catch(() => false).then(ok => coordinator.receive({ type: "openmausbot:browser-lifecycle-result", requestId: request.requestId, ok }));
+      return true;
+    } });
+    try {
+      const request = coordinator.commit(coordinator.prepare("profile", "work", "p-work"));
+      const ok = await coordinator.ensure(request);
+      expect(ok).toBe(false);
+      expect(() => requireBrowserCleanupAcknowledged(ok, "The browser profile")).toThrow(/could not confirm.*browser data was erased/);
+      expect(coordinator.hasPendingProfile("work", "p-work")).toBe(true);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([request]);
+      retained = false;
+      expect(await coordinator.ensure(request)).toBe(true);
+      expect(coordinator.hasPendingProfile("work", "p-work")).toBe(false);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([]);
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
   it("permits a finished task's browser to retire before the next authorized task starts", async () => {
     let holder: TurnOwner | undefined;
     const provider = dual(), prepare = vi.fn(provider.prepare); provider.prepare = prepare;

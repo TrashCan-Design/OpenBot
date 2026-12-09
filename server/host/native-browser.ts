@@ -758,7 +758,7 @@ export function createNativeBrowserProvider(options: NativeBrowserProviderOption
     purgeBot: (dataDir, botId, current) => purgeRetained(dataDir, botId, current),
     purgeProfile: (dataDir, profile, current) => withBrowserProfileDataLock(dataDir, profile, current, async lock => {
       const captured = await captureBrowserProfileData(lock, current);
-      try { await purgeRetained(dataDir, "profile", current, undefined, profile); current(); await captured.remove(current); }
+      try { await purgeRetained(dataDir, "profile", current, undefined, profile); current(); if (!(await captured.remove(current)).removed) throw new Error("The shared browser workspace was retained; profile cleanup remains pending."); }
       finally { await captured.close(); }
     }),
     provisionProfile,
