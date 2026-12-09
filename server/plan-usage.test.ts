@@ -4,6 +4,8 @@ import { join, normalize } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { antigravityProfileDirectory } from "./drivers/antigravity-acp.ts";
 import type { AntigravityMetadata } from "./drivers/antigravity-account.ts";
+import * as antigravityMetadata from "./drivers/antigravity-account.ts";
+import * as antigravityRuntime from "./drivers/antigravity-runtime.ts";
 import {
   clearPlanUsageCache,
   fetchPlanUsage,
@@ -429,6 +431,29 @@ const agyMetadata: AntigravityMetadata = { account: { email: "private@example.te
   { name: "Claude and GPT models", windows: [{ window: "5h", remainingFraction: 0.5, resetsAt: "2026-12-07T01:00:00.000Z" }] },
 ] } };
 describe("Antigravity CLI plan usage", () => {
+  it("refreshes the report when only the configured CLI changes inside the cache interval", async () => {
+    const fetcher = vi.fn<PlanFetch>(async () => jsonResponse({ five_hour: { utilization: 25, resets_at: "2026-12-07T00:00:00Z" } }));
+    const credentials = { read: vi.fn(() => ({ token: SECRET, accountId: null, expired: false })) };
+    const agy = { ...account("antigravity"), cli: "/trusted/old/agy" };
+    const options = { fetch: fetcher, credentials, antigravity: async () => agyMetadata };
+    await loadPlanUsage({ ...options, now: NOW, accounts: [account("claude"), agy] });
+    await loadPlanUsage({ ...options, now: NOW + 1000, accounts: [account("claude"), agy] });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await loadPlanUsage({ ...options, now: NOW + 2000, accounts: [account("claude"), { ...agy, cli: "/trusted/new/agy" }] });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the configured embedded harness and its exact CLI credential path", async () => {
+    const executable = "/trusted/agy";
+    const runtime = vi.spyOn(antigravityRuntime, "resolveAntigravityRuntime").mockResolvedValue({ executablePath: executable, harnessPath: executable, kind: "cli", source: "override", version: "1.5.26" });
+    const metadata = vi.spyOn(antigravityMetadata, "antigravityMetadata").mockResolvedValue(agyMetadata);
+    try {
+      const accounts = planAccountsFromInstances({ agy: { driver: "antigravityAgent", config: { cli: executable } } });
+      const result = await fetchPlanUsage(accounts, { fetch: vi.fn(), credentials: { read: vi.fn() } });
+      expect(result.providers[0].ok).toBe(true); expect(runtime).toHaveBeenCalledWith(executable, expect.any(Object));
+      expect(metadata).toHaveBeenCalledWith(antigravityMetadata.antigravityTokenPath(antigravityProfileDirectory("agy"), true), expect.objectContaining({ executable }));
+    } finally { runtime.mockRestore(); metadata.mockRestore(); }
+  });
   it("retains the validated report scope while another account replaces the global cache", async () => {
     const accounts = [account("antigravity", { id: "team-a", name: "Team A" })];
     await loadPlanUsage({ accounts, now: NOW, antigravity: async () => agyMetadata });

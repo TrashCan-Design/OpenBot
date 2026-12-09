@@ -16,6 +16,9 @@ export interface AntigravityCliUsage {
 export interface AntigravityMetadata { usage: AntigravityCliUsage; account?: AntigravityIdentity }
 export interface WindowsAclInfo { me: string; owner: string; rules: ReadonlyArray<{ sid: string; type: string }> }
 export interface AntigravityMetadataOptions { environment?: NodeJS.ProcessEnv; executable?: string; timeoutMs?: number; now?: () => number; current?: () => boolean; inspectWindowsAcl?: (path: string) => Promise<WindowsAclInfo> }
+export function antigravityTokenPath(home: string, cli = false): string {
+  return cli ? join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token") : join(home, "antigravity-acp", "acp_token.json");
+}
 interface Running { child: ChildProcess; stop(): Promise<void> }
 interface Entry { key: string; expires: number; result: Promise<AntigravityMetadata | undefined> }
 interface State { epoch: number; entry?: Entry; running: Set<Running>; unconfirmed?: boolean }
@@ -137,11 +140,13 @@ function cachedIdentity(value: unknown): AntigravityIdentity | undefined {
   return { email: value, method: "login" };
 }
 async function credentials(tokenPath: string, inspectAcl = readWindowsAcl) {
-  const home = dirname(dirname(tokenPath));
+  const cliProfile = basename(tokenPath) === "antigravity-oauth-token" && basename(dirname(tokenPath)) === "antigravity-cli" && basename(dirname(dirname(tokenPath))) === ".gemini";
+  const home = cliProfile ? dirname(dirname(dirname(tokenPath))) : dirname(dirname(tokenPath));
   await privateStat(home, true, true, inspectAcl);
   for (const directory of [dirname(tokenPath), join(home, ".gemini"), join(home, ".gemini", "antigravity-cli")]) await privateStat(directory, true, false, inspectAcl);
-  const acp = await privateJson(tokenPath, inspectAcl), cli = await privateJson(join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), inspectAcl);
-  const token = record(cli.value.token), refresh = acp.value.refresh_token;
+  const cli = await privateJson(antigravityTokenPath(home, true), inspectAcl);
+  const acp = cliProfile ? cli : await privateJson(tokenPath, inspectAcl);
+  const token = record(cli.value.token), refresh = cliProfile ? token?.refresh_token : acp.value.refresh_token;
   if (!text(refresh) || !text(token?.refresh_token) || token.refresh_token !== refresh || cli.value.auth_method !== "consumer") throw new Error("Matching Antigravity CLI sign-in unavailable.");
   const account = cachedIdentity(cli.value.id_token_email);
   return { home, account, fingerprint: createHash("sha256").update(acp.raw).update("\0").update(cli.raw).digest("hex") };

@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -11,6 +11,7 @@ import { removeTempDir } from "../testing/cleanup.ts";
 import * as procs from "../procs.ts";
 import * as envPath from "../env-path.ts";
 import * as managedRuntime from "./antigravity-runtime.ts";
+import * as antigravityAcp from "./antigravity-acp.ts";
 import * as accountMetadata from "./antigravity-account.ts";
 import {
   ANTIGRAVITY_AUTH_PREFIX,
@@ -178,7 +179,8 @@ describe("Antigravity sign-in lifecycle", () => {
     const retired = vi.spyOn(accountMetadata, "pauseAntigravityMetadata").mockResolvedValue(() => {});
     const instance = await AntigravityDriver.create({ instanceId: "metadata-config-change", displayName: "Fixture", enabled: true, config: { cli: fake.executable, fullAuto: false }, environment: {} });
     const pending = instance.snapshot(); await started; await instance.dispose(); complete();
-    expect((await pending).account).toBeUndefined(); expect(retired).toHaveBeenCalledTimes(1); expect(metadata).toHaveBeenCalledTimes(1);
+    expect((await pending).account).toBeUndefined(); expect(retired).toHaveBeenCalledTimes(2); expect(metadata).toHaveBeenCalledTimes(1);
+    expect(retired.mock.calls.map(([token]) => token)).toEqual([false, true].map(cli => accountMetadata.antigravityTokenPath(antigravityProfileDirectory("metadata-config-change"), cli)));
   });
 
   it("clears account from snapshot whenever metadata revalidation returns undefined or unauthenticated", async () => {
@@ -236,9 +238,11 @@ describe("Antigravity sign-in lifecycle", () => {
   it("runs independent dispose cleanup via allSettled and retries only failed steps while staying retiring", async () => {
     const fake = fakeRuntime();
     const resume = vi.fn();
+    const resumeCli = vi.fn();
     const pause = vi.spyOn(accountMetadata, "pauseAntigravityMetadata")
       .mockRejectedValueOnce(new Error("metadata pause failed"))
-      .mockResolvedValueOnce(resume);
+      .mockResolvedValueOnce(resume)
+      .mockResolvedValueOnce(resumeCli);
     const cancel = vi.spyOn(AntigravityAuthController.prototype, "cancel")
       .mockRejectedValueOnce(new Error("auth cancel failed"))
       .mockResolvedValueOnce(undefined);
@@ -256,9 +260,10 @@ describe("Antigravity sign-in lifecycle", () => {
     expect(await instance.snapshot()).toEqual({ state: "unavailable", reason: "Antigravity provider is retiring." });
 
     await expect(instance.dispose()).resolves.toBeUndefined();
-    expect(pause).toHaveBeenCalledTimes(2);
+    expect(pause).toHaveBeenCalledTimes(3);
     expect(cancel).toHaveBeenCalledTimes(2);
     expect(resume).toHaveBeenCalledTimes(1);
+    expect(resumeCli).toHaveBeenCalledTimes(1);
   });
 
   it("does not start authentication after disposal during runtime resolution", async () => {
@@ -401,6 +406,79 @@ describe("stopping the runtime before touching its files", () => {
 });
 
 describe("official Antigravity runtime", () => {
+  it("maps advertised CLI edit permissions and refuses Full access without confusing Auto with unrestricted access", () => {
+    const modes = ["default", "accept-edits", "auto", "plan"];
+    expect(antigravityPermissionMode(false, "edits", modes)).toBe("accept-edits");
+    expect(antigravityPermissionMode(false, "ask", modes)).toBe("default");
+    expect(antigravityPermissionMode(false, "auto", modes)).toBe("default");
+    expect(() => antigravityPermissionMode(false, "full", modes)).toThrow(/does not expose a Full access session mode/);
+    expect(() => antigravityPermissionMode(true, "ask", modes)).toThrow(/does not expose a Full access session mode/);
+    expect(antigravityPermissionMode(true, "ask", ["default", "auto_edit", "yolo"])).toBe("yolo");
+  });
+  function embeddedCli(name = "Antigravity ACP Server") {
+    const directory = mkdtempSync(join(tmpdir(), "omb-antigravity-cli-")); scratch.push(directory);
+    const executable = join(directory, "agy");
+    writeFileSync(executable, `#!${process.execPath}
+const fs=require('node:fs'),path=require('node:path'),rl=require('node:readline').createInterface({input:process.stdin});
+if(JSON.stringify(process.argv.slice(2))!==JSON.stringify(['acp','--stdio','--disable-telemetry']))process.exit(2);
+fs.writeFileSync(path.join(process.cwd(),'observed.json'),JSON.stringify({args:process.argv.slice(2),home:process.env.HOME,userprofile:process.env.USERPROFILE,dbus:process.env.DBUS_SESSION_BUS_ADDRESS,harness:process.env.ANTIGRAVITY_HARNESS_PATH,foreign:process.env.AGY_CLI_ACCOUNT}));
+rl.on('line',line=>{const request=JSON.parse(line);const result=request.method==='initialize'?{protocolVersion:1,agentInfo:{name:${JSON.stringify(name)},version:'1.5.26'},agentCapabilities:{loadSession:true,sessionCapabilities:{resume:{}},auth:{logout:{}}},authMethods:[{id:'oauth-personal'}]}:{};process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:request.id,result})+'\\n')});
+`, { mode: 0o700 });
+    return { directory, executable };
+  }
+
+  it.skipIf(process.platform === "win32")("validates the installed CLI's actual ACP identity before selecting its embedded harness", async () => {
+    const fake = embeddedCli();
+    const runtime = await resolveAntigravityRuntime(fake.executable, { PATH: "" }, fake.directory);
+    expect(runtime).toMatchObject({ executablePath: fake.executable, harnessPath: fake.executable, kind: "cli", version: "1.5.26", source: "override" });
+    const privateBin = join(fake.directory, "profile", "bin"), alias = join(fake.directory, "profile-bin-alias");
+    mkdirSync(privateBin, { recursive: true, mode: 0o700 }); symlinkSync(privateBin, alias, "dir");
+    const profile = await prepareAntigravityProfile({ instanceId: "embedded", runtime, profileDirectory: join(fake.directory, "profile"), baseEnv: { PATH: `${privateBin}:${alias}:${process.env.PATH}`, HOME: "/foreign", USERPROFILE: "/foreign", AGY_CLI_ACCOUNT: "foreign", DBUS_SESSION_BUS_ADDRESS: "foreign", ANTIGRAVITY_HARNESS_PATH: "foreign" } });
+    expect(profile.tokenPath).toBe(join(profile.directory, ".gemini", "antigravity-cli", "antigravity-oauth-token"));
+    expect(profile.environment.PATH?.split(":" )).not.toContain(privateBin); expect(profile.environment.PATH?.split(":" )).not.toContain(alias);
+    const client = new AntigravityAcpClient(runtime, profile, profile.directory);
+    try {
+      await client.initialize();
+      expect(JSON.parse(readFileSync(join(profile.directory, "observed.json"), "utf8"))).toEqual({ args: ["acp", "--stdio", "--disable-telemetry"], home: profile.directory, userprofile: profile.directory, dbus: "unix:path=/nonexistent" });
+    } finally { expect(await client.closeAndWait()).toBe(true); }
+  });
+
+  it.skipIf(process.platform === "win32")("rejects a CLI with another ACP identity and a writable CLI executable", async () => {
+    const rogue = embeddedCli("Another agent");
+    await expect(resolveAntigravityRuntime(rogue.executable, { PATH: "" }, rogue.directory)).rejects.toThrow(/Install official Antigravity/);
+    const writable = embeddedCli(); chmodSync(writable.executable, 0o722);
+    await expect(resolveAntigravityRuntime(writable.executable, { PATH: "" }, writable.directory)).rejects.toThrow(/Install official Antigravity/);
+    const privateCli = join(writable.directory, "providers", "antigravity", "other", "agy"), alias = join(writable.directory, "alias", "agy");
+    mkdirSync(dirname(privateCli), { recursive: true }); mkdirSync(dirname(alias)); copyFileSync(writable.executable, privateCli); chmodSync(privateCli, 0o700); symlinkSync(privateCli, alias);
+    await expect(resolveAntigravityRuntime(alias, { PATH: "" }, writable.directory)).rejects.toThrow(/Install official Antigravity/);
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a linked CLI profile or credential before the vendor can read another account", async () => {
+    const fake = embeddedCli(), runtime = await resolveAntigravityRuntime(fake.executable, { PATH: "" }, fake.directory);
+    const home = join(fake.directory, "profile"), foreign = join(fake.directory, "foreign");
+    mkdirSync(home); mkdirSync(foreign, { mode: 0o755 }); symlinkSync(foreign, join(home, ".gemini"), "dir");
+    const foreignMode = statSync(foreign).mode;
+    await expect(prepareAntigravityProfile({ instanceId: "linked", runtime, profileDirectory: home })).rejects.toThrow(/canonical private/);
+    expect(statSync(foreign).mode).toBe(foreignMode);
+    unlinkSync(join(home, ".gemini")); const profile = await prepareAntigravityProfile({ instanceId: "linked", runtime, profileDirectory: home });
+    const foreignToken = join(foreign, "token"); writeFileSync(foreignToken, "synthetic", { mode: 0o600 }); symlinkSync(foreignToken, profile.tokenPath);
+    await expect(prepareAntigravityProfile({ instanceId: "linked", runtime, profileDirectory: home })).rejects.toThrow(/Private Antigravity CLI credentials/);
+  });
+
+  it.skipIf(process.platform === "win32")("retries a confirmed retired CLI probe after its negative TTL and quarantines an unconfirmed probe", async () => {
+    const retry = embeddedCli(), quarantined = embeddedCli(); let now = 100;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const inspect = vi.spyOn(antigravityAcp, "inspectAntigravityRuntime").mockRejectedValueOnce(Object.assign(new Error("transient"), { antigravityRuntimeRetired: true }));
+    await expect(resolveAntigravityRuntime(retry.executable, { PATH: "" }, retry.directory)).rejects.toThrow(/Install official/);
+    await expect(resolveAntigravityRuntime(retry.executable, { PATH: "" }, retry.directory)).rejects.toThrow(/Install official/); expect(inspect).toHaveBeenCalledTimes(1);
+    now += 60_001; inspect.mockResolvedValueOnce("1.5.26");
+    await expect(resolveAntigravityRuntime(retry.executable, { PATH: "" }, retry.directory)).resolves.toMatchObject({ kind: "cli", version: "1.5.26" });
+    inspect.mockRejectedValueOnce(Object.assign(new Error("unconfirmed"), { antigravityRuntimeRetired: false }));
+    await expect(resolveAntigravityRuntime(quarantined.executable, { PATH: "" }, quarantined.directory)).rejects.toThrow(/Install official/);
+    now += 3600_000;
+    await expect(resolveAntigravityRuntime(quarantined.executable, { PATH: "" }, quarantined.directory)).rejects.toThrow(/Install official/); expect(inspect).toHaveBeenCalledTimes(3);
+  });
+
   it("pins Google's release metadata for this supported host", () => {
     const asset = resolveAntigravityReleaseAsset();
     if (!asset) return;

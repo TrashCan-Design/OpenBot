@@ -67,6 +67,21 @@ describe("Antigravity CLI protocol", () => {
 });
 
 describe.skipIf(process.platform === "win32")("private CLI metadata child", () => {
+  it("binds embedded ACP metadata to its exact private CLI profile without requiring a second sign-in file", async () => {
+    const f = await fixture(); tokens.push(f.cliToken); await rm(join(f.home, "antigravity-acp"), { recursive: true });
+    const [first, second] = await Promise.all([antigravityMetadata(f.cliToken, f.options), antigravityMetadata(f.cliToken, f.options)]);
+    expect(first).toEqual({ account: { email: "fixture@example.test", method: "login" }, usage: parseAntigravityCliUsage(reply) });
+    expect(second).toEqual(first); expect(await f.count()).toBe(1);
+    await rm(f.cliToken); expect(await antigravityMetadata(f.cliToken, f.options)).toBeUndefined(); expect(await f.count()).toBe(1);
+  });
+
+  it("retires embedded CLI metadata before deleting its owning account profile", async () => {
+    const f = await fixture("embedded-removal"); tokens.push(f.cliToken); await f.command({ wait: true });
+    const pending = antigravityMetadata(f.cliToken, f.options); await f.entered();
+    await removeAntigravityProfile("embedded-removal", f.base);
+    expect(await pending).toBeUndefined(); await expect(readFile(f.cliToken)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("refuses a bot-writable executable and a trusted-directory symlink into it", async () => {
     const f = await fixture(), trusted = await mkdtemp(join(tmpdir(), "omb-agy-trusted-")); folders.push(trusted);
     const untrusted = join(f.home, "agy"); await writeFile(untrusted, cliSource, { mode: 0o700 });

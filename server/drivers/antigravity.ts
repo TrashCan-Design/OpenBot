@@ -2,8 +2,7 @@
 // model/mode configuration and OAuth.
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
-import { antigravityMetadata, pauseAntigravityMetadata } from "./antigravity-account.ts";
-import { join } from "node:path";
+import { antigravityMetadata, antigravityTokenPath, pauseAntigravityMetadata } from "./antigravity-account.ts";
 import type {
   DriverCreateInput,
   ModelCatalog,
@@ -24,6 +23,7 @@ import {
 } from "./antigravity-acp.ts";
 import {
   antigravityManagedInstallAvailable,
+  antigravityRuntimeArgs,
   installAntigravityRuntime,
   resolveAntigravityRuntime,
 } from "./antigravity-runtime.ts";
@@ -58,9 +58,12 @@ export function normalizeAntigravityTurn(turn: SendTurnInput, offeredModels: rea
 }
 
 /** Antigravity's session modes: `yolo` for Full, `auto_edit` for auto-accept edits, `default` otherwise (it has no reviewer for Auto). */
-export function antigravityPermissionMode(fullAuto: boolean, approvalMode?: ApprovalMode): "yolo" | "auto_edit" | "default" {
+export function antigravityPermissionMode(fullAuto: boolean, approvalMode?: ApprovalMode, offered?: readonly string[]): "yolo" | "auto_edit" | "accept-edits" | "default" {
+  if ((fullAuto || approvalMode === "full") && offered?.includes("accept-edits") && !offered.includes("yolo")) {
+    throw new Error("This Antigravity CLI does not expose a Full access session mode. Choose Ask or Accept edits, or use the standalone Antigravity runtime.");
+  }
   if (fullAuto || approvalMode === "full") return "yolo";
-  return approvalMode === "edits" ? "auto_edit" : "default";
+  return approvalMode === "edits" ? offered?.includes("accept-edits") ? "accept-edits" : "auto_edit" : "default";
 }
 
 interface RefreshTracking {
@@ -106,7 +109,7 @@ const support: AcpSupport = {
     if (profile.tempDirectory) scheduleAntigravityTempSweep(instanceId);
     return {
       command: runtime.executablePath,
-      args: process.platform === "linux" ? ["--uid="] : [],
+      args: antigravityRuntimeArgs(runtime),
       env: profile.environment,
     };
   },
@@ -161,7 +164,11 @@ const support: AcpSupport = {
     if (!Array.isArray(configOptions) || !configOptions.some(option => option?.id === "mode")) {
       return;
     }
-    const wanted = antigravityPermissionMode(config.fullAuto, turn.approvalMode);
+    const modeOption = configOptions.find(option => option?.id === "mode");
+    const offered = modeOption && "options" in modeOption && Array.isArray(modeOption.options)
+      ? modeOption.options.flatMap((option: unknown) => option && typeof option === "object" && "value" in option && typeof option.value === "string" ? [option.value] : [])
+      : undefined;
+    const wanted = antigravityPermissionMode(config.fullAuto, turn.approvalMode, offered);
     const result = await request("session/set_config_option", {
       sessionId,
       configId: "mode",
@@ -184,13 +191,13 @@ export const AntigravityDriver: ProviderDriver<AcpConfig> = {
     scheduleAntigravityTempSweep(VERIFICATION_TEMP_KEY);
     const auth = new AntigravityAuthController();
     let installFailure: string | undefined, disposed = false, fullyDisposed = false;
-    let pauseResume: (() => void) | undefined;
+    const pauseResumes = new Map<string, () => void>();
     let authRetired = false, baseDisposed = false;
     let disposingPromise: Promise<void> | undefined;
     const activeRefreshControllers = new Set<AbortController>();
     const activeRefreshTasks = new Set<Promise<void>>();
     const activeRefreshClients = new Set<AntigravityAcpClient>();
-    const metadataToken = join(antigravityProfileDirectory(input.instanceId), "antigravity-acp", "acp_token.json");
+    const metadataTokens = [false, true].map(cli => antigravityTokenPath(antigravityProfileDirectory(input.instanceId), cli));
     const retireModelRefreshes = async () => {
       for (const controller of activeRefreshControllers) controller.abort();
       await Promise.allSettled(activeRefreshTasks);
@@ -206,7 +213,7 @@ export const AntigravityDriver: ProviderDriver<AcpConfig> = {
       const results = await Promise.allSettled([
         retireModelRefreshes(),
         (async () => {
-          if (!pauseResume) pauseResume = await pauseAntigravityMetadata(metadataToken);
+          for (const token of metadataTokens) if (!pauseResumes.has(token)) pauseResumes.set(token, await pauseAntigravityMetadata(token));
         })(),
         (async () => {
           if (authRetired) return;
@@ -227,8 +234,8 @@ export const AntigravityDriver: ProviderDriver<AcpConfig> = {
           ? errors[0]
           : new AggregateError(errors, errors.map((error) => error instanceof Error ? error.message : String(error)).join("; "));
       }
-      pauseResume?.();
-      pauseResume = undefined;
+      for (const resume of pauseResumes.values()) resume();
+      pauseResumes.clear();
       fullyDisposed = true;
     };
     const runtimeAndProfile = async () => {
@@ -275,7 +282,10 @@ export const AntigravityDriver: ProviderDriver<AcpConfig> = {
         const snapshot = await base.snapshot();
         if (snapshot.state === "available") installFailure = undefined;
         delete snapshot.account;
-        const metadata = snapshot.state === "available" && !disposed ? await antigravityMetadata(metadataToken, { environment: { ...process.env, ...input.environment, PATH: augmentedPath() }, current: () => !disposed }) : undefined;
+        const environment = { ...process.env, ...input.environment, PATH: augmentedPath() };
+        const runtime = snapshot.state === "available" && !disposed ? await resolveAntigravityRuntime(input.config.cli, environment).catch(() => undefined) : undefined;
+        const metadataToken = antigravityTokenPath(antigravityProfileDirectory(input.instanceId), runtime?.kind === "cli");
+        const metadata = runtime && !disposed ? await antigravityMetadata(metadataToken, { environment, ...(runtime.kind === "cli" ? { executable: runtime.executablePath } : {}), current: () => !disposed }) : undefined;
         if (metadata?.account && snapshot.state === "available" && snapshot.authenticated !== false && !disposed) {
           snapshot.account = metadata.account;
         } else {

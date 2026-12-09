@@ -9,6 +9,7 @@ import {
   rename,
   rm,
   stat,
+  realpath,
   statfs,
   writeFile,
 } from "node:fs/promises";
@@ -19,6 +20,8 @@ import { DATA_DIR } from "../config.ts";
 import { antigravityRuntimesRoot } from "../engine-roots.ts";
 import { extractZipMember, readZipDirectory } from "../zip-archive.ts";
 import { augmentedPath } from "../env-path.ts";
+import { serverMayRunFrom } from "../bot-box/program-trust.ts";
+import { under } from "../bot-box/plan.ts";
 import {
   resolveAntigravityReleaseAsset,
   type AntigravityReleaseAsset,
@@ -62,6 +65,11 @@ export interface AntigravityRuntime {
   harnessPath: string;
   source: "managed" | "override" | "path";
   version: string | null;
+  kind?: "cli";
+}
+
+export function antigravityRuntimeArgs(runtime: AntigravityRuntime): string[] {
+  return runtime.kind === "cli" ? ["acp", "--stdio", "--disable-telemetry"] : process.platform === "linux" ? ["--uid="] : [];
 }
 
 export class AntigravitySetupError extends Error {
@@ -88,6 +96,7 @@ export interface AntigravityInstallOptions {
 }
 
 const installs = new Map<string, Promise<AntigravityRuntime>>();
+const cliProbes = new Map<string, { result: Promise<AntigravityRuntime | null>; expires: number; retired: boolean }>();
 
 function runtimeRoot(baseDir = DATA_DIR): string {
   return join(antigravityRuntimesRoot(baseDir), `${process.platform}-${process.arch}`);
@@ -151,6 +160,35 @@ async function externalRuntime(candidate: string, source: "override" | "path"): 
   return { executablePath, harnessPath, source, version: null };
 }
 
+async function cliRuntime(candidate: string, source: "override" | "path", baseDir: string): Promise<AntigravityRuntime | null> {
+  try {
+    const profileRoot = join(baseDir, "providers", "antigravity"), canonicalProfiles = await realpath(profileRoot).catch(() => profileRoot);
+    if (!serverMayRunFrom(candidate) || under(candidate, profileRoot) || under(candidate, canonicalProfiles)) return null;
+    const executablePath = await realpath(candidate), info = await stat(executablePath);
+    if (!serverMayRunFrom(executablePath) || under(executablePath, profileRoot) || under(executablePath, canonicalProfiles) || !info.isFile() || process.getuid && (info.mode & 0o022 || info.uid !== 0 && info.uid !== process.getuid())) return null;
+    await access(executablePath, constants.X_OK);
+    const key = JSON.stringify([executablePath, info.dev, info.ino, info.size, info.mtimeMs]);
+    let probe = cliProbes.get(key);
+    if (probe && probe.expires <= Date.now()) { cliProbes.delete(key); probe = undefined; }
+    if (!probe) {
+      if (cliProbes.size >= 16) {
+        const oldest = [...cliProbes].find(([, entry]) => entry.retired)?.[0];
+        if (!oldest) return null;
+        cliProbes.delete(oldest);
+      }
+      const runtime: AntigravityRuntime = { executablePath, harnessPath: executablePath, source, version: null, kind: "cli" };
+      const entry = { result: Promise.resolve<AntigravityRuntime | null>(null), expires: Infinity, retired: false };
+      entry.result = import("./antigravity-acp.ts").then(async ({ inspectAntigravityRuntime }) => {
+        const version = await inspectAntigravityRuntime(runtime); entry.retired = true; return { ...runtime, version };
+      }).catch(error => { entry.retired = error?.antigravityRuntimeRetired === true; entry.expires = entry.retired ? Date.now() + 60_000 : Infinity; return null; });
+      probe = entry;
+      cliProbes.set(key, probe);
+    }
+    const found = await probe.result;
+    return found ? { ...found, source } : null;
+  } catch { return null; }
+}
+
 /** Legacy `agy` commands (saved absolute paths, Windows shims) migrate without editing user config. */
 export async function resolveAntigravityRuntime(
   binaryPath?: string,
@@ -163,6 +201,10 @@ export async function resolveAntigravityRuntime(
     for (const candidate of pathCandidates(override, env)) {
       const found = await externalRuntime(candidate, "override");
       if (found) return found;
+      if (legacyCli && /(?:^|[\\/])agy(?:\.exe)?$/iu.test(override)) {
+        const cli = await cliRuntime(candidate, "override", baseDir);
+        if (cli) return cli;
+      }
     }
     if (!legacyCli) {
       throw new AntigravitySetupError(
@@ -180,6 +222,10 @@ export async function resolveAntigravityRuntime(
   for (const candidate of pathCandidates(names.executable, env)) {
     const found = await externalRuntime(candidate, "path");
     if (found) return found;
+  }
+  if (!override || legacyCli || override === "agy") for (const candidate of pathCandidates(process.platform === "win32" ? "agy.exe" : "agy", env)) {
+    const cli = await cliRuntime(candidate, "path", baseDir);
+    if (cli) return cli;
   }
   if (!asset) {
     throw new AntigravitySetupError(

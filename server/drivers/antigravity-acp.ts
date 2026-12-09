@@ -1,16 +1,18 @@
-import { invalidateAntigravityMetadata, pauseAntigravityMetadata } from "./antigravity-account.ts";
+import { antigravityTokenPath, invalidateAntigravityMetadata, pauseAntigravityMetadata } from "./antigravity-account.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 
 import { DATA_DIR, stripWorkspaceCredentialEnv } from "../config.ts";
 import { writeFileAtomic } from "../atomic.ts";
+import { serverMayRunFrom, serverPath } from "../bot-box/program-trust.ts";
+import { under } from "../bot-box/plan.ts";
 import { killCliTree, spawnCli } from "../procs.ts";
 import type { ModelCatalog } from "../contracts.ts";
 import type { ChildProcess } from "node:child_process";
-import type { AntigravityRuntime } from "./antigravity-runtime.ts";
+import { antigravityRuntimeArgs, type AntigravityRuntime } from "./antigravity-runtime.ts";
 import { acpVariantOption } from "./acp/config-options.ts";
 import {
   VERIFICATION_TEMP_KEY,
@@ -122,12 +124,13 @@ export function antigravityProfileDirectory(instanceId: string, baseDir = DATA_D
 /** A removed account's Google sign-in goes with its profile, so no refresh token outlives the account. Best effort:
  * the account is already gone from the config, and Windows refuses while a retiring process still holds a file. */
 export async function removeAntigravityProfile(instanceId: string, baseDir = DATA_DIR): Promise<void> {
-  const directory = antigravityProfileDirectory(instanceId, baseDir), resume = await pauseAntigravityMetadata(join(directory, "antigravity-acp", "acp_token.json"));
+  const directory = antigravityProfileDirectory(instanceId, baseDir), resumes: (() => void)[] = [];
   try {
+    for (const cli of [false, true]) resumes.push(await pauseAntigravityMetadata(antigravityTokenPath(directory, cli)));
     await rm(directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 }).catch((error) => {
       console.warn(`antigravity: could not remove a removed account's profile: ${error instanceof Error ? error.message : String(error)}`);
     });
-  } finally { resume(); }
+  } finally { for (const resume of resumes) resume(); }
 }
 
 /** An isolated Google profile per instance; foreign Google credentials are stripped so the account
@@ -142,10 +145,19 @@ export async function prepareAntigravityProfile(input: {
   platform?: NodeJS.Platform;
 }): Promise<AntigravityProfile> {
   const directory = resolve(input.profileDirectory ?? antigravityProfileDirectory(input.instanceId, input.baseDir));
+  if (input.runtime.kind === "cli") {
+    for (const path of [directory, join(directory, ".gemini"), join(directory, ".gemini", "antigravity-cli")]) {
+      await mkdir(path, { recursive: true, mode: 0o700 });
+      const info = await lstat(path);
+      if (!info.isDirectory() || info.isSymbolicLink() || await realpath(path) !== path || process.getuid && info.uid !== process.getuid()) throw new Error("A canonical private Antigravity CLI profile is required.");
+      if (process.getuid) await chmod(path, 0o700);
+    }
+    const token = antigravityTokenPath(directory, true), info = await lstat(token).catch(error => { if (error?.code === "ENOENT") return undefined; throw error; });
+    if (info && (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size > 1024 * 1024 || process.getuid && (info.uid !== process.getuid() || info.mode & 0o077))) throw new Error("Private Antigravity CLI credentials are required.");
+  }
   const acpDirectory = join(directory, "antigravity-acp");
   await mkdir(acpDirectory, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") {
-    const { chmod } = await import("node:fs/promises");
     await chmod(directory, 0o700);
     await chmod(acpDirectory, 0o700);
   }
@@ -175,6 +187,25 @@ export async function prepareAntigravityProfile(input: {
     PYTHONUNBUFFERED: "1",
     ELECTRON_RUN_AS_NODE: "1",
   });
+  if (input.runtime.kind === "cli") {
+    const roots = [directory, join(input.baseDir ?? DATA_DIR, "providers", "antigravity")];
+    const forbidden = roots.concat(await Promise.all(roots.map(root => realpath(root).catch(() => root))));
+    const trusted = (path: string) => isAbsolute(path) && serverMayRunFrom(path) && !forbidden.some(root => under(path, root));
+    const directories = [];
+    for (const path of serverPath(environment.PATH).split(delimiter)) {
+      if (!trusted(path)) continue;
+      const canonical = await realpath(path).catch(() => undefined);
+      if (canonical && trusted(canonical)) directories.push(path);
+    }
+    environment.PATH = directories.join(delimiter);
+    for (const key of Object.keys(environment)) if (/^(?:HOME|USERPROFILE|XDG_|AGY_CLI_|DBUS_)/iu.test(key)) delete environment[key];
+    Object.assign(environment, {
+      HOME: directory, USERPROFILE: directory, XDG_CONFIG_HOME: join(directory, ".config"), XDG_DATA_HOME: join(directory, ".local", "share"),
+      XDG_CACHE_HOME: join(directory, ".cache"), XDG_STATE_HOME: join(directory, ".local", "state"), XDG_RUNTIME_DIR: join(directory, ".runtime"),
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", AGY_CLI_DISABLE_AUTO_UPDATE: "true", DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent", DBUS_SYSTEM_BUS_ADDRESS: "unix:path=/nonexistent",
+    });
+    delete environment.ANTIGRAVITY_HARNESS_PATH;
+  }
   // On Windows the runtime unpacks 0.34-1.26 GB into TEMP per launch: one OMB folder per instance,
   // stable so the pooled spawn contract (which hashes this env) holds.
   let tempDirectory: string | undefined;
@@ -185,7 +216,7 @@ export async function prepareAntigravityProfile(input: {
   }
   return {
     directory,
-    tokenPath: join(acpDirectory, "acp_token.json"),
+    tokenPath: antigravityTokenPath(directory, input.runtime.kind === "cli"),
     environment,
     ...(tempDirectory ? { tempDirectory } : {}),
   };
@@ -210,6 +241,7 @@ interface PendingRpc {
 
 export class AntigravityAcpClient {
   readonly child: ChildProcess;
+  private readonly cliRuntime: boolean;
   private nextId = 1;
   private pending = new Map<number, PendingRpc>();
   private buffer = "";
@@ -235,10 +267,11 @@ export class AntigravityAcpClient {
     this.tempDirectory = profile.tempDirectory;
     this.child = spawnCli(
       runtime.executablePath,
-      process.platform === "linux" ? ["--uid="] : [],
+      antigravityRuntimeArgs(runtime),
       { cwd, env: profile.environment, stdio: ["pipe", "pipe", "pipe"] },
       "bot",
     );
+    this.cliRuntime = runtime.kind === "cli";
     this.child.stdout!.setEncoding("utf8");
     this.child.stdout!.on("data", (chunk: string) => this.consume(chunk));
     // Never surface raw stderr: it can contain authorization codes.
@@ -386,6 +419,11 @@ export class AntigravityAcpClient {
       clientInfo: { name: "openbot", version: "0.0.0" },
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
     }, Math.min(windowMs, Math.max(0, deadline - Date.now())), expired);
+    if (this.cliRuntime && (!/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u.test(initialized?.agentInfo?.version ?? "")
+      || initialized?.agentInfo?.name !== "Antigravity ACP Server"
+      || !isValidAntigravityInitializeResult(initialized, initialized.agentInfo.version))) {
+      throw new Error("The CLI did not identify as the official Antigravity ACP server.");
+    }
     this.initializationComplete = true;
     this.nativeStartupHint = undefined;
     return initialized;
@@ -608,7 +646,7 @@ export function isValidAntigravityInitializeResult(
 ): boolean {
   if (!initialized || initialized.protocolVersion !== 1) return false;
   const name = initialized.agentInfo?.name;
-  if (name !== "antigravity-acp" && name !== "Google Antigravity") return false;
+  if (name !== "antigravity-acp" && name !== "Google Antigravity" && name !== "Antigravity ACP Server") return false;
   const actualVersion = initialized.agentInfo?.version;
   if (typeof actualVersion !== "string") return false;
   const normalizedActual = actualVersion.replace(/^agy_acp_server_/u, "").trim();
@@ -630,12 +668,13 @@ export function isValidAntigravityInitializeResult(
   return true;
 }
 
-export async function validateAntigravityRuntime(runtime: AntigravityRuntime, expectedVersion: string): Promise<void> {
+export async function inspectAntigravityRuntime(runtime: AntigravityRuntime, expectedVersion?: string): Promise<string> {
   const profileDirectory = await mkdtemp(join(tmpdir(), "openbot-antigravity-verify-"));
   let client: AntigravityAcpClient | undefined;
   let tempDirectory: string | undefined;
   let failed = false;
   let failure: unknown;
+  let version = "";
   try {
     const profile = await prepareAntigravityProfile({
       instanceId: `verify-${randomUUID()}`,
@@ -645,8 +684,9 @@ export async function validateAntigravityRuntime(runtime: AntigravityRuntime, ex
     });
     tempDirectory = profile.tempDirectory;
     client = new AntigravityAcpClient(runtime, profile, profileDirectory);
-    const initialized = await client.initialize();
-    if (!isValidAntigravityInitializeResult(initialized, expectedVersion)) {
+    const initialized = runtime.kind === "cli" ? await client.initialize(30_000, Date.now() + 30_000) : await client.initialize();
+    version = initialized?.agentInfo?.version;
+    if (!isValidAntigravityInitializeResult(initialized, expectedVersion ?? version)) {
       throw new Error("The download did not identify as the expected Google Antigravity ACP release.");
     }
   } catch (error) {
@@ -677,7 +717,12 @@ export async function validateAntigravityRuntime(runtime: AntigravityRuntime, ex
       });
     }
   }
-  if (failed) throw failure;
+  if (failed) throw Object.assign(failure instanceof Error ? failure : new Error("Antigravity runtime inspection failed."), { antigravityRuntimeRetired: stopped });
+  return version;
+}
+
+export async function validateAntigravityRuntime(runtime: AntigravityRuntime, expectedVersion: string): Promise<void> {
+  await inspectAntigravityRuntime(runtime, expectedVersion);
 }
 
 export interface AntigravityAuthStart {

@@ -7,8 +7,9 @@ import type { InstanceConfigMap } from "./contracts.ts";
 import { resolveClaudeConfigDir } from "./drivers/claude.ts";
 import { codexHome } from "./drivers/codex-identity.ts";
 import { augmentedPath, harnessHome, sealedFixture } from "./env-path.ts";
-import { antigravityMetadata, type AntigravityMetadata } from "./drivers/antigravity-account.ts";
+import { antigravityMetadata, antigravityTokenPath, type AntigravityMetadata } from "./drivers/antigravity-account.ts";
 import { antigravityProfileDirectory } from "./drivers/antigravity-acp.ts";
+import { resolveAntigravityRuntime } from "./drivers/antigravity-runtime.ts";
 
 export type PlanDriver = "claude" | "codex" | "grok" | "antigravity";
 
@@ -58,6 +59,7 @@ export interface PlanUsageReport {
 }
 
 export interface PlanAccount {
+  cli?: string;
   id: string;
   name: string;
   driver: PlanDriver;
@@ -150,7 +152,7 @@ export function planAccountsFromInstances(instances: InstanceConfigMap): PlanAcc
       driver,
       environment: { ...entry.environment },
       ...(configDir ? { configDir } : {}),
-      ...(driver === "antigravity" ? { tokenPath: join(antigravityProfileDirectory(id), "antigravity-acp", "acp_token.json") } : {}),
+      ...(driver === "antigravity" ? { tokenPath: antigravityTokenPath(antigravityProfileDirectory(id)), ...(typeof config?.cli === "string" ? { cli: config.cli } : {}) } : {}),
     });
   }
   return accounts;
@@ -613,7 +615,7 @@ function planUsageCacheKey(accounts: PlanAccount[]): string {
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
       .map(([name, value]) => `${name}=${value}`)
       .join("\n");
-    return [account.id, account.driver, account.name, account.configDir ?? "", account.tokenPath ?? "", environment].join("\u0000");
+    return [account.id, account.driver, account.name, account.cli ?? "", account.configDir ?? "", account.tokenPath ?? "", environment].join("\u0000");
   }).join("\n");
 }
 
@@ -799,7 +801,14 @@ function okRow(account: PlanAccount, windows: PlanWindows): PlanProviderRow {
 async function fetchProvider(account: PlanAccount, deps: PlanUsageDeps): Promise<PlanProviderRow> {
   if (account.driver === "antigravity") {
     try {
-      const metadata = await (deps.antigravity ? deps.antigravity(account) : account.tokenPath ? antigravityMetadata(account.tokenPath, { environment: { ...process.env, ...account.environment, PATH: account.environment.PATH ?? augmentedPath() } }) : undefined);
+      let metadata: AntigravityMetadata | undefined;
+      if (deps.antigravity) metadata = await deps.antigravity(account);
+      else if (account.tokenPath) {
+        const environment = { ...process.env, ...account.environment, PATH: account.environment.PATH ?? augmentedPath() };
+        const runtime = await resolveAntigravityRuntime(account.cli, environment);
+        const tokenPath = runtime.kind === "cli" ? antigravityTokenPath(antigravityProfileDirectory(account.id), true) : account.tokenPath;
+        metadata = await antigravityMetadata(tokenPath, { environment, ...(runtime.kind === "cli" ? { executable: runtime.executablePath } : {}) });
+      }
       return metadata ? okRow(account, { plan: null, fiveHour: closedWindow(), weekly: closedWindow(), extra: [], models: metadata.usage.groups.map(group => ({ name: group.name, windows: group.windows.map(window => ({ label: window.window === "5h" ? "5-hour" : "Weekly", remainingPercent: window.remainingFraction * 100, usedPercent: (1 - window.remainingFraction) * 100, resetsAt: window.resetsAt })) })) })
         : errorRow(account, "Antigravity CLI metadata is unavailable for this isolated account");
     } catch { return errorRow(account, "Antigravity CLI metadata is unavailable for this isolated account"); }
