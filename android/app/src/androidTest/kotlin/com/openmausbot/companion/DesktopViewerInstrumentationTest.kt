@@ -187,8 +187,9 @@ class DesktopViewerInstrumentationTest {
                     .setHeader("Connection", "close").setBody("<!doctype html><body>browser-fixture-ready</body>")
             }
             page.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+            val url = Uri.parse("http://127.0.0.1:${page.port}/")
             compose.runOnUiThread {
-                CustomTabsIntent.Builder().build().launchUrl(compose.activity, Uri.parse(page.url("/").toString()))
+                CustomTabsIntent.Builder().build().launchUrl(compose.activity, url)
             }
             val ready = device.wait(Condition<UiDevice, Boolean> { browser ->
                 if (browser.hasObject(By.text("browser-fixture-ready"))) true
