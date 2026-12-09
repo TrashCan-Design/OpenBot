@@ -110,12 +110,19 @@ export function createConfigRoutes(deps: ConfigRouteDeps): RouteHandler {
     closeBrowser, browserEngineSwitched, sharedComputers, sharedComputerControl, hostedModels, cloudHome: CLOUD_HOME, lendingEnabled, providerConfigs,
     localVmIdleMs, localVmIdles, localVmActiveThreads, localVmLifecycleBusy, localVmImageBusy, localVmModeChangeBusy,
     providerConfigBusy, computerProviderConfigTransitions, managedBoatOwners, providerOperationConflict,
-    perBotLocalVmCountForModeChange, checkedModelSelection, policyModelRefusal, browserSessionSpec, configStatus,
+    perBotLocalVmCountForModeChange, checkedModelSelection, policyModelRefusal, browserSessionSpec, configStatus: runtimeConfigStatus,
     configForAccess, resyncOpenCodeProviderKeys, revokeEngineCapabilities, reloadProviders, broadcast, drainQueuedSends, ownProfile, postiz,
   } = deps;
   let needsReconcile = false;
   const pendingReconcileEngines = new Set<string>();
   let reconcileSeq = 0;
+  const configStatus = () => ({
+    ...runtimeConfigStatus(),
+    providerReconciliation: {
+      pending: [...pendingReconcileEngines],
+      ...(needsReconcile ? { message: "Engine settings are saved, but reconciliation is pending. Save the settings again to retry, or restart the server." } : {}),
+    },
+  });
   return async ({ req, res, url, path, method, auth, json, readBody }) => {
     // API keys are never echoed back: booleans only.
     if (method === "GET" && path === "/api/config") {
@@ -624,12 +631,6 @@ export function createConfigRoutes(deps: ConfigRouteDeps): RouteHandler {
         ensure: (request) => browserCleanup.ensure(request),
         mandatory: async () => {
           let mandatoryError: unknown = null;
-          if (disablingBuiltInBrowser) {
-            try {
-            } catch (error) {
-              mandatoryError = error;
-            }
-          }
           if (changedEngines.size > 0) {
             needsReconcile = true;
             for (const id of changedEngines) pendingReconcileEngines.add(id);

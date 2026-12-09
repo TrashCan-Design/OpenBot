@@ -352,7 +352,7 @@ export class WaitManager {
         const verdict = verdicts.get(wait);
         const expired = now >= wait.expiresAt;
         if (!verdict) {
-          if (expired && now < wait.nextCheckAt) {
+          if (expired) {
             wait.ending = this.expiredNotice(wait);
             decided = true;
           }

@@ -12134,8 +12134,7 @@ async function reloadProviders(before: Record<string, unknown>) {
   for (const id of changed) providerInstancesChanging.add(id);
   // Those engines' processes are about to die: revoke before the first await.
   revokeEngineCapabilities(changed);
-  try { await Promise.all([...changed].map(id => providerAuthSessions.clearInstance(id))); }
-  catch (error) { for (const id of changed) providerInstancesChanging.delete(id); providerFleetReloading = false; throw error; }
+  registry.suspend(changed);
   for (const id of changed) bus.detach(id);
   for (const task of direct) cancelDirectTurnDispatch(task.botId, task.threadId);
   for (const [threadId] of rooms) {
@@ -12143,8 +12142,10 @@ async function reloadProviders(before: Record<string, unknown>) {
     if (group) cancelGroupTurnOperations(group.id, threadId, { status: "stopped", detail: stoppedTurnOutcome({ reason: cause, activities: [] }), byHarness: true });
   }
   try {
+    const authenticationCleanup = await Promise.allSettled([...changed].map(async id => providerAuthSessions.clearInstance(id)));
+    for (const result of authenticationCleanup) if (result.status === "rejected") throw result.reason;
     const kept = [...changed].filter((id) => Object.hasOwn(configs, id));
-    await Promise.all([...changed].filter((id) => !Object.hasOwn(configs, id)).map((id) => registry.dispose(id)));
+    for (const id of changed) if (!Object.hasOwn(configs, id)) await registry.dispose(id);
     await registry.load(Object.fromEntries(kept.map((id) => [id, configs[id]])), decorateHostedProvider);
     bus.attach(kept.flatMap((id) => registry.get(id) ?? []));
   } finally {

@@ -456,11 +456,72 @@ describe("ProviderRegistry", () => {
     });
 
     await expect(registry.dispose("a")).rejects.toThrow("cleanup failed");
-    expect(registry.get("a")).toBe(instance);
+    expect(registry.get("a")).toBeNull();
+    expect(await registry.describe()).toMatchObject([{ instanceId: "a", snapshot: { state: "unavailable", reason: expect.stringContaining("reconciliation is pending") } }]);
 
     fail = false;
     await expect(registry.dispose("a")).resolves.toBeUndefined();
     expect(registry.get("a")).toBeNull();
+  });
+
+  it("quarantines a retiring engine without losing shutdown ownership or hiding other engines", async () => {
+    const fake = makeFakeDriver();
+    const registry = new ProviderRegistry([fake.driver]);
+    await registry.load({ a: { driver: "fake" }, b: { driver: "fake" } });
+    const a = registry.get("a")!, b = registry.get("b")!;
+    registry.suspend(["a"]);
+    expect(registry.get("a")).toBeNull();
+    expect(registry.get("b")).toBe(b);
+    expect(registry.instances()).toEqual([b]);
+    expect(await registry.installRuntime("a")).toBe(false);
+    expect(await registry.startAuthentication("a")).toBeNull();
+    expect(await registry.describe()).toMatchObject([
+      { instanceId: "a", snapshot: { state: "unavailable", reason: expect.stringContaining("reconciliation is pending") } },
+      { instanceId: "b", snapshot: { state: "available" } },
+    ]);
+    await registry.disposeAll();
+    expect(fake.disposed.sort()).toEqual([a.instanceId, b.instanceId]);
+    expect(registry.entries()).toEqual([]);
+  });
+
+  it("retains failed shutdown ownership for explicit cleanup", async () => {
+    const fake = makeFakeDriver();
+    const registry = new ProviderRegistry([fake.driver]);
+    await registry.load({ a: { driver: "fake" } });
+    const instance = registry.get("a")!;
+    const dispose = vi.spyOn(instance, "dispose").mockRejectedValueOnce(new Error("shutdown failed"));
+    await registry.disposeAll();
+    expect(registry.get("a")).toBeNull();
+    expect(registry.entries()).toHaveLength(1);
+    await registry.disposeAll();
+    expect(dispose).toHaveBeenCalledTimes(2);
+    expect(registry.entries()).toEqual([]);
+  });
+
+  it("settles every load in a generation before reporting a concurrent retirement failure", async () => {
+    const fake = makeFakeDriver();
+    const registry = new ProviderRegistry([fake.driver]);
+    await registry.load({ a: { driver: "fake" }, b: { driver: "fake" } });
+    const old = registry.get("a")!;
+    const dispose = old.dispose.bind(old);
+    old.dispose = async () => { throw new Error("retirement failed"); };
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const create = fake.driver.create;
+    fake.driver.create = async (input) => { await gate; return create(input); };
+    let settled = false;
+    const loading = registry.load({ a: { driver: "fake" }, b: { driver: "fake" } }).finally(() => { settled = true; });
+    const failed = expect(loading).rejects.toThrow("retirement failed");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(registry.get("a")).toBeNull();
+    release();
+    await failed;
+    expect(registry.get("a")).toBeNull();
+    expect(registry.get("b")).not.toBeNull();
+    old.dispose = dispose;
+    await registry.disposeAll();
   });
 
   it("does not reuse settled snapshot reads for antigravityAgent across live profile changes", async () => {

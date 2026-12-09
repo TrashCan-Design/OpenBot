@@ -335,6 +335,30 @@ describe("WaitManager", () => {
     expect(h.pageCalls).toBe(2);
   });
 
+  it("expires a due page while another page's initial probe is pending", async () => {
+    const h = harness();
+    h.page = { ok: true, text: "building" };
+    await h.create({ kind: "url_contains", url: "https://a.test/", text: "shipped" }, { label: "the page", hours: 1, followUp: "Ship it" });
+    h.advance(3_600_000);
+    let open!: () => void;
+    h.pageGate = new Promise((resolve) => { open = resolve; });
+    const creating = h.create({ kind: "url_contains", url: "https://b.test/", text: "shipped" }, { label: "another page" });
+    await vi.waitFor(() => expect(h.pageInFlight).toBe(1), { interval: 1 });
+
+    await h.manager.tick();
+    expect(h.posts).toEqual([{ status: "expired", text: "Stopped waiting for the page after 1 hour." }]);
+    expect(h.manager.list("bot-1")).toEqual([]);
+    expect(h.pageCalls).toBe(2);
+    expect(h.followUp).not.toHaveBeenCalled();
+    expect(h.settleCard.mock.calls.map(([, how]) => how)).toEqual(["expired"]);
+
+    open();
+    await creating;
+    await h.manager.tick();
+    expect(h.posts).toHaveLength(1);
+    expect(h.manager.list("bot-1").map((wait) => wait.label)).toEqual(["another page"]);
+  });
+
   it("reads a slow page outside the ticking window, and posts nothing it found once stopped until started again", async () => {
     const h = harness();
     h.page = { ok: true, text: "building" };
