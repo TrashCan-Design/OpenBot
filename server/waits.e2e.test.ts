@@ -5,7 +5,9 @@ import { expect, it } from "vitest";
 
 import { launchVerificationServer, runControlOmb } from "../scripts/control-omb.ts";
 import { WAIT_MESSAGES } from "./routes/waits.ts";
+import type { RoutineRun } from "./routines.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
+import type { WaitRecord } from "./waits.ts";
 
 async function scout(name: string) {
   const folder = mkdtempSync(join(tmpdir(), `omb-waits-${name}-`));
@@ -47,7 +49,7 @@ async function scout(name: string) {
   const settledTurn = () => expect.poll(busy, { timeout: 15_000 }).toBe(false);
   const transcript = async (): Promise<any[]> => (await api("GET", `/api/threads/${bot.threadId}/messages?limit=100`)).messages;
   const send = (text: string) => runControlOmb(["send", "--bot", bot.id, "--task", bot.threadId, "--text", text, "--url", fixture.info.url]);
-  return { folder, gate, api, bot, busy, settledTurn, transcript, send, turnPrompt, turnToken, close };
+  return { folder, dataDir: fixture.info.dataDir, gate, api, bot, busy, settledTurn, transcript, send, turnPrompt, turnToken, close };
 }
 
 it("waits for a file with no AI, posts once in the asked chat, notifies, and continues there; Cancel on its card stops another", async () => {
@@ -78,24 +80,48 @@ it("waits for a file with no AI, posts once in the asked chat, notifies, and con
   }
 }, 120_000);
 
-it("refuses a new wait in the run a wait's follow-up started, so a wait never renews itself", async () => {
-  const { folder, gate, api, busy, settledTurn, transcript, send, turnPrompt, turnToken, close } = await scout("renew");
+it("lets a verified completed wait continue in its own chat while denying cancellation and stale turn authority", async () => {
+  const { folder, dataDir, gate, api, bot, busy, settledTurn, transcript, send, turnPrompt, turnToken, close } = await scout("renew");
   const build = join(folder, "build.txt");
   try {
     await send("Tell me when the build is done");
     const asked = await turnToken();
     await api("POST", "/api/internal/waits", { label: "the build", kind: "file_exists", path: build, follow_up: "Wait for the build again." }, 201, asked);
+    const originalCard = (await transcript()).find((message) => message.card?.waitRequest);
+    const originalId = originalCard.card.waitRequest.waitId;
     writeFileSync(gate, "finish"); await settledTurn(); unlinkSync(gate);
     writeFileSync(build, "x");
     await expect.poll(turnPrompt, { timeout: 40_000 }).toContain("[Wait finished: the build] Wait for the build again.");
     expect(await busy()).toBe(true);
     const followUp = await turnToken();
+    const runs = JSON.parse(readFileSync(join(dataDir, "routines.json"), "utf8")).runs as RoutineRun[];
+    expect(runs.find((run) => run.status === "running")).toMatchObject({
+      botId: bot.id, threadId: bot.threadId, resultsThreadId: bot.threadId,
+      triggerSource: "webhook", eventSource: "wait", deliveryId: originalId, webhookId: `wait:${originalId}`,
+    });
+    expect((await transcript()).filter((message) => message.wait)).toMatchObject([{ wait: { id: originalId, status: "fired" } }]);
     expect(await api("GET", "/api/internal/waits", undefined, 200, followUp)).toEqual({ text: WAIT_MESSAGES.none });
     const again = { label: "the build", kind: "file_changed", path: build, follow_up: "Wait for the build again." };
-    expect(await api("POST", "/api/internal/waits", again, 403, followUp)).toEqual({ error: WAIT_MESSAGES.notPerson });
-    expect(await api("POST", "/api/internal/waits/cancel", { id: "any" }, 403, followUp)).toEqual({ error: WAIT_MESSAGES.notPerson });
+    const renewed = await api("POST", "/api/internal/waits", again, 201, followUp);
+    const renewedId = renewed.text.match(/wait id ([\w-]+)/)?.[1];
+    expect(renewedId).toBeTruthy();
+    expect(renewedId).not.toBe(originalId);
+    const saved = JSON.parse(readFileSync(join(dataDir, "waits.json"), "utf8")).waits as WaitRecord[];
+    expect(saved).toMatchObject([{ id: renewedId, botId: bot.id, threadId: bot.threadId, condition: { kind: "file_changed", path: build }, followUp: again.follow_up }]);
+    expect(saved).toHaveLength(1);
+    expect(await api("POST", "/api/internal/waits/cancel", { id: renewedId }, 403, followUp)).toEqual({ error: WAIT_MESSAGES.notPerson });
+    const cards = (await transcript()).filter((message) => message.card?.waitRequest);
+    expect(cards.map((message) => message.card.waitRequest)).toMatchObject([
+      { waitId: originalId, label: "the build", settled: "fired" },
+      { waitId: renewedId, label: "the build", followUp: again.follow_up },
+    ]);
     writeFileSync(gate, "finish"); await settledTurn();
-    expect((await transcript()).filter((m) => m.card?.waitRequest).map((m) => m.card.waitRequest)).toMatchObject([{ label: "the build", settled: "fired" }]);
+    await api("POST", "/api/internal/waits", again, 401, followUp);
+    expect(JSON.parse(readFileSync(join(dataDir, "waits.json"), "utf8")).waits).toHaveLength(1);
+    await api("POST", `/api/threads/${bot.threadId}/undo`, { requestId: cards[1].card.requestId });
+    expect((await transcript()).filter((message) => message.card?.waitRequest).map((message) => message.card.waitRequest)).toMatchObject([
+      { waitId: originalId, settled: "fired" }, { waitId: renewedId, settled: "cancelled" },
+    ]);
   } finally {
     await close();
   }

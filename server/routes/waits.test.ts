@@ -198,6 +198,15 @@ describe("the waits route", () => {
       expect(waitSourceRefusal({ ...person, ...other }), JSON.stringify(other)).toBe(WAIT_MESSAGES.notPerson);
     }
   });
+  it("permits only a verified top-level completed-wait continuation to create another wait", () => {
+    const continuation = { owned: true, room: false, depth: 0, handedOff: false, routineRun: true, outsideDriven: true, personStarted: false, guest: false, waitContinuation: true, op: "create" as const };
+    expect(waitSourceRefusal(continuation)).toBeNull();
+    for (const patch of [{ waitContinuation: false }, { depth: 1 }, { handedOff: true }, { guest: true }, { op: "cancel" as const }]) {
+      expect(waitSourceRefusal({ ...continuation, ...patch })).toBe(WAIT_MESSAGES.notPerson);
+    }
+    expect(waitSourceRefusal({ ...continuation, owned: false })).toBe(WAIT_MESSAGES.notYours);
+    expect(waitSourceRefusal({ ...continuation, room: true })).toBe(WAIT_MESSAGES.room);
+  });
   it("offers files and programs only on the bot's own computer", () => {
     const own = { cloudHome: false, hosted: false, guest: false, place: null };
     for (const place of [null, "local", "browser"] as const) expect(hostWaitRefusal({ ...own, place })).toBeNull();
