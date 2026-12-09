@@ -20,7 +20,7 @@ export const KEY_PROVIDER = [
 export type KeyProvider = (typeof KEY_PROVIDER)[number];
 
 const CREDENTIAL_PROVIDER = new Map<string, KeyProvider>(Object.entries({
-  boxToken: "boat", xaiApiKey: "xai", opencodeGoApiKey: "opencode_go", ttsKey: "elevenlabs", fishAudioKey: "fish_audio",
+  xaiApiKey: "xai", opencodeGoApiKey: "opencode_go", ttsKey: "elevenlabs", fishAudioKey: "fish_audio",
   openaiImageApiKey: "openai_image", onePasswordToken: "onepassword", composioApiKey: "composio", openaiApiKey: "openai",
   anthropicApiKey: "anthropic", openrouterApiKey: "openrouter", mistralApiKey: "mistral", cerebrasApiKey: "cerebras", groqApiKey: "groq",
   greenferenceApiKey: "greenference", metaApiKey: "meta", deepseekApiKey: "deepseek",

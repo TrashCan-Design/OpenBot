@@ -1,4 +1,4 @@
-import { activeNativeDesktopViewer, boatCapableEngine, cloudEngineOf, nativeDesktopViewerForBot, type NativeDesktopViewerHandle } from "@/lib/remote-desktop";
+import { activeNativeDesktopViewer, cloudEngineOf, nativeDesktopViewerForBot, type NativeDesktopViewerHandle } from "@/lib/remote-desktop";
 import { canWorkOnCloud } from "../../shared/cloud-computer";
 import { viewerTargetId } from "../../shared/desktop-viewer";
 import { Switch } from "./SettingsPrimitives";
@@ -17,7 +17,7 @@ import { useCaptionChrome } from "@/components/DesktopCapabilities";
 import { usePageVisible } from "@/lib/page-visible";
 import { listenLiveFrames } from "@/lib/live-events";
 import { CloudScreenPreview } from "./CloudScreenPreview";
-import { isActiveTurnRefusal, isRemoteScreenshotContention } from "@/lib/remote-desktop";
+import { isRemoteScreenshotContention } from "@/lib/remote-desktop";
 import { CloudBackendPicker } from "./CloudBackendPicker";
 import { SharedVpsModePicker, SharedVpsStatusLine } from "./SharedVpsDesktopControls";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
@@ -38,13 +38,10 @@ import { LinuxLocalControl } from "./LinuxLocalControl";
 import { MacLocalControl } from "./MacLocalControl"; import { WindowsLocalControl } from "./WindowsLocalControl";
 import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
 import {
-  busyBoatView,
   instanceSupportsLocalComputer,
   localComputerDisabledReason,
   localComputerSelectable,
   persistedComputerSelectionMatches,
-  isReadyBoatState,
-  resolveBoatPanelAction,
   shouldPollCloudPreview,
 } from "@/lib/local-computer";
 import { moveBetweenTabs, PANEL_TABS, panelTabProps, scrollTabsWithWheel, TAB_PANEL_FOCUS, tabPanelProps, useAndroidTabFallback } from "./computer-panel-tabs";
@@ -80,9 +77,7 @@ interface VpsComputerStatus {
 
 type Phase =
   | "checking"
-  | "unconfigured"
   | "starting"
-  | "busy-boat"
   | "ready"
   | "vm"
   | "vm-unavailable"
@@ -92,14 +87,9 @@ type Phase =
   | "local"
   | "local-unavailable"
   | "auto-unavailable"
-  | "team-boat"
-  | "show-ready-boat"
-  | "show-sleeping-boat"
-  | "show-pending-boat"
-  | "cloud-new"
-  | "cloud-asleep"
   | "browser"
   | "off"
+  | "retired-cloud"
   | "error";
 
 interface LocalVmStatus {
@@ -159,7 +149,7 @@ export function ComputerPanel({
   const threadPath = useCallback((suffix: string) =>
     `/api/bots/${profileBot.id}/${suffix}?threadId=${encodeURIComponent(profileBot.threadId)}`,
   [profileBot.id, profileBot.threadId]);
-  const canManageCloud = profileBot.computer === "cloud" && livePlace === "cloud";
+  const canManageCloud = profileBot.computer === "cloud" && livePlace === "cloud" && profileBot.cloudBackend === "vps";
   const canManageVm = profileBot.computer === "vm" && livePlace === "vm";
   const { capabilities, ready: capabilitiesReady } = useDesktopCapabilities();
   const localAvailable = capabilities.localComputer.available;
@@ -183,9 +173,6 @@ export function ComputerPanel({
     computer: Bot["computer"];
     cloudBackend: CloudBackend;
   } | null>(null);
-  const [teamComputer, setTeamComputer] = useState<{
-    id: string; name: string; botId: string; section: string;
-  } | null>(null);
   const cloudBackend = bot.cloudBackend ?? "box";
   const computerSelectionPersisted = Boolean(
     persistedComputerSelection
@@ -202,9 +189,6 @@ export function ComputerPanel({
       && resolvedComputerSelection.computer === bot.computer
       && resolvedComputerSelection.cloudBackend === cloudBackend,
   );
-  const currentTeamComputer = computerStatusCurrent && livePlace === "auto" && cloudBackend === "box"
-    && teamComputer?.botId === bot.id && teamComputer.section === (bot.section?.trim() ?? "")
-    ? teamComputer : null;
   const cloudPreviewReady = computerStatusCurrent && shouldPollCloudPreview({
     computer: bot.computer,
     cloudBackend,
@@ -223,7 +207,6 @@ export function ComputerPanel({
   }) => {
     // Clear in the same render as the optimistic profile change; the resolving effect waits for its PATCH.
     setResolvedComputerSelection(null);
-    setTeamComputer(null);
     setPhase("checking");
     dispatch({ type: "updateBot", botId: bot.id, patch });
   }, [bot.id, dispatch]);
@@ -251,7 +234,6 @@ export function ComputerPanel({
       alive = false;
     };
   }, [bot.id, profileBot.computer, profileBot.vpsDesktopMode, bot.section, cloudBackend, flushBotPatches]);
-  const [boatState, setBoatState] = useState<string | null>(null);
   const [polledFrame, setPolledFrame] = useState<{ png: string; mime: string } | null>(null);
   const [previewError, setPreviewError] = useState<Error | string | null>(null);
   const [previewRefreshing, setPreviewRefreshing] = useState(false);
@@ -380,10 +362,6 @@ export function ComputerPanel({
   const botRoutines = state.routines
     .filter((routine) => routine.botId === bot.id)
     .sort((a, b) => Number(b.enabled) - Number(a.enabled) || (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity));
-  const cloudRoutineReady = Boolean(
-    state.config?.box.configured &&
-      boatCapableEngine(state.instances, bot.modelSelection.instanceId)?.snapshot.state === "available",
-  );
   const activeRoutineRun = state.routineRuns.find(
     (run) => run.botId === bot.id && ["queued", "running", "waiting"].includes(run.status),
   );
@@ -393,7 +371,7 @@ export function ComputerPanel({
     const desktopKey = `${viewerConnectionKey}:${state.config?.vps?.sshAlias ?? ""}`;
     if (desktopEpoch.current !== desktopKey) {
       desktopEpoch.current = desktopKey;
-      setResolvedComputerSelection(null); setTeamComputer(null); setPhase("checking"); setPolledFrame(null); setPreviewError(null);
+      setResolvedComputerSelection(null); setPhase("checking"); setPolledFrame(null); setPreviewError(null);
       setVmFrame(null); setVmStatus(null); setVpsStatus(null); setLocalFrame(null); setError(null);
     }
     // The selection may be optimistic: never let it choose a provider until the PATCH confirms server state.
@@ -472,6 +450,10 @@ export function ComputerPanel({
         if (retryTimer !== undefined) window.clearTimeout(retryTimer);
       };
     }
+    if (bot.computer === "cloud" && cloudBackend !== "vps") {
+      setPhase("retired-cloud");
+      return;
+    }
     if (bot.computer === "cloud" && !cloudSupported) {
       setPhase("error");
       return;
@@ -495,7 +477,7 @@ export function ComputerPanel({
             return;
           }
           if (status.ready) {
-            setBoatState(status.container ?? null);
+
             setPhase("ready");
             return;
           }
@@ -508,7 +490,7 @@ export function ComputerPanel({
             setPhase("starting");
             return api(`/api/bots/${bot.id}/computer/provision`, { method: "POST" }).then((result) => {
               if (!alive) return;
-              setBoatState(result.container ?? null);
+
               if (result.ready) {
                 setResolvedComputerSelection({
                   botId: bot.id,
@@ -524,7 +506,7 @@ export function ComputerPanel({
               }
             });
           }
-          setBoatState(status.container ?? null);
+
           setError(
             bot.autoStartVps
               ? new LocalizedPanelError("computer.err.vpsAuto", status.problem, "computer.err.vpsNoContainer")
@@ -541,53 +523,8 @@ export function ComputerPanel({
         alive = false;
       };
     }
-    // Opening the panel only looks: it never creates or wakes a Boat.
-    api(threadPath("computer"))
-      .then((status) => {
-        if (!alive) return;
-        const action = resolveBoatPanelAction({
-          computer: livePlace === "cloud" ? "cloud" : undefined,
-          configured: Boolean(status.configured),
-          boatState: typeof status.box?.state === "string" ? status.box.state : null,
-          canUseCloud: cloudSupported,
-          autoLocal: false,
-          teamComputer: typeof status.teamComputer?.id === "string" && typeof status.teamComputer?.name === "string",
-          busy: profileBot.busy,
-        });
-        setResolvedComputerSelection({
-          botId: bot.id,
-          threadId: bot.threadId,
-          computer: bot.computer,
-          cloudBackend,
-        });
-        if (!status.configured && bot.computer === "cloud" && !status.teamComputer) {
-          setPhase("unconfigured");
-          return;
-        }
-        if (action === "team-boat") {
-          setTeamComputer({ id: status.teamComputer.id, name: status.teamComputer.name,
-            botId: bot.id, section: bot.section?.trim() ?? "" });
-          setBoatState(typeof status.box?.state === "string" ? status.box.state : status.configured ? "missing" : "unavailable");
-          setError(typeof status.problem === "string" ? status.problem : null);
-          setPhase("team-boat");
-          return;
-        }
-        if (action === "attach-ready-boat" || (bot.computer === "cloud" && action === "show-ready-boat")) {
-          setBoatState(typeof status.box?.state === "string" ? status.box.state : null);
-          setPhase("ready");
-          return;
-        }
-        setBoatState(typeof status.box?.state === "string" ? status.box.state : null);
-        setPhase(action);
-      })
-      .catch((e) => {
-        if (!alive) return;
-        setError(e.message);
-        setPhase("error");
-      });
-    return () => {
-      alive = false;
-    };
+    setPhase("auto-unavailable");
+    return () => { alive = false; };
   }, [
     bot.id,
     bot.threadId,
@@ -611,30 +548,6 @@ export function ComputerPanel({
     livePlace,
     threadPath,
   ]);
-
-  useEffect(() => {
-    if (phase !== "busy-boat") return;
-    let alive = true;
-    const check = () => {
-      if (!profileBot.busy && livePlace === "cloud") {
-        setRetry((n) => n + 1);
-        return;
-      }
-      api(threadPath("computer"), { background: true })
-        .then((status) => {
-          if (!alive) return;
-          const state = typeof status.box?.state === "string" ? status.box.state : null;
-          setBoatState(state);
-          if (isReadyBoatState(state)) setPhase("ready");
-        })
-        .catch(() => {});
-    };
-    const timer = window.setInterval(check, 5_000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [phase, threadPath, profileBot.busy, livePlace]);
 
   const control = state.computerControl[bot.id] ?? { held: false, helpReason: null };
   const requestControl = useCallback(async (action: ComputerControlAction | "check" | "renew", controlLeaseId?: string, signal?: AbortSignal) => {
@@ -859,7 +772,7 @@ export function ComputerPanel({
   }, [transitionControl]);
 
   const bannerTakesControl = Boolean(signInHelp && signInHelp.place !== "browser" && signInHelp.place !== "local" &&
-    (cloudPreviewReady || phase === "vm" || currentTeamComputer));
+    (cloudPreviewReady || phase === "vm"));
   const signInBanner = (take?: () => void) => signInHelp && (
     <SignInBanner
       help={signInHelp}
@@ -922,7 +835,7 @@ export function ComputerPanel({
     api(`/api/bots/${bot.id}/computer/${kind}`, { method: "POST" })
       .then((result) => {
         if (kind === "provision") {
-          setBoatState(result.container ?? null);
+
           if (result.ready) {
             if (bot.computer === "cloud") {
               setResolvedComputerSelection({ botId: bot.id, threadId: bot.threadId, computer: bot.computer, cloudBackend });
@@ -936,34 +849,12 @@ export function ComputerPanel({
         }
         if (kind === "sleep") {
           setResolvedComputerSelection(null);
-          setBoatState(cloudBackend === "vps" ? "stopped" : "archived");
-          if (cloudBackend === "vps") setPhase("vps-stopped");
-          else setPhase(canManageCloud ? "cloud-asleep" : "show-sleeping-boat");
-        }
-      })
-      .catch((e) => {
-        setError(e.message);
-      })
-      .finally(() => setPending(null));
-  };
 
-  const startCloudComputer = () => {
-    setPending("provision");
-    setError(null);
-    setPhase("starting");
-    api(`/api/bots/${bot.id}/computer/provision`, { method: "POST" })
-      .then((result) => {
-        setBoatState(result.state ?? null);
-        setResolvedComputerSelection({ botId: bot.id, threadId: bot.threadId, computer: bot.computer, cloudBackend });
-        setPhase("ready");
+          setPhase("vps-stopped");
+        }
       })
       .catch((e) => {
-        if (isActiveTurnRefusal(e)) {
-          setPhase("busy-boat");
-          return;
-        }
         setError(e.message);
-        setPhase("error");
       })
       .finally(() => setPending(null));
   };
@@ -1032,7 +923,7 @@ export function ComputerPanel({
         body: "{}",
       });
       setVpsStatus(result);
-      setBoatState(result.container ?? null);
+
       if (result.ready && bot.computer === "cloud") {
         setResolvedComputerSelection({ botId: bot.id, threadId: bot.threadId, computer: bot.computer, cloudBackend });
       }
@@ -1097,12 +988,10 @@ export function ComputerPanel({
   );
 
   const managedPolicy = state.config?.managedPolicy;
-  const busyBoat = busyBoatView(boatState, profileBot.busy === true);
   const viewOf = (place: PlaceFacts["place"], refusal?: PlaceFacts["refusal"]): PlaceView => placeViewFor({
     ...placeFacts({
       bot: place === "cloud" ? { ...bot, cloudBackend: "vps" } : bot, place, seat: placeSeat, config: state.config, instances: state.instances,
       local: { ready: localSelectable, reason: localDisabledReason ?? t("computer.unavailableLocal") },
-      ...(place === "auto" && currentTeamComputer ? { teamComputer: currentTeamComputer.name } : {}),
     }),
     ...(refusal ? { refusal } : {}),
   });
@@ -1110,13 +999,13 @@ export function ComputerPanel({
   const autoView = viewOf("auto");
   const placeOptions = ([
     [null, "vm.dest.auto", "computer.dest.autoDesc", Sparkles],
-    ["cloud", "place.cloud", "computer.dest.cloudDesc", Cloud],
+    ["cloud", "botAccess.cloud.selfHostedVps", "computer.dest.cloudDesc", Cloud],
     ["vm", "vm.dest.vm", "computer.dest.vmDesc", Box],
     ["local", "vm.dest.local", "computer.dest.localDesc", Monitor],
     ["browser", "vm.dest.browser", "computer.dest.browserDesc", Globe],
     ["off", "vm.dest.off", "computer.dest.offDesc", Power],
   ] as const).filter(([mode]) => mode === null || mode === "off" || placeOffered(mode, state.config)).map(([mode, labelKey, descriptionKey, Icon]) => {
-    const selected = mode === null ? !profileBot.computer : profileBot.computer === mode;
+    const selected = mode === null ? !profileBot.computer : profileBot.computer === mode && (mode !== "cloud" || profileBot.cloudBackend === "vps");
     const managedKind = mode === "local" ? "thisComputer" : mode === "vm" ? "localVm" : mode === "cloud" ? "vps" : null;
     const managedBy = managedPolicy && managedKind && !managedPolicy.computers[managedKind] ? t("policy.managedBy", { organization: managedPolicy.organizationName }) : undefined;
     const view = mode === null ? autoView : mode === "cloud" ? cloudView : viewOf(mode);
@@ -1125,9 +1014,11 @@ export function ComputerPanel({
     const unavailableTitle = managedBy ?? (issue ? view.line : mode === "browser" ? t("computer.browserOnlyTitle") : undefined);
     return { mode, labelKey, descriptionKey, Icon, simpleLabel: worksOnSimpleLabel(mode ?? undefined, capabilities.host.platform), selected, managedBy, disabled, unavailableTitle, view, issue };
   });
-  const worksOnView = placeOptions.find(({ selected }) => selected)?.view ?? autoView;
+  const worksOnView = profileBot.computer === "cloud" && profileBot.cloudBackend !== "vps"
+    ? placeViewFor(placeFacts({ bot: profileBot, place: "cloud", seat: placeSeat, config: state.config, instances: state.instances }))
+    : placeOptions.find(({ selected }) => selected)?.view ?? autoView;
   const runPlaceAction = (id: PlaceActionId) => {
-    if (id === "start" || id === "wake") return startCloudComputer();
+    if (id === "start" || id === "wake") return canManageCloud ? run("provision") : undefined;
     if (id === "try-again") return setRetry((n) => n + 1);
     if (id === "turn-on-browser") return void turnOnBrowser();
     if (id === "open-vm-settings") return openVmSettings();
@@ -1165,16 +1056,11 @@ export function ComputerPanel({
 
   const emptyState = {
     checking: t("computer.phase.checking"),
-    starting: cloudBackend === "vps" ? t("computer.phase.starting") : cloudView.line,
-    "busy-boat": cloudView.line,
-    unconfigured: cloudView.line,
+    starting: t("computer.phase.starting"),
+    "retired-cloud": t("place.view.ccRetired.line"),
+
     "auto-unavailable": autoView.line,
-    "team-boat": autoView.line,
-    "show-ready-boat": t("computer.phase.showReadyBoat"),
-    "show-sleeping-boat": t("computer.phase.showSleepingBoat"),
-    "show-pending-boat": t("computer.phase.showPendingBoat"),
-    "cloud-new": cloudView.line,
-    "cloud-asleep": cloudView.line,
+
     "vps-unconfigured": t("computer.phase.vpsUnconfigured"),
     "vps-incompatible": t("computer.phase.vpsIncompatible"),
     "vps-stopped": t("computer.phase.vpsStopped"),
@@ -1259,7 +1145,7 @@ export function ComputerPanel({
 
       {panelView === "routines" ? (
         <div {...tabPanelProps("routines")} className={cn("min-h-0 flex-1 overflow-y-auto px-4 pb-4", TAB_PANEL_FOCUS)}>
-          <RoutinesSection key={bot.id} bot={bot} routines={botRoutines} runs={state.routineRuns} defaultRunOn={cloudRoutineReady ? "cloud" : "maus"} />
+          <RoutinesSection key={bot.id} bot={bot} routines={botRoutines} runs={state.routineRuns} defaultRunOn="maus" />
         </div>
       ) : panelView === "browser" && browserEnabled ? (
         <div {...tabPanelProps("browser")} className={cn("flex min-h-0 flex-1 flex-col px-4 pb-4", TAB_PANEL_FOCUS)}>
@@ -1306,13 +1192,9 @@ export function ComputerPanel({
       <div {...tabPanelProps("computer")} className={cn("flex-1 overflow-y-auto px-5 pb-5", TAB_PANEL_FOCUS)}>
           <div className="mb-1.5 mt-2 flex items-center justify-between text-[13px] text-ink-secondary">
             <span>{t("computer.screenOf", { name: bot.name })}</span>
-            {currentTeamComputer && <span className="text-[11px]">{autoView.short}</span>}
             {phase === "local" && <span className="text-[11px]">{t("computer.badge.local")}</span>}
             {liveHere && <span className="flex items-center gap-1.5 text-[11px] font-medium text-ink"><span className="size-1.5 rounded-full bg-success" />{t("computer.inControl")}</span>}
             {phase === "vm" && !liveHere && <span className="text-[11px]">{t("vm.dest.vm")}</span>}
-            {(phase === "show-ready-boat" || phase === "show-sleeping-boat" || phase === "show-pending-boat") && (
-              <span className="text-[11px]">{t("computer.badge.autoBoat")}</span>
-            )}
             {computerStatusCurrent && bot.computer === "cloud" && cloudBackend === "vps" && (phase === "ready" || phase === "starting") && !liveHere && <span className="text-[11px]">{t("computer.badge.vps")}</span>}
         </div>
         <SharedVpsStatusLine active={panelView === "computer" && cloudBackend === "vps" && bot.vpsDesktopMode === "shared" && computerStatusCurrent} ready={vpsStatus?.ready === true} botId={bot.id} desktop={vpsStatus?.sharedDesktop} memoryBytes={vpsStatus?.memoryBytes} memoryHostBytes={vpsStatus?.memoryHostBytes} memoryDeferred={vpsStatus?.memoryDeferred} refresh={() => api(threadPath("computer"), { background: true }) as Promise<VpsComputerStatus>} onStatus={setVpsStatus} control={{ owned: takeover.here, pending: takeover.waiting, position: takeover.queuePosition, take: () => void takeControl(), release: () => void handBack(), cancel: takeover.leave }} />
@@ -1374,7 +1256,7 @@ export function ComputerPanel({
             />
           ) : (
             <div className="flex flex-col items-center gap-2 px-6 text-center text-ink-secondary">
-              {phase === "checking" || phase === "starting" || (phase === "busy-boat" && busyBoat.spinner) || phase === "vm" || (phase === "local" && !isLinux) ? (
+              {phase === "checking" || phase === "starting" || phase === "vm" || (phase === "local" && !isLinux) ? (
                 <Loader2 size={18} className="animate-spin" />
               ) : phase === "off" ? (
                 <Power size={22} />
@@ -1382,9 +1264,7 @@ export function ComputerPanel({
                 <Monitor size={22} />
               )}
               <span className="text-[12px]">
-                {currentTeamComputer
-                  ? autoView.line
-                  : cloudPreviewReady
+                {cloudPreviewReady
                   ? t("computer.waitingFrame")
                   : phase === "ready"
                     ? t("computer.autoChooseCloudOpen")
@@ -1400,8 +1280,8 @@ export function ComputerPanel({
                       ? t(pending === "vm-start" ? "vm.setup.starting" : "computer.phase.vmStopped")
                       : emptyState[phase]}
               </span>
-              {currentTeamComputer && placeActionButton(autoView)}
-              {bot.computer === "cloud" && (phase === "unconfigured" || phase === "error") && cloudView.action?.id !== "add-boat-key" && placeActionButton(cloudView)}
+              {bot.computer === "cloud" && phase === "error" && placeActionButton(cloudView)}
+              {phase === "retired-cloud" && <button type="button" onClick={() => updateComputerSelection({ computer: "cloud", cloudBackend: "vps" })} className="mt-1 rounded-lg bg-control px-3 py-1.5 text-[12px] text-ink hover:bg-raised-hover">{t("botAccess.cloud.selfHostedVps")}</button>}
               {phase === "local" && !isLinux && localMisses >= 3 && (
                 <button
                   onClick={() => window.ogb?.permOpenSettings?.("screen")}
@@ -1418,20 +1298,6 @@ export function ComputerPanel({
                   {t("computer.openBrowserTab")}
                 </button>
               )}
-              {(phase === "show-ready-boat" || phase === "show-sleeping-boat" || phase === "show-pending-boat") && (
-                <button
-                  type="button"
-                  onClick={() => updateComputerSelection({ computer: "cloud" })}
-                  className="mt-1 rounded-lg bg-control px-3 py-1.5 text-[12px] text-ink hover:bg-raised-hover"
-                >
-                  {phase === "show-sleeping-boat"
-                    ? t("computer.chooseCloudWake")
-                    : phase === "show-ready-boat"
-                      ? t("computer.chooseCloudOpen")
-                      : t("computer.chooseCloudManage")}
-                </button>
-              )}
-              {pending === null && (phase === "cloud-new" || phase === "cloud-asleep") && placeActionButton(cloudView)}
               {vmResumable && pending !== "vm-start" && (
                 <p className="text-[12px]">{t(vmStatus?.stop_reason === "idle" ? "vm.stopped.idle" : "vm.stopped.detail")}</p>
               )}
@@ -1553,7 +1419,7 @@ export function ComputerPanel({
         {signInHelp && signInHelp.place !== "browser" && signInBanner(bannerTakesControl && !control.held
           ? () => phase === "vm" || cloudPreviewReady ? void takeControl() : void controlAction("take")
           : undefined)}
-        {(cloudPreviewReady || phase === "vm" || currentTeamComputer) && control.held && (
+        {(cloudPreviewReady || phase === "vm") && control.held && (
           <div className="mt-3 rounded-xl border border-accent/25 bg-accent/10 p-4">
             <div className="text-[13px] leading-relaxed text-ink">
               {t("computer.youHaveWheel")}
@@ -1615,7 +1481,7 @@ export function ComputerPanel({
               <Maximize2 size={14} />
               {t("computer.fullScreen")}
             </button>
-            {cloudPreviewReady && canManageCloud && (cloudBackend === "vps" || boatState !== "archived") && (
+            {cloudPreviewReady && canManageCloud && cloudBackend === "vps" && (
               <button
                 type="button"
                 onClick={() => run("sleep")}
@@ -1652,7 +1518,7 @@ export function ComputerPanel({
                 {t(liveTarget ? "computer.fullScreen" : "computer.openLiveDesktop")}
               </button>
             )}
-            {canManageCloud && (cloudBackend === "vps" || boatState !== "archived") && (
+            {canManageCloud && cloudBackend === "vps" && (
               <button
                 onClick={() => run("sleep")}
                 disabled={pending === "sleep" || profileBot.busy}
@@ -1666,7 +1532,7 @@ export function ComputerPanel({
           </div>
         )}
 
-        {phase !== "team-boat" && (bot.computer !== undefined || computerStatusCurrent) && <>
+        {(bot.computer !== undefined || computerStatusCurrent) && <>
           <LocalScreenPreview />
           <LinuxLocalControl />
           <MacLocalControl /><WindowsLocalControl />

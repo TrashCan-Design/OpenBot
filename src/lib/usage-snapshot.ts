@@ -226,16 +226,13 @@ export async function sendDailySnapshot(state: SnapshotState, sources: UsageSour
   try {
     const config = state.config;
     const { companion, cloudAccount, cloudPlan } = sources;
-    const [apps, sessions, companionDevices, cloud, computers] = await Promise.all([
+    const [apps, sessions, companionDevices, cloud] = await Promise.all([
       settle(() => sources.connectedApps()),
       settle(() => sources.request<{ sessions?: unknown; current?: unknown }>("/api/auth/sessions")),
       companion ? settle(() => companion.state()) : null,
       cloudAccount ? settle(() => cloudAccount.state()).then(cloudPlanFromAccount)
         : cloudPlan ? settle(() => cloudPlan.state()).then(cloudPlanFromSnapshot)
         : null,
-      config.box?.configured
-        ? settle(() => sources.request<{ cloudComputers?: unknown; teamComputers?: unknown }>("/api/computers/usage"))
-        : { cloudComputers: 0, teamComputers: 0 },
     ]);
     track("app_snapshot", buildUsageSnapshot({
       config,
@@ -251,7 +248,7 @@ export async function sendDailySnapshot(state: SnapshotState, sources: UsageSour
         : null,
       companionDevices: Array.isArray(companionDevices?.devices) ? companionDevices.devices.length : null,
       cloud,
-      computers: computers ? { cloudComputers: computers.cloudComputers, teamComputers: computers.teamComputers } : null,
+      computers: null,
       platform: sources.platform,
       remoteClient: sources.remoteClient,
     }));

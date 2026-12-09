@@ -5355,7 +5355,7 @@
   "place.pinnedNoteSimple": "このチャットは「{place}」に固定されています。",
   "place.unpinSimple": "{place} を使う",
   "place.view.auto.short": "自動で選択",
-  "place.view.auto.lineMyCloud": "内蔵ブラウザーを使います。チャット内のタスクでデスクトップアプリが必要になると、クラウドデスクトップを自動で起動します。",
+  "place.view.auto.lineMyCloud": "タスクにデスクトップアプリが必要な場合は、内蔵ブラウザーと設定済みのプライベートデスクトップを使用します。",
   "place.view.auto.lineDesktop": "タスクに応じて、内蔵ブラウザー、このコンピューター上の専用デスクトップ、またはこのコンピューターの画面を使います。",
   "place.view.auto.lineLinux": "内蔵ブラウザーを使い、デスクトップが必要なタスクでは起動中の専用デスクトップを使います。",
   "place.view.autoTeam.short": "共有",
@@ -5425,7 +5425,7 @@
   "place.action.wake": "今すぐスリープ解除",
   "place.action.watch": "見る",
   "place.action.seePlan": "プランを見る",
-  "place.action.manageComputers": "クラウドデスクトップを管理",
+  "place.action.manageComputers": "コンピューター設定",
   "place.action.tryAgain": "もう一度試す",
   "place.action.openMyCloud": "Cloud を開く",
   "place.action.addBoatKey": "Boat を接続",
@@ -6546,5 +6546,10 @@
   "botAccess.yours.chat": "{bot} とチャットし、自分の会話を始められます。アクセスできる人は、編集できる人が決めます。",
   "botAccess.yours.other": "アクセスできる人は、{bot} を編集できる人が決めます。",
   "botAccess.viewOnly": "{bot} は閲覧のみで、チャットはできません。",
-  "botAccess.viewOnlyRoom": "{bot} は閲覧のみのため、このルームは読めますが書き込めません。"
+  "botAccess.viewOnlyRoom": "{bot} は閲覧のみのため、このルームは読めますが書き込めません。",
+  "place.view.ccRetired.short": "利用不可",
+  "place.view.ccRetired.line": "管理対象のクラウドコンピューターは利用できません。VPS、ローカル VM、またはこのコンピューターを選択してください。",
+  "routines.runsOn.unavailable": "利用できない実行先",
+  "routines.runsOn.currentSetup": "ボットの現在の設定",
+  "routines.runsOn.currentSetupHint": "セルフホスト VPS を含め、現在のモデルと設定済みコンピューターを使用します。"
 }

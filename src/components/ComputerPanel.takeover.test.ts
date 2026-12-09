@@ -82,7 +82,8 @@ vi.mock("@/state/store", async (importOriginal) => ({
         ...(fixture.sharedStatus ? { sharedDesktop: { mode: "shared", controller: "bot", activeBot: { id: "alpha", name: "Alpha" }, waitingQueue: [{ id: "beta", name: "Beta" }] } } : {}) };
     }
     if (route === "/api/bots/scout/computer/screenshot") return { png: "FRAME", format: "png" };
-    if (route === "/api/bots/scout/computer/join") return { joinUrl: "https://desktop.invalid/scout" };
+    if (route === "/api/bots/scout/computer/join") return { joinUrl: `/vps-viewer/viewer${fixture.posts.filter(path => path === route).length}${"x".repeat(24)}/vnc.html` };
+    if (route === "/api/bots/scout/computer/viewer-close") return { closed: true };
     return {};
   },
 }));
@@ -98,7 +99,7 @@ const engine = {
 } as InstanceInfo;
 const makeBot = (patch: Partial<Bot> = {}): Bot => ({
   id: "scout", threadId: "thread", name: "Scout", title: "", description: "", color: "green",
-  notifications: true, unread: false, busy: true, messages: [],
+  notifications: true, unread: false, busy: true, cloudBackend: "vps", messages: [],
   modelSelection: { instanceId: "claude", model: "m" },
   tasks: [{ threadId: "thread", title: "Thread", createdAt: 1, approvalMode: "ask" }],
   ...patch,
@@ -138,6 +139,11 @@ const open = async (bot: Bot) => {
   root = createRoot(container);
   draw();
   await settle();
+};
+const launchCapturedNative = async () => {
+  const capture = await openNativeDesktopViewer({ botId: "scout", threadId: "thread", title: "Scout's live desktop", viewer: window.ogb!.desktopViewer!, request: (await import("@/state/store")).api, current: () => true });
+  await settle();
+  return capture;
 };
 const button = (label: string) => [...document.querySelectorAll("button")].find((candidate) => candidate.textContent?.trim() === label);
 const press = async (label: string) => {
@@ -332,10 +338,10 @@ describe("taking control of other computers", () => {
   it("keeps the current native viewer recognized after an older window's delayed close event", async () => {
     let onState: ((state: { open: boolean; contextId: string | null }) => void) | undefined;
     window.ogb!.desktopViewer!.onState = listener => { onState = listener; return () => { onState = undefined; }; };
-    await open(makeBot({ computer: "cloud" })); await press("Take control");
+    await open(makeBot({ computer: "cloud" })); await launchCapturedNative();
     const nativeOpen = vi.mocked(window.ogb!.desktopViewer!.open), first = nativeOpen.mock.calls[0]![2];
     flushSync(() => onState!({ open: true, contextId: first })); await settle();
-    await press("Take control");
+    await launchCapturedNative();
     const second = nativeOpen.mock.calls[1]![2]; expect(second).not.toBe(first);
     flushSync(() => onState!({ open: true, contextId: second })); await settle();
     const screenshots = () => fixture.posts.filter(path => path === "/api/bots/scout/computer/screenshot").length;
@@ -344,25 +350,25 @@ describe("taking control of other computers", () => {
     flushSync(() => onState!({ open: false, contextId: second })); await settle(); expect(screenshots()).toBeGreaterThan(before);
   });
 
-  it("a cloud computer's provider-hosted desktop still opens in the app's own viewer window", async () => {
+  it("opens a self-hosted desktop through the captured native viewer API", async () => {
     await open(makeBot({ computer: "cloud" }));
-    await press("Take control");
+    await launchCapturedNative();
     expect(liveDesktop()).toBeNull();
     expect(fixture.posts).toContain("/api/bots/scout/computer/join");
-    expect(window.ogb!.desktopViewer!.open).toHaveBeenCalledWith("https://desktop.invalid/scout", "Scout's live desktop", expect.stringMatching(/^desktop-[a-f0-9]{36}$/));
+    expect(window.ogb!.desktopViewer!.open).toHaveBeenCalledWith(expect.stringContaining("/vps-viewer/"), "Scout's live desktop", expect.stringMatching(/^desktop-[a-f0-9]{36}$/));
   });
 
   it("closes the captured contextId by active generation on hand-back and sign-in Done/Cancel, never by botId", async () => {
     let onState: ((state: { open: boolean; contextId: string | null }) => void) | undefined;
     window.ogb!.desktopViewer!.onState = listener => { onState = listener; return () => { onState = undefined; }; };
     await open(makeBot({ computer: "cloud" }));
-    await press("Take control");
+    await launchCapturedNative();
     const nativeOpen = vi.mocked(window.ogb!.desktopViewer!.open);
     const nativeClose = vi.mocked(window.ogb!.desktopViewer!.close);
     const firstContext = nativeOpen.mock.calls[0]![2];
     flushSync(() => onState!({ open: true, contextId: firstContext }));
     await settle();
-    await press("Take control");
+    await launchCapturedNative();
     const secondContext = nativeOpen.mock.calls[1]![2];
     expect(secondContext).not.toBe(firstContext);
     flushSync(() => onState!({ open: true, contextId: secondContext }));
@@ -376,7 +382,7 @@ describe("taking control of other computers", () => {
     expect(nativeClose).not.toHaveBeenCalledWith("scout");
 
     heldElsewhere(false);
-    await press("Take control");
+    await launchCapturedNative();
     const thirdContext = nativeOpen.mock.calls[2]![2];
     flushSync(() => onState!({ open: true, contextId: thirdContext }));
     await settle();
@@ -391,7 +397,7 @@ describe("taking control of other computers", () => {
 
 it.each(["done", "cancel"] as const)("keeps a replacement viewer open when an older sign-in %s response arrives", async answer => {
   await open(makeBot({ computer: "cloud" }));
-  await press("Take control");
+  await launchCapturedNative();
   let finish!: () => void;
   fixture.answerReply = new Promise<void>(resolve => { finish = resolve; });
   const pending = answerSignIn({ botId: "scout", threadId: "thread", messageId: "old-card", place: "cloud" }, answer);
@@ -404,7 +410,7 @@ it.each(["done", "cancel"] as const)("keeps a replacement viewer open when an ol
 });
 
 it("surfaces a native hand-back failure and retries the same captured viewer", async () => {
-  await open(makeBot({ computer: "cloud" })); await press("Take control");
+  await open(makeBot({ computer: "cloud" })); await launchCapturedNative();
   const close = vi.mocked(window.ogb!.desktopViewer!.close), context = vi.mocked(window.ogb!.desktopViewer!.open).mock.calls[0]![2];
   close.mockRejectedValueOnce(new Error("fixture native close failed"));
   const card = { botId: "scout", threadId: "thread", messageId: "card", place: "cloud" as const };
@@ -416,7 +422,7 @@ it("surfaces a native hand-back failure and retries the same captured viewer", a
 
 
 it("waits for captured native close before answering the sign-in card", async () => {
-  await open(makeBot({ computer: "cloud" })); await press("Take control");
+  await open(makeBot({ computer: "cloud" })); await launchCapturedNative();
   let complete!: (closed: boolean) => void;
   vi.mocked(window.ogb!.desktopViewer!.close).mockImplementationOnce(() => new Promise<boolean>(resolve => { complete = resolve; }));
   const pending = answerSignIn({ botId: "scout", threadId: "thread", messageId: "card", place: "cloud" }, "done");

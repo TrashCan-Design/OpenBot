@@ -2033,7 +2033,7 @@
   "place.cloud": "क्लाउड डेस्कटॉप",
   "place.vm": "निजी डेस्कटॉप",
   "place.offHint": "इस बॉट के लिए “काम करता है” बंद है। इसे स्क्रीन पैनल में बदलें।",
-  "place.view.auto.lineMyCloud": "बिल्ट-इन ब्राउज़र इस्तेमाल करता है। चैट में, जब किसी काम को डेस्कटॉप ऐप्स चाहिए होते हैं, तो यह अपना क्लाउड डेस्कटॉप अपने आप शुरू करता है।",
+  "place.view.auto.lineMyCloud": "जब किसी काम के लिए डेस्कटॉप ऐप चाहिए, तो अंतर्निहित ब्राउज़र और कॉन्फ़िगर किए गए निजी डेस्कटॉप का उपयोग करता है।",
   "place.view.auto.lineLinux": "बिल्ट-इन ब्राउज़र इस्तेमाल करता है, या ज़रूरत होने पर चल रहा निजी डेस्कटॉप।",
   "place.view.autoTeam.line": "{computer} इस्तेमाल करता है, वह क्लाउड डेस्कटॉप जिसे यह विभाग साझा करता है।",
   "place.view.ccCannot.line": "{model} डेस्कटॉप इस्तेमाल नहीं कर सकता। ऐसा मॉडल चुनें जो कर सके, जैसे Claude या ChatGPT।",
@@ -2061,7 +2061,7 @@
   "place.view.vps.short": "आपकी अपनी मशीन",
   "place.view.vps.line": "SSH से जुड़ी आपकी अपनी Linux मशीन इस्तेमाल करता है।",
   "place.view.vmCannot.line": "{model} निजी डेस्कटॉप इस्तेमाल नहीं कर सकता। ऐसा मॉडल चुनें जो कर सके, जैसे Claude या ChatGPT।",
-  "place.action.manageComputers": "क्लाउड डेस्कटॉप प्रबंधित करें",
+  "place.action.manageComputers": "कंप्यूटर सेटिंग्स",
   "place.action.openMyCloud": "Cloud खोलें",
   "place.action.openVmSettings": "निजी डेस्कटॉप सेटिंग्स",
   "place.action.openComputerPanel": "स्क्रीन पैनल खोलें",
@@ -2681,5 +2681,10 @@
   "botAccess.yours.chat": "आप {bot} से चैट कर सकते हैं और इसके साथ अपनी बातचीत शुरू कर सकते हैं। जो इसे बदल सकते हैं, वही तय करते हैं कि ऐक्सेस किसके पास है।",
   "botAccess.yours.other": "जो {bot} को बदल सकते हैं, वही तय करते हैं कि ऐक्सेस किसके पास है।",
   "botAccess.viewOnly": "आप {bot} को देख सकते हैं, उससे चैट नहीं कर सकते।",
-  "botAccess.viewOnlyRoom": "आप {bot} को सिर्फ़ देख सकते हैं, इसलिए यह रूम पढ़ सकते हैं पर इसमें लिख नहीं सकते।"
+  "botAccess.viewOnlyRoom": "आप {bot} को सिर्फ़ देख सकते हैं, इसलिए यह रूम पढ़ सकते हैं पर इसमें लिख नहीं सकते।",
+  "place.view.ccRetired.short": "अनुपलब्ध",
+  "place.view.ccRetired.line": "प्रबंधित क्लाउड कंप्यूटर उपलब्ध नहीं हैं। VPS, लोकल VM या यह कंप्यूटर चुनें।",
+  "routines.runsOn.unavailable": "अनुपलब्ध गंतव्य",
+  "routines.runsOn.currentSetup": "बॉट का मौजूदा सेटअप",
+  "routines.runsOn.currentSetupHint": "अपना मॉडल और कॉन्फ़िगर किया गया कंप्यूटर बनाए रखता है, जिसमें स्वयं होस्ट किया गया VPS भी शामिल है।"
 }

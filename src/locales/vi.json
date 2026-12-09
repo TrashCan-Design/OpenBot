@@ -4242,7 +4242,7 @@
   "place.pinnedNoteSimple": "Cuộc trò chuyện này được ghim vào “{place}”.",
   "place.unpinSimple": "Sử dụng {place}",
   "place.view.auto.short": "Tự động chọn cho bạn",
-  "place.view.auto.lineMyCloud": "Sử dụng trình duyệt tích hợp. Trong cuộc trò chuyện, bot sẽ tự khởi động desktop đám mây của mình khi nhiệm vụ cần ứng dụng desktop.",
+  "place.view.auto.lineMyCloud": "Dùng trình duyệt tích hợp và các máy tính riêng đã cấu hình khi tác vụ cần ứng dụng máy tính.",
   "place.view.auto.lineDesktop": "Sử dụng trình duyệt tích hợp, không gian desktop riêng hoặc màn hình của máy tính này, tùy theo nhu cầu của nhiệm vụ.",
   "place.view.auto.lineLinux": "Sử dụng trình duyệt tích hợp, hoặc desktop riêng đang chạy khi nhiệm vụ cần đến.",
   "place.view.autoTeam.short": "Dùng chung",
@@ -4312,7 +4312,7 @@
   "place.action.wake": "Đánh thức ngay",
   "place.action.watch": "Theo dõi",
   "place.action.seePlan": "Xem gói của bạn",
-  "place.action.manageComputers": "Quản lý desktop đám mây",
+  "place.action.manageComputers": "Cài đặt máy tính",
   "place.action.tryAgain": "Thử lại",
   "place.action.openMyCloud": "Mở Cloud",
   "place.action.addBoatKey": "Kết nối Boat",
@@ -5121,5 +5121,10 @@
   "botAccess.yours.chat": "Bạn có thể trò chuyện với {bot} và bắt đầu cuộc trò chuyện riêng với nó. Người có thể chỉnh sửa nó sẽ chọn ai có quyền truy cập.",
   "botAccess.yours.other": "Người có thể chỉnh sửa {bot} sẽ chọn ai có quyền truy cập.",
   "botAccess.viewOnly": "Bạn có thể xem {bot}, nhưng không thể trò chuyện với nó.",
-  "botAccess.viewOnlyRoom": "Bạn chỉ có thể xem {bot}, nên bạn đọc được phòng này nhưng không thể viết vào đó."
+  "botAccess.viewOnlyRoom": "Bạn chỉ có thể xem {bot}, nên bạn đọc được phòng này nhưng không thể viết vào đó.",
+  "place.view.ccRetired.short": "Không khả dụng",
+  "place.view.ccRetired.line": "Máy tính đám mây được quản lý không khả dụng. Chọn VPS, máy ảo cục bộ hoặc máy tính này.",
+  "routines.runsOn.unavailable": "Đích không khả dụng",
+  "routines.runsOn.currentSetup": "Thiết lập hiện tại của bot",
+  "routines.runsOn.currentSetupHint": "Giữ nguyên mô hình và máy tính đã cấu hình, bao gồm VPS tự lưu trữ."
 }

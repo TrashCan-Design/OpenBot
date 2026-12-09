@@ -321,7 +321,7 @@ describe("native guest admission", () => {
   it("refuses successful profile purge acknowledgement while its workspace is retained and completes a retry", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "openbot-profile-purge-"));
     const profile = { profileId: "retained", partitionId: "p-retained" };
-    const provider = createNativeBrowserProvider({ cfg: {}, botComputer: () => "off", obscuraCandidates: ["/nonexistent/openbot-fixture-obscura"] });
+    const provider = createNativeBrowserProvider({ cfg: {}, botComputer: () => "off", localTarget: () => { throw new Error("unexpected local target lookup"); }, obscuraCandidates: ["/nonexistent/openbot-fixture-obscura"] });
     try {
       const directory = await prepareBrowserRecipientDataDir(dataDir, { botId: "profile", profile }, () => {});
       const workspace = join(directory, "workspace");

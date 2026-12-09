@@ -59,7 +59,7 @@ async function fixture() {
       localVmModeChangeBusy: { set: () => {} },
       providerConfigBusy: { get: () => busy, set: (value: boolean) => { busy = value; } },
       computerProviderConfigTransitions: new Set(),
-      managedBoatOwners: () => [],
+      managedComputerOwners: () => [],
       providerOperationConflict: () => null,
       perBotLocalVmCountForModeChange: async () => 0,
       checkedModelSelection: () => ({ ok: false as const, status: 400, error: "unused" }),

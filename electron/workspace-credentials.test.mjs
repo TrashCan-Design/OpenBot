@@ -16,7 +16,7 @@ describe("workspace credential migration", () => {
     expect(result.config.imageGen).toEqual({ provider: "custom", customUrl: "http://127.0.0.1:4000/v1", customModel: "local/image" });
     expect(workspaceCredentialEnv(result.credentials)).toEqual({ OMB_OPENAI_IMAGE_KEY: "openai-only", OMB_CUSTOM_IMAGE_KEY: "router-only" });
   });
-  it("moves every plaintext secret into the store and deletes the field", () => {
+  it("moves supported plaintext secrets into the store and preserves retired settings", () => {
     const config = {
       xai: { key: "xai-secret", url: "https://api.example.test/v1" },
       box: { token: "boat-secret" },
@@ -30,7 +30,6 @@ describe("workspace credential migration", () => {
     expect(result.credentialsChanged).toBe(true);
     expect(result.credentials).toEqual({
       xaiApiKey: "xai-secret",
-      boxToken: "boat-secret",
       ttsKey: "tts-secret",
       fishAudioKey: "fish-secret",
       opencodeGoApiKey: "ocg-secret",
@@ -38,7 +37,7 @@ describe("workspace credential migration", () => {
     });
     expect(result.config).toEqual({
       xai: { url: "https://api.example.test/v1" },
-      box: {},
+      box: { token: "boat-secret" },
       tts: { voice: "narrator" },
       imageGen: {},
       opencodeGo: {},
@@ -75,11 +74,11 @@ describe("workspace credential migration", () => {
 
   it("treats a saved non-empty value as newest intent and overwrites the store", () => {
     const result = migrateWorkspaceCredentials(
-      { box: { token: "box-NEW" } },
+      { xai: { key: "xai-NEW" } },
       { boxToken: "box-OLD", xaiApiKey: "xai-keep" },
     );
-    expect(result.credentials).toEqual({ boxToken: "box-NEW", xaiApiKey: "xai-keep" });
-    expect(result.config.box).toEqual({});
+    expect(result.credentials).toEqual({ boxToken: "box-OLD", xaiApiKey: "xai-NEW" });
+    expect(result.config.xai).toEqual({});
   });
 
   it("treats an empty saved value as no information and keeps the stored secret", () => {
@@ -123,12 +122,22 @@ describe("workspace credential migration", () => {
 });
 
 describe("workspace credential env", () => {
+  it("keeps retired stored credentials inert without deleting them", () => {
+    const config = { box: { token: "legacy-file-secret" }, profile: { name: "Ada" } };
+    const credentials = { boxToken: "legacy-stored-secret", xaiApiKey: "current-provider-key" };
+    const migrated = migrateWorkspaceCredentials(config, credentials);
+    expect(migrated.credentials).toEqual(credentials);
+    expect(migrated.config).toEqual(config);
+    expect(migrated.configChanged).toBe(false);
+    expect(migrated.credentialsChanged).toBe(false);
+    expect(workspaceCredentialEnv(migrated.credentials)).toEqual({ XAI_API_KEY: "current-provider-key" });
+    expect(WORKSPACE_CREDENTIALS.some(({ name }) => name === "boxToken")).toBe(false);
+  });
   it("maps each stored secret to exactly its server env var", () => {
     expect(
       workspaceCredentialEnv({
         xaiApiKey: "xai-secret",
-        boxToken: "boat-secret",
-        ttsKey: "tts-secret",
+          ttsKey: "tts-secret",
         fishAudioKey: "fish-secret",
         opencodeGoApiKey: "ocg-secret",
         openaiImageApiKey: "image-secret",
@@ -136,7 +145,6 @@ describe("workspace credential env", () => {
       }),
     ).toEqual({
       XAI_API_KEY: "xai-secret",
-      BOX_TOKEN: "boat-secret",
       OMB_TTS_KEY: "tts-secret",
       OMB_FISH_AUDIO_API_KEY: "fish-secret",
       OPENCODE_API_KEY: "ocg-secret",

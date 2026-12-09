@@ -51,6 +51,18 @@ function fixture(language?: string, linked?: (vaultStore: VaultStore) => SecretC
 }
 
 describe("the card a bot asks for a key or secret with", () => {
+  it("refuses retired credentials and lets an old pending card be dismissed without resuming its bot", async () => {
+    const one = fixture();
+    expect((await one.cards.requestCredential(one.bot, "t1", { credentialId: "boxToken" })).status).toBe(400);
+    expect(one.lines).toEqual([]);
+    await one.cards.requestCredential(one.bot, "t1", { credentialId: "xaiApiKey" });
+    const legacy = one.lines[0]!;
+    Object.assign(legacy.secret!, { target: "boxToken", label: "Boat API key" });
+    expect(one.cards.resumeSecretCard(one.bot.id, "t1", legacy.id, "provided")).toBe(false);
+    expect(one.cards.resumeSecretCard(one.bot.id, "t1", legacy.id, "dismissed")).toBe(true);
+    expect(legacy.secret).toMatchObject({ dismissed: true, stopped: true });
+    expect(one.resumed).toEqual([]);
+  });
   it.each([
     ["greenferenceApiKey", "secretCard.greenference.description"],
   ] as const)("keeps the fallback and structured description for %s", async (credentialId, baseCode) => {

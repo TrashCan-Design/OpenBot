@@ -33,7 +33,7 @@ const fixture = vi.hoisted(() => {
 });
 
 // The panel's useState calls in source order, counted from `phase`; keep in step with ComputerPanel.tsx.
-const PHASE_OFFSETS = { phase: 0, resolved: 2, vmStatus: 10, error: 16 } as const;
+const PHASE_OFFSETS = { phase: 0, resolved: 2, vmStatus: 8, error: 14 } as const;
 let phaseIndex = -1;
 
 vi.mock("react", async (original) => ({
@@ -362,7 +362,7 @@ describe("Where the bot works", () => {
     const card = rendered.nodes.find((node) => node.props["data-testid"] === "where-works")!;
     expect(rendered.html).toContain("Where Scout works");
     expect(nodes(card.props.children).find((node) => node.props.role === "group")!.props.className).toContain("grid-cols-3");
-    expect(grid(rendered).map((node) => text(node.props.children))).toEqual(["Auto", "Cloud desktop", "Private desktop", "This Mac", "Browser", "Off"]);
+    expect(grid(rendered).map((node) => text(node.props.children))).toEqual(["Auto", "Self-hosted VPS", "Private desktop", "This Mac", "Browser", "Off"]);
     expect(placeLine(rendered)).toBe("Uses the built-in browser, a private desktop on this computer, or this computer's screen, whichever the task needs.");
   });
 
@@ -375,15 +375,15 @@ describe("Where the bot works", () => {
 
   it("says what Auto does on My Cloud, where it starts a cloud computer by itself", () => {
     fixture.config = { ...fixture.config, cloudHome: true };
-    expect(placeLine(render(makeBot()))).toBe("Uses the built-in browser. In a chat, it starts its cloud desktop by itself when a task needs desktop apps.");
+    expect(placeLine(render(makeBot()))).toBe("Uses the built-in browser and configured private desktops when a task needs desktop apps.");
   });
 
   it("J11: the Advanced cards and the Simple grid name the same problem in the same words", () => {
     fixture.instances = [{ ...engine(), displayName: "Plain", capabilities: { computerMcp: false, browserMcp: true } } as InstanceInfo];
     const simple = render(makeBot());
-    const tile = grid(simple).find((node) => text(node.props.children).startsWith("Cloud desktop"))!;
+    const tile = grid(simple).find((node) => text(node.props.children).startsWith("Self-hosted VPS"))!;
     expect(tile.props.disabled).toBe(true);
-    expect(text(tile.props.children)).toBe("Cloud desktopNot with this model");
+    expect(text(tile.props.children)).toBe("Self-hosted VPSNot with this model");
     expect(tile.props.title).toBe("M can't use a desktop. Choose a model that can, such as Claude or ChatGPT.");
 
     fixture.advanced = true;
@@ -393,27 +393,27 @@ describe("Where the bot works", () => {
     const group = advanced.nodes.find((node) => node.props.role === "group" && node.props["aria-label"] === "Computer destination")!;
     const card = nodes(group.props.children).filter((node) => node.type === "button")[1]!;
     expect(card.props.disabled).toBe(true);
-    expect(text(card.props.children)).toBe("Cloud desktopNot with this model");
+    expect(text(card.props.children)).toBe("Self-hosted VPSNot with this model");
     expect(card.props.title).toBe(tile.props.title);
   });
 
   it("offers the person's own VPS without a Boat action", () => {
     fixture.config = { ...fixture.config, box: { configured: false } };
-    const rendered = render(makeBot({ computer: "cloud" }));
+    const rendered = render(makeBot({ computer: "cloud", cloudBackend: "vps" }));
     expect(placeLine(rendered)).toBe("Uses your own Linux machine, connected over SSH.");
     expect(rendered.nodes.some((node) => node.props["data-testid"] === "place-action")).toBe(false);
 
     fixture.ownerOrAdmin = false;
     fixture.values = [];
     phaseIndex = -1;
-    const user = render(makeBot({ computer: "cloud" }));
+    const user = render(makeBot({ computer: "cloud", cloudBackend: "vps" }));
     expect(placeLine(user)).toBe("Uses your own Linux machine, connected over SSH.");
     expect(user.nodes.some((node) => node.props["data-testid"] === "place-action")).toBe(false);
   });
 
   it("does not offer a Boat key in the Computer panel", () => {
     fixture.config = { ...fixture.config, box: { configured: false } };
-    fixture.seed = { phase: "unconfigured", resolved: { botId: "scout", threadId: "thread-scout", computer: "cloud", cloudBackend: "box" } };
+    fixture.seed = { phase: "retired-cloud", resolved: { botId: "scout", threadId: "thread-scout", computer: "cloud", cloudBackend: "box" } };
     const rows = render(makeBot({ computer: "cloud" })).nodes.filter((node) => node.type === KeyRow);
     expect(rows).toEqual([]);
   });
@@ -421,7 +421,7 @@ describe("Where the bot works", () => {
   it("dispatches exactly what the Advanced picker dispatches for each place", () => {
     const expected = [
       { computer: null },
-      { computer: "cloud", cloudBackend: "vps" },
+      { computer: "cloud", cloudBackend: "vps", vpsDesktopMode: "shared" },
       { computer: "vm" },
       { computer: "local" },
       { computer: "browser", browser: true },
@@ -465,12 +465,12 @@ describe("A chat pinned to a place", () => {
     text(rendered.nodes.find((node) => node.props["data-testid"] === "place-pinned-note")!.props.children);
 
   it("names the place in the grid's words, without pointing Simple at a composer chip it no longer has", () => {
-    expect(note(render(pinned()))).toBe("This chat is pinned to “Cloud desktop”.");
+    expect(note(render(pinned()))).toBe("This chat is pinned to “Self-hosted VPS”.");
 
     fixture.advanced = true;
     fixture.values = [];
     phaseIndex = -1;
-    expect(note(render(pinned()))).toBe("This conversation is pinned to Cloud desktop. Change it from the composer.");
+    expect(note(render(pinned()))).toBe("This conversation is pinned to Self-hosted VPS. Change it from the composer.");
   });
 
   const pinnedOn = (computer: Bot["computer"], task: Partial<Task> = {}) =>
@@ -510,7 +510,7 @@ describe("A chat pinned to a place", () => {
 });
 
 describe("Technical controls", () => {
-  const cloud = () => makeBot({ computer: "cloud" });
+  const cloud = () => makeBot({ computer: "cloud", cloudBackend: "vps" });
 
   it("hides the gear, backend picker and Routines card in Simple and keeps them in Advanced", () => {
     const simple = render(cloud());
@@ -536,7 +536,7 @@ describe("Technical controls", () => {
   });
 
   it("shows Take control, Full screen and Sleep under a ready cloud screen", () => {
-    fixture.seed = { phase: "ready", resolved: { botId: "scout", threadId: "thread-scout", computer: "cloud", cloudBackend: "box" } };
+    fixture.seed = { phase: "ready", resolved: { botId: "scout", threadId: "thread-scout", computer: "cloud", cloudBackend: "vps" } };
     const simple = render(cloud());
     const row = simple.nodes.find((node) => node.props["data-testid"] === "computer-actions")!;
     expect(nodes(row.props.children).filter((node) => node.type === "button").map((node) => text(node.props.children)))
@@ -580,7 +580,8 @@ describe("Technical controls", () => {
     const vps = () => makeBot({ computer: "cloud", cloudBackend: "vps" });
     const simple = render(vps());
     expect(simple.html).toContain("Scout&#x27;s desktop needs a setup step first.");
-    expect(simple.buttons.some((node) => /VPS/.test(text(node.props.children)))).toBe(false);
+    expect(simple.button("Start the desktop on your VPS")).toBeUndefined();
+    expect(simple.button("Open VPS settings")).toBeUndefined();
     (simple.button("Show advanced controls")!.props.onClick as () => void)();
     expect(fixture.setAdvancedMode).toHaveBeenCalledWith(true);
 
@@ -588,7 +589,8 @@ describe("Technical controls", () => {
     fixture.values = [];
     phaseIndex = -1;
     const advanced = render(vps());
-    expect(advanced.buttons.some((node) => /VPS/.test(text(node.props.children)))).toBe(true);
+    expect(advanced.button("Start the desktop on your VPS")).toBeDefined();
+    expect(advanced.button("Open VPS settings")).toBeDefined();
     expect(advanced.button("Show advanced controls")).toBeUndefined();
   });
 });

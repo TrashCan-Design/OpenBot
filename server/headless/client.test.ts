@@ -32,6 +32,14 @@ describe("the server and the credential", () => {
     expect(() => readToken({ "token-file": join(dir, "missing") }, {})).toThrow("could not be read (ENOENT)");
   });
 
+  it("prefers primary environment settings and keeps legacy settings as fallbacks", () => {
+    expect(namedServer({}, { OPENBOT_URL: "https://primary.example", OPENMAUSBOT_URL: "https://legacy.example", OPENBOT_PORT: "9000" })).toEqual({ url: "https://primary.example" });
+    expect(namedServer({}, { OPENBOT_PORT: "9000", OMB_PORT: "8000" })).toEqual({ port: "9000" });
+    expect(namedServer({}, { OPENBOT_URL: "", OPENMAUSBOT_URL: "https://legacy.example", OPENBOT_PORT: "", OMB_PORT: "8000" })).toBeUndefined();
+    expect(readToken({}, { OPENBOT_TOKEN: " primary ", OPENMAUSBOT_TOKEN: "legacy" })).toBe("primary");
+    expect(readToken({}, { OPENBOT_TOKEN: "", OPENMAUSBOT_TOKEN: "legacy" })).toBeUndefined();
+  });
+
   it("sends the token with every call to a named server, and never while looking for one", async () => {
     const request = vi.fn(async () => ({ ok: true }));
     const client = await openClient({ url: "http://127.0.0.1:19990" }, { env: { OPENMAUSBOT_TOKEN: "omb_sess_abc" }, request }, false);

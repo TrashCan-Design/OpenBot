@@ -21,6 +21,14 @@ const NOT_A_PERSONS_KEY: Record<string, string> = {
   OMB_USER_DATA: "the app's own data folder, not a credential",
   OMB_BOAT_API: "the Boat address, not a credential",
   BOX_TOKEN: "the retired Boat provider; OpenBot does not offer this key",
+  OMB_CUSTOM_DECIDER_KEY: "a retired custom decision-provider key retained in the child-process denylist",
+  OPENBOT_TOKEN: "headless authentication for an explicitly selected server",
+  OPENMAUSBOT_TOKEN: "legacy headless authentication for an explicitly selected server",
+  OPENBOT_URL: "the headless server address",
+  OPENMAUSBOT_URL: "the legacy headless server address",
+  OPENBOT_CUA_SDK_LIBRARY: "the app's own native driver library",
+  OPENMAUSBOT_CUA_SDK_LIBRARY: "the legacy native driver library setting",
+  OPENMAUSBOT_INTERNAL_DATA_DIR_LEASE: "the app's private data directory lease",
 };
 
 const electron = (file: string) => readFileSync(new URL(`../../../electron/${file}`, import.meta.url), "utf8");
@@ -30,8 +38,9 @@ beforeEach(() => setLocale("en"));
 describe("every credential has one home on the keys page", () => {
   it("files each workspace credential under exactly one row, in one section", () => {
     for (const env of WORKSPACE_CREDENTIAL_ENV) {
-      const rows = KEY_CATALOG.filter((entry) => entry.env.includes(env)).map((entry) => entry.id);
-      if (env in NOT_A_PERSONS_KEY) expect(rows, env).toEqual([]);
+      const canonical = env.startsWith("OPENBOT_") && !(env in NOT_A_PERSONS_KEY) ? `OMB_${env.slice(8)}` : env;
+      const rows = KEY_CATALOG.filter((entry) => entry.env.includes(canonical)).map((entry) => entry.id);
+      if (canonical in NOT_A_PERSONS_KEY) expect(rows, env).toEqual([]);
       else expect(rows, env).toHaveLength(1);
     }
     for (const entry of KEY_CATALOG) expect(KEY_SECTIONS.map((section) => section.id)).toContain(entry.section);
@@ -43,10 +52,6 @@ describe("every credential has one home on the keys page", () => {
     const patched = [...electron("credential-patch.mjs").matchAll(/^ {2}(\w+): \(value\) =>/gm)].map(([, name]) => name!);
     expect(stored.length).toBeGreaterThan(10);
     for (const { name, env } of stored) {
-      if (name === "boxToken") {
-        expect(KEY_CATALOG.some((entry) => entry.env.includes(env)), name).toBe(false);
-        continue;
-      }
       const home = KEY_CATALOG.find((entry) => entry.env.includes(env));
       expect(home, name).toBeDefined();
       if (home?.target) expect(home.target.slot, name).toBe(name);
@@ -54,25 +59,21 @@ describe("every credential has one home on the keys page", () => {
     const homed = (name: string) => KEY_CATALOG.some((entry) => entry.target?.slot === name)
       || stored.some((row) => row.name === name && KEY_CATALOG.some((entry) => entry.env.includes(row.env)));
     for (const name of patched) {
-      if (name === "boxToken") {
-        expect(homed(name), name).toBe(false);
-        continue;
-      }
       expect(homed(name), name).toBe(true);
     }
   });
 
   // A key saved from a bot's card lands exactly where its Settings row puts it: the same desktop slot, or the same config.
   it("covers every credential a bot can ask for in a chat, saved where Settings saves it", () => {
-    const homes: Record<Exclude<keyof typeof CREDENTIAL_TARGETS, "boxToken">, KeyId> = {
+    const homes: Record<keyof typeof CREDENTIAL_TARGETS, KeyId> = {
       xaiApiKey: "xai", opencodeGoApiKey: "opencodeGo", ttsKey: "elevenlabs", fishAudioKey: "fishAudio",
       openaiImageApiKey: "imageOpenai", onePasswordToken: "onePassword", composioApiKey: "composio", openaiApiKey: "openai",
       anthropicApiKey: "anthropic", openrouterApiKey: "openrouter", mistralApiKey: "mistral", cerebrasApiKey: "cerebras", groqApiKey: "groq",
       greenferenceApiKey: "greenference", metaApiKey: "meta", deepseekApiKey: "deepseek",
     };
-    expect(Object.keys(homes).sort()).toEqual(Object.keys(CREDENTIAL_TARGETS).filter((name) => name !== "boxToken").sort());
+    expect(Object.keys(homes).sort()).toEqual(Object.keys(CREDENTIAL_TARGETS).sort());
     expect(KEY_CATALOG.some((entry) => entry.id === "box")).toBe(false);
-    for (const [name, id] of Object.entries(homes) as Array<[Exclude<keyof typeof CREDENTIAL_TARGETS, "boxToken">, KeyId]>) {
+    for (const [name, id] of Object.entries(homes) as Array<[keyof typeof CREDENTIAL_TARGETS, KeyId]>) {
       const entry = keyEntry(id);
       if (!entry.target) {
         expect(entry.opens, name).toBe("logins");

@@ -31,10 +31,18 @@ afterEach(() => {
   vi.restoreAllMocks();
   globalThis.fetch = ORIGINAL_FETCH;
   delete process.env.OPENMAUSBOT_TOKEN;
+  delete process.env.OPENBOT_TOKEN;
   delete process.env.ALLOW_INSECURE_HTTP;
 });
 
 describe("MCP JSON-RPC protocol", () => {
+  it("accepts both server health identities without accepting unrelated apps", async () => {
+    for (const app of ["openbot", "openmausbot"]) {
+      await expect(handleToolCall("get_system_health", {}, async () => ({ app, static: true }))).resolves.toMatchObject({ app, packaged: true });
+    }
+    await expect(handleToolCall("get_system_health", {}, async () => ({ app: "other" }))).rejects.toThrow("not an OpenBot server");
+  });
+
   it("negotiates supported and newer protocol versions", async () => {
     const supported = JSON.parse((await processMcpMessage(JSON.stringify({
       jsonrpc: "2.0",
@@ -700,12 +708,25 @@ describe("connection security and discovery", () => {
   });
 
   it("skips a foreign process and discovers the real fallback port", async () => {
-    globalThis.fetch = vi.fn(async (url: any) => {
-      if (String(url).includes(":8799")) return jsonResponse({ app: "not-openmausbot" });
-      if (String(url).includes(":18799")) return jsonResponse({ app: "openmausbot" });
-      throw new Error("unexpected port");
-    }) as any;
-    await expect(probeBaseUrls(["http://127.0.0.1:8799", "http://127.0.0.1:18799"])).resolves.toBe("http://127.0.0.1:18799");
+    for (const app of ["openbot", "openmausbot"]) {
+      globalThis.fetch = vi.fn(async (url: any) => {
+        if (String(url).includes(":8799")) return jsonResponse({ app: "not-openmausbot" });
+        if (String(url).includes(":18799")) return jsonResponse({ app });
+        throw new Error("unexpected port");
+      }) as any;
+      await expect(probeBaseUrls(["http://127.0.0.1:8799", "http://127.0.0.1:18799"])).resolves.toBe("http://127.0.0.1:18799");
+    }
+  });
+
+  it("prefers the primary bearer and never revives a legacy bearer when it is explicitly empty", async () => {
+    process.env.OPENMAUSBOT_TOKEN = "legacy-token";
+    globalThis.fetch = vi.fn(async () => jsonResponse({ ok: true })) as any;
+    for (const [primary, expected] of [["primary-token", "Bearer primary-token"], ["", null]]) {
+      process.env.OPENBOT_TOKEN = primary!;
+      await request("/api/health", {}, "https://fixture.example");
+      const options = (globalThis.fetch as any).mock.calls.at(-1)[1];
+      expect(new Headers(options.headers).get("Authorization")).toBe(expected);
+    }
   });
 
   it("rejects successful non-JSON responses and sends an optional bearer token", async () => {

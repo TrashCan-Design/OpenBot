@@ -11,7 +11,7 @@ export const PLACE_STATES = [
   "auto", "auto-team",
   "cc-cannot", "cc-tools-off", "cc-sign-in", "cc-new", "cc-starting", "cc-waking", "cc-on", "cc-asleep",
   "cc-no-hours", "cc-at-once", "cc-unavailable", "cc-ended", "cc-no-start", "cc-clearing", "cc-provider",
-  "cc-on-my-cloud", "cc-needs-key", "vps",
+  "cc-on-my-cloud", "cc-needs-key", "cc-retired", "vps",
   "browser", "browser-off", "browser-cannot",
   "local", "local-unavailable", "vm", "vm-cannot", "place-failed",
   "off",
@@ -27,7 +27,7 @@ export type PlaceSource = "works-on" | "pin" | "auto-pin" | "routine" | "room";
  * stored row, one sentence a phone can read. */
 export const PLACE_ACTIONS = [
   "choose-model", "open-tools", "sign-in", "start", "wake", "watch", "see-plan", "manage-computers",
-  "try-again", "open-my-cloud", "add-boat-key", "turn-on-browser", "open-team-map", "open-vm-settings",
+  "try-again", "open-my-cloud", "turn-on-browser", "open-team-map", "open-vm-settings",
   "clear-pin", "change-routine", "open-computer-panel",
 ] as const;
 export type PlaceActionId = (typeof PLACE_ACTIONS)[number];
@@ -81,9 +81,7 @@ export interface PlaceFacts {
   bot: string;
   /** Desktop only: signed in to a paid OpenBot Cloud plan (the desktop bridge). */
   plan?: boolean;
-  /** Where cloud computers come from here: the plan's, the person's own Boat key, or nowhere. */
-  boat: "included" | "own-key" | "none";
-  /** The cloud computer's provider: Boat, or the person's own server. */
+  /** The configured provider; legacy box selections are unavailable. */
   backend?: "box" | "vps";
   engine: {
     name: string;
@@ -103,8 +101,6 @@ export interface PlaceFacts {
   mode?: "simple" | "advanced";
   /** The cloud computer as last seen; unknown reads as not made yet. */
   computer?: "none" | "starting" | "waking" | "on" | "asleep";
-  /** Auto uses a team's shared cloud computer by this name. */
-  teamComputer?: string;
   /** This computer can be picked; `reason` says why not. */
   local?: { ready: boolean; reason?: string };
   /** A refusal already read from a failed start (cloudRefusal). */
@@ -114,7 +110,7 @@ export interface PlaceFacts {
 /** The English catalog, mirrored by en.json. */
 export const PLACE_EN = {
   "place.view.auto.short": "Chooses for you",
-  "place.view.auto.lineMyCloud": "Uses the built-in browser. In a chat, it starts its cloud desktop by itself when a task needs desktop apps.",
+  "place.view.auto.lineMyCloud": "Uses the built-in browser and configured private desktops when a task needs desktop apps.",
   "place.view.auto.lineDesktop": "Uses the built-in browser, a private desktop on this computer, or this computer's screen, whichever the task needs.",
   "place.view.auto.lineLinux": "Uses the built-in browser, or a running private desktop when a task needs one.",
   "place.view.autoTeam.short": "Shared",
@@ -143,6 +139,8 @@ export const PLACE_EN = {
   "place.view.ccAtOnce.lineOne": "Your {plan} plan includes 1 cloud desktop, and {holders} has it.",
   "place.view.ccAtOnce.lineMany": "Your {plan} plan includes {max} cloud desktops, and {holders} have them.",
   "place.view.ccAtOnce.lineUnknown": "All the cloud desktops your plan includes are in use.",
+  "place.view.ccRetired.short": "Unavailable",
+  "place.view.ccRetired.line": "Managed cloud computers are unavailable. Choose VPS, Local VM, or this computer.",
   "place.view.ccUnavailable.short": "Not available now",
   "place.view.ccUnavailable.line": "Cloud desktops can't start right now. It isn't anything you did.",
   "place.view.ccEnded.short": "Plan ended",
@@ -184,7 +182,7 @@ export const PLACE_EN = {
   "place.action.wake": "Wake it now",
   "place.action.watch": "Watch",
   "place.action.seePlan": "See your plan",
-  "place.action.manageComputers": "Manage cloud desktops",
+  "place.action.manageComputers": "Computer settings",
   "place.action.tryAgain": "Try again",
   "place.action.openMyCloud": "Open the Cloud",
   "place.action.addBoatKey": "Connect Boat",
@@ -211,10 +209,9 @@ export const PLACE_WORDS: Record<PlaceActionId, string> = {
   wake: "Wake it from the Screen panel.",
   watch: "Watch it from the Screen panel.",
   "see-plan": "See your plan on the Plan page.",
-  "manage-computers": "Manage your cloud desktops in Settings → Bot desktops.",
+  "manage-computers": "Open Settings → Computers to choose a supported computer.",
   "try-again": "Try again.",
   "open-my-cloud": "Open My Cloud from the menu at the top of the sidebar.",
-  "add-boat-key": "Connect your Boat account in Settings → API keys.",
   "turn-on-browser": "Turn on the built-in browser in the Screen panel.",
   "open-team-map": "Open Team map to manage it.",
   "open-vm-settings": "Check it in Settings → Bot desktops.",
@@ -253,7 +250,8 @@ const STATE: Record<PlaceState, { key: string; action: PlaceActionId | null }> =
   "cc-clearing": { key: "ccClearing", action: "try-again" },
   "cc-provider": { key: "ccProvider", action: "try-again" },
   "cc-on-my-cloud": { key: "ccOnMyCloud", action: "open-my-cloud" },
-  "cc-needs-key": { key: "ccNeedsKey", action: "add-boat-key" },
+  "cc-needs-key": { key: "ccNeedsKey", action: "manage-computers" },
+  "cc-retired": { key: "ccRetired", action: "manage-computers" },
   vps: { key: "vps", action: null },
   browser: { key: "browser", action: null },
   "browser-off": { key: "browserOff", action: "turn-on-browser" },
@@ -274,7 +272,7 @@ const PASSING: ReadonlySet<PlaceState> = new Set(["cc-unavailable", "cc-no-start
  * them, so the line ends "Ask an Admin to change it." instead. */
 const ADMIN_ONLY: ReadonlySet<PlaceActionId> = new Set([
   "choose-model", "open-tools", "sign-in", "see-plan", "manage-computers", "open-my-cloud",
-  "add-boat-key", "turn-on-browser", "open-team-map", "open-vm-settings", "change-routine",
+  "turn-on-browser", "open-team-map", "open-vm-settings", "change-routine",
 ]);
 /** Starting or waking a computer early: a User's own message does it, so
  * there is nothing to ask anyone for. */
@@ -291,7 +289,6 @@ const ACTION_KEY: Record<PlaceActionId, PlaceKey> = {
   "manage-computers": "place.action.manageComputers",
   "try-again": "place.action.tryAgain",
   "open-my-cloud": "place.action.openMyCloud",
-  "add-boat-key": "place.action.addBoatKey",
   "turn-on-browser": "place.action.turnOnBrowser",
   "open-team-map": "place.action.openTeamMap",
   "open-vm-settings": "place.action.openVmSettings",
@@ -304,11 +301,7 @@ export function placeState(facts: PlaceFacts): { state: PlaceState; params: Plac
   const bot = facts.bot;
   const model = facts.engine.model || facts.engine.name;
   if (facts.place === "off") return { state: "off", params: { bot } };
-  if (facts.place === "auto") {
-    return facts.teamComputer
-      ? { state: "auto-team", params: { bot, computer: facts.teamComputer } }
-      : { state: "auto", params: { bot } };
-  }
+  if (facts.place === "auto") return { state: "auto", params: { bot } };
   if (facts.place === "browser") {
     if (!facts.engine.browser) return { state: "browser-cannot", params: { bot, model } };
     return facts.browserOn ? { state: "browser", params: { bot } } : { state: "browser-off", params: { bot } };
@@ -321,25 +314,11 @@ export function placeState(facts: PlaceFacts): { state: PlaceState; params: Plac
   if (facts.place === "vm") {
     return facts.engine.computer ? { state: "vm", params: { bot } } : { state: "vm-cannot", params: { bot, model } };
   }
-  // On the person's own server (VPS) or on Boat, one rule for both.
-  const vps = facts.backend === "vps";
+  if (facts.backend !== "vps") return { state: "cc-retired", params: { bot } };
   if (!facts.engine.computer) return { state: "cc-cannot", params: { bot, model } };
   if (!facts.toolsAllowComputer) return { state: "cc-tools-off", params: { bot } };
   if (!facts.engine.signedIn) return { state: "cc-sign-in", params: { bot, engine: facts.engine.name } };
-  if (vps) return { state: "vps", params: { bot } };
-  if (facts.refusal) return { state: facts.refusal.state, params: { bot, ...facts.refusal.params } };
-  if (facts.boat === "none") {
-    // My Cloud always has the plan's computers while the plan is active.
-    if (facts.server === "my-cloud") return { state: "cc-unavailable", params: { bot } };
-    return { state: facts.plan ? "cc-on-my-cloud" : "cc-needs-key", params: { bot } };
-  }
-  switch (facts.computer) {
-    case "starting": return { state: "cc-starting", params: { bot } };
-    case "waking": return { state: "cc-waking", params: { bot } };
-    case "on": return { state: "cc-on", params: { bot } };
-    case "asleep": return { state: "cc-asleep", params: { bot } };
-    default: return { state: "cc-new", params: { bot } };
-  }
+  return { state: "vps", params: { bot } };
 }
 
 /** Where the person goes when a passing cause stops a place: try again in

@@ -12,6 +12,11 @@ import { WORKSPACE_CREDENTIALS } from "./workspace-credentials.mjs";
 
 const configRoutes = readFileSync(new URL("../server/routes/config.ts", import.meta.url), "utf8");
 
+test("retired cloud credentials have no active desktop save descriptor", () => {
+  assert.equal(Object.hasOwn(CREDENTIAL_PATCH, "boxToken"), false);
+  assert.equal(WORKSPACE_CREDENTIALS.some(({ name }) => name === "boxToken"), false);
+});
+
 test("credential:set can save and clear every migrated workspace secret", () => {
   for (const { name, section, field } of WORKSPACE_CREDENTIALS) {
     assert.ok(Object.hasOwn(CREDENTIAL_PATCH, name), `${name} is missing from CREDENTIAL_PATCH`);

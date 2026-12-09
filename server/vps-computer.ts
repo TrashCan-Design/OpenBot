@@ -612,7 +612,12 @@ async function scanManagedVpsAlias(
       throw new Error("the VPS returned an incomplete managed-container inventory");
     }
 
-    const ownerByName = new Map(owners.map((owner) => [vpsContainerName(owner.botId), owner]));
+    const ownerByName = new Map(owners.flatMap((owner) => {
+      const current = vpsContainerName(owner.botId);
+      const names = isProfileVpsContainerName(current) ? [current]
+        : [current, `${VPS_CONTAINER_PREFIX}${current.slice(OPENBOT_VPS_CONTAINER_PREFIX.length)}`];
+      return names.map(name => [name, owner] as const);
+    }));
     const seenIds = new Set<string>();
     const seenNames = new Set<string>();
     const containerIds = new Map<string, string>();

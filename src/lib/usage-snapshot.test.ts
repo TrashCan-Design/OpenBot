@@ -197,7 +197,7 @@ describe("the daily usage snapshot", () => {
     const [sent] = snapshots();
     expect(sent).toEqual({
       key_providers: ["anthropic", "openai_compat", "boat", "composio", "opencode_go", "fish_audio", "jev", "custom_image", "openai_live"],
-      key_count: 9, has_boat_key: true, cloud_computer_source: "own_key", cloud_computers: 3, team_computers: 1,
+      key_count: 9, has_boat_key: true, cloud_computer_source: "own_key",
       bots_cloud_boat: 2, bots_cloud_vps: 1, bots: 9, bots_local_vm: 1, bots_this_computer: 1, bots_browser: 1, bots_off: 1, bots_auto: 2,
       rooms: 2, bot_channels: 1, teams: 2,
       routines: 4, routines_enabled: 3, routines_cloud: 1, routines_room_goal: 1, routines_once: 1, routines_daily: 1, routines_interval: 1, routines_cron: 1,
@@ -208,7 +208,7 @@ describe("the daily usage snapshot", () => {
       cloud_home: false, cloud_plan: "max", cloud_trial: true, edition: "enterprise", org_managed: true, onboarded: true, first_turn: true,
       platform: "desktop", remote_client: false,
     });
-    expect(Object.keys(sent!).sort()).toEqual([...DOCUMENTED].sort());
+    expect(Object.keys(sent!).sort()).toEqual(DOCUMENTED.filter(key => key !== "cloud_computers" && key !== "team_computers").sort());
     expectOnlyCountsFlagsAndWords(sent!);
     const wire = JSON.stringify(ph.captured);
     for (const fragment of [HOSTILE, "HOSTILE", "example.com", "mausbot.cloud", "iPhone", "Owner", "3f0c2b1e", "/Users/"]) expect(wire).not.toContain(fragment);
@@ -255,13 +255,14 @@ describe("the daily usage snapshot", () => {
     expect(await snapshot.sendDailySnapshot(hostileState(), sources, DAY)).toBe(true);
   });
 
-  it("asks no Boat question and counts no cloud computers without a Boat account", async () => {
+  it("never queries retired managed-computer inventory even with saved account configuration", async () => {
     const { snapshot } = await freshModules();
     const state = hostileState();
     const sources = hostileSources();
-    await snapshot.sendDailySnapshot({ ...state, config: { ...state.config!, box: { configured: false } } }, sources, DAY);
+    await snapshot.sendDailySnapshot({ ...state, config: { ...state.config!, box: { configured: true } } }, sources, DAY);
     expect(sources.calls).not.toContain("/api/computers/usage");
-    expect(snapshots()[0]).toMatchObject({ cloud_computer_source: "none", cloud_computers: 0, team_computers: 0, has_boat_key: false });
+    expect(snapshots()[0]).not.toHaveProperty("cloud_computers");
+    expect(snapshots()[0]).not.toHaveProperty("team_computers");
   });
 
   it("leaves out what a source could not tell, and still sends the rest", async () => {

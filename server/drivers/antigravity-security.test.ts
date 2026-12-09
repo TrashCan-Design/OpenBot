@@ -1,14 +1,16 @@
 import { chmod, link, mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
 import * as os from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as procs from "../procs.ts";
-import { antigravityExecutableTrusted, isWindowsAclPrivate, type WindowsAclInfo } from "./antigravity-account.ts";
+import { antigravityExecutableTrusted, antigravityPrivateRead, isWindowsAclPrivate, type WindowsAclInfo } from "./antigravity-account.ts";
 import { antigravityProfileAuthenticated, inspectAntigravityRuntime, prepareAntigravityProfile } from "./antigravity-acp.ts";
 import { resolveAntigravityRuntime, type AntigravityRuntime } from "./antigravity-runtime.ts";
 
 const folders: string[] = [];
-afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); await Promise.all(folders.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
+afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); await Promise.all(folders.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 
 async function fixture() {
   const directory = await mkdtemp(join(await realpath(os.tmpdir()), "omb-agy-security-")); folders.push(directory);
@@ -18,7 +20,7 @@ const rl = require('node:readline').createInterface({input:process.stdin});
 rl.on('line', line => { const request = JSON.parse(line); process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:request.id,result:{protocolVersion:1,agentInfo:{name:'Antigravity ACP Server',version:'1.5.26'},agentCapabilities:{loadSession:true,sessionCapabilities:{resume:{}},auth:{logout:{}}},authMethods:[{id:'oauth-personal'}]}})+'\\n'); });
 `, { mode: 0o700 });
   const runtime: AntigravityRuntime = { executablePath, harnessPath: executablePath, source: "override", version: null, kind: "cli" };
-  return { directory, runtime, profile: () => prepareAntigravityProfile({ instanceId: "fixture", runtime, profileDirectory: join(directory, "profile"), baseEnv: {} }) };
+  return { directory, runtime, profile: (inspectWindowsAcl?: (path: string) => Promise<WindowsAclInfo>) => prepareAntigravityProfile({ instanceId: "fixture", runtime, profileDirectory: join(directory, "profile"), baseEnv: {}, inspectWindowsAcl }) };
 }
 
 describe.skipIf(process.platform === "win32")("isolated Antigravity credential and probe security", () => {
@@ -100,10 +102,11 @@ describe("platform-injected Windows ACL policy (native Windows unqualified)", ()
     }
   });
   it("checks profiles, tokens and executables without getuid and fails closed when native ACL inspection fails", async () => {
-    const f = await fixture(), profile = await f.profile(), info = await stat(f.runtime.executablePath);
+    const f = await fixture(), profile = await f.profile(async () => privateAcl), info = await stat(f.runtime.executablePath);
     await writeFile(profile.tokenPath, "synthetic", { mode: 0o600 });
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    vi.spyOn(process, "getuid", "get").mockReturnValue(undefined);
+    vi.stubGlobal("process", { ...process, getuid: undefined });
+    expect(process.getuid).toBeUndefined();
     const inspect = vi.fn(async () => privateAcl);
     expect(await antigravityExecutableTrusted(f.runtime.executablePath, info, inspect)).toBe(true);
     expect(await antigravityProfileAuthenticated(profile, inspect)).toBe(true);
@@ -120,4 +123,127 @@ describe("platform-injected Windows ACL policy (native Windows unqualified)", ()
     expect(await antigravityProfileAuthenticated(profile, tokenOnlyDenied)).toBe(false);
     await expect(prepareAntigravityProfile({ instanceId: "fixture", runtime: f.runtime, profileDirectory: profile.directory, inspectWindowsAcl: tokenOnlyDenied })).rejects.toThrow(/Private Antigravity CLI credentials/);
   });
+});
+
+interface NativeAclSnapshot extends WindowsAclInfo { sddl: string }
+
+async function nativeWindowsAcl(path: string, action: "read" | "private" | "grant" | "restore", rights = "", sddl = ""): Promise<NativeAclSnapshot> {
+  const powershell = join(process.env.SystemRoot || process.env.WINDIR || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$path = $env:OPENBOT_TEST_ACL_PATH",
+    "$acl = Get-Acl -LiteralPath $path",
+    "$sections = [System.Security.AccessControl.AccessControlSections]'Access,Owner,Group'",
+    "$sddl = $acl.GetSecurityDescriptorSddlForm($sections)",
+    "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User",
+    "if ($env:OPENBOT_TEST_ACL_ACTION -eq 'private') { " +
+      "$acl.SetAccessRuleProtection($true, $false); " +
+      "@($acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier])) | ForEach-Object { $acl.RemoveAccessRuleSpecific($_) }; " +
+      "$acl.SetOwner($me); " +
+      "$inherit = if ((Get-Item -LiteralPath $path).PSIsContainer) { [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' } else { [System.Security.AccessControl.InheritanceFlags]::None }; " +
+      "$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($me, [System.Security.AccessControl.FileSystemRights]::FullControl, $inherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)) " +
+      "} elseif ($env:OPENBOT_TEST_ACL_ACTION -eq 'grant') { " +
+      "$users = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'); " +
+      "$rights = [System.Security.AccessControl.FileSystemRights]$env:OPENBOT_TEST_ACL_RIGHTS; " +
+      "$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($users, $rights, [System.Security.AccessControl.AccessControlType]::Allow)) " +
+      "} elseif ($env:OPENBOT_TEST_ACL_ACTION -eq 'restore') { $acl.SetSecurityDescriptorSddlForm($env:OPENBOT_TEST_ACL_SDDL, $sections) " +
+      "} elseif ($env:OPENBOT_TEST_ACL_ACTION -ne 'read') { throw 'Unsupported fixture ACL action' }",
+    "if ($env:OPENBOT_TEST_ACL_ACTION -ne 'read') { Set-Acl -LiteralPath $path -AclObject $acl }",
+    "$current = Get-Acl -LiteralPath $path",
+    "$rules = @($current.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { @{ sid = $_.IdentityReference.Value; type = $_.AccessControlType.ToString(); rights = [int64]$_.FileSystemRights } })",
+    "@{ sddl = $sddl; me = $me.Value; owner = $current.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; rules = $rules } | ConvertTo-Json -Compress -Depth 4",
+  ].join("; ");
+  const { stdout } = await promisify(execFile)(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], {
+    env: { ...process.env, OPENBOT_TEST_ACL_PATH: path, OPENBOT_TEST_ACL_ACTION: action, OPENBOT_TEST_ACL_RIGHTS: rights, OPENBOT_TEST_ACL_SDDL: sddl },
+    windowsHide: true, timeout: 5_000, maxBuffer: 256 * 1024,
+  });
+  return JSON.parse(stdout) as NativeAclSnapshot;
+}
+
+async function withNativeWindowsAclFixture(run: (fixture: { directory: string; protect(path: string): Promise<void> }) => Promise<void>) {
+  const directory = await mkdtemp(join(await realpath(os.tmpdir()), "omb-agy-native-acl-"));
+  const originals = new Map<string, string>();
+  const protect = async (path: string) => {
+    if (!originals.has(path)) originals.set(path, (await nativeWindowsAcl(path, "read")).sddl);
+    await nativeWindowsAcl(path, "private");
+  };
+  const restore = async (path: string) => {
+    const sddl = originals.get(path);
+    expect(sddl).toBeDefined();
+    await nativeWindowsAcl(path, "restore", "", sddl!);
+    expect((await nativeWindowsAcl(path, "read")).sddl).toBe(sddl);
+  };
+  const errors: unknown[] = [];
+  try {
+    await protect(directory);
+    await run({ directory, protect });
+  } catch (error) {
+    errors.push(error);
+  } finally {
+    for (const path of [...originals.keys()].reverse()) {
+      try { await restore(path); } catch (error) { errors.push(error); }
+    }
+    try { await rm(directory, { recursive: true, force: true }); } catch (error) { errors.push(error); }
+    try { await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" }); } catch (error) { errors.push(error); }
+  }
+  if (errors.length) throw new AggregateError(errors, "Native Windows ACL fixture failed");
+}
+
+async function nativeWindowsProfile(directory: string, protect: (path: string) => Promise<void>) {
+  const executablePath = join(directory, "agy.exe"), profileDirectory = join(directory, "profile");
+  await writeFile(executablePath, "synthetic executable; never launched");
+  for (const path of [profileDirectory, join(profileDirectory, ".gemini"), join(profileDirectory, ".gemini", "antigravity-cli")]) {
+    await mkdir(path);
+    await protect(path);
+  }
+  const runtime: AntigravityRuntime = { executablePath, harnessPath: executablePath, source: "override", version: null, kind: "cli" };
+  const input = { instanceId: "native-windows-fixture", runtime, profileDirectory, baseEnv: {} };
+  const profile = await prepareAntigravityProfile(input);
+  await writeFile(profile.tokenPath, "synthetic-token");
+  await protect(profile.tokenPath);
+  return { executablePath, input, profile };
+}
+
+describe.skipIf(process.platform !== "win32")("native Windows Antigravity ACL guards", () => {
+  it("accepts a private profile and reads only its synthetic credentials through the native inspector", () => withNativeWindowsAclFixture(async ({ directory, protect }) => {
+    const { executablePath, profile } = await nativeWindowsProfile(directory, protect);
+    expect(await antigravityProfileAuthenticated(profile)).toBe(true);
+    expect(await antigravityPrivateRead(profile.tokenPath)).toBe("synthetic-token");
+    expect(await antigravityExecutableTrusted(executablePath, await stat(executablePath))).toBe(true);
+  }), 60_000);
+
+  it.each([
+    { target: "profile", rights: "ReadAndExecute" },
+    { target: "profile", rights: "WriteData" },
+    { target: "token", rights: "ReadData" },
+    { target: "token", rights: "WriteData" },
+  ])("rejects untrusted $rights access to a $target and accepts the restored private ACL", ({ target, rights }) => withNativeWindowsAclFixture(async ({ directory, protect }) => {
+    const { input, profile } = await nativeWindowsProfile(directory, protect);
+    expect(await antigravityProfileAuthenticated(profile)).toBe(true);
+    const path = target === "profile" ? profile.directory : profile.tokenPath;
+    const acl = await nativeWindowsAcl(path, "grant", rights);
+    expect(acl.rules).toContainEqual(expect.objectContaining({ sid: "S-1-5-32-545", type: "Allow" }));
+    expect(await antigravityProfileAuthenticated(profile)).toBe(false);
+    await expect(prepareAntigravityProfile(input)).rejects.toThrow(/Private Antigravity/);
+    if (target === "token") await expect(antigravityPrivateRead(profile.tokenPath)).rejects.toThrow(/Private Antigravity/);
+    await nativeWindowsAcl(path, "restore", "", acl.sddl);
+    expect(await antigravityProfileAuthenticated(profile)).toBe(true);
+  }), 60_000);
+
+  it.each([
+    { rights: "ReadAndExecute", trusted: true },
+    { rights: "WriteData", trusted: false },
+    { rights: "Delete", trusted: false },
+    { rights: "ChangePermissions", trusted: false },
+  ])("evaluates native executable $rights permissions as trusted=$trusted", ({ rights, trusted }) => withNativeWindowsAclFixture(async ({ directory, protect }) => {
+    const executablePath = join(directory, "agy.exe");
+    await writeFile(executablePath, "synthetic executable; never launched");
+    await protect(executablePath);
+    expect(await antigravityExecutableTrusted(executablePath, await stat(executablePath))).toBe(true);
+    const acl = await nativeWindowsAcl(executablePath, "grant", rights);
+    expect(acl.rules).toContainEqual(expect.objectContaining({ sid: "S-1-5-32-545", type: "Allow" }));
+    expect(await antigravityExecutableTrusted(executablePath, await stat(executablePath))).toBe(trusted);
+    await nativeWindowsAcl(executablePath, "restore", "", acl.sddl);
+    expect(await antigravityExecutableTrusted(executablePath, await stat(executablePath))).toBe(true);
+  }), 60_000);
 });

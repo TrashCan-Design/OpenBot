@@ -5691,7 +5691,7 @@
   "place.pinnedNoteSimple": "이 채팅은 “{place}”에 고정되어 있어요.",
   "place.unpinSimple": "{place} 사용",
   "place.view.auto.short": "대신 골라요",
-  "place.view.auto.lineMyCloud": "내장 브라우저를 써요. 채팅에서 작업에 데스크톱 앱이 필요하면 알아서 클라우드 데스크톱을 시작해요.",
+  "place.view.auto.lineMyCloud": "작업에 데스크톱 앱이 필요하면 내장 브라우저와 구성된 개인 데스크톱을 사용합니다.",
   "place.view.auto.lineDesktop": "작업에 따라 내장 브라우저, 이 컴퓨터의 비공개 데스크톱, 이 컴퓨터의 화면 중에서 골라 써요.",
   "place.view.auto.lineLinux": "내장 브라우저를 쓰고, 작업에 필요하면 실행 중인 비공개 데스크톱을 써요.",
   "place.view.autoTeam.short": "공유",
@@ -5761,7 +5761,7 @@
   "place.action.wake": "지금 깨우기",
   "place.action.watch": "보기",
   "place.action.seePlan": "요금제 보기",
-  "place.action.manageComputers": "클라우드 데스크톱 관리",
+  "place.action.manageComputers": "컴퓨터 설정",
   "place.action.tryAgain": "다시 시도",
   "place.action.openMyCloud": "클라우드 열기",
   "place.action.addBoatKey": "Boat 연결",
@@ -7043,5 +7043,10 @@
   "settings.windowFrame.title": "창 프레임",
   "settings.windowFrame.subtitle": "위쪽에 지금 있는 곳을 알려 주는 얇은 막대가 생기고, 채팅은 모서리가 둥근 카드 안에 보여요. 끄면 창이 예전 모습으로 돌아가요.",
   "settings.windowFrame.restart": "{app}을(를) 다시 시작하면 적용돼요.",
-  "settings.windowFrame.restartNow": "지금 다시 시작"
+  "settings.windowFrame.restartNow": "지금 다시 시작",
+  "place.view.ccRetired.short": "사용할 수 없음",
+  "place.view.ccRetired.line": "관리형 클라우드 컴퓨터를 사용할 수 없습니다. VPS, 로컬 VM 또는 이 컴퓨터를 선택하세요.",
+  "routines.runsOn.unavailable": "사용할 수 없는 실행 위치",
+  "routines.runsOn.currentSetup": "봇의 현재 설정",
+  "routines.runsOn.currentSetupHint": "자체 호스팅 VPS를 포함하여 현재 모델과 구성된 컴퓨터를 유지합니다."
 }

@@ -144,6 +144,7 @@ describe("Chat MCP session", () => {
     const session = await mountChatTools({ data: f.server }, f.controller.signal, false, scope);
     sessions.push(session);
     expect(session.definitions).toEqual([{ type: "function", function: { name: "data_write", description: "Fixture write", parameters: schema } }]);
+    expect(f.read().calls.find((call) => call.method === "initialize")).toMatchObject({ params: { clientInfo: { name: "openbot-chat", version: "1" } } });
     await expect(session.execute("data_write", { value: "query receipt" }, f.controller.signal)).resolves.toEqual({ text: "recorded:query receipt", ok: true });
     expect(f.read().calls.at(-1)).toMatchObject({ method: "tools/call", params: { name: "write", arguments: { value: "query receipt" } } });
   });

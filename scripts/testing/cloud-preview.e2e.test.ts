@@ -33,10 +33,28 @@ describe("cloud preview recovery in the real renderer", () => {
     child.stdout!.on("data", (chunk: Buffer) => { stdout += String(chunk); });
     child.stderr!.on("data", (chunk: Buffer) => { stderr += String(chunk); });
     child.on("error", (error) => { stderr += error.message; });
-    await expect.poll(() => {
-      if (child!.exitCode !== null || child!.signalCode !== null) throw new Error(`UI launcher exited: ${stderr}`);
-      try { info = JSON.parse(stdout); return Boolean(info.ui); } catch { return false; }
-    }, { timeout: 600_000, interval: 250 }).toBe(true);
+    info = await new Promise<FixtureInfo>((resolve, reject) => {
+      const finish = (error?: Error, ready?: FixtureInfo) => {
+        clearTimeout(timer);
+        child!.stdout!.off("data", read);
+        child!.off("exit", exited);
+        child!.off("error", failed);
+        if (error) reject(error); else resolve(ready!);
+      };
+      const read = () => {
+        let ready: FixtureInfo;
+        try { ready = JSON.parse(stdout); } catch { return; }
+        if (ready.ui) finish(undefined, ready);
+      };
+      const exited = () => finish(new Error(`UI launcher exited: ${stderr}`));
+      const failed = (error: Error) => finish(error);
+      const timer = setTimeout(() => finish(new Error(`UI launcher did not become ready: ${stderr}`)), 600_000);
+      child!.stdout!.on("data", read);
+      child!.once("exit", exited);
+      child!.once("error", failed);
+      if (child!.exitCode !== null || child!.signalCode !== null) exited(); else read();
+    });
+    expect(info.ui).toBeTruthy();
     const ui = (verb: string, ...args: string[]) => runControlOmb(["ui", verb, "--ui", info.ui, ...args]) as Promise<Record<string, any>>;
     const evaluate = async (js: string) => (await ui("eval", "--js", js)).result;
     const click = (name: string) => ui("click", "--name", name);
@@ -90,12 +108,13 @@ describe("cloud preview recovery in the real renderer", () => {
     expect((await stat("paths") as string[]).filter((path) => path.endsWith("/computer/provision"))).toHaveLength(provisions);
     expect((await stat("paths") as string[]).some((path) => path.endsWith("/computer/screenshot?threadId=fixture-cloud-pin"))).toBe(true);
     await evaluate(`document.querySelector('button[aria-label$="live desktop"]')?.click(); true`);
-    await expect.poll(() => stat("joining"), { timeout: 3000 }).toBe(true);
+    await expect.poll(() => stat("opening"), { timeout: 3000 }).toBe(true);
     await select("Conversation surface", "vm-pin");
-    await expect.poll(() => stat("abortedJoins"), { timeout: 3000 }).toBe(1);
+    await expect.poll(() => stat("abortedOpens"), { timeout: 3000 }).toBe(1);
     await expect.poll(currentFrame, { timeout: 6000 }).toBe(await stat("vmScreenshot"));
-    await click("Release desktop join");
+    await click("Release desktop opening");
     expect(await stat("opened")).toBe(0);
+    expect(await stat("granted")).toBe(0);
     await select("Conversation surface", "browser-pin");
     await expect.poll(() => evaluate('document.querySelector("[data-tour=computer-browser]")?.getAttribute("aria-selected")'), { timeout: 5000 }).toBe("true");
     await clickTab("Browser"); // Save it manually, as a real person can.
@@ -175,7 +194,7 @@ describe("cloud preview recovery in the real renderer", () => {
     await select("Screenshot response", "connected");
     await expect.poll(frameVisible, { timeout: 15_000 }).toBe(true);
 
-    // Desktop join/control owns the UI while it is pending. Neither panel
+    // A pending control take or native join owns the UI. Neither panel
     // should continue issuing screenshot polls into that operation.
     for (const panel of ["computer", "remote"]) {
       if (panel === "remote") {
@@ -203,13 +222,13 @@ describe("cloud preview recovery in the real renderer", () => {
         .find(([, entry]) => entry.role === "button" && entry.name.startsWith("Open ") && entry.name.endsWith("live desktop"));
       expect(target).toBeDefined();
       await ui("click", "--ref", `@${target![0]}`);
-      await expect.poll(() => stat("joining"), { timeout: 5000 }).toBe(true);
+      await expect.poll(() => stat("opening"), { timeout: 5000 }).toBe(true);
       const before = await stat("requests");
       await pause(4500);
       expect(await stat("requests")).toBe(before);
-      expect(await stat("duringJoin")).toBe(0);
-      await click("Release desktop join");
-      await expect.poll(() => stat("joining")).toBe(false);
+      expect(await stat("duringOpen")).toBe(0);
+      await click("Release desktop opening");
+      await expect.poll(() => stat("opening")).toBe(false);
     }
     // Keyboard entry and hand-off, on both panel shapes: the tab row when the
     // panel has one, otherwise its close button.

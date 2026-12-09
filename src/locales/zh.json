@@ -2907,7 +2907,7 @@
   "place.followBotDetail": "目前为 {place}",
   "place.unavailable": "此机器人的模型或设置不支持",
   "place.pinnedNote": "此对话已固定在 {place}。请从撰写区变更。",
-  "place.view.auto.lineMyCloud": "使用内置浏览器。在对话中，如果任务需要桌面应用，它会自行启动自己的云端桌面。",
+  "place.view.auto.lineMyCloud": "任务需要桌面应用时，使用内置浏览器和已配置的私有桌面。",
   "place.view.auto.lineLinux": "使用内置浏览器；任务需要时，则使用正在运行的私有桌面。",
   "place.view.autoTeam.line": "使用 {computer}，也就是这个部门共享的云端桌面。",
   "place.view.ccCannot.line": "{model} 无法使用桌面。请选择支持的模型，例如 Claude 或 ChatGPT。",
@@ -2935,7 +2935,7 @@
   "place.view.vps.short": "你自己的机器",
   "place.view.vps.line": "使用你自己的 Linux 机器，通过 SSH 连接。",
   "place.view.vmCannot.line": "{model} 无法使用私有桌面。请选择支持的模型，例如 Claude 或 ChatGPT。",
-  "place.action.manageComputers": "管理云端桌面",
+  "place.action.manageComputers": "电脑设置",
   "place.action.openMyCloud": "打开 Cloud",
   "place.action.openVmSettings": "私有桌面设置",
   "place.action.openComputerPanel": "打开“屏幕”面板",
@@ -3532,5 +3532,10 @@
   "botAccess.yours.chat": "你可以和 {bot} 聊天，也可以和它开始自己的对话。能编辑它的人决定谁有访问权限。",
   "botAccess.yours.other": "能编辑 {bot} 的人决定谁有访问权限。",
   "botAccess.viewOnly": "你可以查看 {bot}，但不能和它聊天。",
-  "botAccess.viewOnlyRoom": "你只能查看 {bot}，所以可以阅读这个聊天室，但不能在里面发言。"
+  "botAccess.viewOnlyRoom": "你只能查看 {bot}，所以可以阅读这个聊天室，但不能在里面发言。",
+  "place.view.ccRetired.short": "不可用",
+  "place.view.ccRetired.line": "托管云电脑不可用。请选择 VPS、本地虚拟机或这台电脑。",
+  "routines.runsOn.unavailable": "不可用的运行位置",
+  "routines.runsOn.currentSetup": "机器人的当前配置",
+  "routines.runsOn.currentSetupHint": "保留其模型和已配置的电脑，包括自托管 VPS。"
 }

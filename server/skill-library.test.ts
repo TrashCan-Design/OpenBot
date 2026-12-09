@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -73,6 +73,17 @@ describe("bundled skill library", () => {
 });
 
 describe("bundled verification skill", () => {
+  it("prefers the primary bundled-skills directory and accepts the legacy input", () => {
+    vi.stubEnv("OPENBOT_SKILLS_DIR", join(process.env.HOME!, "missing-primary-skills"));
+    vi.stubEnv("OMB_SKILLS_DIR", join(process.cwd(), "skills"));
+    try {
+      expect(loadBundledSkills()).toEqual([]);
+      vi.stubEnv("OPENBOT_SKILLS_DIR", undefined);
+      expect(loadBundledSkills().some((skill) => skill.manifest.id === "create-verification-skill")).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   const skills = loadBundledSkills(join(process.cwd(), "skills"));
   const instructions = skills.find((skill) => skill.manifest.id === "create-verification-skill")?.instructions ?? "";
 

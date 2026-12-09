@@ -1,5 +1,4 @@
 import { z, type ZodString } from "zod";
-import * as boat from "../boat.ts";
 import type { ComputerControl } from "../computer-control.ts";
 import { isValidSshAlias, localVmMaxInstances, localVmMode, type AppConfig } from "../config.ts";
 import {
@@ -43,7 +42,7 @@ export interface ComputerRouteDeps {
   computerControl: Pick<ComputerControl, "snapshot" | "take" | "release" | "acquireLease" | "releaseLease" | "ownsLease">;
   routines(): Pick<RoutineManager, "activeRunForBot"> | null;
   controlLeaseIdSchema: ZodString;
-  boatLifecycleBusyBots: Pick<Set<string>, "has">;
+  computerLifecycleBusyBots: Pick<Set<string>, "has">;
   computerProviderConfigTransitions: Pick<Set<RemoteComputerProvider>, "has">;
   localVmActiveThreads: Pick<Map<string, string>, "has">;
   localVmLifecycleBusy: Pick<Set<string>, "has" | "add" | "delete">;
@@ -60,9 +59,8 @@ export interface ComputerRouteDeps {
   localVmPayload(target: LocalVmTarget, auth: RequestAuth): Promise<unknown>;
   localVmInventoryPayload(): Promise<unknown>;
   existingPerBotLocalVmCount(runtime: Runtime): Promise<number>;
-  teamComputersPayload(): Promise<unknown>;
   teamComputerInUse(computer: TeamComputerRecord): boolean;
-  managedBoatOwners(): boat.ManagedBoatOwner[];
+  managedComputerOwners(): vps.ManagedVpsOwner[];
   providerTransitionMessage(provider: RemoteComputerProvider): string;
   botHasActiveTurn(botId: string): boolean;
   botComputerControlKey(bot: BotRecord): string;
@@ -72,29 +70,23 @@ export interface ComputerRouteDeps {
   prepareProfileDesktop?(bot: BotRecord, threadId: string | undefined, current: () => void): Promise<void>;
   namedProfileDesktop?(bot: BotRecord): boolean;
   actionProfileDesktop?(bot: BotRecord, action: "run" | "start" | "stop", current: () => void): Promise<void>;
-  claimTeamComputerLifecycle(computer: TeamComputerRecord): () => void;
   /** `allowPreview`: a desktop link only reads the screen, so a panel's preview in flight does not refuse it. */
   claimBotComputerLifecycle(botId: string, allowPreview?: boolean): () => void;
-  claimBoatInventoryRequest(boxId: string): () => void;
-  claimManagedBoatMutation(instance: boat.ManagedBoatInventoryInstance): () => void;
   claimManagedVpsMutation(containerName: string): () => void;
-  /** A cloud computer was just woken, created or opened: its idle window starts again. */
-  cloudComputerUsed(owner: string): void;
 }
 
 export function createComputerRoutes(deps: ComputerRouteDeps): RouteHandler {
   const {
-    store, cfg, computerControl, controlLeaseIdSchema, boatLifecycleBusyBots,
+    store, cfg, computerControl, controlLeaseIdSchema, computerLifecycleBusyBots,
     computerProviderConfigTransitions, localVmActiveThreads, localVmLifecycleBusy, localVmSeen, localVmImageBusy,
     localVmProvisionBusy, localVmModeChangeBusy, localVmOwnerBusy, localVmIdleMs, localVmLeaseFor, localVmIdleFor,
     localVmTargetForBot, localVmTargetForStatus, localVmPayload, localVmInventoryPayload, existingPerBotLocalVmCount,
-    managedBoatOwners, providerTransitionMessage,
+    managedComputerOwners, providerTransitionMessage,
     botComputerControlKey, computerPreviewBot, computerPreviewSurface,
-    claimBoatInventoryRequest, claimManagedBoatMutation,
     claimManagedVpsMutation,
   } = deps;
-  const usage = createComputerUsageRoutes(deps);
-  const frames = createComputerFramesRoutes(deps);
+  const usage = createComputerUsageRoutes();
+  const frames = createComputerFramesRoutes();
   return async (context) => {
     if (await usage(context) !== PASS) return;
     if (await frames(context) !== PASS) return;
@@ -105,46 +97,16 @@ export function createComputerRoutes(deps: ComputerRouteDeps): RouteHandler {
       return json(res, 410, { error: "Boat is unavailable in OpenBot" });
     }
 
-    // Read-only; lifecycle changes are revalidated against a fresh provider listing. The path keeps its historical /boxes segment.
-    if (method === "GET" && path === "/api/computers/boxes") {
+    if (path === "/api/computers/boxes" || path.startsWith("/api/computers/boxes/")) {
       res.setHeader("cache-control", "private, no-store");
-      return json(res, 200, await boat.listManagedBoats(cfg, managedBoatOwners()));
-    }
-    m = path.match(/^\/api\/computers\/boxes\/([\w-]+)\/(sleep|delete)$/);
-    if (m && method === "POST") {
-      if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
-        return json(res, 415, { error: "content-type must be application/json" });
-      }
-      const body = await readBody(req);
-      if (computerProviderConfigTransitions.has("box")) {
-        return json(res, 409, { error: providerTransitionMessage("box") });
-      }
-      const releaseInventoryRequest = claimBoatInventoryRequest(m[1]);
-      try {
-        const owners = managedBoatOwners();
-        if (m[2] === "sleep") {
-          return json(res, 200, await boat.sleepManagedBoat(cfg, owners, m[1], claimManagedBoatMutation));
-        }
-        if (typeof body?.confirmName !== "string" || body.confirmName.length > 100) {
-          return json(res, 400, { error: "confirmName must be the cloud computer name shown in Settings" });
-        }
-        return json(res, 202, await boat.deleteManagedBoat(
-          cfg,
-          owners,
-          m[1],
-          body.confirmName,
-          claimManagedBoatMutation,
-        ));
-      } finally {
-        releaseInventoryRequest();
-      }
+      return json(res, 410, { error: "Boat is unavailable in OpenBot" });
     }
     if (method === "GET" && path === "/api/computers/vps") {
       res.setHeader("cache-control", "private, no-store");
       // Computers live on the default server and on each bot's own: list them all, tagged by alias.
       return json(res, 200, await vps.listManagedVpsComputers(
         cfg,
-        managedBoatOwners(),
+        managedComputerOwners(),
         undefined,
         vpsAliasesInPlay(cfg, store.bots),
       ));
@@ -174,7 +136,7 @@ export function createComputerRoutes(deps: ComputerRouteDeps): RouteHandler {
       try {
         return json(res, 200, await vps.removeManagedVpsComputer(
           alias ? { vps: { sshAlias: alias } } : cfg,
-          managedBoatOwners(),
+          managedComputerOwners(),
           m[1],
           body.confirmName,
         ));
@@ -257,7 +219,7 @@ export function createComputerRoutes(deps: ComputerRouteDeps): RouteHandler {
       }
       const bot = store.bot(m[1]);
       if (!bot) return json(res, 404, { error: "no such bot" });
-      if (boatLifecycleBusyBots.has(bot.id)) {
+      if (computerLifecycleBusyBots.has(bot.id)) {
         return json(res, 409, { error: "this bot's computer is being changed or deleted — wait for it to finish" });
       }
       const action = z.enum(["run", "start", "stop", "remove"]).parse(m[2]);

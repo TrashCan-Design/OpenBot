@@ -20,7 +20,7 @@ describe("where a conversation works", () => {
   });
 
   it("names places with one label key each", () => {
-    expect(placeLabelKey("cloud")).toBe("place.cloud");
+    expect(placeLabelKey("cloud")).toBe("botAccess.cloud.selfHostedVps");
     expect(placeLabelKey("auto")).toBe("place.auto");
     expect(isComputerPlace("vm")).toBe(true);
     expect(isComputerPlace("browser")).toBe(false);

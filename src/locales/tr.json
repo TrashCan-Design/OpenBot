@@ -4242,7 +4242,7 @@
   "place.pinnedNoteSimple": "Bu sohbet “{place}” konumuna sabitlendi.",
   "place.unpinSimple": "{place} kullan",
   "place.view.auto.short": "Sizin için seçer",
-  "place.view.auto.lineMyCloud": "Yerleşik tarayıcıyı kullanır. Sohbette bir görev masaüstü uygulamalarına ihtiyaç duyduğunda bulut masaüstünü kendiliğinden başlatır.",
+  "place.view.auto.lineMyCloud": "Bir görev masaüstü uygulamaları gerektirdiğinde yerleşik tarayıcıyı ve yapılandırılmış özel masaüstlerini kullanır.",
   "place.view.auto.lineDesktop": "Görev neyi gerektiriyorsa yerleşik tarayıcıyı, bu bilgisayardaki özel bir masaüstünü veya bu bilgisayarın ekranını kullanır.",
   "place.view.auto.lineLinux": "Yerleşik tarayıcıyı veya bir görev ihtiyaç duyduğunda çalışan bir özel masaüstünü kullanır.",
   "place.view.autoTeam.short": "Paylaşılan",
@@ -4312,7 +4312,7 @@
   "place.action.wake": "Şimdi uyandır",
   "place.action.watch": "İzle",
   "place.action.seePlan": "Planınızı görün",
-  "place.action.manageComputers": "Bulut masaüstlerini yönet",
+  "place.action.manageComputers": "Bilgisayar ayarları",
   "place.action.tryAgain": "Tekrar dene",
   "place.action.openMyCloud": "Cloud'u aç",
   "place.action.addBoatKey": "Boat'u bağla",
@@ -5121,5 +5121,10 @@
   "botAccess.yours.chat": "{bot} ile sohbet edebilir ve onunla kendi sohbetlerini başlatabilirsin. Kimin erişimi olacağını onu düzenleyebilenler seçer.",
   "botAccess.yours.other": "Kimin erişimi olacağını {bot} botunu düzenleyebilenler seçer.",
   "botAccess.viewOnly": "{bot} botunu görüntüleyebilirsin ama onunla sohbet edemezsin.",
-  "botAccess.viewOnlyRoom": "{bot} botunu yalnızca görüntüleyebildiğin için bu odayı okuyabilirsin ama yazamazsın."
+  "botAccess.viewOnlyRoom": "{bot} botunu yalnızca görüntüleyebildiğin için bu odayı okuyabilirsin ama yazamazsın.",
+  "place.view.ccRetired.short": "Kullanılamıyor",
+  "place.view.ccRetired.line": "Yönetilen bulut bilgisayarları kullanılamıyor. VPS, yerel sanal makine veya bu bilgisayarı seçin.",
+  "routines.runsOn.unavailable": "Kullanılamayan hedef",
+  "routines.runsOn.currentSetup": "Botun mevcut kurulumu",
+  "routines.runsOn.currentSetupHint": "Kendi barındırdığınız VPS dahil olmak üzere modelini ve yapılandırılmış bilgisayarını korur."
 }

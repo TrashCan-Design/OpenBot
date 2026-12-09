@@ -32,7 +32,7 @@ const engine = (instanceId: string) => ({
 }) as InstanceInfo;
 const makeBot = (patch: Partial<Bot> = {}): Bot => ({
   id: "scout", threadId: "thread", name: "Scout", title: "", description: "", color: "green",
-  notifications: true, unread: false, busy: false, computer: "cloud", messages: [],
+  notifications: true, unread: false, busy: false, computer: "cloud", cloudBackend: "vps", messages: [],
   modelSelection: { instanceId: "claude", model: "m" },
   tasks: [{ threadId: "thread", title: "Thread", createdAt: 1, approvalMode: "ask" }],
   ...patch,

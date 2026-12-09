@@ -3,27 +3,28 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
 import { computerEngineMoveText, removedComputerInstanceIds, writeComputerEngineMoveLines } from "./computer-engine-removal.ts";
-import { DATA_DIR, instanceConfigs, persistableInstanceConfigs, type AppConfig } from "./config.ts";
+import { DATA_DIR, instanceConfigs, parseStoredConfig, persistableInstanceConfigs } from "./config.ts";
 import { SECTION_CONTEXTS_FILE } from "./section-context.ts";
 import { Store, type BotRecord } from "./store.ts";
 
 describe("the Computer engine is not offered", () => {
   it("is in no built-in driver list and no default fleet", () => {
     expect(BUILT_IN_DRIVERS.map(driver => driver.driverKind)).not.toContain("boxAgent");
-    const fleet = instanceConfigs({ box: { token: "box_fixture" } });
+    const fleet = instanceConfigs(parseStoredConfig({ box: { token: "box_fixture" } }));
     expect(fleet).not.toHaveProperty("computer");
     expect(Object.values(fleet).map(entry => entry.driver)).not.toContain("boxAgent");
   });
 
   it("drops a saved fleet's entries for it, so the next save leaves them off disk", () => {
-    const cfg: AppConfig = {
+    const cfg = parseStoredConfig({
       box: { token: "box_fixture" },
       instances: {
         claude: { driver: "claudeAgent" },
         computer: { driver: "boxAgent", environment: { BOX_TOKEN: "box_instance" } },
         myBoat: { driver: "boxAgent", displayName: "My Boat" },
       },
-    };
+    });
+    expect(cfg).not.toHaveProperty("box");
     for (const map of [instanceConfigs(cfg), persistableInstanceConfigs(cfg)]) {
       expect(Object.keys(map)).toContain("claude");
       expect(map).not.toHaveProperty("computer");

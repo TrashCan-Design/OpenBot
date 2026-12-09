@@ -5125,7 +5125,7 @@
   "place.pinnedNoteSimple": "Questa chat è fissata su «{place}».",
   "place.unpinSimple": "Usa {place}",
   "place.view.auto.short": "Sceglie per te",
-  "place.view.auto.lineMyCloud": "Usa il browser integrato. In una chat avvia da solo il suo desktop cloud quando un compito richiede app desktop.",
+  "place.view.auto.lineMyCloud": "Usa il browser integrato e i desktop privati configurati quando un’attività richiede app desktop.",
   "place.view.auto.lineDesktop": "Usa il browser integrato, un desktop privato su questo computer oppure lo schermo di questo computer, in base a ciò che serve al compito.",
   "place.view.auto.lineLinux": "Usa il browser integrato, oppure un desktop privato già avviato quando un compito ne ha bisogno.",
   "place.view.autoTeam.short": "Condiviso",
@@ -5193,7 +5193,7 @@
   "place.action.wake": "Sveglialo ora",
   "place.action.watch": "Guarda",
   "place.action.seePlan": "Vedi il tuo piano",
-  "place.action.manageComputers": "Gestisci i desktop cloud",
+  "place.action.manageComputers": "Impostazioni del computer",
   "place.action.tryAgain": "Riprova",
   "place.action.openMyCloud": "Apri il Cloud",
   "place.action.addBoatKey": "Collega Boat",
@@ -6322,5 +6322,10 @@
   "botAccess.yours.chat": "Puoi chattare con {bot} e iniziare le tue conversazioni con lui. Chi può modificarlo sceglie chi ha accesso.",
   "botAccess.yours.other": "Chi può modificare {bot} sceglie chi ha accesso.",
   "botAccess.viewOnly": "Puoi vedere {bot}, ma non chattare con lui.",
-  "botAccess.viewOnlyRoom": "Puoi solo vedere {bot}, quindi puoi leggere questa stanza ma non scriverci."
+  "botAccess.viewOnlyRoom": "Puoi solo vedere {bot}, quindi puoi leggere questa stanza ma non scriverci.",
+  "place.view.ccRetired.short": "Non disponibile",
+  "place.view.ccRetired.line": "I computer cloud gestiti non sono disponibili. Scegli VPS, una VM locale o questo computer.",
+  "routines.runsOn.unavailable": "Destinazione non disponibile",
+  "routines.runsOn.currentSetup": "Configurazione attuale del bot",
+  "routines.runsOn.currentSetupHint": "Mantiene il modello e il computer configurato, incluso un VPS ospitato autonomamente."
 }

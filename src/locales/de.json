@@ -2051,7 +2051,7 @@
   "place.cloud": "Cloud-Desktop",
   "place.vm": "Privater Desktop",
   "place.offHint": "„Arbeitet auf“ ist für diesen Bot aus. Ändere es im Bildschirm-Panel.",
-  "place.view.auto.lineMyCloud": "Nutzt den eingebauten Browser. In einem Chat startet er seinen Cloud-Desktop von selbst, wenn eine Aufgabe Desktop-Apps braucht.",
+  "place.view.auto.lineMyCloud": "Verwendet den integrierten Browser und konfigurierte private Desktops, wenn eine Aufgabe Desktop-Apps benötigt.",
   "place.view.auto.lineLinux": "Nutzt den eingebauten Browser oder einen laufenden privaten Desktop, wenn eine Aufgabe einen braucht.",
   "place.view.autoTeam.line": "Nutzt {computer}, den Cloud-Desktop, den sich diese Abteilung teilt.",
   "place.view.ccCannot.line": "{model} kann keinen Desktop nutzen. Wähle ein Modell, das es kann, etwa Claude oder ChatGPT.",
@@ -2079,7 +2079,7 @@
   "place.view.vps.short": "Dein eigener Rechner",
   "place.view.vps.line": "Nutzt deinen eigenen Linux-Rechner, verbunden über SSH.",
   "place.view.vmCannot.line": "{model} kann keinen privaten Desktop nutzen. Wähle ein Modell, das es kann, etwa Claude oder ChatGPT.",
-  "place.action.manageComputers": "Cloud-Desktops verwalten",
+  "place.action.manageComputers": "Computereinstellungen",
   "place.action.openMyCloud": "Cloud öffnen",
   "place.action.openVmSettings": "Einstellungen für den privaten Desktop",
   "place.action.openComputerPanel": "Bildschirm-Panel öffnen",
@@ -2738,5 +2738,10 @@
   "botAccess.yours.chat": "Du darfst mit {bot} chatten und eigene Unterhaltungen mit ihm beginnen. Wer ihn bearbeiten darf, legt fest, wer Zugriff hat.",
   "botAccess.yours.other": "Wer {bot} bearbeiten darf, legt fest, wer Zugriff hat.",
   "botAccess.viewOnly": "Du darfst {bot} ansehen, aber nicht mit ihm chatten.",
-  "botAccess.viewOnlyRoom": "Du darfst {bot} nur ansehen: Du kannst diesen Raum lesen, aber nicht darin schreiben."
+  "botAccess.viewOnlyRoom": "Du darfst {bot} nur ansehen: Du kannst diesen Raum lesen, aber nicht darin schreiben.",
+  "place.view.ccRetired.short": "Nicht verfügbar",
+  "place.view.ccRetired.line": "Verwaltete Cloud-Computer sind nicht verfügbar. Wähle VPS, eine lokale VM oder diesen Computer.",
+  "routines.runsOn.unavailable": "Nicht verfügbares Ziel",
+  "routines.runsOn.currentSetup": "Aktuelle Einrichtung des Bots",
+  "routines.runsOn.currentSetupHint": "Behält sein Modell und seinen konfigurierten Computer bei, einschließlich eines selbst gehosteten VPS."
 }

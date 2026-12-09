@@ -1,7 +1,8 @@
-import { boatCapableEngine, nativeDesktopViewerForBot, openNativeDesktopViewer, type NativeDesktopViewerHandle } from "@/lib/remote-desktop";
+import { nativeDesktopViewerForBot, openNativeDesktopViewer, type NativeDesktopViewerHandle } from "@/lib/remote-desktop";
 import { useEffect, useRef, useState } from "react";
 import { CalendarClock, CalendarDays, Globe, ImageOff, Loader2, Monitor, Plus, X } from "lucide-react";
 
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { useCaptionChrome } from "@/components/DesktopCapabilities";
 import { usePageVisible } from "@/lib/page-visible";
@@ -76,7 +77,7 @@ export function RemoteDesktopPanel({ bot }: { bot: Bot }) {
   const blocked = Boolean(bot.switchingTo || bot.awaitingThreadSnapshot || task?.private);
   const resolvingAuto = !blocked && place === "auto" && autoSurface?.scope !== scope;
   const resolvedSurface = blocked ? null : place === "auto" ? (autoSurface?.scope === scope ? autoSurface.surface : null) : place;
-  const desktopAllowed = !blocked && (resolvedSurface === "cloud" || (resolvedSurface === "vm" && localVmAvailable));
+  const desktopAllowed = !blocked && (resolvedSurface === "cloud" && bot.cloudBackend === "vps" || (resolvedSurface === "vm" && localVmAvailable));
   const frame = desktopAllowed && previewFrame?.scope === scope ? previewFrame.source : null;
   const currentScope = useRef<string | null>(scope); currentScope.current = scope;
   const pageVisible = usePageVisible();
@@ -99,10 +100,6 @@ export function RemoteDesktopPanel({ bot }: { bot: Bot }) {
     .sort((a, b) => Number(b.enabled) - Number(a.enabled) || (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity));
   const activeRoutineRun = state.routineRuns.find(
     (run) => run.botId === bot.id && ["queued", "running", "waiting"].includes(run.status),
-  );
-  const cloudRoutineReady = Boolean(
-    state.config?.box.configured &&
-      boatCapableEngine(state.instances, bot.modelSelection.instanceId)?.snapshot.state === "available",
   );
 
   useEffect(() => {
@@ -292,7 +289,7 @@ export function RemoteDesktopPanel({ bot }: { bot: Bot }) {
           ) : (
             <div className="flex flex-col items-center gap-2 text-ink-secondary">
               <ImageOff size={24} />
-              <span className="text-[11px]">{previewUnavailable ? "Preview unavailable" : "Waiting for preview"}</span>
+              <span className="text-[11px]">{resolvedSurface === "cloud" && bot.cloudBackend !== "vps" ? t("place.view.ccRetired.line") : previewUnavailable ? "Preview unavailable" : "Waiting for preview"}</span>
             </div>
           )}
           {frame && (
@@ -396,7 +393,7 @@ export function RemoteDesktopPanel({ bot }: { bot: Bot }) {
         <RoutineEditor
           bots={[bot]}
           lockedBotId={bot.id}
-          defaultRunOn={cloudRoutineReady ? "cloud" : "maus"}
+          defaultRunOn="maus"
           onClose={() => setCreatingRoutine(false)}
         />
       )}

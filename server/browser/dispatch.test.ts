@@ -14,7 +14,14 @@ function dialogFixture() {
   const tabs = new TabRegistry();
   const tab = tabs.add({ targetId: "dialog-page", closed: false, invalidateRefs: vi.fn(), answerDialog } as unknown as CdpPage, "agent", null);
   const control = new ProfileControl(() => tabs.list());
-  const context = { tabs, control, active: () => tab } as ToolContext;
+  const unexpected = () => { throw new Error("unexpected non-dialog browser operation"); };
+  const context: ToolContext = {
+    tabs, control, active: () => tab, deadline: Date.now() + 15_000,
+    get browser() { return unexpected(); },
+    openTab: async () => unexpected(), closeTab: async () => unexpected(), closeBrowser: async () => unexpected(),
+    pointer: () => undefined, paused: (_tab, work) => work(), health: () => null,
+    secretOnPage: async () => false, saveScreenshot: unexpected, downloads: () => [],
+  };
   const answer = () => executeTool(context, { name: "agent_browser_dialog", input: { accept: true, promptText: "fixture" } });
   return { tab, control, answerDialog, answer };
 }

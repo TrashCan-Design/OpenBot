@@ -21,7 +21,7 @@ export function isComputerPlace(place: EffectivePlace): place is "cloud" | "vm" 
 }
 
 export function placeLabelKey(place: EffectivePlace): LocaleKey {
-  return `place.${place}` as LocaleKey;
+  return place === "cloud" ? "botAccess.cloud.selfHostedVps" : `place.${place}` as LocaleKey;
 }
 
 export function toolPlace(toolName: string, effective: EffectivePlace): Place | null {

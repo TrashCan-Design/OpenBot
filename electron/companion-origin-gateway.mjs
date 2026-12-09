@@ -150,7 +150,8 @@ export function companionOriginHealth(
         response.on("end", () => {
           if (response.statusCode !== 200) return finish(false);
           try {
-            finish(JSON.parse(Buffer.concat(chunks).toString("utf8"))?.app === "openmausbot");
+            const app = JSON.parse(Buffer.concat(chunks).toString("utf8"))?.app;
+            finish(app === "openbot" || app === "openmausbot");
           } catch {
             finish(false);
           }

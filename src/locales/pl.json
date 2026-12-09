@@ -5249,7 +5249,7 @@
   "place.pinnedNoteSimple": "Ten czat jest przypięty do „{place}”.",
   "place.unpinSimple": "Użyj: {place}",
   "place.view.auto.short": "Wybiera za ciebie",
-  "place.view.auto.lineMyCloud": "Używa wbudowanej przeglądarki. W czacie sam uruchamia swój pulpit w chmurze, gdy zadanie wymaga aplikacji na komputer.",
+  "place.view.auto.lineMyCloud": "Używa wbudowanej przeglądarki i skonfigurowanych prywatnych pulpitów, gdy zadanie wymaga aplikacji komputerowych.",
   "place.view.auto.lineDesktop": "Używa wbudowanej przeglądarki, prywatnego pulpitu na tym komputerze lub ekranu tego komputera — zależnie od potrzeb zadania.",
   "place.view.auto.lineLinux": "Używa wbudowanej przeglądarki lub działającego prywatnego pulpitu, gdy zadanie go wymaga.",
   "place.view.autoTeam.short": "Współdzielony",
@@ -5319,7 +5319,7 @@
   "place.action.wake": "Wybudź teraz",
   "place.action.watch": "Obserwuj",
   "place.action.seePlan": "Zobacz swój plan",
-  "place.action.manageComputers": "Zarządzaj pulpitami w chmurze",
+  "place.action.manageComputers": "Ustawienia komputera",
   "place.action.tryAgain": "Spróbuj ponownie",
   "place.action.openMyCloud": "Otwórz Chmurę",
   "place.action.addBoatKey": "Połącz Boat",
@@ -6443,5 +6443,10 @@
   "botAccess.yours.chat": "Możesz rozmawiać z {bot} i zaczynać z nim własne rozmowy. O dostępie decydują osoby, które mogą go edytować.",
   "botAccess.yours.other": "O dostępie decydują osoby, które mogą edytować {bot}.",
   "botAccess.viewOnly": "Możesz wyświetlać {bot}, ale nie rozmawiać z nim.",
-  "botAccess.viewOnlyRoom": "Możesz tylko wyświetlać {bot}, więc możesz czytać ten pokój, ale nie pisać w nim."
+  "botAccess.viewOnlyRoom": "Możesz tylko wyświetlać {bot}, więc możesz czytać ten pokój, ale nie pisać w nim.",
+  "place.view.ccRetired.short": "Niedostępne",
+  "place.view.ccRetired.line": "Zarządzane komputery w chmurze są niedostępne. Wybierz VPS, lokalną maszynę wirtualną lub ten komputer.",
+  "routines.runsOn.unavailable": "Niedostępne miejsce wykonania",
+  "routines.runsOn.currentSetup": "Bieżąca konfiguracja bota",
+  "routines.runsOn.currentSetupHint": "Zachowuje swój model i skonfigurowany komputer, w tym samodzielnie hostowany VPS."
 }

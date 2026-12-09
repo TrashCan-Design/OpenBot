@@ -55,6 +55,7 @@ describe("ACP memory one-shot (generateMemoryText)", () => {
     expect(answer).toBe('[{"text":"The person likes jazz","kind":"preference"}]');
     const session = JSON.parse(readFileSync(`${process.env.FAKE_ACP_DUMP}.session.json`, "utf8"));
     expect(session.mcpServers).toEqual([]);
+    expect(JSON.parse(readFileSync(`${process.env.FAKE_ACP_DUMP}.initialize.json`, "utf8"))).toMatchObject({ clientInfo: { name: "openbot_memory", version: "1" } });
     expect(session.cwd).toMatch(/omb-acp-memory-/);
     expect(existsSync(session.cwd)).toBe(false);
     expect(usage).toEqual([expect.objectContaining({ input: 12, output: 4 })]);

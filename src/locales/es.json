@@ -4851,7 +4851,7 @@
   "place.pinnedNoteSimple": "Este chat está fijado a «{place}».",
   "place.unpinSimple": "Usar {place}",
   "place.view.auto.short": "Elige por ti",
-  "place.view.auto.lineMyCloud": "Usa el navegador integrado. En un chat, inicia su escritorio en la nube por sí solo cuando una tarea necesita apps de escritorio.",
+  "place.view.auto.lineMyCloud": "Usa el navegador integrado y los escritorios privados configurados cuando una tarea necesita aplicaciones de escritorio.",
   "place.view.auto.lineDesktop": "Usa el navegador integrado, un escritorio privado en este equipo o la pantalla de este equipo, según lo que necesite la tarea.",
   "place.view.auto.lineLinux": "Usa el navegador integrado, o un escritorio privado en marcha cuando una tarea lo necesita.",
   "place.view.autoTeam.short": "Compartido",
@@ -4921,7 +4921,7 @@
   "place.action.wake": "Despertarlo ahora",
   "place.action.watch": "Ver",
   "place.action.seePlan": "Ver tu plan",
-  "place.action.manageComputers": "Gestionar los escritorios en la nube",
+  "place.action.manageComputers": "Configuración del equipo",
   "place.action.tryAgain": "Inténtalo de nuevo",
   "place.action.openMyCloud": "Abrir la Cloud",
   "place.action.addBoatKey": "Conectar Boat",
@@ -5630,5 +5630,10 @@
   "botAccess.yours.chat": "Puedes chatear con {bot} y empezar tus propias conversaciones con él. Quienes pueden editarlo eligen quién tiene acceso.",
   "botAccess.yours.other": "Quienes pueden editar {bot} eligen quién tiene acceso.",
   "botAccess.viewOnly": "Puedes ver {bot}, pero no chatear con él.",
-  "botAccess.viewOnlyRoom": "Solo puedes ver {bot}, así que puedes leer este grupo pero no escribir en él."
+  "botAccess.viewOnlyRoom": "Solo puedes ver {bot}, así que puedes leer este grupo pero no escribir en él.",
+  "place.view.ccRetired.short": "No disponible",
+  "place.view.ccRetired.line": "Los equipos administrados en la nube no están disponibles. Elige VPS, una máquina virtual local o este equipo.",
+  "routines.runsOn.unavailable": "Destino no disponible",
+  "routines.runsOn.currentSetup": "Configuración actual del bot",
+  "routines.runsOn.currentSetupHint": "Conserva su modelo y el equipo configurado, incluido un VPS autoalojado."
 }

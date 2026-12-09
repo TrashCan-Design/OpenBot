@@ -154,6 +154,25 @@ function goalRun(options: { solo?: boolean; members?: Array<{ id: string; name: 
 }
 
 describe("one goal-run loop for a room and a one-on-one chat", () => {
+  it("reassigns a parked computer worker through the lead and never replays it after completion", async () => {
+    const goal = goalRun({
+      members: [{ id: "lead", name: "Lead" }, { id: "worker", name: "Worker" }],
+      steps: [
+        settled(envelope({ status: "continue", next: "Worker", instruction: "Use the desktop", detail: "Delegating" })),
+        { ran: false, replyText: "", outcome: "parked", stopReason: "Worker parked waiting for the computer" },
+        settled(envelope({ status: "completed", detail: "Finished without the occupied desktop." })),
+      ],
+    });
+    await goal.done;
+    expect(goal.calls.map(call => [call.bot, call.coordinator])).toEqual([["lead", true], ["worker", false], ["lead", true]]);
+    expect(goal.calls[2]!.instructions).toContain("Worker parked waiting for the computer");
+    expect(goal.calls[2]!.instructions).toContain("Reassign it to another available member");
+    expect(goal.finished).toEqual([{ status: "completed", detail: "Finished without the occupied desktop." }]);
+    await Promise.resolve();
+    expect(goal.calls.filter(call => call.bot === "worker")).toHaveLength(1);
+    expect(goal.run.finished).toBe(true);
+  });
+
   it("in a room of one the bot works in its own turns and finishes on the done marker", async () => {
     const goal = goalRun({
       solo: true,

@@ -3723,7 +3723,7 @@
   "place.pinnedNoteSimple": "此對話已固定在「{place}」。",
   "place.unpinSimple": "使用 {place}",
   "place.view.auto.short": "自動選擇",
-  "place.view.auto.lineMyCloud": "使用內建瀏覽器。在對話中，若任務需要桌面應用程式，會自行啟動其雲端桌面。",
+  "place.view.auto.lineMyCloud": "工作需要桌面應用程式時，使用內建瀏覽器和已設定的私人桌面。",
   "place.view.auto.lineDesktop": "依任務需要，使用內建瀏覽器、這台電腦上的私人桌面，或這台電腦的螢幕。",
   "place.view.auto.lineLinux": "使用內建瀏覽器；任務需要時，則使用執行中的私人桌面。",
   "engines.icon.label": "供應商圖示",
@@ -3975,7 +3975,7 @@
   "place.action.wake": "立即喚醒",
   "place.action.watch": "觀看",
   "place.action.seePlan": "查看你的方案",
-  "place.action.manageComputers": "管理雲端桌面",
+  "place.action.manageComputers": "電腦設定",
   "place.action.tryAgain": "再試一次",
   "place.action.openMyCloud": "開啟 Cloud",
   "place.action.addBoatKey": "連接 Boat",
@@ -4512,5 +4512,10 @@
   "botAccess.yours.chat": "你可以和 {bot} 聊天，也可以和它開始自己的對話。能編輯它的人決定誰有存取權。",
   "botAccess.yours.other": "能編輯 {bot} 的人決定誰有存取權。",
   "botAccess.viewOnly": "你可以檢視 {bot}，但不能和它聊天。",
-  "botAccess.viewOnlyRoom": "你只能檢視 {bot}，所以可以閱讀這個聊天室，但不能在裡面發言。"
+  "botAccess.viewOnlyRoom": "你只能檢視 {bot}，所以可以閱讀這個聊天室，但不能在裡面發言。",
+  "place.view.ccRetired.short": "無法使用",
+  "place.view.ccRetired.line": "受管理的雲端電腦無法使用。請選擇 VPS、本機虛擬機或這台電腦。",
+  "routines.runsOn.unavailable": "無法使用的執行位置",
+  "routines.runsOn.currentSetup": "機器人目前的設定",
+  "routines.runsOn.currentSetupHint": "保留其模型和已設定的電腦，包括自架 VPS。"
 }

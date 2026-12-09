@@ -2033,7 +2033,7 @@
   "place.cloud": "Bureau cloud",
   "place.vm": "Bureau privé",
   "place.offHint": "« Travaille sur » est désactivé pour ce bot. Modifiez-le dans le panneau Écran.",
-  "place.view.auto.lineMyCloud": "Utilise le navigateur intégré. Dans un chat, il démarre son bureau cloud tout seul quand une tâche a besoin d'apps de bureau.",
+  "place.view.auto.lineMyCloud": "Utilise le navigateur intégré et les bureaux privés configurés lorsqu’une tâche nécessite des applications de bureau.",
   "place.view.auto.lineLinux": "Utilise le navigateur intégré, ou un bureau privé en marche quand une tâche en a besoin.",
   "place.view.autoTeam.line": "Utilise {computer}, le bureau cloud que partage ce département.",
   "place.view.ccCannot.line": "{model} ne peut pas utiliser de bureau. Choisissez un modèle qui le peut, comme Claude ou ChatGPT.",
@@ -2061,7 +2061,7 @@
   "place.view.vps.short": "Votre propre machine",
   "place.view.vps.line": "Utilise votre propre machine Linux, connectée en SSH.",
   "place.view.vmCannot.line": "{model} ne peut pas utiliser de bureau privé. Choisissez un modèle qui le peut, comme Claude ou ChatGPT.",
-  "place.action.manageComputers": "Gérer les bureaux cloud",
+  "place.action.manageComputers": "Paramètres de l’ordinateur",
   "place.action.openMyCloud": "Ouvrir le Cloud",
   "place.action.openVmSettings": "Paramètres du bureau privé",
   "place.action.openComputerPanel": "Ouvrir le panneau Écran",
@@ -2681,5 +2681,10 @@
   "botAccess.yours.chat": "Vous pouvez discuter avec {bot} et commencer vos propres conversations avec lui. Les personnes qui peuvent le modifier choisissent qui y a accès.",
   "botAccess.yours.other": "Les personnes qui peuvent modifier {bot} choisissent qui y a accès.",
   "botAccess.viewOnly": "Vous pouvez voir {bot}, mais pas discuter avec lui.",
-  "botAccess.viewOnlyRoom": "Vous pouvez seulement voir {bot} : vous pouvez lire ce salon, mais pas y écrire."
+  "botAccess.viewOnlyRoom": "Vous pouvez seulement voir {bot} : vous pouvez lire ce salon, mais pas y écrire.",
+  "place.view.ccRetired.short": "Indisponible",
+  "place.view.ccRetired.line": "Les ordinateurs cloud gérés sont indisponibles. Choisissez un VPS, une VM locale ou cet ordinateur.",
+  "routines.runsOn.unavailable": "Destination indisponible",
+  "routines.runsOn.currentSetup": "Configuration actuelle du bot",
+  "routines.runsOn.currentSetupHint": "Conserve son modèle et son ordinateur configuré, y compris un VPS auto-hébergé."
 }

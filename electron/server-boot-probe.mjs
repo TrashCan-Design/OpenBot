@@ -4,7 +4,8 @@ export const BOOT_PROBE_INTERVAL_MS = 500;
 
 export const SERVER_BOOT_TIMEOUT_MS = 60_000;
 export const SERVER_LISTENING_GRACE_MS = 180_000;
-const LISTENING_LINE = "openmausbot server on ";
+const LISTENING_LINES = ["openbot server on ", "openmausbot server on "];
+const LISTENING_TAIL_LENGTH = Math.max(...LISTENING_LINES.map((line) => line.length));
 
 export function listeningSignal() {
   let tail = "";
@@ -13,8 +14,8 @@ export function listeningSignal() {
     hear(chunk) {
       if (heard) return;
       const text = tail + chunk;
-      tail = text.slice(-LISTENING_LINE.length);
-      heard = text.includes(LISTENING_LINE);
+      tail = text.slice(-LISTENING_TAIL_LENGTH);
+      heard = LISTENING_LINES.some((line) => text.includes(line));
     },
     heard: () => heard,
   };
@@ -81,7 +82,7 @@ export async function pollServerIdentity({
     const identified =
       res.ok &&
       expectedPid !== undefined &&
-      body?.app === "openmausbot" &&
+      (body?.app === "openbot" || body?.app === "openmausbot") &&
       body.pid === expectedPid &&
       body.static;
     if (!identified) return { outcome: "foreign-owner" };

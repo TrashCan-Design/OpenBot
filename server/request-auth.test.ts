@@ -32,7 +32,7 @@ import {
 } from "./request-auth.ts";
 import { SESSION_TTL_MS, SessionRegistry } from "./sessions.ts";
 
-function request(headers: Record<string, string>, method = "GET"): IncomingMessage {
+function request(headers: Record<string, string | string[]>, method = "GET"): IncomingMessage {
   // SAFETY: the resolver reads only headers and method; a bare object is the whole contract here
   return { headers, method } as unknown as IncomingMessage;
 }
@@ -731,6 +731,23 @@ describe("loopback trust: owner on one person's machine, service on a shared wor
     expect(as("POST", "/api/auth/pairing", "d".repeat(43)).auth).toBeNull();
     expect(as("POST", "/api/auth/pairing", "", null).auth).toBeNull();
     expect(as("POST", "/api/auth/pairing", secret, null).auth).toBeNull();
+  });
+
+  it("prefers primary CLI owner authority and rejects an invalid primary even with a valid legacy header", () => {
+    const secret = "c".repeat(43);
+    const check = (headers: Record<string, string | string[]>, path = "/api/auth/pairing") => resolveRequestAuth(request({ ...local, ...headers }, "POST"), {
+      sessions, cookieName, streamPath: "/api/events", url: new URL(path, "http://x"), loopbackTrust: "service", cliOwnerToken: secret,
+    }).auth;
+    expect(check({ "x-openbot-cli-owner": secret })?.kind).toBe("loopback");
+    expect(check({ "x-openmausbot-cli-owner": secret })?.kind).toBe("loopback");
+    for (const invalid of ["", "wrong", [secret, secret]]) {
+      expect(check({ "x-openbot-cli-owner": invalid, "x-openmausbot-cli-owner": secret })).toBeNull();
+    }
+    expect(check({ "x-openbot-cli-owner": secret }, "/api/config")).toBeNull();
+    const trust = (env: NodeJS.ProcessEnv) => resolveLoopbackTrust({ env, desktopManaged: false, hostedWorkspace: false });
+    expect(trust({ OPENBOT_LOOPBACK_TRUST: "service", OMB_LOOPBACK_TRUST: "owner" })).toMatchObject({ trust: "service", reason: "OPENBOT_LOOPBACK_TRUST" });
+    expect(trust({ OPENBOT_LOOPBACK_TRUST: "invalid", OMB_LOOPBACK_TRUST: "owner" }).trust).toBe("service");
+    expect(trust({ OPENBOT_LOOPBACK_TRUST: "", OMB_LOOPBACK_TRUST: "owner" }).trust).toBe("service");
   });
 });
 
