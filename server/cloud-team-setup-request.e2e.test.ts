@@ -2,13 +2,12 @@
 // member's line in that chat runs as typed and leaves the request waiting; only the presser's next line sets the bot up,
 // and only they can stop it. The engine is the synthetic Claude CLI.
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchCloudSendFixture, type CloudSendFixture, type CloudTeamFixture } from "../scripts/testing/cloud-send-fixture.ts";
 import { personKey } from "./person-key.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
-import { fixtureEngineInputs, fixtureOutputFile, clearFixtureOutput } from "./testing/cloud-engine-fixture.ts";
+import { fixtureOutputFile, clearFixtureOutput } from "./testing/cloud-engine-fixture.ts";
 
 const ENGINE = `process.env.FAKE_CLAUDE_DUMP = process.env.FAKE_CLAUDE_FIXTURE_DIR + "/dump.json";`;
 const OWNER = { email: "olive@acme.test", role: "owner" as const };

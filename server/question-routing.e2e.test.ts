@@ -6,7 +6,7 @@
 // settles it, a restart neither drops nor posts it again, and a question whose turn is gone leaves Needs you and his
 // inbox. The engine is the scripted synthetic Claude CLI, so this proves where things land, not a model's judgement.
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
