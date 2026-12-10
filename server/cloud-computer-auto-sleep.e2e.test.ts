@@ -116,8 +116,9 @@ describe("VPS activity does not schedule cloud computer sleep", () => {
     const vee = await newBot("Vee", { ...model("uses"), computer: "cloud", cloudBackend: "vps" });
     const before = calls.length;
     await api("POST", `/api/bots/${vee.id}/computer/screenshot?threadId=${vee.threadId}`, {});
-    await apiOk("POST", `/api/bots/${vee.id}/computer/control`, { action: "take" });
-    await apiOk("POST", `/api/bots/${vee.id}/computer/control`, { action: "release" });
+    const controlLeaseId = randomUUID();
+    expect(await apiOk("POST", `/api/bots/${vee.id}/computer/control`, { action: "take", controlLeaseId })).toMatchObject({ held: true, owned: true });
+    expect(await apiOk("POST", `/api/bots/${vee.id}/computer/control`, { action: "release", controlLeaseId })).toMatchObject({ held: false, released: true });
     await pause(IDLE_MS * 3);
     expect(calls.slice(before)).toEqual([]);
     const docker = existsSync(dockerLog) ? readFileSync(dockerLog, "utf8") : "";

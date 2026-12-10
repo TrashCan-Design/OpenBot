@@ -421,7 +421,7 @@ describe("Where the bot works", () => {
   it("dispatches exactly what the Advanced picker dispatches for each place", () => {
     const expected = [
       { computer: null },
-      { computer: "cloud", cloudBackend: "vps" },
+      { computer: "cloud", cloudBackend: "vps", vpsDesktopMode: "shared" },
       { computer: "vm" },
       { computer: "local" },
       { computer: "browser", browser: true },
