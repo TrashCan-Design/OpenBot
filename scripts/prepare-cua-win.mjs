@@ -1,6 +1,6 @@
 // Stage the Windows CUA executable and native SDK outside ASAR.
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { build } from "esbuild";
 import { createBackgroundExecutable } from "./cua-windows-background.mjs";
-import { probeCuaBinary, requireCuaBinaryVersion } from "./cua-windows-version.mjs";
+import { boundedOutput, probeCuaBinary, requireCuaBinaryVersion } from "./cua-windows-version.mjs";
 
 if (process.platform !== "win32" || process.arch !== "x64") throw new Error("prepare-cua-win requires Windows x64");
 
@@ -58,12 +58,34 @@ async function officialBinary() {
   }
   const archive = join(cache, release.file);
   await writeFile(archive, bytes);
-  await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-    "Expand-Archive -LiteralPath $env:OMB_CUA_ARCHIVE -DestinationPath $env:OMB_CUA_EXTRACT"], {
-    env: { ...process.env, OMB_CUA_ARCHIVE: archive, OMB_CUA_EXTRACT: cache },
-    timeout: 60_000,
-    windowsHide: true,
-  });
+  const extraction = { code: 0, signal: null, killed: false, stdout: "", stderr: "", error: null };
+  try {
+    Object.assign(extraction, await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      "Expand-Archive -LiteralPath $env:OMB_CUA_ARCHIVE -DestinationPath $env:OMB_CUA_EXTRACT"], {
+      env: { ...process.env, OMB_CUA_ARCHIVE: archive, OMB_CUA_EXTRACT: cache },
+      timeout: 60_000,
+      windowsHide: true,
+    }));
+  } catch (error) {
+    const { code = null, signal = null, killed = false, stdout = "", stderr = "" } = error;
+    Object.assign(extraction, { code, signal, killed, stdout, stderr, error: boundedOutput(error.message) });
+  }
+  extraction.stdout = boundedOutput(extraction.stdout);
+  extraction.stderr = boundedOutput(extraction.stderr);
+  const extracted = await stat(cachedBinary).then(
+    details => ({ exists: true, isFile: details.isFile(), bytes: details.size }),
+    error => ({ exists: false, error: boundedOutput(error.message) }),
+  );
+  const listing = await readdir(cache, { withFileTypes: true }).then(
+    entries => ({ count: entries.length, entries: entries.slice(0, 16).map(entry => ({ name: boundedOutput(entry.name), file: entry.isFile(), directory: entry.isDirectory() })) }),
+    error => ({ error: boundedOutput(error.message) }),
+  );
+  console.log(`CUA Driver extraction: ${JSON.stringify({ archiveSha256: digest, cwd: process.cwd(), cache,
+    expectedBinary: cachedBinary, extraction, extracted, listing })}`);
+  if (extraction.code !== 0 || extraction.signal || extraction.killed || extraction.error) {
+    throw new Error("CUA Driver archive extraction failed; see the extraction diagnostic");
+  }
+  if (!extracted.isFile) throw new Error("CUA Driver archive extraction did not leave the expected executable; see the extraction diagnostic");
   await requireCuaBinaryVersion(cachedBinary, expectedVersion, "Downloaded CUA Driver");
   return cachedBinary;
 }

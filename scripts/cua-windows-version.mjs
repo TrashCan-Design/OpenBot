@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 const outputLimit = 2048;
 
-function boundedOutput(output) {
+export function boundedOutput(output) {
   const text = String(output ?? "");
   return text.length > outputLimit ? `${text.slice(0, outputLimit)}… [truncated]` : text;
 }
