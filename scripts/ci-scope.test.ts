@@ -235,6 +235,10 @@ describe("CI outputs", () => {
   it("names each event's lane: a pull request its areas, main and the merge queue Linux, the rest every platform", () => {
     expect(laneOf("pull_request")).toBe("pr");
     expect(laneOf("push")).toBe("main");
+    expect(laneOf("push", "refs/heads/release/0.1.143")).toBe("full");
+    expect(laneOf("push", "refs/heads/main")).toBe("main");
+    expect(laneOf("push", "refs/heads/release/0.1.144")).toBe("main");
+    expect(laneOf("pull_request", "refs/heads/release/0.1.143")).toBe("pr");
     expect(laneOf("merge_group")).toBe("main");
     for (const event of FULL_LANE_EVENTS) expect(laneOf(event), event).toBe("full");
     expect(FULL_LANE_EVENTS).toEqual(["schedule", "workflow_dispatch"]);
