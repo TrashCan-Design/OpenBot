@@ -2,18 +2,15 @@
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
-import { execFile } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { build } from "esbuild";
 import { createBackgroundExecutable } from "./cua-windows-background.mjs";
-import { boundedOutput, probeCuaBinary, requireCuaBinaryVersion } from "./cua-windows-version.mjs";
+import { boundedOutput, extractCuaArchive, probeCuaBinary, requireCuaBinaryVersion } from "./cua-windows-version.mjs";
 
 if (process.platform !== "win32" || process.arch !== "x64") throw new Error("prepare-cua-win requires Windows x64");
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const run = promisify(execFile);
 const stage = join(root, "dist-native", "cua-win32-x64");
 const sdkEntry = fileURLToPath(import.meta.resolve("@trycua/cua-driver"));
 const sdkRoot = realpathSync(join(dirname(sdkEntry), ".."));
@@ -60,12 +57,7 @@ async function officialBinary() {
   await writeFile(archive, bytes);
   const extraction = { code: 0, signal: null, killed: false, stdout: "", stderr: "", error: null };
   try {
-    Object.assign(extraction, await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-      "Expand-Archive -LiteralPath $env:OMB_CUA_ARCHIVE -DestinationPath $env:OMB_CUA_EXTRACT"], {
-      env: { ...process.env, OMB_CUA_ARCHIVE: archive, OMB_CUA_EXTRACT: cache },
-      timeout: 60_000,
-      windowsHide: true,
-    }));
+    Object.assign(extraction, await extractCuaArchive(archive, cache));
   } catch (error) {
     const { code = null, signal = null, killed = false, stdout = "", stderr = "" } = error;
     Object.assign(extraction, { code, signal, killed, stdout, stderr, error: boundedOutput(error.message) });

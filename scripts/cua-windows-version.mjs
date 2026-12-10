@@ -9,6 +9,17 @@ export function boundedOutput(output) {
   return text.length > outputLimit ? `${text.slice(0, outputLimit)}… [truncated]` : text;
 }
 
+export async function extractCuaArchive(archive, destination, execute = run, environment = process.env) {
+  // PowerShell 7's module path is incompatible with Windows PowerShell 5.1 when inherited through Node.
+  const env = Object.fromEntries(Object.entries(environment).filter(([name]) => name.toUpperCase() !== "PSMODULEPATH"));
+  return execute("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    "$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath $env:OMB_CUA_ARCHIVE -DestinationPath $env:OMB_CUA_EXTRACT"], {
+    env: { ...env, OMB_CUA_ARCHIVE: archive, OMB_CUA_EXTRACT: destination },
+    timeout: 60_000,
+    windowsHide: true,
+  });
+}
+
 export async function probeCuaBinary(candidate, execute = run) {
   let stdout = "", stderr = "", code = 0, signal = null, killed = false, errorMessage = null;
   try {
