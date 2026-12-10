@@ -11,6 +11,7 @@ import { browserBundlePaths } from "./browser-bundle-release.ts";
 import { browserProcessesRunning, browserProcessTree, releaseBrowserProfile, stopBrowserProcesses } from "./browser-processes.ts";
 import { BROWSER_VIEWPORT, viewportArgs, type PageSize } from "./browser-page-size.ts";
 import { browserRuntimeEnv, ownsBrowserViewport } from "./browser-runtime.ts";
+import { browserSocketDirectory, browserSocketEnvironments } from "./browser-sockets.ts";
 import { spawnBotWork } from "./oom-score.ts";
 import { SIGN_IN_PROMPT } from "./system-prompt.ts";
 import { gateChromeSettings } from "./browser/egress/gate.ts";
@@ -118,9 +119,17 @@ async function runningBrowserSessions(binaryPath: string, controlEnv: NodeJS.Pro
   } catch { return null; }
 }
 
-export function runningBrowserSessionNames(binaryPath: string, env: NodeJS.ProcessEnv, timeoutMs = 15_000): Promise<string[] | null> {
-  const controlEnv = daemonControlEnv(env);
-  return controlEnv ? runningBrowserSessions(binaryPath, controlEnv, Date.now() + timeoutMs) : Promise.resolve(null);
+export async function runningBrowserSessionNames(binaryPath: string, env: NodeJS.ProcessEnv, timeoutMs = 15_000): Promise<string[] | null> {
+  const deadline = Date.now() + timeoutMs;
+  const sessions = new Set<string>();
+  for (const [index, candidate] of browserSocketEnvironments(env).entries()) {
+    if (index > 0 && !existsSync(browserSocketDirectory(candidate))) continue;
+    const controlEnv = daemonControlEnv(candidate);
+    const running = controlEnv ? await runningBrowserSessions(binaryPath, controlEnv, deadline) : null;
+    if (!running) return null;
+    for (const session of running) sessions.add(session);
+  }
+  return [...sessions];
 }
 
 const closingBrowsers = new Map<string, Promise<boolean>>();
@@ -130,7 +139,14 @@ export function closeBrowserSession(binaryPath: string, env: NodeJS.ProcessEnv, 
   const session = env.AGENT_BROWSER_SESSION;
   if (!session || !/^[A-Za-z0-9_.-]{1,96}$/.test(session)) return Promise.resolve(false);
   const key = browserDaemonFile(env, ".pid");
-  const attempt = (closingBrowsers.get(key) ?? Promise.resolve(true)).then(() => closeOnce(binaryPath, env, session, timeoutMs)).catch(() => false).finally(() => {
+  const attempt = (closingBrowsers.get(key) ?? Promise.resolve(true)).then(async () => {
+    let closed = true;
+    for (const [index, candidate] of browserSocketEnvironments(env).entries()) {
+      if (index > 0 && !existsSync(browserDaemonFile(candidate, ".pid"))) continue;
+      closed = await closeOnce(binaryPath, candidate, session, timeoutMs) && closed;
+    }
+    return closed;
+  }).catch(() => false).finally(() => {
     if (closingBrowsers.get(key) === attempt) closingBrowsers.delete(key);
   });
   closingBrowsers.set(key, attempt);
@@ -195,11 +211,7 @@ export async function inRunningBrowser(binaryPath: string, env: NodeJS.ProcessEn
  * AGENT_BROWSER_SOCKET_DIR, else `$XDG_RUNTIME_DIR/agent-browser` or `~/.agent-browser`, plus `namespaces/<name>/run`. */
 export function browserDaemonFile(env: NodeJS.ProcessEnv, suffix: ".pid" | ".stream"): string {
   const session = env.AGENT_BROWSER_SESSION ?? "";
-  if (env.AGENT_BROWSER_SOCKET_DIR) return join(env.AGENT_BROWSER_SOCKET_DIR, `${session}${suffix}`);
-  const home = (process.platform === "win32" ? env.USERPROFILE : env.HOME) || homedir();
-  const base = env.XDG_RUNTIME_DIR ? join(env.XDG_RUNTIME_DIR, "agent-browser") : join(home, ".agent-browser");
-  const namespace = env.AGENT_BROWSER_NAMESPACE;
-  return join(namespace ? join(base, "namespaces", namespace, "run") : base, `${session}${suffix}`);
+  return join(browserSocketDirectory(env), `${session}${suffix}`);
 }
 
 function portInFile(path: string): number[] {
@@ -211,9 +223,11 @@ function portInFile(path: string): number[] {
 
 /** The stream servers of this machine's agent-browser daemons: agent-browser 0.37 upgrades a WebSocket from any origin. */
 export function agentBrowserStreamPorts(env: NodeJS.ProcessEnv = browserRuntimeEnv({ AGENT_BROWSER_SESSION: "omb" })): number[] {
-  const directory = dirname(browserDaemonFile(env, ".stream"));
-  try { return readdirSync(directory).filter((name) => name.endsWith(".stream")).flatMap((name) => portInFile(join(directory, name))); }
-  catch { return []; }
+  return browserSocketEnvironments(env).flatMap((candidate) => {
+    const directory = browserSocketDirectory(candidate);
+    try { return readdirSync(directory).filter((name) => name.endsWith(".stream")).flatMap((name) => portInFile(join(directory, name))); }
+    catch { return []; }
+  });
 }
 
 /** The DevTools ports of the Chromes agent-browser launched: on the temporary profiles it creates in the temp folder, and
@@ -592,6 +606,7 @@ export function agentBrowserIntegration(input: {
     AGENT_BROWSER_CONFIG: managedBrowserConfigPath(browserRuntimeEnv({
       ...(sourceEnv.HOME ? { HOME: sourceEnv.HOME } : {}),
       ...(sourceEnv.USERPROFILE ? { USERPROFILE: sourceEnv.USERPROFILE } : {}),
+      ...(sourceEnv.AGENT_BROWSER_NAMESPACE ? { AGENT_BROWSER_NAMESPACE: sourceEnv.AGENT_BROWSER_NAMESPACE } : {}),
     })),
   };
   // Headless on a displayless Linux host; an explicit AGENT_BROWSER_HEADED=0 also brings back headless a daemon that kept a headed launch config.
@@ -614,6 +629,10 @@ export function agentBrowserIntegration(input: {
   // MCP clients may filter the parent env, so the Chrome path is carried explicitly, without unrelated secrets or flags.
   for (const name of ["PATH", "AGENT_BROWSER_EXECUTABLE_PATH"] as const) {
     if (sourceEnv[name]) env[name] = sourceEnv[name];
+  }
+  const runtimeEnv = browserRuntimeEnv({ ...sourceEnv, AGENT_BROWSER_SESSION: input.session });
+  for (const name of ["HOME", "USERPROFILE", "XDG_RUNTIME_DIR", "AGENT_BROWSER_SOCKET_DIR", "AGENT_BROWSER_NAMESPACE"] as const) {
+    if (runtimeEnv[name]) env[name] = runtimeEnv[name];
   }
   const bundle = packagedBrowser({ env: sourceEnv, platform: input.platform, arch: input.arch });
   if (!env.AGENT_BROWSER_EXECUTABLE_PATH && bundle && resolve(input.binaryPath) === bundle.engine && completePackage(bundle, existsSync)) {
