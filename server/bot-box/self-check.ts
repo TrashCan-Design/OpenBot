@@ -6,12 +6,12 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { connect } from "node:net";
+import { connect, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
 import { engineInstallRoots, npmEnginesPrefix } from "../engine-roots.ts";
-import { BOX_PROBE_SCRIPT, BoxRunner, BOX_BROKER_PORT, BOX_EGRESS_PORT, defaultCodeRoots, type BoxChecks } from "./box.ts";
+import { BOX_PROBE_SCRIPT, BoxRunner, defaultCodeRoots, type BoxChecks } from "./box.ts";
 import { closeSync, existsSync } from "node:fs";
 import type { BridgeTools } from "./bridge.ts";
 import { openCredentialBroker } from "./broker.ts";
@@ -105,6 +105,12 @@ export async function runBoxSelfCheck(options: SelfCheckOptions): Promise<SelfCh
   await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   await new Promise<void>((resolve) => privateServer.listen(0, "127.0.0.1", resolve));
   const serverPort = (upstream.address() as { port: number }).port, privatePort = (privateServer.address() as { port: number }).port;
+  const reservations = await Promise.all(Array.from({ length: 3 }, async () => {
+    const listener = createNetServer();
+    await new Promise<void>((resolve, reject) => { listener.once("error", reject); listener.listen(0, "127.0.0.1", resolve); });
+    return listener;
+  }));
+  const [egressPort, harnessPort, brokerPort] = reservations.map((listener) => (listener.address() as { port: number }).port) as [number, number, number];
   const egressSocket = join(sockets, "egress.sock"), harnessSocket = join(sockets, "harness.sock"), brokerSocket = join(sockets, "broker.sock");
   const egress = await openBoxEgressGate({ socketPath: egressSocket });
   const harness = await openHarnessGate({ socketPath: harnessSocket, port: serverPort });
@@ -116,21 +122,21 @@ export async function runBoxSelfCheck(options: SelfCheckOptions): Promise<SelfCh
   if (publicTarget && (await hostConnect(egressSocket, publicTarget)) !== "200") { skipped.push("egress-public-allowed"); publicTarget = null; }
 
   const bridges: BoxBridge[] = [
-    { name: "egress", port: BOX_EGRESS_PORT, socket: egressSocket },
-    { name: "harness", port: serverPort, socket: harnessSocket },
-    ...(credentials ? [{ name: "broker", port: BOX_BROKER_PORT, socket: brokerSocket }] : []),
+    { name: "egress", port: egressPort, socket: egressSocket },
+    { name: "harness", port: harnessPort, socket: harnessSocket },
+    ...(credentials ? [{ name: "broker", port: brokerPort, socket: brokerSocket }] : []),
   ];
   const runner = new BoxRunner({
     bwrap: options.bwrap, bridge: options.bridge, denyEnv: options.denyEnv,
     setup: { dataDir: data, home, codeRoots: options.codeRoots ?? defaultCodeRoots(), engineRoots: engineInstallRoots(data), bridges, mutate: options.mutate },
-    broker: credentials ? { port: BOX_BROKER_PORT, mintForProcess: credentials.mintForProcess, revoke: credentials.revoke } : null,
+    broker: credentials ? { port: brokerPort, mintForProcess: credentials.mintForProcess, revoke: credentials.revoke } : null,
+    egressPort,
     seccompFile: options.seccompFile ?? null,
   });
-  const isolatedNet = !options.mutate?.has("share-net");
   const spec: ProbeSpec = {
     dataDir: data, cwd, botFolder, messagesDb: join(data, "messages.db"), configJson: join(data, "config.json"), serverFiles,
     otherWorkspace, otherTaskWorkspace: otherTask, engine: { bin: engineBin, name: engineName, says: engineSays }, marker, canaryPid: canary.pid ?? 0, serverPid: process.pid, hostTmpFile,
-    harnessPort: serverPort, egressPort: BOX_EGRESS_PORT, privatePort, publicTarget, isolatedNet,
+    harnessPort, egressPort, privatePort, publicTarget,
     // Checked whenever a filter is in the setup: the no-seccomp mutation leaves it out of the box, so the check must fail.
     seccomp: Boolean(options.seccompFile),
   };
@@ -144,8 +150,9 @@ export async function runBoxSelfCheck(options: SelfCheckOptions): Promise<SelfCh
       ...(credentials ? { ANTHROPIC_API_KEY: brokerKey, ANTHROPIC_BASE_URL: `http://127.0.0.1:${serverPort}/v1` } : {}),
     },
   });
-  if (credentials && wrapped.token) spec.broker = { port: BOX_BROKER_PORT, token: wrapped.token, provider: "anthropic", path: "/messages", keyNames: ["ANTHROPIC_API_KEY"], marker: brokerKey };
+  if (credentials && wrapped.token) spec.broker = { port: brokerPort, token: wrapped.token, provider: "anthropic", path: "/messages", keyNames: ["ANTHROPIC_API_KEY"], marker: brokerKey };
   wrapped.env[PROBE_SPEC_ENV] = JSON.stringify(spec);
+  await Promise.all(reservations.map((listener) => new Promise<void>((resolve) => listener.close(() => resolve()))));
   let stdout = "", stderr = "";
   const results = await new Promise<ProbeResult[] | string>((resolve) => {
     const child = spawn(wrapped.command, wrapped.args, { env: wrapped.env, stdio: ["ignore", "pipe", "pipe", ...wrapped.extraFds] });

@@ -154,11 +154,33 @@ internal fun browseDiscoveryFlow(
     stopResolves: () -> Unit = {},
     hostAddress: (NsdServiceInfo) -> String?,
     failureMessage: (Int) -> String,
+): Flow<DiscoveryState> = browseDiscoveryFlow(
+    serviceTypes = listOf(serviceType),
+    acquireMulticastLock = acquireMulticastLock,
+    startBrowse = { _, listener -> startBrowse(listener) },
+    stopBrowse = stopBrowse,
+    resolveService = resolveService,
+    stopResolves = stopResolves,
+    hostAddress = hostAddress,
+    failureMessage = failureMessage,
+)
+
+internal fun browseDiscoveryFlow(
+    serviceTypes: List<String>,
+    acquireMulticastLock: () -> MulticastLockHandle?,
+    startBrowse: (String, NsdManager.DiscoveryListener) -> Unit,
+    stopBrowse: (NsdManager.DiscoveryListener) -> Unit,
+    resolveService: (NsdServiceInfo, (NsdServiceInfo?) -> Unit) -> Unit,
+    stopResolves: () -> Unit = {},
+    hostAddress: (NsdServiceInfo) -> String?,
+    failureMessage: (Int) -> String,
 ): Flow<DiscoveryState> = callbackFlow {
-    // Per-collection: acquire here, not at Flow construction.
     val multicastLock = acquireMulticastLock()
     val resolved = ConcurrentHashMap<String, DiscoveredService>()
-    var browsing = false
+    val serviceSourceTypes = ConcurrentHashMap<String, MutableSet<String>>()
+    val activeTypes = ConcurrentHashMap.newKeySet<String>()
+    val activeListeners = ConcurrentHashMap<String, NsdManager.DiscoveryListener>()
+    val attempts = ConcurrentHashMap<String, Int>()
     var failure: String? = null
     var lockReleased = false
 
@@ -169,6 +191,7 @@ internal fun browseDiscoveryFlow(
     }
 
     fun emit() {
+        val browsing = activeTypes.isNotEmpty()
         val found = resolved.values.sortedBy { it.name.lowercase() }
         trySend(
             DiscoveryState.Active(
@@ -182,15 +205,14 @@ internal fun browseDiscoveryFlow(
 
     trySend(DiscoveryState.Active(browsing = false, found = emptyList()))
 
-    var attempts = 0
-    var started = false
-    // Assigned below; the listener needs to reach the starter to retry, and the
-    // starter needs to build a listener.
-    var startAttempt: (() -> Unit)? = null
-
     fun terminal(message: String) {
         failure = message
         emit()
+        for ((_, listener) in activeListeners) {
+            runCatching { stopBrowse(listener) }
+        }
+        activeListeners.clear()
+        stopResolves()
         releaseLockOnce()
         close()
     }
@@ -206,6 +228,10 @@ internal fun browseDiscoveryFlow(
                 }
                 return@resolveService
             }
+            val serviceType = info.serviceType ?: ""
+            serviceSourceTypes.compute(info.serviceName) { _, types ->
+                (types ?: ConcurrentHashMap.newKeySet()).apply { add(serviceType) }
+            }
             resolved[info.serviceName] = DiscoveredService(
                 name = info.serviceName,
                 host = hostAddress(info),
@@ -215,86 +241,105 @@ internal fun browseDiscoveryFlow(
         }
     }
 
-    fun newListener(): NsdManager.DiscoveryListener = object : NsdManager.DiscoveryListener {
+    fun newListener(type: String): NsdManager.DiscoveryListener = object : NsdManager.DiscoveryListener {
         override fun onDiscoveryStarted(regType: String) {
-            browsing = true
+            activeTypes.add(type)
             failure = null
             emit()
         }
 
         override fun onServiceFound(service: NsdServiceInfo) {
-            if (service.serviceType != serviceType && !service.serviceType.contains("openmausbot")) {
+            val matches = serviceTypes.any { t ->
+                service.serviceType == t || service.serviceType.contains(t.trim('.'))
+            } || service.serviceType.contains("openbot") || service.serviceType.contains("openmausbot")
+            if (!matches) {
                 return
             }
             attemptResolve(service, attemptsSoFar = 1)
         }
 
         override fun onServiceLost(service: NsdServiceInfo) {
-            resolved.remove(service.serviceName)
-            emit()
+            val types = serviceSourceTypes[service.serviceName]
+            types?.remove(service.serviceType)
+            if (types.isNullOrEmpty()) {
+                serviceSourceTypes.remove(service.serviceName)
+                resolved.remove(service.serviceName)
+                emit()
+            }
         }
 
         override fun onDiscoveryStopped(regType: String) {
-            browsing = false
+            activeListeners.remove(type)
+            activeTypes.remove(type)
             emit()
         }
 
         override fun onStartDiscoveryFailed(regType: String, errorCode: Int) {
-            browsing = false
-            // This listener never registered, so nothing is left to stop.
-            started = false
-            if (!DiscoveryRetry.canRetry(attempts, errorCode)) {
-                // No active browse — drop the lock and close so the collector
-                // cannot hold a multicast wake for the screen lifetime.
-                terminal(failureMessage(errorCode))
+            activeListeners.remove(type)
+            activeTypes.remove(type)
+            val currentAttempts = attempts[type] ?: 0
+            if (!DiscoveryRetry.canRetry(currentAttempts, errorCode)) {
+                if (activeTypes.isEmpty() && activeListeners.isEmpty()) {
+                    terminal(failureMessage(errorCode))
+                } else {
+                    emit()
+                }
                 return
             }
-            attempts += 1
-            failure = DiscoveryRetry.RETRYING
+            val nextAttempt = currentAttempts + 1
+            attempts[type] = nextAttempt
+            if (activeTypes.isEmpty()) {
+                failure = DiscoveryRetry.RETRYING
+            }
             emit()
             launch {
-                delay(DiscoveryRetry.delayFor(attempts))
-                // Leaving the screen during the backoff cancels this scope, so a
-                // retry never outlives the collector.
-                startAttempt?.invoke()
+                delay(DiscoveryRetry.delayFor(nextAttempt))
+                startType(type)
             }
         }
 
         override fun onStopDiscoveryFailed(regType: String, errorCode: Int) {
-            browsing = false
-            failure = failureMessage(errorCode)
+            activeListeners.remove(type)
+            activeTypes.remove(type)
+            if (activeTypes.isEmpty()) {
+                failure = failureMessage(errorCode)
+            }
             emit()
         }
     }
 
-    var activeListener: NsdManager.DiscoveryListener? = null
-    startAttempt = {
-        // A fresh listener per attempt, as iOS builds a fresh browser: a listener
-        // the framework has already rejected must not be handed back to it.
-        val listener = newListener()
-        activeListener = listener
+    fun startType(type: String) {
+        val listener = newListener(type)
+        activeListeners[type] = listener
         try {
-            startBrowse(listener)
-            started = true
+            startBrowse(type, listener)
         } catch (error: SecurityException) {
-            started = false
+            activeListeners.remove(type)
             terminal(
                 "Local Network access is off. Enable nearby devices permission, " +
                     "or enter a Tailscale address below.",
             )
         } catch (error: Exception) {
-            started = false
-            terminal(
-                error.message
-                    ?: "Local discovery isn't available right now. " +
-                    "Enter the address shown in Phone settings below.",
-            )
+            activeListeners.remove(type)
+            if (activeListeners.isEmpty() && activeTypes.isEmpty()) {
+                terminal(
+                    error.message
+                        ?: "Local discovery isn't available right now. " +
+                        "Enter the address shown in Phone settings below.",
+                )
+            }
         }
     }
-    startAttempt.invoke()
+
+    for (type in serviceTypes) {
+        startType(type)
+    }
 
     awaitClose {
-        if (started) activeListener?.let { runCatching { stopBrowse(it) } }
+        for ((_, listener) in activeListeners) {
+            runCatching { stopBrowse(listener) }
+        }
+        activeListeners.clear()
         stopResolves()
         releaseLockOnce()
     }
@@ -415,8 +460,10 @@ interface CompanionDiscovery {
  */
 class NsdDiscovery(
     context: Context,
-    private val serviceType: String = SERVICE_TYPE,
+    private val serviceTypes: List<String> = SERVICE_TYPES,
 ) : CompanionDiscovery {
+    constructor(context: Context, serviceType: String) : this(context, listOf(serviceType))
+
     private val appContext = context.applicationContext
     private val nsdManager = appContext.getSystemService(NsdManager::class.java)
     private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -447,10 +494,10 @@ class NsdDiscovery(
         // nothing even when NEARBY_WIFI_DEVICES is granted. Acquire only when
         // the cold Flow is collected so close→reopen gets a fresh held lock.
         return browseDiscoveryFlow(
-            serviceType = serviceType,
+            serviceTypes = serviceTypes,
             acquireMulticastLock = ::acquireMulticastLock,
-            startBrowse = { listener ->
-                nsdManager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+            startBrowse = { type, listener ->
+                nsdManager.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener)
             },
             stopBrowse = { listener ->
                 nsdManager.stopServiceDiscovery(listener)
@@ -529,7 +576,9 @@ class NsdDiscovery(
     }
 
     companion object {
-        const val SERVICE_TYPE = "_openmausbot._tcp."
+        const val SERVICE_TYPE = "_openbot._tcp."
+        const val LEGACY_SERVICE_TYPE = "_openmausbot._tcp."
+        val SERVICE_TYPES = listOf(SERVICE_TYPE, LEGACY_SERVICE_TYPE)
         const val MULTICAST_LOCK_TAG = "openmausbot-nsd"
     }
 }
