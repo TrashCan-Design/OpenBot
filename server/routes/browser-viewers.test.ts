@@ -50,6 +50,7 @@ interface Fixture {
   answers: Array<{ owner: string; chooser: string; files: Array<{ name: string; text: string }> }>;
   /** Uploads that reached the check for an offered picker. */
   pickerChecks: number;
+  pickerOpen: boolean;
   /** The v1 views opened, by the view each asked to carry on from. */
   resumes: Array<string | null | undefined>;
   /** The person each v1 view was opened for. */
@@ -78,7 +79,7 @@ async function serve({ attach, current = () => true, download, audience = () => 
   download?: (id: string) => Download | undefined;
   audience?: (threadId: string | null) => Audience | null;
 } = {}): Promise<Fixture> {
-  const fixture = { origin: "", attachments: [], inputs: [], answers: [], pickerChecks: 0, resumes: [], people: [], sizes: [], opened: [], checked: [], dataDir: mkdtempSync(join(tmpdir(), "omb-browser-viewers-")) } as unknown as Fixture;
+  const fixture = { origin: "", attachments: [], inputs: [], answers: [], pickerChecks: 0, pickerOpen: true, resumes: [], people: [], sizes: [], opened: [], checked: [], dataDir: mkdtempSync(join(tmpdir(), "omb-browser-viewers-")) } as unknown as Fixture;
   folders.push(fixture.dataDir);
   const viewer = { id: "viewer", input: async (message: unknown) => { fixture.inputs.push(message); }, close: async () => {} } as unknown as Viewer;
   const service = {
@@ -110,7 +111,7 @@ async function serve({ attach, current = () => true, download, audience = () => 
       },
       fileChooserOffered: (_browser, _owner, chooser) => {
         fixture.pickerChecks++;
-        return chooser === "chooser-1";
+        return chooser === "chooser-1" && fixture.pickerOpen;
       },
       answerFileChooser: async (_browser, owner, chooser, paths) => {
         fixture.answers.push({ owner, chooser, files: paths.map((path) => ({ name: basename(path), text: readFileSync(path, "utf8") })) });
@@ -338,6 +339,21 @@ describe("the v1 live view", () => {
 });
 
 describe("the page's file picker and downloads", () => {
+  it("returns the closed picker's refusal when a multipart upload reuses its connection", async () => {
+    const fixture = await serve();
+    const body = new FormData();
+    body.append("file", new File(["hello"], "notes.txt", { type: "text/plain" }));
+    const upload = () => fetch(`http://${fixture.origin}/api/bots/pepper/browser/upload?chooser=chooser-1`, { method: "POST", body });
+    expect((await upload()).status).toBe(204);
+    fixture.pickerOpen = false;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const response = await upload();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "The page's file picker is no longer open." });
+    expect(fixture.answers).toHaveLength(1);
+    expect(readdirSync(join(fixture.dataDir, "browser-uploads"))).toHaveLength(1);
+  });
+
   it.each(["linux", "darwin", "win32"])("passes uploaded bytes to the page's open picker on %s, which only its current id answers", async (platform) => {
     const fixture = await serve();
     vi.stubGlobal("process", { ...process, platform });
@@ -365,6 +381,26 @@ describe("the page's file picker and downloads", () => {
     const answered = new Promise<number>((resolve) => body.once("response", (res) => { res.resume(); resolve(res.statusCode!); }));
     body.write(Buffer.alloc(64 * 1024));
     expect(await answered).toBe(409);
+    body.destroy();
+    expect(fixture.answers).toEqual([]);
+    expect(existsSync(join(fixture.dataDir, "browser-uploads"))).toBe(false);
+  });
+
+  it("closes a refused upload that stalls within the small-body allowance", async () => {
+    const fixture = await serve();
+    const [host, port] = fixture.origin.split(":");
+    const body = request({ host, port: Number(port), method: "POST", path: "/api/bots/pepper/browser/upload?chooser=bogus", headers: { "content-type": "multipart/form-data; boundary=x", "content-length": "128" } });
+    const answered = new Promise<IncomingMessage>((resolve, reject) => {
+      body.once("response", resolve);
+      body.once("error", reject);
+    });
+    body.write("x");
+    const response = await answered;
+    expect(response.statusCode).toBe(409);
+    expect(response.headers.connection).toBe("close");
+    const chunks: Buffer[] = [];
+    for await (const chunk of response) chunks.push(chunk);
+    expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual({ error: "The page's file picker is no longer open." });
     body.destroy();
     expect(fixture.answers).toEqual([]);
     expect(existsSync(join(fixture.dataDir, "browser-uploads"))).toBe(false);
