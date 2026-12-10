@@ -226,6 +226,13 @@ describe("container images", () => {
     expect(evaluate(workflow.jobs.publish.if, { github: { event_name: event, ref } })).toBe(publishes);
   });
 
+  it("checks tunnel lockout for one verified client while varying untrusted headers", () => {
+    const smoke = workflow.jobs["build-and-smoke"].steps.find((step: { name?: string }) => step.name?.startsWith("Cloud home on an own server")).run;
+    expect(smoke).toContain("for i in $(seq 1 10); do\n  expect_status 401 bad_pair_from_tunnel own -H 'Cf-Connecting-IP: 198.51.100.201' -H \"Fly-Client-IP: 203.0.113.$i\"");
+    expect(smoke).toContain("expect_status 429 bad_pair_from_tunnel own -H 'Cf-Connecting-IP: 198.51.100.201' -H 'Fly-Client-IP: 203.0.113.202'");
+    expect(smoke).toContain("expect_status 401 bad_pair_from_tunnel own -H 'Cf-Connecting-IP: 198.51.100.202'");
+  });
+
   it("builds Cloud home from the same Dockerfile in CI, with its own layer cache", () => {
     const smoke = workflow.jobs["build-and-smoke"].steps.map((step: { run?: string }) => step.run ?? "").join("\n");
     expect(smoke).toContain("docker build --target cloud-home --build-arg CLOUD_HOME_ENGINES= -t omb-cloud-home:ci .");

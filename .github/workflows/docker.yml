@@ -331,9 +331,12 @@ jobs:
           # The tunnel does name the client, so the person behind it is not locked out with the port's peer; Fly's header names nobody.
           expect_status 401 bad_pair_from_tunnel own -H 'Cf-Connecting-IP: 198.51.100.200'
           expect_status 401 bad_pair_from_tunnel own -H 'Fly-Client-IP: 203.0.113.200'
-          for i in $(seq 1 9); do bad_pair_from_tunnel own -H 'Fly-Client-IP: 203.0.113.201' >/dev/null; done
-          expect_status 401 bad_pair_from_tunnel own -H 'Cf-Connecting-IP: 198.51.100.201'
-          expect_status 429 bad_pair_from_tunnel own -H 'Fly-Client-IP: 203.0.113.202'
+          for i in $(seq 1 10); do
+            expect_status 401 bad_pair_from_tunnel own -H 'Cf-Connecting-IP: 198.51.100.201' -H "Fly-Client-IP: 203.0.113.$i"
+          done
+          expect_status 429 bad_pair_from_tunnel own -H 'Cf-Connecting-IP: 198.51.100.201' -H 'Fly-Client-IP: 203.0.113.202'
+          expect_status 401 bad_pair_from_tunnel own -H 'Cf-Connecting-IP: 198.51.100.202'
+          expect_status 401 bad_pair_from_tunnel own -H 'Fly-Client-IP: 203.0.113.202'
 
           # Fly: the proxy's private address names the client in Fly-Client-IP, exactly as before.
           run_home fly omb-fly-ci 18082 -e FLY_APP_NAME=omb-t-ci

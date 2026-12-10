@@ -174,6 +174,7 @@ jobs:
           yes | "$sdk_manager" --sdk_root="$sdk_root" --licenses
           license_status=("${PIPESTATUS[@]}")
           set -e
+          printf 'Android license command exit: sdkmanager=%s yes=%s\n' "${license_status[1]}" "${license_status[0]}"
           [ "${license_status[1]}" -eq 0 ] || exit "${license_status[1]}"
           if [ "${license_status[0]}" -ne 0 ] && [ "${license_status[0]}" -ne 141 ]; then
             exit "${license_status[0]}"
