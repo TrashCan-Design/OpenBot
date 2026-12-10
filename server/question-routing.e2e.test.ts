@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchCloudSendFixture, type CloudSendFixture, type CloudTeamFixture } from "../scripts/testing/cloud-send-fixture.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
+import { fixtureEngineInputs, fixtureOutputRows } from "./testing/cloud-engine-fixture.ts";
 
 const MARCO = { email: "marco@acme.test", role: "owner" as const };
 const SETTLED = "Your downstream room requests have settled.";
@@ -34,15 +35,14 @@ let marco = "";
 let fuchs: Bot, dachs: Bot, otter: Bot;
 let inbox = "";
 
-const file = (name: string) => join(team.home, name);
+const file = (name: string) => join(fixtureEngineInputs(team.home), name);
 const plan: Record<string, { script: unknown[] }> = {};
 const script = (botId: string, ...entries: unknown[]) => {
   (plan[botId] ??= { script: [] }).script.push(...entries);
   writeFileSync(file("room-plan.json"), JSON.stringify(plan));
 };
 const turns = (botId: string): Array<{ planKey?: string; prompt: unknown }> => {
-  const path = file("room-plan.json.evidence.jsonl");
-  return existsSync(path) ? readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((turn) => turn.botId === botId) : [];
+  return fixtureOutputRows<{ botId: string; threadId: string; planKey?: string; prompt: unknown }>(team.home, "room-plan.json.evidence.jsonl", { botId });
 };
 const keys = (botId: string, job: string) => turns(botId).map((turn) => turn.planKey).filter((key) => key?.startsWith(job));
 const told = (botId: string, key: string) => JSON.stringify(turns(botId).find((turn) => turn.planKey === key)?.prompt ?? "");

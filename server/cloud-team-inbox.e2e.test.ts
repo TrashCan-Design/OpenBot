@@ -15,6 +15,7 @@ import { launchCloudSendFixture, type CloudSendFixture, type CloudTeamFixture } 
 import { personKey } from "./person-key.ts";
 import { startBrokerFake, type BrokerFake } from "./testing/broker-fake.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
+import { fixtureEngineInputs, fixtureOutputFile, clearFixtureOutput } from "./testing/cloud-engine-fixture.ts";
 
 const CLEO = { email: "cleo@acme.test", role: "owner" as const };
 const BEN = { email: "ben@acme.test", role: "member" as const };
@@ -48,7 +49,7 @@ const streams: AbortController[] = [];
 const sockets: Socket[] = [];
 let bens: Frame[] = [], cleos: Frame[] = [];
 
-const file = (name: string) => join(team.home, name);
+const file = (name: string) => join(fixtureEngineInputs(team.home), name);
 const script = (calls: unknown[] | null, reply = "Done.") => {
   if (calls) writeFileSync(file("tool-calls.json"), JSON.stringify(calls)); else rmSync(file("tool-calls.json"), { force: true });
   writeFileSync(file("reply.txt"), reply);
@@ -80,10 +81,10 @@ async function until(done: () => Promise<boolean> | boolean, timeoutMs = 60_000)
 }
 /** As `token`, one message to `bot` in `threadId`, through the bot's settled turn. */
 async function turn(token: string, bot: Bot, threadId: string, text: string) {
-  rmSync(file("dump.json"), { force: true });
+  clearFixtureOutput(team.home, "dump.json", { botId: bot.id, threadId });
   const sent = await team.as(token, "POST", `/api/bots/${bot.id}/messages`, { text, threadId });
   expect(sent.status, JSON.stringify(sent.body)).toBe(202);
-  await until(() => existsSync(file("dump.json")));
+  await until(() => existsSync(fixtureOutputFile(team.home, "dump.json", { botId: bot.id, threadId })));
   await until(async () => await idle() && (await messages(token, threadId)).rows.some((row) => row.role === "bot" && row.kind === "text" && row.text === readFileSync(file("reply.txt"), "utf8")));
 }
 function listen(token: string): Frame[] {
@@ -130,12 +131,12 @@ async function askedOfBen(ask: (requestId: string) => Record<string, unknown>) {
   await until(idle);
   writeFileSync(file("hang-mode"), "");
   rmSync(file("release"), { force: true });
-  rmSync(file("dump.json"), { force: true });
+  clearFixtureOutput(team.home, "dump.json", { botId: reporter.id, threadId: reporter.threadId });
   const sent = await team.as(cleo, "POST", `/api/bots/${reporter.id}/messages`, { text: "Clean the build", threadId: reporter.threadId });
   expect(sent.status, JSON.stringify(sent.body)).toBe(202);
   const socketPath = await expect.poll(() => {
-    try { return JSON.parse(readFileSync(file("dump.json"), "utf8")).mcpConfig?.mcpServers?.ogb?.args?.[1] as string | undefined; } catch { return undefined; }
-  }, { timeout: 20_000 }).toEqual(expect.any(String)).then(() => JSON.parse(readFileSync(file("dump.json"), "utf8")).mcpConfig.mcpServers.ogb.args[1] as string);
+    try { return JSON.parse(readFileSync(fixtureOutputFile(team.home, "dump.json", { botId: reporter.id, threadId: reporter.threadId }), "utf8")).mcpConfig?.mcpServers?.ogb?.args?.[1] as string | undefined; } catch { return undefined; }
+  }, { timeout: 20_000 }).toEqual(expect.any(String)).then(() => JSON.parse(readFileSync(fixtureOutputFile(team.home, "dump.json", { botId: reporter.id, threadId: reporter.threadId }), "utf8")).mcpConfig.mcpServers.ogb.args[1] as string);
   rmSync(file("hang-mode"), { force: true });
   const socket = connect(socketPath);
   sockets.push(socket);
@@ -214,13 +215,13 @@ it("lands a bot's \"tell Ben\" in his inbox, his chat with his Chief, with one n
 it("brings Ben's reply back to Scout in Cleo's chat, where Scout carries on, and his Chief takes no turn", async () => {
   const [line] = await inboxLines();
   script(null, "Great, Friday it is.");
-  rmSync(file("dump.json"), { force: true });
+  clearFixtureOutput(team.home, "dump.json", { botId: scout.id, threadId: cleoThread });
   const sent = await team.as(ben, "POST", `/api/bots/${chief.id}/messages`, { text: "Friday works for me.", threadId: inbox, replyToId: line!.id });
   expect(sent.status, JSON.stringify(sent.body)).toBe(202);
   await until(async () => (await messages(cleo, cleoThread)).rows.some((row) => row.role === "bot" && row.text === "Great, Friday it is."));
   const rows = (await messages(cleo, cleoThread)).rows;
   expect(rows.find((row) => row.relay?.kind === "reply")).toMatchObject({ role: "user", text: 'Ben replied to your message ("The launch moved to Friday."): Friday works for me.', relay: { email: BEN.email, name: "Ben" }, peerAsk: { botId: chief.id } });
-  expect(JSON.stringify(JSON.parse(readFileSync(file("dump.json"), "utf8")).prompt)).toContain("Ben replied to your message");
+  expect(JSON.stringify(JSON.parse(readFileSync(fixtureOutputFile(team.home, "dump.json", { botId: scout.id, threadId: cleoThread }), "utf8")).prompt)).toContain("Ben replied to your message");
   const inboxRows = (await messages(ben, inbox)).rows;
   expect(inboxRows.filter((row) => row.role === "bot" && row.kind === "text" && !row.inbox), "no turn of Ben's Chief").toEqual([]);
   expect(inboxRows.at(-1)).toMatchObject({ kind: "activity", relay: { kind: "told", email: CLEO.email } });

@@ -71,11 +71,23 @@ describe("what a saved key's check said", () => {
 });
 
 describe("what reaches PostHog", () => {
+  it("captures nothing before the person opts in", async () => {
+    vi.resetModules();
+    const analytics = await import("./analytics");
+    const events = await import("./product-events");
+    expect(analytics.analyticsEnabled()).toBe(false);
+    await analytics.initAnalytics();
+    events.keySaved("anthropic", "settings", "ok");
+    events.botCreated("blank");
+    expect(ph.captured).toEqual([]);
+  });
+
   it("is exactly provider, via and result for a key save, with app_version and surface registered beside it", async () => {
     vi.resetModules();
     vi.doMock("posthog-js", () => ph.module());
     const analytics = await import("./analytics");
     const events = await import("./product-events");
+    analytics.setAnalyticsEnabled(true);
     await analytics.initAnalytics();
     events.keySaved("boat", "computer_panel", "rejected");
     events.keyRemoved("anthropic", "settings");
@@ -92,6 +104,7 @@ describe("what reaches PostHog", () => {
     vi.doMock("posthog-js", () => ph.module());
     const analytics = await import("./analytics");
     const events = await import("./product-events");
+    analytics.setAnalyticsEnabled(true);
     await analytics.initAnalytics();
     events.botCreated("template", "research");
     events.botCreated("template", "a role from a newer build");

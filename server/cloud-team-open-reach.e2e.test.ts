@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchCloudSendFixture, type CloudSendFixture, type CloudTeamFixture } from "../scripts/testing/cloud-send-fixture.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
+import { fixtureEngineInputs, fixtureOutputRows } from "./testing/cloud-engine-fixture.ts";
 
 const OLIVE = { email: "olive@acme.test", role: "owner" as const };
 const BOB = { email: "bob@acme.test", role: "member" as const };
@@ -29,9 +30,8 @@ let scout: Bot, quill: Bot, bolt: Bot, chief: Bot;
 let room: { id: string; threadId: string };
 let bobsChat = "";
 
-const planPath = () => join(team.home, "plan.json");
-const turns = (): Turn[] => existsSync(`${planPath()}.evidence.jsonl`)
-  ? readFileSync(`${planPath()}.evidence.jsonl`, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as Turn) : [];
+const planPath = () => join(fixtureEngineInputs(team.home), "plan.json");
+const turns = (): Turn[] => fixtureOutputRows<Turn>(team.home, "plan.json.evidence.jsonl");
 const messages = async (token: string, threadId: string) => {
   const read = await team.as(token, "GET", `/api/threads/${threadId}/messages?limit=200`);
   return { status: read.status, messages: (read.body.messages ?? []) as Message[] };

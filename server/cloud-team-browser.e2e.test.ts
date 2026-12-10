@@ -15,6 +15,7 @@ import { audienceBrowserSuffix } from "./browser/audience.ts";
 import { TEAM_SESSION_MAX_MS } from "./cloud-team.ts";
 import { personKey } from "./person-key.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
+import { fixtureEngineInputs } from "./testing/cloud-engine-fixture.ts";
 
 const OWNER = { email: "olive@acme.test", role: "owner" as const };
 const ADMIN = { email: "ben@acme.test", role: "admin" as const };
@@ -38,13 +39,14 @@ const stub = REAL_BROWSER ? null : (() => {
   return { dir, engine, lines, sessions: () => lines().map((line) => line.split(" ")[0]!).filter(Boolean) };
 })();
 
+const runtimeDirectory = mkdtempSync(join(tmpdir(), "ab-"));
 let fx: CloudSendFixture, team: CloudTeamFixture;
 let owner = "", admin = "", ada = "", cleo = "";
 let bot: { id: string; mainThreadId: string };
 let adaThread = "", cleoThread = "", roomId = "", roomThread = "";
 
 beforeAll(async () => {
-  fx = await launchCloudSendFixture({ onePasswordToken: `ops_fake-team-${randomBytes(8).toString("hex")}`, team: { id: "team-acme-1", name: "Acme", engine: ENGINE, ...(stub ? { env: { OMB_AGENT_BROWSER_PATH: stub.engine } } : {}) } });
+  fx = await launchCloudSendFixture({ onePasswordToken: `ops_fake-team-${randomBytes(8).toString("hex")}`, team: { id: "team-acme-1", name: "Acme", engine: ENGINE, env: { ...(!REAL_BROWSER ? { XDG_RUNTIME_DIR: runtimeDirectory } : {}), ...(stub ? { OMB_AGENT_BROWSER_PATH: stub.engine } : Object.fromEntries(["OMB_AGENT_BROWSER_PATH", "AGENT_BROWSER_EXECUTABLE_PATH", "OMB_RESOURCES_PATH"].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []))) } } });
   team = fx.team!;
   owner = (await team.pair(OWNER)).token!;
   admin = (await team.pair(ADMIN)).token!;
@@ -68,6 +70,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await fx?.close();
   if (stub) rmSync(stub.dir, { recursive: true, force: true });
+  rmSync(runtimeDirectory, { recursive: true, force: true });
 });
 
 /** The live view's first answer: a refusal names its reason; an open view (a real browser) is cut off after its headers. */
@@ -158,7 +161,7 @@ it("pairs a member's phone with a code she made: her address and role, her chats
 }, hostTimeout(60_000));
 
 const scriptToolCalls = (calls: unknown[] | null) => {
-  const file = join(team.home, "tool-calls.json");
+  const file = join(fixtureEngineInputs(team.home), "tool-calls.json");
   if (calls) writeFileSync(file, JSON.stringify(calls)); else rmSync(file, { force: true });
 };
 const COOKIE_SITE = "https://example.com/";
@@ -178,7 +181,11 @@ async function browserTurn(token: string, threadId: string, text: string, calls:
     const idle = ((await team.as(token, "GET", "/api/bots")).body.bots as Array<{ id: string; busy?: boolean; activity?: string }>).every((entry) => !entry.busy && entry.activity !== "working");
     return idle && after.length >= before + 2;
   }, { timeout: 120_000, interval: 250 }).toBe(true);
-  return JSON.stringify(after.slice(before));
+  const rows = after.slice(before) as Array<{ tool?: { name: string; ok?: boolean; output?: string } }>;
+  const performed = rows.filter(row => calls.some((call: any) => call.name === row.tool?.name));
+  expect(performed).toHaveLength(calls.length);
+  for (const row of performed) expect(row.tool?.ok, row.tool?.output).toBe(true);
+  return JSON.stringify(performed.map(row => row.tool?.output));
 }
 
 it.skipIf(!REAL_BROWSER)("keeps one member's sign-in out of another member's chat and the group chat, and back in her own", async () => {

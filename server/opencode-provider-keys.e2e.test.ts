@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
+import { createServer, type Server } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ChildProcess } from "node:child_process";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { spawnWithSecrets } from "./cloud-home-start.ts";
@@ -22,6 +23,9 @@ let base = "";
 let child: ChildProcess;
 let log = "";
 let owner = "";
+let provider: Server;
+let providerOrigin = "";
+const providerCalls: Array<{ path: string; key: string | undefined }> = [];
 
 async function api(method: string, path: string, body?: unknown) {
   const response = await fetch(`${base}${path}`, {
@@ -63,13 +67,40 @@ beforeAll(async () => {
   dataDir = join(home, ".openmausbot");
   mkdirSync(dataDir, { recursive: true });
   dump = join(home, "opencode.json");
+  provider = createServer((req, res) => {
+    providerCalls.push({ path: req.url ?? "", key: req.headers["x-api-key"] as string | undefined });
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "fixture-provider-response" }));
+  });
+  await new Promise<void>(resolve => provider.listen(0, "127.0.0.1", resolve));
+  providerOrigin = `http://127.0.0.1:${(provider.address() as { port: number }).port}`;
+  const cli = join(home, "fixture-opencode.mjs");
+  writeFileSync(cli, `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+let buffered = "";
+process.stdin.on("data", chunk => {
+  buffered += chunk;
+  const lines = buffered.split("\\n"); buffered = lines.pop();
+  for (const line of lines) {
+    const request = JSON.parse(line);
+    if (request.method !== "session/prompt" || !process.env.ANTHROPIC_API_KEY?.startsWith("omb_t0_")) continue;
+    const base = process.env.ANTHROPIC_BASE_URL;
+    const key = process.env.ANTHROPIC_API_KEY;
+    void Promise.all([
+      fetch(base + "/v1/messages", { method: "POST", headers: { "x-api-key": key }, body: "{}" }).then(response => response.status),
+      fetch(base.replace(/anthropic$/, "openai") + "/v1/messages", { headers: { "x-api-key": key } }).then(response => response.status),
+      fetch(base.replace(key, "omb_t0_" + "0".repeat(48)) + "/v1/messages", { headers: { "x-api-key": key } }).then(response => response.status),
+    ]).then(statuses => appendFileSync(${JSON.stringify(dump + ".provider-probes.jsonl")}, JSON.stringify({ pid: process.pid, statuses }) + "\\n"));
+  }
+});
+await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-acp-cli.ts")).href)});
+`, { mode: 0o700 });
   // Only OpenCode: nothing probes a CLI installed on this machine.
   writeFileSync(join(dataDir, "config.json"), JSON.stringify({
     instances: {
       opencodeGo: {
         driver: "opencodeGo", displayName: "OpenCode",
-        config: { cli: join(SERVER_DIR, "testing", "fake-acp-cli.ts") },
-        environment: { FAKE_ACP_MODELS: "fixture/warm", FAKE_ACP_DUMP: dump },
+        config: { cli: `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)}` },
+        environment: { FAKE_ACP_MODELS: "fixture/warm", FAKE_ACP_DUMP: dump, ANTHROPIC_BASE_URL: providerOrigin },
       },
     },
   }));
@@ -97,6 +128,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (child) await waitForExit(child, { signal: "SIGTERM" });
+  if (provider) await new Promise<void>(resolve => provider.close(() => resolve()));
   if (home) await removeTempDir(home);
 });
 
@@ -131,7 +163,12 @@ it("saves keys for any OpenCode provider on a Cloud, shows only their names, and
   const turnPid = JSON.parse(readFileSync(prompts, "utf8").trim().split("\n").at(-1)!).pid as number;
   expect(started().pid).toBe(turnPid);
   expect(started().env.VENICE_API_KEY).toBe(VENICE);
-  expect(started().env.ANTHROPIC_API_KEY).toBe(OWNER_ANTHROPIC);
+  expect(started().env.ANTHROPIC_API_KEY).toMatch(/^omb_t0_[a-f0-9]{48}$/);
+  expect(JSON.stringify(started())).not.toContain(OWNER_ANTHROPIC);
+  const probes = `${dump}.provider-probes.jsonl`;
+  await expect.poll(() => written(probes, "lines"), { timeout: 15_000 }).toBe(true);
+  expect(JSON.parse(readFileSync(probes, "utf8").trim().split("\n").at(-1)!)).toEqual({ pid: turnPid, statuses: [200, 403, 401] });
+  expect(providerCalls).toEqual([{ path: "/v1/messages", key: OWNER_ANTHROPIC }]);
   expect(started().env.OPENAI_API_KEY).toBeUndefined();
   await expect.poll(async () => (await api("GET", "/api/bots")).body.bots.find((entry: any) => entry.id === bot.id)
     ?.tasks.find((task: any) => task.threadId === thread)?.busy, { timeout: 15_000 }).toBe(false);
