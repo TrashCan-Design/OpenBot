@@ -16,6 +16,7 @@ const HOST = "omb-t-0123456789ab.fly.dev";
 const secret = randomBytes(32).toString("base64url");
 const VENICE = `venice-owner-${randomBytes(8).toString("hex")}`;
 const OWNER_ANTHROPIC = `anthropic-owner-${randomBytes(8).toString("hex")}`;
+const TURN_MARKER = `provider-key-turn-${randomBytes(8).toString("hex")}`;
 let home = "";
 let dataDir = "";
 let dump = "";
@@ -75,21 +76,24 @@ beforeAll(async () => {
   providerOrigin = `http://127.0.0.1:${(provider.address() as { port: number }).port}`;
   const cli = join(home, "fixture-opencode.mjs");
   writeFileSync(cli, `#!/usr/bin/env node
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 let buffered = "";
 process.stdin.on("data", chunk => {
   buffered += chunk;
   const lines = buffered.split("\\n"); buffered = lines.pop();
   for (const line of lines) {
     const request = JSON.parse(line);
-    if (request.method !== "session/prompt" || !process.env.ANTHROPIC_API_KEY?.startsWith("omb_t0_")) continue;
+    if (request.method !== "session/prompt" || !Array.isArray(request.params?.prompt) || !request.params.prompt.some(part => part.type === "text" && part.text?.includes(${JSON.stringify(TURN_MARKER)}))) continue;
     const base = process.env.ANTHROPIC_BASE_URL;
     const key = process.env.ANTHROPIC_API_KEY;
+    const brokered = readFileSync(${JSON.stringify(join(home, "box-mode"))}, "utf8") === "on";
     void Promise.all([
       fetch(base + "/v1/messages", { method: "POST", headers: { "x-api-key": key }, body: "{}" }).then(response => response.status),
+      ...(brokered ? [
       fetch(base.replace(/anthropic$/, "openai") + "/v1/messages", { headers: { "x-api-key": key } }).then(response => response.status),
       fetch(base.replace(key, "omb_t0_" + "0".repeat(48)) + "/v1/messages", { headers: { "x-api-key": key } }).then(response => response.status),
-    ]).then(statuses => appendFileSync(${JSON.stringify(dump + ".provider-probes.jsonl")}, JSON.stringify({ pid: process.pid, statuses }) + "\\n"));
+      ] : []),
+    ]).then(statuses => appendFileSync(${JSON.stringify(dump + ".provider-probes.jsonl")}, JSON.stringify({ pid: process.pid, statuses, ...(!brokered ? { baseURL: base } : {}) }) + "\\n"));
   }
 });
 await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-acp-cli.ts")).href)});
@@ -109,6 +113,7 @@ await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-ac
   const offlinePrelude = `data:text/javascript,${encodeURIComponent('const real = globalThis.fetch; globalThis.fetch = async (url, init) => String(url).startsWith("http://127.0.0.1:") ? real(url, init) : new Response("offline fixture", { status: 503 });')}`;
   child = spawnWithSecrets(process.execPath, ["--import", offlinePrelude, join(SERVER_DIR, "index.ts")], {
     PATH: process.env.PATH, ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+    ...(process.env.OMB_BOT_BOX ? { OMB_BOT_BOX: process.env.OMB_BOT_BOX } : {}),
     HOME: home, USERPROFILE: home, OMB_DATA_DIR: dataDir, OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1),
     OMB_CLOUD_ROLE: "home", OMB_CLOUD_MACHINE_ID: "3f9c2a4e-8b1d-4c6e-9a7f-2d5e8c1b0a93", OMB_CLOUD_ADMIN_URL: "https://cloud.example.test",
     OMB_PUBLIC_URL: `https://${HOST}`, OMB_CLOUD_SECRETS_FD: "3",
@@ -123,6 +128,9 @@ await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-ac
     if (Date.now() > deadline) throw new Error(`the Cloud home did not start:\n${log}`);
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+  const boxMode = /^bot box: (on|off) /m.exec(log)?.[1];
+  if (!boxMode) throw new Error("The fixture server did not report its bot box mode");
+  writeFileSync(join(home, "box-mode"), boxMode);
   owner = await adminPairing();
 }, 40_000);
 
@@ -158,17 +166,25 @@ it("saves keys for any OpenCode provider on a Cloud, shows only their names, and
   const thread = (await api("POST", `/api/bots/${bot.id}/tasks`, { title: "Mine" })).body.task.threadId as string;
   const prompts = `${dump}.prompts.jsonl`;
   rmSync(prompts, { force: true });
-  expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "Hello.", threadId: thread })).status).toBe(202);
+  expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: TURN_MARKER, threadId: thread })).status).toBe(202);
   await expect.poll(() => written(prompts, "lines"), { timeout: 15_000 }).toBe(true);
   const turnPid = JSON.parse(readFileSync(prompts, "utf8").trim().split("\n").at(-1)!).pid as number;
   expect(started().pid).toBe(turnPid);
   expect(started().env.VENICE_API_KEY).toBe(VENICE);
-  expect(started().env.ANTHROPIC_API_KEY).toMatch(/^omb_t0_[a-f0-9]{48}$/);
-  expect(JSON.stringify(started())).not.toContain(OWNER_ANTHROPIC);
   const probes = `${dump}.provider-probes.jsonl`;
   await expect.poll(() => written(probes, "lines"), { timeout: 15_000 }).toBe(true);
-  expect(JSON.parse(readFileSync(probes, "utf8").trim().split("\n").at(-1)!)).toEqual({ pid: turnPid, statuses: [200, 403, 401] });
-  expect(providerCalls).toEqual([{ path: "/v1/messages", key: OWNER_ANTHROPIC }]);
+  const observed = JSON.parse(readFileSync(probes, "utf8").trim().split("\n").at(-1)!);
+  expect(log).toMatch(/^bot box: (on|off) /m);
+  if (/^bot box: on /m.test(log)) {
+    expect(started().env.ANTHROPIC_API_KEY).toMatch(/^omb_t0_[a-f0-9]{48}$/);
+    expect(JSON.stringify(started())).not.toContain(OWNER_ANTHROPIC);
+    expect(observed).toEqual({ pid: turnPid, statuses: [200, 403, 401] });
+    expect(providerCalls).toEqual([{ path: "/v1/messages", key: OWNER_ANTHROPIC }]);
+  } else {
+    expect(started().env.ANTHROPIC_API_KEY).toBe(OWNER_ANTHROPIC);
+    expect(observed).toEqual({ pid: turnPid, statuses: [200], baseURL: providerOrigin });
+    expect(providerCalls).toEqual([{ path: "/v1/messages", key: OWNER_ANTHROPIC }]);
+  }
   expect(started().env.OPENAI_API_KEY).toBeUndefined();
   await expect.poll(async () => (await api("GET", "/api/bots")).body.bots.find((entry: any) => entry.id === bot.id)
     ?.tasks.find((task: any) => task.threadId === thread)?.busy, { timeout: 15_000 }).toBe(false);
