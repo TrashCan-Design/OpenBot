@@ -1,4 +1,5 @@
-import { createServer, type AddressInfo, type Server, type ServerResponse } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { McpRpcError, RemoteMcpClient, bypassesProxy, isResponse, plainHttpProxyFetch } from "./mcp-http.ts";

@@ -133,7 +133,7 @@ export function createAutomationReports(deps: AutomationReportDeps) {
     if (!reply) return [];
     const turn = turnOfLine(reply);
     const lines = turn ? store.activePath(run.threadId!).filter((message) => saidLine(message) && turnOfLine(message) === turn) : [reply];
-    return lines.flatMap((message) => message.attachments ?? []).filter((file) => file.kind !== "image" || !file.fromTool);
+    return lines.flatMap((message) => message.attachments ?? []).filter((file) => file.kind !== "image" || !("fromTool" in file && file.fromTool));
   };
 
   const read = (run: RoutineRun, message: Message | undefined) => readRunReply(message?.text ?? "", sentWith(run, message).length > 0);
