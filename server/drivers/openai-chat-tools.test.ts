@@ -436,7 +436,7 @@ describe("optional built-in question compatibility", () => {
   });
 
   it.each([
-    [401, unsupported], [403, unsupported], [429, unsupported], [500, unsupported],
+    [401, unsupported], [403, unsupported],
     [400, { error: { message: "Invalid API key; tools are not supported." } }],
     [400, { error: { message: "Invalid schema for tools[0].function.parameters." } }],
     [400, { error: { message: "Unsupported parameter: tools[0].function.parameters." } }],
@@ -453,21 +453,42 @@ describe("optional built-in question compatibility", () => {
     expect(await f.completed()).toMatchObject({ ok: false });
     expect(f.requests).toHaveLength(1);
     expect(f.requests[0].tools?.map(tool => tool.function.name)).toEqual(["ask_user"]);
+    expect(f.recorder.events.filter((event) => event.type === "turn.retrying")).toEqual([]);
   });
 
-  it("does not retry network failures or strip tools mounted by the person", async () => {
-    for (const network of [false, true]) {
-      const f = await fixture((_body, response) => {
-        if (network) return response.destroy(new Error("tools are not supported"));
-        response.writeHead(400, { "content-type": "application/json" });
-        response.end(JSON.stringify(unsupported));
-      });
-      await f.start(network ? { integrations: undefined } : {});
-      expect(await f.completed()).toMatchObject({ ok: false });
-      expect(f.requests).toHaveLength(1);
-      if (!network) expect(f.requests[0].tools?.some(tool => tool.function.name === "audit_write")).toBe(true);
-      expect(f.effects()).toEqual([]);
-    }
+  it.each([
+    { scenario: "HTTP 429", status: 429, reason: "rate_limited" },
+    { scenario: "HTTP 500", status: 500, reason: "server_error" },
+    { scenario: "a network reset", status: null, reason: "connection_reset" },
+  ] as const)("keeps optional questions through bounded transient retries after $scenario", async ({ status, reason }) => {
+    const f = await fixture((_body, response) => {
+      if (status === null) return response.destroy(new Error("tools are not supported"));
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end(JSON.stringify(unsupported));
+    });
+    await f.start({ integrations: undefined });
+    expect(await f.completed()).toMatchObject({ ok: false, stopReason: "error" });
+    expect(f.requests).toHaveLength(3);
+    expect(f.requests[0].tools?.map(tool => tool.function.name)).toEqual(["ask_user"]);
+    expect(f.requests[1]).toEqual(f.requests[0]);
+    expect(f.requests[2]).toEqual(f.requests[0]);
+    expect(f.recorder.events.filter((event) => event.type === "turn.retrying")).toEqual([1, 2].map((attempt) =>
+      expect.objectContaining({ attempt, reason })));
+    expect(f.recorder.events.filter((event) => event.type === "turn.completed")).toHaveLength(1);
+    expect(f.effects()).toEqual([]);
+  });
+
+  it("does not strip tools mounted by the person", async () => {
+    const f = await fixture((_body, response) => {
+      response.writeHead(400, { "content-type": "application/json" });
+      response.end(JSON.stringify(unsupported));
+    });
+    await f.start();
+    expect(await f.completed()).toMatchObject({ ok: false });
+    expect(f.requests).toHaveLength(1);
+    expect(f.requests[0].tools?.some(tool => tool.function.name === "audit_write")).toBe(true);
+    expect(f.recorder.events.filter((event) => event.type === "turn.retrying")).toEqual([]);
+    expect(f.effects()).toEqual([]);
   });
 
   it("does not repeat an unsupported-tools rejection after its one plain retry", async () => {

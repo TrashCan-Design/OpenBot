@@ -1207,7 +1207,7 @@ export function LocalComputerSection() {
   return (
     <>
       <p role="status" aria-live="polite" aria-atomic="true" className="sr-only">{announcement}</p>
-      {Boolean(window.ogb?.cloudAccount) && <CloudComputersCard
+      {typeof window !== "undefined" && Boolean(window.ogb?.cloudAccount) && <CloudComputersCard
         instances={cloudInventory}
         configured={cloudConfigured}
         loading={cloudLoading}
