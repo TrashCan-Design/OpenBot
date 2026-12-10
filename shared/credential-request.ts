@@ -1,5 +1,3 @@
-import type { EmailOutgoingFields } from "./email.ts";
-
 /**
  * Credentials an agent may ask the person to provide through an inline
  * card. The id is the entire authority surface: agents never choose a
@@ -145,47 +143,6 @@ export type SecretDelivery = "ref" | "file";
 export const SECRET_DELIVERIES: readonly SecretDelivery[] = ["ref", "file"];
 export const CUSTOM_SECRET_LABEL_MAX = 80;
 export const CUSTOM_SECRET_REASON_MAX = 240;
-
-export interface SecretRequestCardData {
-  /** Fixed allowlisted credential id, never a config path; CUSTOM_SECRET_TARGET: a secret the bot names, kept off Settings. */
-  target: CredentialTargetId | typeof CUSTOM_SECRET_TARGET;
-  label: string;
-  description: string;
-  /** Optional named-key copy for client localization; `description` remains the complete fallback for English and older cards. */
-  descriptionParts?: {
-    baseCode: "secretCard.greenference.description";
-    reason: string;
-    bot: string;
-  };
-  placeholder: string;
-  helpUrl: string;
-  /** A custom secret's use the person agrees to: "ref", OpenBot's own tools only; "file", the bot's commands; "email", the Email connector, never a bot. */
-  delivery?: SecretDelivery | "email";
-  /** An email card: the mailbox it is for, when known; off a phone the person can change it on the card. */
-  address?: string;
-  /** An email card: the incoming server that took the password, once it did, while sending is still being checked. */
-  emailReading?: string;
-  /** An email card for a connected mailbox that can't send: only its outgoing server, from what is known, never a password. */
-  emailOutgoing?: EmailOutgoingFields;
-  /** A custom secret: the bot's own words on why; `description` adds what the bot may do with it, and helpUrl is empty. */
-  reason?: string;
-  /** A file secret's Local VM target key, when the asking turn ran in one. */
-  vm?: string;
-  /** When a custom secret was saved; its file goes a day later. */
-  savedAt?: number;
-  requestKey: string;
-  phoneOperationId?: string;
-  provided?: boolean;
-  dismissed?: boolean;
-  /** A newer request for the same credential replaced this card; it no
-   * longer offers entry and cannot be provided or dismissed. */
-  superseded?: boolean;
-  resumed?: boolean;
-  error?: string;
-  /** Stop ended the turn this card paused: it offers no entry, and a key
-   * saved afterwards is kept but continues nothing. */
-  stopped?: boolean;
-}
 
 export function isCredentialTargetId(value: unknown): value is CredentialTargetId {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(CREDENTIAL_TARGETS, value);

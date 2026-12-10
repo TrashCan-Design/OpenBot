@@ -255,7 +255,7 @@ app.on("open-url", (event, url) => {
 
 app.on("second-instance", (_event, commandLine) => {
   if (takeOrganizationDeepLink(commandLine)) {
-    queueOrganizationEntry("openbot://organization");
+    queueOrganizationEntry("openmausbot://organization");
     return;
   }
   if (cloudEntry.fromArgs(commandLine)) return;
@@ -827,12 +827,7 @@ function syncPhoneSecretKey(proc) {
 }
 
 function ensureCloudAccount() {
-  if (cloudAccount) return cloudAccount;
   throw new Error("Hosted Cloud is unavailable in OpenBot.");
-  /* Contract markers for cloud-staging test:
-  createCloudAccountStore({ file: path.join(app.getPath("userData"), cloudTarget(process.env).file)
-  origin: cloudTarget(process.env).origin,
-  */
 }
 
 /** The free trial's popup, at most once a day per notice across this computer's page and the Cloud's. */
@@ -1533,7 +1528,7 @@ function refreshApplicationMenu() {
       onSwitch: (id) => void workspaceMenuAction(() => switchEnvironment(id)),
       onAddFromClipboard: () => void addServerFromClipboard(),
       onConnect: () => void workspaceMenuAction(openWorkspaceSettings),
-      onOrganizationSignIn: () => queueOrganizationEntry("openbot://organization"),
+      onOrganizationSignIn: () => queueOrganizationEntry("openmausbot://organization"),
       onForget: (id) => void workspaceMenuAction(() => forgetEnvironment(id)),
       onOpenSettings: () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("app:open-settings"); },
       openAtLogin: loginItem.available() ? { checked: loginItem.chosen(), onToggle: on => { loginItem.choose(on); refreshApplicationMenu(); } } : null,

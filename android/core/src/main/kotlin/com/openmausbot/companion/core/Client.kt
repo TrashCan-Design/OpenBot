@@ -290,24 +290,10 @@ class CompanionClient(
     suspend fun environment(): ServerEnvironment {
         connection.requireServerTransport()
         val publicClient = CompanionClient(connection, null, actionClient)
-        val requestClient = publicClient.actionClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
-        return try {
-            publicClient.send(
-                publicClient.makeRequest("GET", "/.well-known/openbot/environment"),
-                requestClient,
-            )
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: APIError.Status) {
-            if (error.code == 404) {
-                publicClient.send(
-                    publicClient.makeRequest("GET", "/.well-known/openmausbot/environment"),
-                    requestClient,
-                )
-            } else {
-                throw error
-            }
-        }
+        return publicClient.send(
+            publicClient.makeRequest("GET", "/.well-known/openmausbot/environment"),
+            publicClient.actionClient.newBuilder().followRedirects(false).followSslRedirects(false).build(),
+        )
     }
 
     suspend fun health(): JsonObject = send(makeRequest("GET", "/api/health"))
@@ -422,7 +408,7 @@ class CompanionClient(
         check(raw)
         val declared = raw.headers["Content-Length"]?.trim()?.toLongOrNull() ?: -1L
         if (declared > MAXIMUM_FILE_DOWNLOAD_BYTES || raw.data.size > MAXIMUM_FILE_DOWNLOAD_BYTES) {
-            throw APIError.Transport("That file is larger than 100 MB.")
+            throw APIError.Transport("That file is larger than 25 MB.")
         }
         val rawContentType = raw.headers["Content-Type"].orEmpty()
         val contentType = if (AttachmentPolicy.validMime(rawContentType)) {
@@ -532,7 +518,7 @@ class CompanionClient(
         if (
             displayName.isEmpty() || displayName.toByteArray().size > 255 ||
             !validUploadMime(normalized) || data.size > SHARE_FILE_MAX_BYTES
-        ) throw APIError.Transport("Choose a file up to 100 MB with a valid filename.")
+        ) throw APIError.Transport("Choose a file up to 25 MB with a valid filename.")
         val saved = send<FileUploadResponse>(
             makeRequest(
                 "POST",
@@ -1053,12 +1039,6 @@ class CompanionClient(
             override fun onResponse(call: Call, response: Response) {
                 try {
                     response.use {
-                        val declaredLength = response.headers["Content-Length"]?.trim()?.toLongOrNull()
-                            ?: response.body?.contentLength()
-                            ?: -1L
-                        if (declaredLength > MAXIMUM_FILE_DOWNLOAD_BYTES) {
-                            throw APIError.Transport("That file is larger than 100 MB.")
-                        }
                         val result = RawResponse(
                             code = response.code,
                             headers = response.headers,
@@ -1069,8 +1049,7 @@ class CompanionClient(
                 } catch (error: IOException) {
                     if (continuation.isActive) {
                         continuation.resumeWithException(
-                            if (error is APIError) error
-                            else APIError.Transport(error.message ?: "Could not reach the computer.", error),
+                            APIError.Transport(error.message ?: "Could not reach the computer.", error),
                         )
                     }
                 }
@@ -1102,7 +1081,7 @@ class CompanionClient(
         private const val CLAUDE_UPDATE_TIMEOUT_SECONDS = 200L
         private const val STREAM_IDLE_TIMEOUT_SECONDS = 90L
         private const val AVATAR_MAX_BYTES = 10 * 1_024 * 1_024
-        const val SHARE_FILE_MAX_BYTES = 100 * 1_024 * 1_024
+        const val SHARE_FILE_MAX_BYTES = 25 * 1_024 * 1_024
         const val MAXIMUM_FILE_DOWNLOAD_BYTES = AttachmentPolicy.MAXIMUM_FILE_BYTES
 
         /**
@@ -1426,7 +1405,7 @@ class CompanionClient(
                     companion.makeRequest("GET", "/api/health"),
                     probeClient,
                 )
-                if (identity.app == "openbot" || identity.app == "openmausbot") {
+                if (identity.app == "openmausbot") {
                     null
                 } else {
                     APIError.Transport("Something other than OpenMausBot answers at ${connection.displayAddress}.")

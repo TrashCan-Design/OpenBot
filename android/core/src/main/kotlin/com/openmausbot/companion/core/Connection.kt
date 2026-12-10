@@ -103,7 +103,7 @@ data class Connection(
      * reaches a local address this phone did not pair through.
      */
     fun pinningRouteConsent(winner: CompanionEndpoint?, invite: Connection): Connection = consenting(
-        winner
+        winner?.takeUnless { it.protectsCredentials }
             ?: invite.activeEndpoint
             ?: CompanionEndpoint.direct(invite.host, invite.port, priority = 0),
         emptyList(),
@@ -397,10 +397,9 @@ data class PairingInvite(val connection: Connection, val credential: String) {
             if (url.scheme.equals("https", true) || url.scheme.equals("http", true)) {
                 return parseServerLink(url)
             }
-            val isCustomScheme = (url.scheme.equals("openbot", ignoreCase = true) ||
-                url.scheme.equals("openmausbot", ignoreCase = true)) &&
-                url.host.equals("pair", ignoreCase = true)
-            if (!isCustomScheme) {
+            if (!url.scheme.equals("openmausbot", ignoreCase = true) ||
+                !url.host.equals("pair", ignoreCase = true)
+            ) {
                 return null
             }
 
@@ -459,13 +458,9 @@ data class PairingInvite(val connection: Connection, val credential: String) {
          */
         fun isPairLink(url: String): Boolean {
             val text = url.trim()
-            val prefixes = listOf("openbot://pair", "openmausbot://pair")
-            for (prefix in prefixes) {
-                if (text.startsWith(prefix, ignoreCase = true)) {
-                    if (text.length == prefix.length || text[prefix.length] in "?#/") return true
-                }
-            }
-            return false
+            val prefix = "openmausbot://pair"
+            if (!text.startsWith(prefix, ignoreCase = true)) return false
+            return text.length == prefix.length || text[prefix.length] in "?#/"
         }
 
         /** The server's twelve-symbol code is distinct from companion codes and QR tokens. */

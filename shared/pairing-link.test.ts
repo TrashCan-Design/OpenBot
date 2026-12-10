@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isPairingLink, isPairingScheme, phonePairingLink } from "./pairing-link";
+import { phonePairingLink } from "./pairing-link";
 
 describe("phonePairingLink", () => {
   const token = `omb_pair_${"a".repeat(43)}`;
@@ -32,7 +32,7 @@ describe("phonePairingLink", () => {
     });
 
     const url = new URL(link!);
-    expect(url.protocol).toBe("openbot:");
+    expect(url.protocol).toBe("openmausbot:");
     expect(url.host).toBe("pair");
     expect(url.searchParams.get("address")).toBe("macbook.tail1234.ts.net:8810");
     expect(url.searchParams.get("token")).toBe(token);
@@ -154,16 +154,11 @@ describe("phonePairingLink", () => {
 
   it("is the server's link too: an https origin, a credential, a name and no code", () => {
     const link = phonePairingLink({ address: "https://mini.example", token, name: "Ada's server" })!;
-    expect(link).toBe(`openbot://pair?address=https%3A%2F%2Fmini.example&token=${token}&name=Ada's%20server`);
+    expect(link).toBe(`openmausbot://pair?address=https%3A%2F%2Fmini.example&token=${token}&name=Ada's%20server`);
     expect(rawField(link, "code")).toBeUndefined();
     expect(phonePairingLink({ address: "http://192.168.1.5:8787", token })).toBe(
-      `openbot://pair?address=http%3A%2F%2F192.168.1.5%3A8787&token=${token}`,
+      `openmausbot://pair?address=http%3A%2F%2F192.168.1.5%3A8787&token=${token}`,
     );
-  });
-
-  it("supports generating openmausbot://pair for legacy compatibility and recognizes both schemes", () => {
-    const legacy = phonePairingLink({ address: "https://mini.example", token, name: "Ada's server", scheme: "openmausbot" })!;
-    expect(legacy).toBe(`openmausbot://pair?address=https%3A%2F%2Fmini.example&token=${token}&name=Ada's%20server`);
   });
 
   it("refuses an origin carrying credentials, and a host with no port", () => {
@@ -178,23 +173,5 @@ describe("phonePairingLink", () => {
     expect(phonePairingLink({ address: "https://mini.example/omb", token })).toBeNull();
     expect(phonePairingLink({ address: "https://mini.example/?x=1", token })).toBeNull();
     expect(phonePairingLink({ address: "https://mini.example/#pair", token })).toBeNull();
-  });
-
-  it("recognizes openbot and openmausbot pairing schemes and link formats", () => {
-    expect(isPairingScheme("openbot")).toBe(true);
-    expect(isPairingScheme("openmausbot")).toBe(true);
-    expect(isPairingScheme("OpenBot:")).toBe(true);
-    expect(isPairingScheme("openmausbot:")).toBe(true);
-    expect(isPairingScheme("https")).toBe(false);
-    expect(isPairingScheme("")).toBe(false);
-
-    expect(isPairingLink(`openbot://pair?token=${token}`)).toBe(true);
-    expect(isPairingLink(`openmausbot://pair?token=${token}`)).toBe(true);
-    expect(isPairingLink("OPENBOT://PAIR#code=123456")).toBe(true);
-    expect(isPairingLink("openbot://pair/invite")).toBe(true);
-    expect(isPairingLink("openbot://pair")).toBe(true);
-    expect(isPairingLink("openbot://pairing")).toBe(false);
-    expect(isPairingLink("https://mini.example/pair")).toBe(false);
-    expect(isPairingLink("")).toBe(false);
   });
 });
