@@ -22,6 +22,7 @@ const equal = (a: Value, b: Value): boolean => typeof a === "string" && typeof b
 const text = (value: Value): string => (value === null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value));
 
 const FUNCTIONS: Record<string, (...args: Value[]) => Value> = {
+  startsWith: (search, prefix) => text(search).toLowerCase().startsWith(text(prefix).toLowerCase()),
   contains: (search, item) => Array.isArray(search) ? search.some((entry) => equal(entry, item))
     : text(search).toLowerCase().includes(text(item).toLowerCase()),
   fromJSON: (json) => JSON.parse(text(json)) as Value,

@@ -1,10 +1,13 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 const workflow = parse(readFileSync(new URL("../.github/workflows/package-win.yml", import.meta.url), "utf8"));
 describe("OpenBot Windows build and updater release", () => {
   it("builds the existing installer branch on Windows with a read-only build token", () => {
-    expect(workflow.on.push.branches).toEqual(["codex/windows-installer"]);
+    expect(workflow.on.push.branches).toEqual(["codex/windows-installer", "release/0.1.143"]);
     expect(workflow.on.workflow_dispatch.inputs.ref.required).toBe(false);
     expect(workflow.permissions).toEqual({ contents: "read" });
     expect(workflow.jobs.package["runs-on"]).toBe("windows-latest");
@@ -62,10 +65,53 @@ describe("OpenBot Windows build and updater release", () => {
     expect(workflow.jobs.android.steps.some((step: { run?: string }) => step.run?.includes(":app:assembleRelease"))).toBe(true);
     const prepareStep = workflow.jobs.android.steps.find((step: { name?: string }) => step.name === "Prepare Android release artifacts");
     expect(prepareStep?.run).toContain("sha256sum *.apk > SHA256SUMS-android.txt");
-    const artifact = workflow.jobs.android.steps.find((step: { uses?: string }) => step.uses?.startsWith("actions/upload-artifact@"));
+    const artifact = workflow.jobs.android.steps.find((step: { uses?: string; with?: { name?: string } }) => step.uses?.startsWith("actions/upload-artifact@") && step.with?.name === "android-apk");
     expect(artifact.with.name).toBe("android-apk");
     for (const path of ["release-android/*.apk", "release-android/SHA256SUMS-android.txt", "release-android/SOURCE_COMMIT.txt"]) {
       expect(artifact.with.path).toContain(path);
     }
+  });
+  it.each([
+    [0, 0, 0],
+    [17, 0, 17],
+    [0, 19, 19],
+  ])("checks SDK license status %s and package status %s", (licenseStatus, installStatus, expectedStatus) => {
+    const directory = mkdtempSync(join(tmpdir(), "openbot-sdk-workflow-"));
+    try {
+      const sdk = join(directory, "Android SDK");
+      const bin = join(sdk, "cmdline-tools", "latest", "bin");
+      mkdirSync(bin, { recursive: true });
+      const log = join(directory, "sdk.log");
+      writeFileSync(join(bin, "sdkmanager"), [
+        "#!/bin/bash",
+        'printf "%s\\n" "$@" >> "$MOCK_SDK_LOG"',
+        'case "$*" in *--licenses*) head -n 1 >/dev/null; exit "$MOCK_LICENSE_STATUS";; esac',
+        'exit "$MOCK_INSTALL_STATUS"',
+        "",
+      ].join("\n"), { mode: 0o755 });
+      const step = workflow.jobs.android.steps.find((step: { name?: string }) => step.name === "Set up Android SDK");
+      const result = spawnSync("bash", ["-c", step.run], {
+        env: { ...process.env, ANDROID_HOME: sdk, MOCK_SDK_LOG: log, MOCK_LICENSE_STATUS: String(licenseStatus), MOCK_INSTALL_STATUS: String(installStatus) },
+        encoding: "utf8", timeout: 5_000,
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.status, result.stderr).toBe(expectedStatus);
+      const calls = readFileSync(log, "utf8");
+      expect(calls).toContain(`--sdk_root=${sdk}`);
+      if (licenseStatus === 0) {
+        for (const dependency of ["platform-tools", "platforms;android-37.0", "build-tools;37.0.0"]) expect(calls).toContain(dependency);
+      } else {
+        expect(calls).not.toContain("--install");
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+  it("requires Android unit tests before assembling release artifacts", () => {
+    const steps = workflow.jobs.android.steps as Array<{ name?: string; run?: string }>;
+    const unit = steps.find(step => step.name === "Run unit tests")!;
+    expect(unit.run).toContain("./gradlew :core:test :app:testDebugUnitTest --no-daemon --max-workers=2");
+    expect(unit.run).not.toMatch(/\|\|\s*true|continue-on-error/);
+    expect(steps.indexOf(unit)).toBeLessThan(steps.findIndex(step => step.name === "Assemble APKs"));
   });
 });
