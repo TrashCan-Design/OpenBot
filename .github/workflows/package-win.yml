@@ -171,7 +171,7 @@ jobs:
           sdk_manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$sdk_manager" ] || { echo "::error::Android SDK manager is missing: $sdk_manager"; exit 1; }
           set +e
-          yes | "$sdk_manager" --sdk_root="$sdk_root" --licenses
+          env --default-signal=PIPE yes | "$sdk_manager" --sdk_root="$sdk_root" --licenses
           license_status=("${PIPESTATUS[@]}")
           set -e
           printf 'Android license command exit: sdkmanager=%s yes=%s\n' "${license_status[1]}" "${license_status[0]}"

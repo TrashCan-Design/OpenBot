@@ -72,10 +72,13 @@ describe("OpenBot Windows build and updater release", () => {
     }
   });
   it.each([
-    [0, 0, 0],
-    [17, 0, 17],
-    [0, 19, 19],
-  ])("checks SDK license status %s and package status %s", (licenseStatus, installStatus, expectedStatus) => {
+    [0, 0, 0, false],
+    [17, 0, 17, false],
+    [0, 19, 19, false],
+    [0, 0, 0, true],
+    [17, 0, 17, true],
+    [0, 19, 19, true],
+  ])("checks SDK license %s and package %s exits as %s with ignored SIGPIPE %s", (licenseStatus, installStatus, expectedStatus, ignoredSigpipe) => {
     const directory = mkdtempSync(join(tmpdir(), "openbot-sdk-workflow-"));
     try {
       const sdk = join(directory, "Android SDK");
@@ -90,7 +93,10 @@ describe("OpenBot Windows build and updater release", () => {
         "",
       ].join("\n"), { mode: 0o755 });
       const step = workflow.jobs.android.steps.find((step: { name?: string }) => step.name === "Set up Android SDK");
-      const result = spawnSync("bash", ["-c", step.run], {
+      const args = ignoredSigpipe
+        ? ["-c", 'trap "" PIPE; exec bash -c "$1"', "sdk-workflow", step.run]
+        : ["-c", step.run];
+      const result = spawnSync("bash", args, {
         env: { ...process.env, ANDROID_HOME: sdk, MOCK_SDK_LOG: log, MOCK_LICENSE_STATUS: String(licenseStatus), MOCK_INSTALL_STATUS: String(installStatus) },
         encoding: "utf8", timeout: 5_000,
       });
