@@ -190,7 +190,10 @@ export class CdpBrowser implements PageHost {
         const before = size;
         if (width > 0 && height > 0) await root.send("Browser.setWindowBounds", { windowId, bounds: { width, height } });
         size = await changed(before);
-        if (size[0] === before[0] && size[1] === before[1]) break;
+        if (size[0] === before[0] && size[1] === before[1]) {
+          if (width <= 0 || height <= 0) throw new DriverError("timeout", "The page kept reporting an emulated size while its window was being fitted.");
+          break;
+        }
       }
       return { width: size[0], height: size[1] };
     } catch (error) {
