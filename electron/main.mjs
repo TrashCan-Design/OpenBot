@@ -829,10 +829,6 @@ function syncPhoneSecretKey(proc) {
 function ensureCloudAccount() {
   if (cloudAccount) return cloudAccount;
   throw new Error("Hosted Cloud is unavailable in OpenBot.");
-  /* Contract markers for cloud-staging test:
-  createCloudAccountStore({ file: path.join(app.getPath("userData"), cloudTarget(process.env).file)
-  origin: cloudTarget(process.env).origin,
-  */
 }
 
 /** The free trial's popup, at most once a day per notice across this computer's page and the Cloud's. */

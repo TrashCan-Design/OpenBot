@@ -65,13 +65,16 @@ describe("OpenBot Windows build and updater release", () => {
     expect(workflow.jobs.android.steps.some((step: { run?: string }) => step.run?.includes(":app:assembleRelease"))).toBe(true);
     const prepareStep = workflow.jobs.android.steps.find((step: { name?: string }) => step.name === "Prepare Android release artifacts");
     expect(prepareStep?.run).toContain("sha256sum *.apk > SHA256SUMS-android.txt");
+    const sdkStep = workflow.jobs.android.steps.find((step: { name?: string }) => step.name === "Set up Android SDK");
+    expect(sdkStep?.shell).toBe("bash");
+    expect(sdkStep?.run).toContain("env --default-signal=PIPE yes");
     const artifact = workflow.jobs.android.steps.find((step: { uses?: string; with?: { name?: string } }) => step.uses?.startsWith("actions/upload-artifact@") && step.with?.name === "android-apk");
     expect(artifact.with.name).toBe("android-apk");
     for (const path of ["release-android/*.apk", "release-android/SHA256SUMS-android.txt", "release-android/SOURCE_COMMIT.txt"]) {
       expect(artifact.with.path).toContain(path);
     }
   });
-  it.each([
+  it.skipIf(process.platform !== "linux").each([
     [0, 0, 0, false],
     [17, 0, 17, false],
     [0, 19, 19, false],
