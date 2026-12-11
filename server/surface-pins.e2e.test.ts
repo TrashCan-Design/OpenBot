@@ -121,8 +121,8 @@ describe("surface pin provenance against the real server", () => {
     dumpFile = join(home, "dump.json");
     finishFile = join(home, "finish");
     cuaDescriptor = join(home, "user-data", "cua-connection.json");
-    inertBrowser = join(home, "agent-browser");
-    writeFileSync(inertBrowser, '#!/bin/sh\nprintf \'%s\\n\' \'{"success":true,"data":{"sessions":[]}}\'\n', { mode: 0o755 });
+    inertBrowser = join(home, "agent-browser.ts");
+    writeFileSync(inertBrowser, readFileSync(new URL("./testing/fake-browser-engine.ts", import.meta.url)), { mode: 0o755 });
     vmState();
     mkdirSync(data);
     mkdirSync(join(ui, "assets"), { recursive: true });

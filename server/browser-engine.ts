@@ -13,6 +13,7 @@ import { BROWSER_VIEWPORT, viewportArgs, type PageSize } from "./browser-page-si
 import { browserRuntimeEnv, ownsBrowserViewport } from "./browser-runtime.ts";
 import { browserSocketDirectory, browserSocketEnvironments } from "./browser-sockets.ts";
 import { spawnBotWork } from "./oom-score.ts";
+import { resolveCliSpawn } from "./env-path.ts";
 import { SIGN_IN_PROMPT } from "./system-prompt.ts";
 import { gateChromeSettings } from "./browser/egress/gate.ts";
 import {
@@ -87,7 +88,10 @@ function runBrowserCommand(binaryPath: string, env: NodeJS.ProcessEnv, args: str
     let output = "";
     const finish = (ok: boolean) => { if (!settled) { settled = true; done({ ok, output }); } };
     let child: ReturnType<typeof spawn>;
-    try { child = spawnBotWork(() => spawn(binaryPath, args, { env, stdio: capture ? ["ignore", "pipe", "ignore"] : "ignore", windowsHide: true })); }
+    try {
+      const resolved = resolveCliSpawn(binaryPath, args, env);
+      child = spawnBotWork(() => spawn(resolved.command, resolved.args, { env, stdio: capture ? ["ignore", "pipe", "ignore"] : "ignore", windowsHide: true }));
+    }
     catch { return finish(false); }
     let exited = false;
     let killTimer: NodeJS.Timeout | undefined;
@@ -303,7 +307,8 @@ export type BrowserEngineStatus =
 export type AgentBrowserVersionRunner = (binaryPath: string) => Promise<string>;
 
 const runVersion: AgentBrowserVersionRunner = (binaryPath) => new Promise((resolve, reject) => {
-  execFile(binaryPath, ["--version"], { encoding: "utf8", timeout: 1_500, windowsHide: true }, (error, stdout) => {
+  const resolved = resolveCliSpawn(binaryPath, ["--version"]);
+  execFile(resolved.command, resolved.args, { encoding: "utf8", timeout: 1_500, windowsHide: true }, (error, stdout) => {
     if (error) reject(error);
     else resolve(String(stdout));
   });
@@ -488,7 +493,9 @@ export function ensureChrome(binaryPath: string, options: { withDeps?: boolean; 
   }
   const args = ["install", ...(options.withDeps ? ["--with-deps"] : [])];
   return new Promise((done, fail) => {
-    const child = spawnBotWork(() => spawn(binaryPath, args, { env: options.env ?? process.env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }));
+    const env = options.env ?? process.env;
+    const resolved = resolveCliSpawn(binaryPath, args, env);
+    const child = spawnBotWork(() => spawn(resolved.command, resolved.args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }));
     let output = "";
     const record = (chunk: Buffer) => {
       output += String(chunk);
@@ -634,6 +641,7 @@ export function agentBrowserIntegration(input: {
   for (const name of ["HOME", "USERPROFILE", "XDG_RUNTIME_DIR", "AGENT_BROWSER_SOCKET_DIR", "AGENT_BROWSER_NAMESPACE"] as const) {
     if (runtimeEnv[name]) env[name] = runtimeEnv[name];
   }
+  if (input.env?.XDG_RUNTIME_DIR === "") env.XDG_RUNTIME_DIR = "";
   const bundle = packagedBrowser({ env: sourceEnv, platform: input.platform, arch: input.arch });
   if (!env.AGENT_BROWSER_EXECUTABLE_PATH && bundle && resolve(input.binaryPath) === bundle.engine && completePackage(bundle, existsSync)) {
     env.AGENT_BROWSER_EXECUTABLE_PATH = bundle.chrome;
@@ -652,7 +660,11 @@ export function setBrowserViewport(binaryPath: string, env: NodeJS.ProcessEnv, s
   if (!ownsBrowserViewport(env)) return Promise.resolve(true);
   return new Promise((settle) => {
     let child: ReturnType<typeof spawn>;
-    try { child = spawnBotWork(() => spawn(binaryPath, [...viewportArgs(size), "--json", "--no-webmcp"], { env: browserRuntimeEnv(env), stdio: ["ignore", "pipe", "ignore"], windowsHide: true })); }
+    try {
+      const runtimeEnv = browserRuntimeEnv(env);
+      const resolved = resolveCliSpawn(binaryPath, [...viewportArgs(size), "--json", "--no-webmcp"], runtimeEnv);
+      child = spawnBotWork(() => spawn(resolved.command, resolved.args, { env: runtimeEnv, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }));
+    }
     catch { settle(false); return; }
     let output = "";
     let settled = false;
