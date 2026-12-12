@@ -3,12 +3,13 @@
 // the person whose address it names. Bots name the person a conversation is for, and each group chat line its speaker.
 // The engine is the synthetic Claude CLI, so this proves the plumbing, not a model's judgement.
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { seedTeamProfile } from "../electron/team-profile-seed.mjs";
 import { launchCloudSendFixture, type CloudSendFixture, type CloudTeamFixture } from "../scripts/testing/cloud-send-fixture.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
+import { fixtureOutputFile, clearFixtureOutput } from "./testing/cloud-engine-fixture.ts";
 
 const ADA = { email: "ada@acme.test", role: "owner" as const };
 const BOB = { email: "bob@acme.test", role: "admin" as const };
@@ -30,21 +31,21 @@ const you = async (token: string) => {
   expect(config.status, JSON.stringify(config.body)).toBe(200);
   return config.body.profile as Profile;
 };
-const dump = () => JSON.parse(readFileSync(join(team.home, "dump.json"), "utf8")) as { systemPrompt: string; prompt: unknown };
+const dump = (botId: string, threadId: string) => JSON.parse(readFileSync(fixtureOutputFile(team.home, "dump.json", { botId, threadId }), "utf8")) as { systemPrompt: string; prompt: unknown };
 const messages = async (token: string, threadId: string) =>
   (await team.as(token, "GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as Array<{ role: string; kind: string; text?: string; sender?: { name: string; id?: string } }>;
 const idle = async (token: string) => ((await team.as(token, "GET", "/api/bots")).body.bots as Array<{ activity?: string; busy?: boolean }>)
   .every((entry) => entry.activity !== "working" && !entry.busy);
 async function turn(token: string, threadId: string, text: string, room?: string) {
-  rmSync(join(team.home, "dump.json"), { force: true });
+  clearFixtureOutput(team.home, "dump.json", { botId: bot.id, threadId });
   const before = (await messages(token, threadId)).length;
   const sent = room
     ? await team.as(token, "POST", `/api/groups/${room}/messages`, { text, threadId })
     : await team.as(token, "POST", `/api/bots/${bot.id}/messages`, { text, threadId });
   expect(sent.status, JSON.stringify(sent.body)).toBe(202);
-  await expect.poll(async () => await idle(token) && (await messages(token, threadId)).length >= before + 2 && existsSync(join(team.home, "dump.json")),
+  await expect.poll(async () => await idle(token) && (await messages(token, threadId)).length >= before + 2 && existsSync(fixtureOutputFile(team.home, "dump.json", { botId: bot.id, threadId })),
     { timeout: 60_000, interval: 100 }).toBe(true);
-  return dump();
+  return dump(bot.id, threadId);
 }
 
 /** The config frames a person's own event stream carries until one passes `until`, after `trigger` runs. */

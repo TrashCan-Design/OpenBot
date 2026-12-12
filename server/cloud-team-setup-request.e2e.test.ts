@@ -2,12 +2,12 @@
 // member's line in that chat runs as typed and leaves the request waiting; only the presser's next line sets the bot up,
 // and only they can stop it. The engine is the synthetic Claude CLI.
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchCloudSendFixture, type CloudSendFixture, type CloudTeamFixture } from "../scripts/testing/cloud-send-fixture.ts";
 import { personKey } from "./person-key.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
+import { fixtureOutputFile, clearFixtureOutput } from "./testing/cloud-engine-fixture.ts";
 
 const ENGINE = `process.env.FAKE_CLAUDE_DUMP = process.env.FAKE_CLAUDE_FIXTURE_DIR + "/dump.json";`;
 const OWNER = { email: "olive@acme.test", role: "owner" as const };
@@ -30,22 +30,22 @@ afterAll(async () => {
   await fx?.close();
 });
 
-const dump = () => JSON.parse(readFileSync(join(team.home, "dump.json"), "utf8")) as { systemPrompt: string; prompt: unknown };
+const dump = (botId: string, threadId: string) => JSON.parse(readFileSync(fixtureOutputFile(team.home, "dump.json", { botId, threadId }), "utf8")) as { systemPrompt: string; prompt: unknown };
 const messages = async (token: string, threadId: string) => (await team.as(token, "GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as any[];
 const idle = async (token: string) => ((await team.as(token, "GET", "/api/bots")).body.bots as Array<{ activity?: string; busy?: boolean }>)
   .every((entry) => entry.activity !== "working" && !entry.busy);
 const waiting = async (token: string, botId: string, threadId: string) => ((await team.as(token, "GET", "/api/bots")).body.bots as any[])
   .find((entry) => entry.id === botId)?.tasks?.find((task: { threadId: string }) => task.threadId === threadId)?.setupRequest;
 async function turn(token: string, botId: string, threadId: string, text: string, editing?: string) {
-  rmSync(join(team.home, "dump.json"), { force: true });
+  clearFixtureOutput(team.home, "dump.json", { botId: botId, threadId });
   const before = (await messages(token, threadId)).length;
   const sent = editing
     ? await team.as(token, "POST", `/api/bots/${botId}/messages/${editing}/edit`, { text, threadId })
     : await team.as(token, "POST", `/api/bots/${botId}/messages`, { text, threadId });
   expect(sent.status, JSON.stringify(sent.body)).toBe(202);
-  await expect.poll(async () => await idle(token) && (await messages(token, threadId)).length >= before + 2 && existsSync(join(team.home, "dump.json")),
+  await expect.poll(async () => await idle(token) && (await messages(token, threadId)).length >= before + 2 && existsSync(fixtureOutputFile(team.home, "dump.json", { botId: botId, threadId })),
     { timeout: 60_000, interval: 100 }).toBe(true);
-  return dump();
+  return dump(botId, threadId);
 }
 
 it("in the team's shared main chat, only the person who pressed Set me up sets the bot up, and only they can stop it", async () => {

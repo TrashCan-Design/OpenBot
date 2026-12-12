@@ -5,7 +5,7 @@ on:
   # with the workflow token never fires push events on its own.
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, release/0.1.143]
     tags: ["v*"]
     paths:
       - Dockerfile
@@ -275,7 +275,8 @@ jobs:
         # its pids start again from 1. The same container and a new one both start again on that volume, and a second
         # home beside a live one refuses to start.
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+          trap 'echo "::error::own-server smoke failed at line $LINENO"; for name in own own2 own3 fly; do docker logs "$name" 2>/dev/null | tail -20 || true; done' ERR
           rand43() { openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'; }
           b64url() { base64 | tr '+/' '-_' | tr -d '=\n'; }
           secret=$(rand43)
@@ -311,26 +312,38 @@ jobs:
             docker exec "$name" curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST "${signed[@]}" "$@" --data-binary '{}' http://127.0.0.1:8080/api/cloud/pairing
           }
 
+          expect_status() {
+            local expected=$1 actual; shift
+            actual=$("$@") || { echo "::error::$1 request failed"; return 1; }
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::$1 returned $actual; expected $expected"
+              return 1
+            fi
+          }
+
           # Own server: every request through the port counts against the port's one peer, whatever address it forges.
           run_home own omb-own-ci 18081
           healthy own 18081
           for i in $(seq 1 10); do
-            test "$(bad_pair 18081 -H "Cf-Connecting-IP: 198.51.100.$i" -H "Fly-Client-IP: 203.0.113.$i" -H "X-Forwarded-For: 192.0.2.$i")" = 401
+            expect_status 401 bad_pair 18081 -H "Cf-Connecting-IP: 198.51.100.$i" -H "Fly-Client-IP: 203.0.113.$i" -H "X-Forwarded-For: 192.0.2.$i"
           done
-          test "$(bad_pair 18081 -H 'Cf-Connecting-IP: 198.51.100.99' -H 'Fly-Client-IP: 203.0.113.99')" = 429
+          expect_status 429 bad_pair 18081 -H 'Cf-Connecting-IP: 198.51.100.99' -H 'Fly-Client-IP: 203.0.113.99'
           # The tunnel does name the client, so the person behind it is not locked out with the port's peer; Fly's header names nobody.
-          test "$(bad_pair_from_tunnel own -H 'Cf-Connecting-IP: 198.51.100.200')" = 401
-          test "$(bad_pair_from_tunnel own -H 'Fly-Client-IP: 203.0.113.200')" = 401
-          for i in $(seq 1 9); do bad_pair_from_tunnel own -H 'Fly-Client-IP: 203.0.113.201' >/dev/null; done
-          test "$(bad_pair_from_tunnel own -H 'Cf-Connecting-IP: 198.51.100.201')" = 401
-          test "$(bad_pair_from_tunnel own -H 'Fly-Client-IP: 203.0.113.202')" = 429
+          expect_status 401 bad_pair_from_tunnel own -H 'Cf-Connecting-IP: 198.51.100.200'
+          expect_status 401 bad_pair_from_tunnel own -H 'Fly-Client-IP: 203.0.113.200'
+          for i in $(seq 1 10); do
+            expect_status 401 bad_pair_from_tunnel own -H 'Cf-Connecting-IP: 198.51.100.201' -H "Fly-Client-IP: 203.0.113.$i"
+          done
+          expect_status 429 bad_pair_from_tunnel own -H 'Cf-Connecting-IP: 198.51.100.201' -H 'Fly-Client-IP: 203.0.113.202'
+          expect_status 401 bad_pair_from_tunnel own -H 'Cf-Connecting-IP: 198.51.100.202'
+          expect_status 401 bad_pair_from_tunnel own -H 'Fly-Client-IP: 203.0.113.202'
 
           # Fly: the proxy's private address names the client in Fly-Client-IP, exactly as before.
           run_home fly omb-fly-ci 18082 -e FLY_APP_NAME=omb-t-ci
           healthy fly 18082
-          for i in $(seq 1 10); do test "$(bad_pair 18082 -H 'Fly-Client-IP: 203.0.113.7' -H "Cf-Connecting-IP: 198.51.100.$i")" = 401; done
-          test "$(bad_pair 18082 -H 'Fly-Client-IP: 203.0.113.7')" = 429
-          test "$(bad_pair 18082 -H 'Fly-Client-IP: 203.0.113.8')" = 401
+          for i in $(seq 1 10); do expect_status 401 bad_pair 18082 -H 'Fly-Client-IP: 203.0.113.7' -H "Cf-Connecting-IP: 198.51.100.$i"; done
+          expect_status 429 bad_pair 18082 -H 'Fly-Client-IP: 203.0.113.7'
+          expect_status 401 bad_pair 18082 -H 'Fly-Client-IP: 203.0.113.8'
           docker rm -f fly >/dev/null
           docker volume rm omb-fly-ci >/dev/null
 
@@ -396,7 +409,7 @@ jobs:
     needs: build-and-smoke
     # Release dispatches on its published tag because GITHUB_TOKEN-created
     # tags do not start another workflow. A manual branch run is smoke-only.
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v'))
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
