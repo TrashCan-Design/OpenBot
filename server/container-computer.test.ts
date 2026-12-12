@@ -35,6 +35,7 @@ import {
   perBotLocalVmTarget,
   podmanSecurityIsHardened,
   SHARED_LOCAL_VM_TARGET,
+  SCREENSHOT_TRANSFER,
   setupCommands,
   type CommandRunner,
   type LocalVmTarget,
@@ -473,7 +474,7 @@ describe("containerComputerStatus", () => {
 
     expect(status.managed).toBe(false);
     expect(status.ready).toBe(false);
-    expect(status.problem).toContain("not created by OpenMausBot");
+    expect(status.problem).toContain("not created by OpenBot");
   });
 
   it("prefers a running runtime over an earlier installed but stopped one", async () => {
@@ -649,6 +650,25 @@ describe("containerComputerStatus", () => {
       driver_version: "0.37.0",
     });
     expect(status.viewer_url).toContain("#autoconnect=true&resize=scale&password=secret123");
+  });
+
+  it("accepts cua-driver 0.41.3 and newer semver releases during readiness probe", async () => {
+    const fake = runner({
+      "/usr/bin/which docker": "docker\n",
+      "/usr/bin/which podman": new Error("missing"),
+      "docker info --format {{.ServerVersion}}": "29\n",
+      [`docker image inspect ${IMAGE}`]: preparedImageInspect(),
+      [`docker inspect ${CONTAINER}`]: readyInspect(),
+      [versionProbe]: "cua-driver 0.41.3\n",
+      [statusProbe]: "running\n",
+      [healthProbe]: JSON.stringify({ schema_version: "1", overall: "ok", checks: [] }),
+      [readinessProbe]: "{}\n",
+      [readinessRead]: validPng.toString("base64"),
+    });
+
+    const status = await containerComputerStatus(fake.run, "linux");
+    expect(status.desktopReady).toBe(true);
+    expect(status.ready).toBe(true);
   });
 
   it("can inspect the viewer without waiting for CUA health or screenshots", async () => {
@@ -879,7 +899,7 @@ describe("Cua integration", () => {
       [readinessProbe]: "{}\n",
       [readinessRead]: png.toString("base64"),
       [screenshotCall]: "{}\n",
-      [`docker exec ${CONTAINER} base64 -w0 /tmp/openmausbot-preview.png`]: png.toString("base64"),
+      [`docker exec ${CONTAINER} sh -c ${SCREENSHOT_TRANSFER} openmausbot-preview /tmp/openmausbot-preview.png`]: png.toString("base64"),
     });
 
     const image = await containerComputerScreenshot(fake.run, "linux");
@@ -907,18 +927,18 @@ describe("Cua integration", () => {
       [readinessRead]: png.toString("base64"),
       [`${driverExec} call get_desktop_state {} --socket ${CUA_SOCKET} ` +
         "--screenshot-out-file /tmp/openmausbot-preview.png"]: "{}\n",
-      [`docker exec ${CONTAINER} base64 -w0 /tmp/openmausbot-preview.png`]: png.toString("base64"),
+      [`docker exec ${CONTAINER} sh -c ${SCREENSHOT_TRANSFER} openmausbot-preview /tmp/openmausbot-preview.png`]: "jpeg:" + png.toString("base64"),
     });
 
     const frame = await containerComputerFrame(fake.run, "linux");
 
-    expect(frame).toEqual({ png: png.toString("base64"), format: "png" });
+    expect(frame).toEqual({ png: png.toString("base64"), format: "jpeg" });
     expect(frame.png.startsWith("data:")).toBe(false);
   });
 });
 
 describe("containerComputerAction", () => {
-  it("never removes an exact-name container without OpenMausBot ownership labels", async () => {
+  it("never removes an exact-name container without OpenBot ownership labels", async () => {
     const fake = runner({
       "/usr/bin/which docker": "docker\n",
       "/usr/bin/which podman": new Error("missing"),
@@ -930,12 +950,12 @@ describe("containerComputerAction", () => {
     });
 
     await expect(containerComputerAction("remove", fake.run, "linux")).rejects.toThrow(
-      /not created by OpenMausBot.*remove it manually/i,
+      /not created by OpenBot.*remove it manually/i,
     );
     expect(fake.calls).not.toContain(`docker rm -f ${CONTAINER}`);
   });
 
-  it("removes a verified OpenMausBot container even when its version labels are stale", async () => {
+  it("removes a verified OpenBot container even when its version labels are stale", async () => {
     const fake = runner({
       "/usr/bin/which docker": "docker\n",
       "/usr/bin/which podman": new Error("missing"),

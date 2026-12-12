@@ -17,7 +17,8 @@ import { ChatToolSessionError, mountChatTools, trimmedToolsNotice, type ChatTool
 import { assertImageTransport, chatImageBudget, chatToolImages, chatUserContent, type ChatContentPart } from "./chat-images.ts";
 import { promptHalves, volatileContextNote, withContextNote } from "./prompt-split.ts";
 import { createChatToolApproval, refusal } from "./chat-tool-approval.ts";
-import { ChatProtocolError, ChatReasoningDetails, ChatToolCalls, object, type ChatToolCall } from "./openai-chat-protocol.ts";
+import { ChatProtocolError, ChatReasoningDetails, ChatToolCalls, httpErrorDetail, object, providerError, type ChatToolCall, type CompletionJson } from "./openai-chat-protocol.ts";
+import { announcesAction, dropStaleScreenshots, unperformedToolResult } from "./openai-chat-turn.ts";
 import { appendNative } from "./native.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS } from "./retry.ts";
 import { plainFailureMessage } from "./engine-errors.ts"; import { toolFailureMessage } from "./tool-failure.ts";
@@ -27,6 +28,8 @@ import { toolSchemaProfileFor } from "../tool-schema-profile.ts";
 import { classifyContinuable, writeTurnHandoff } from "../turn-continuation.ts";
 import { KEY_REJECTED_REASON, keyRejected, noteKeyAccepted, noteKeyRejected, rejectsKey } from "../key-rejections.ts";
 import { Agent, fetch as fetchWithoutLimits } from "undici";
+
+export { announcesAction };
 
 export interface OpenAIChatMessage {
   role: "system" | "user" | "assistant" | "tool";
@@ -51,47 +54,6 @@ interface Completion {
   finishReason: string | null;
   protocolReasoning: string;
   protocolReasoningDetails: Record<string, unknown>[];
-}
-
-interface CompletionJson {
-  model?: string;
-  choices?: Array<{
-    index?: number;
-    message?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown; reasoning_details?: unknown; tool_calls?: unknown; function_call?: unknown };
-    delta?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown; reasoning_details?: unknown; tool_calls?: unknown; function_call?: unknown };
-    finish_reason?: string | null;
-  }>;
-  error?: unknown;
-  base_resp?: { status_code?: unknown; status_msg?: unknown };
-  usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number }; cost?: number };
-  /** Groq reports streaming usage in its final x_groq envelope. */
-  x_groq?: { usage?: CompletionJson["usage"] };
-}
-
-/** MiniMax reports auth, balance and parameter failures as `base_resp` with HTTP 200. */
-function providerError(json: CompletionJson): string | null {
-  if (typeof json.error === "string") return json.error;
-  const error = object(json.error);
-  if (error) return typeof error.message === "string" ? error.message : "unknown error";
-  const code = json.base_resp?.status_code;
-  if (typeof code === "number" && code !== 0) {
-    const msg = typeof json.base_resp?.status_msg === "string" ? json.base_resp.status_msg : "";
-    return `upstream error ${code}${msg ? `: ${msg}` : ""}`;
-  }
-  return null;
-}
-
-const MACHINE_CODE = /^[a-z][a-z0-9_]*$/;
-
-/** A failed response's own error message, then its machine code (trial-credit.ts parses it), else the raw body. */
-function httpErrorDetail(body: string, limit = 500): string {
-  let json: CompletionJson | undefined;
-  try { json = object(JSON.parse(body)); } catch { json = undefined; }
-  const message = json ? providerError(json) : null;
-  if (!message || message === "unknown error") return body.slice(0, limit);
-  const code = object(json?.error)?.code;
-  const suffix = typeof code === "string" && MACHINE_CODE.test(code) ? ` (${code})` : "";
-  return message.slice(0, limit) + suffix;
 }
 
 interface NativeLog {
@@ -209,18 +171,6 @@ function replayDelivered(
 const CORRECTIVE_ROUND = "[OpenBot: a tool call in this turn failed (its result is marked ok:false). Re-run the failed operations with corrected inputs where possible, check the results, then give your final answer. Do not report results you did not get.]";
 const NUDGE_ANNOUNCED_ACTION = "You said what you would do next but called no tool. Use your tools for only the remaining work, or reply with verified results if nothing is left to do. Never repeat an operation that succeeded, was denied, or may already have taken effect; inspect its state instead. Do not retry a destructive operation.";
 
-export function announcesAction(text: string): boolean {
-  const reply = text.trim();
-  if (!reply || reply.length > 4_000 || reply.includes("?")) return false;
-  if (reply.length > 400) {
-    const tail = reply.split(/\n\s*\n/).at(-1)!.trim();
-    return tail.length <= 400 && /^(?:let me|i['\u2019]ll|i will|i(?:['\u2019]m| am) going to)\s+(?:now\s+)?(?:execute|send|type|press|launch|open|check|inspect|read|fetch|run|create|write|verify)\b/i.test(tail);
-  }
-  return /(?:[:\u2014\u2013]|\.\.\.|\u2026)$/.test(reply) ||
-    /^(?:checking|let me(?! know\b)|i'll|i will|i'm going to|i am going to|opening|pulling|looking|searching|navigating|reading|fetching|loading|now (?:i'll|let me|opening|checking|pulling|reading))\b/i.test(reply) ||
-    /^i(?:['\u2019]m| am)\b[^.!?\n]*\band (?:i )?will\s+(?:launch|open|check|pull|look|search|navigate|read|fetch|load|run|inspect)\b/i.test(reply);
-}
-
 const TEXT_ONLY_ATTACHMENT_NOTE = "[The person attached image(s), but this model cannot see images. Say so if the request depends on them.]";
 const TEXT_ONLY_SCREENSHOT_NOTE = "[Screenshot not shown: this model cannot see images. Read the page with a snapshot or a text tool instead.]";
 
@@ -257,6 +207,13 @@ class RejectedToolCallError extends ChatProtocolError {
   constructor(message: string, refusal: Record<string, unknown>) {
     super(message);
     this.refusal = refusal;
+  }
+}
+
+export class StreamTruncatedError extends ChatProtocolError {
+  constructor(message = "Stream ended before completion") {
+    super(message);
+    this.name = "StreamTruncatedError";
   }
 }
 
@@ -322,12 +279,16 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
 
   const watchServer = (everyMs: number, stop: (reason: Error) => void) => {
     let misses = 0;
+    let inFlight = false;
     const timer = setInterval(() => {
+      if (inFlight) return;
+      inFlight = true;
       fetch(`${options.apiUrl}/models`, { headers: { authorization: `Bearer ${options.apiKey}` }, signal: AbortSignal.timeout(everyMs) })
         .then((response) => { misses = 0; void response.body?.cancel(); })
         .catch(() => {
           if (++misses === LIVENESS_MISSES) stop(new Error(`The model server at ${new URL(options.apiUrl).host} stopped answering, so the reply was stopped.`));
-        });
+        })
+        .finally(() => { inFlight = false; });
     }, everyMs);
     timer.unref();
     return timer;
@@ -382,7 +343,19 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         if (messages.some((entry) => entry.reasoning_content !== undefined) && rejectsReasoningReplay(response.status, body)) {
           throw new UnsupportedReasoningReplayError(message);
         }
-        throw new Error(message);
+        let retryAfterMs: number | undefined;
+        if (response.status === 429) {
+          const retryHeader = response.headers.get("retry-after");
+          const seconds = retryHeader ? Number(retryHeader) : null;
+          const retryMatch = (!Number.isFinite(seconds) || (seconds ?? 0) <= 0) && body ? /try again in (\d+(?:\.\d+)?)s/i.exec(body) : null;
+          const retrySec = Number.isFinite(seconds) && (seconds ?? 0) > 0 ? seconds! : (retryMatch ? Number(retryMatch[1]) : null);
+          if (retrySec && Number.isFinite(retrySec) && retrySec > 0) {
+            retryAfterMs = Math.min(Math.round(retrySec * 1000), 90_000);
+          }
+        }
+        const httpError = new Error(message);
+        if (retryAfterMs !== undefined) (httpError as unknown as { retryAfterMs: number }).retryAfterMs = retryAfterMs;
+        throw httpError;
       }
       noteKeyAccepted(options.apiUrl, options.apiKey);
 
@@ -497,7 +470,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
               const bodyError = body ? completionError(body, "completion error") : null;
               if (bodyError) throw bodyError;
             }
-            throw new ChatProtocolError("Stream ended before completion");
+            throw new StreamTruncatedError("Stream ended before completion");
           }
           resetIdleTimer();
           buffer += decoder.decode(value, { stream: true });
@@ -631,7 +604,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       let ok = false;
       let stopReason: string | null = null;
       let failure: string | undefined;
-      let toolFailed = false;
+      let toolFailed = false, unperformed: string | undefined;
       let correctiveRounds = 0;
       const denials: string[] = [], failedCalls: string[] = [];
       const seenCalls = new Set<string>();
@@ -710,7 +683,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
                 if (!resend) throw new ChatProtocolError(requestTooLargeMessage(options.models().options.find((option) => option.id === model)?.label ?? model));
                 messages.splice(0, messages.length, ...resend.messages);
                 resized = true;
-                emit({ ...base(turn.threadId, turnId), type: "turn.retrying", attempt: 1, delayMs: 0, reason: "request_too_large" });
+                emit({ ...base(turn.threadId, turnId), type: "turn.retrying", attempt: ++attempt, delayMs: 0, reason: "request_too_large" });
                 continue;
               }
               // A refused tool call ran nothing, so the request goes again, but not once answer text streamed.
@@ -729,11 +702,14 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
                 tools.definitions.length = 0;
                 continue;
               }
+              const isTruncated = error instanceof StreamTruncatedError || (error instanceof ChatProtocolError && error.message === "Stream ended before completion");
+              const retryable = !streamed && !seenCalls.size && isTruncated;
               // Once a call has been handled, never replay it through a turn retry.
               if (options.retryScale === undefined || abort.signal.aborted || streamed || seenCalls.size ||
-                  error instanceof ChatProtocolError || !verdict.transient || attempt >= RETRY_MAX_ATTEMPTS - 1) throw error;
-              const delayMs = computeBackoff(attempt++);
-              emit({ ...base(turn.threadId, turnId), type: "turn.retrying", attempt, delayMs, reason: verdict.reason });
+                  (error instanceof ChatProtocolError && !retryable) || (!verdict.transient && !retryable) || attempt >= RETRY_MAX_ATTEMPTS - 1) throw error;
+              const delayMs = (error as { retryAfterMs?: number }).retryAfterMs ?? computeBackoff(attempt++);
+              const reason = retryable && !verdict.transient ? "stream_truncated" : verdict.reason;
+              emit({ ...base(turn.threadId, turnId), type: "turn.retrying", attempt, delayMs, reason });
               await interruptibleDelay(delayMs * options.retryScale, abort.signal).promise;
               abort.signal.throwIfAborted();
             }
@@ -758,6 +734,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
             if (completion.finishReason && completion.finishReason !== "stop") {
               throw new ChatProtocolError(`provider did not finish the response (${completion.finishReason})`);
             }
+            if (unperformed) { toolFailed = true; failedCalls.push(unperformed); }
             if (toolFailed) {
               // A person's "no" is never answered with another attempt; a failure may first get the configured corrective rounds.
               if (!denials.length && !turnEntry.ending && correctiveRounds < (turn.toolErrorCorrectiveRounds ?? 0)) {
@@ -800,6 +777,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
           // After a corrective round, the failure stays pending only until the bot runs tools again.
           if (correctiveRounds && !denials.length) { toolFailed = false; failedCalls.length = 0; }
           const screenshotParts: ChatContentPart[] = [];
+          unperformed = undefined;
           for (const call of completion.toolCalls) {
             abort.signal.throwIfAborted();
             let result: ChatToolResult;
@@ -875,13 +853,13 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
             const text = safeText(result.text);
             const output = preview({ ok: result.ok, result: text });
             emit({ ...base(turn.threadId, turnId), type: "item.completed", itemType: "tool", itemId: call.id, ok: result.ok, output });
-            if (!result.ok) { toolFailed = true; failedCalls.push(title); }
+            if (!result.ok) { if (unperformedToolResult(text)) unperformed = title; else { toolFailed = true; failedCalls.push(title); } }
             messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ ok: result.ok, result: text }) });
             screenshotParts.push(...chatToolImages(call.id, result.images));
             abort.signal.throwIfAborted();
             if (fatal) throw fatal;
           }
-          if (screenshotParts.length) messages.push({ role: "user", content: screenshotParts });
+          if (screenshotParts.length) { dropStaleScreenshots(messages); messages.push({ role: "user", content: screenshotParts }); }
         }
         if (!ok) throw new ChatProtocolError(stoppedAfter(`${MAX_CHAT_ROUNDS} steps`));
       } catch (value) {

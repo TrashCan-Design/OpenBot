@@ -10,6 +10,7 @@ import { TEAM_SESSION_MAX_MS } from "./cloud-team.ts";
 import { personKey } from "./person-key.ts";
 import { startBrokerFake, type BrokerFake } from "./testing/broker-fake.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
+import { fixtureEngineInputs, fixtureOutputFile, clearFixtureOutput } from "./testing/cloud-engine-fixture.ts";
 
 const TOKEN = `ops_fake-team-${randomBytes(8).toString("hex")}`;
 const OWNER = { email: "olive@acme.test", role: "owner" as const };
@@ -43,9 +44,9 @@ afterAll(async () => {
   await broker?.close();
 });
 
-const dump = () => JSON.parse(readFileSync(join(team.home, "dump.json"), "utf8")) as { systemPrompt: string; prompt: unknown; mcpConfig: { mcpServers: Record<string, unknown> } };
+const dump = (botId: string, threadId: string) => JSON.parse(readFileSync(fixtureOutputFile(team.home, "dump.json", { botId, threadId }), "utf8")) as { systemPrompt: string; prompt: unknown; mcpConfig: { mcpServers: Record<string, unknown> } };
 const scriptToolCalls = (calls: unknown[] | null) => {
-  const file = join(team.home, "tool-calls.json");
+  const file = join(fixtureEngineInputs(team.home), "tool-calls.json");
   if (calls) writeFileSync(file, JSON.stringify(calls)); else rmSync(file, { force: true });
 };
 const ws = (id: string, ...rest: string[]) => join(team.home, ".openmausbot", "workspaces", id, ...rest);
@@ -54,15 +55,15 @@ const messages = async (token: string, threadId: string) => team.as(token, "GET"
 const idle = async (token: string) => ((await team.as(token, "GET", "/api/bots")).body.bots as Array<{ id: string; activity?: string; busy?: boolean }>)
   .every((entry) => entry.activity !== "working" && !entry.busy);
 async function turn(token: string, threadId: string, text: string, room?: string) {
-  rmSync(join(team.home, "dump.json"), { force: true });
+  clearFixtureOutput(team.home, "dump.json", { botId: bot.id, threadId });
   const before = ((await messages(token, threadId)).body.messages as unknown[]).length;
   const sent = room
     ? await team.as(token, "POST", `/api/groups/${room}/messages`, { text, ...(threadId ? { threadId } : {}) })
     : await team.as(token, "POST", `/api/bots/${bot.id}/messages`, { text, threadId });
   expect(sent.status, JSON.stringify(sent.body)).toBe(202);
-  await expect.poll(async () => await idle(token) && ((await messages(token, threadId)).body.messages as Array<{ role: string; kind: string }>).length >= before + 2 && existsSync(join(team.home, "dump.json")),
+  await expect.poll(async () => await idle(token) && ((await messages(token, threadId)).body.messages as Array<{ role: string; kind: string }>).length >= before + 2 && existsSync(fixtureOutputFile(team.home, "dump.json", { botId: bot.id, threadId })),
     { timeout: 60_000, interval: 100 }).toBe(true);
-  return dump();
+  return dump(bot.id, threadId);
 }
 const newThread = async (token: string, title: string) => {
   const created = await team.as(token, "POST", `/api/bots/${bot.id}/tasks`, { title });

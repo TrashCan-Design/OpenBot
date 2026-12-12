@@ -279,7 +279,7 @@ describe.skipIf(process.platform === "win32")("a bot's old desktop after an app 
     await start();
     expect((await api("PUT", "/api/config", { vps: { sshAlias: defaultAlias } })).status).toBe(200);
     const { bot } = await apiOk("POST", "/api/bots", { name, browser: false });
-    await apiOk("PATCH", `/api/bots/${bot.id}`, { cloudBackend: "vps", computer: null, ...(botAlias ? { vpsAlias: botAlias } : {}) });
+    await apiOk("PATCH", `/api/bots/${bot.id}`, { cloudBackend: "vps", vpsDesktopMode: "per-bot", computer: null, ...(botAlias ? { vpsAlias: botAlias } : {}) });
     const threadId = await send(bot.id, "Check the VPS desktop.");
     const sent = await dumpFor("Check the VPS desktop.");
     expect(sent.mcpConfig?.mcpServers?.computer, "this computer must not stand in for the VPS").toBeUndefined();

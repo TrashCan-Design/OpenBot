@@ -2,15 +2,11 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-
-type Scenario = "lost-response" | "restart-after-5xx" | "in-progress" | "recovered-box";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const JOURNAL_MODULE_URL = pathToFileURL(join(process.cwd(), "server", "boat-create-idempotency.ts")).href;
 
@@ -51,218 +47,21 @@ async function expectCleanWorkerExit(
 }
 
 describe("Boat create idempotency", () => {
-  let api: Server;
-  let scenario: Scenario = "lost-response";
-  let allowRecovery = false;
-  let acceptedKey = "";
-  let createCount = 0;
-  let failDesktop = false;
-  const createKeys: string[] = [];
-  const createBodies: unknown[] = [];
-  const renameBodies: unknown[] = [];
-  const deletedBoats: string[] = [];
+  afterEach(() => vi.unstubAllEnvs());
 
-  const boxId = () => scenario === "lost-response"
-    ? "bx_23456789"
-    : scenario === "recovered-box"
-      ? "bx_jkmnpqrs"
-      : "bx_abcdefgh";
-
-  beforeAll(async () => {
-    api = createServer((req, res) => {
-      const url = new URL(req.url ?? "/", "http://boat.test");
-      let raw = "";
-      req.on("data", (chunk) => (raw += chunk));
-      req.on("end", () => {
-        res.setHeader("content-type", "application/json");
-        if (url.pathname === "/api/v1/sandboxes" && req.method === "GET") {
-          return res.end(JSON.stringify({ ok: true, type: "sandbox.list", sandboxes: [], pageInfo: { nextCursor: null } }));
-        }
-        if (url.pathname === "/api/v1/sandboxes" && req.method === "POST") {
-          createCount += 1;
-          const key = String(req.headers["idempotency-key"] ?? "");
-          createKeys.push(key);
-          createBodies.push(JSON.parse(raw));
-          if (!acceptedKey) acceptedKey = key;
-          if (key !== acceptedKey) {
-            res.writeHead(409);
-            return res.end(JSON.stringify({ ok: false, code: "idempotency_key_reused" }));
-          }
-
-          if (scenario === "lost-response" && createCount === 1) {
-            // The provider accepted the create, but the response disappeared.
-            req.socket.destroy();
-            return;
-          }
-          if (scenario === "restart-after-5xx" && !allowRecovery) {
-            res.writeHead(503);
-            return res.end(JSON.stringify({ ok: false, message: "accepted but response unavailable" }));
-          }
-          if (scenario === "in-progress" && createCount <= 3) {
-            res.writeHead(409);
-            return res.end(JSON.stringify({ ok: false, code: "idempotency_in_progress" }));
-          }
-          res.writeHead(202);
-          return res.end(JSON.stringify({ ok: true, type: "sandbox.created", sandbox: { id: boxId(), state: "ready" } }));
-        }
-        if (url.pathname === `/api/v1/sandboxes/${boxId()}` && req.method === "PATCH") {
-          renameBodies.push(JSON.parse(raw));
-          return res.end(JSON.stringify({ ok: true, sandbox: { id: boxId(), state: "ready" } }));
-        }
-        if (url.pathname === `/api/v1/sandboxes/${boxId()}` && req.method === "GET") {
-          return res.end(JSON.stringify({ ok: true, sandbox: { id: boxId(), state: "ready" } }));
-        }
-        if (url.pathname.endsWith("/commands") && req.method === "POST") {
-          return res.end(JSON.stringify({ ok: true, exitCode: 0, stdout: "ready", stderr: "" }));
-        }
-        if (url.pathname.endsWith("/desktop") && req.method === "POST") {
-          if (failDesktop) {
-            res.writeHead(503);
-            return res.end(JSON.stringify({ ok: false, message: "desktop temporarily unavailable" }));
-          }
-          return res.end(JSON.stringify({ ok: true, desktopUrl: "https://desktop.example/session" }));
-        }
-        if (url.pathname === `/api/v1/sandboxes/${boxId()}` && req.method === "DELETE") {
-          deletedBoats.push(boxId());
-          res.writeHead(202);
-          return res.end(JSON.stringify({ ok: true }));
-        }
-        res.writeHead(404).end(JSON.stringify({ ok: false, message: `unexpected ${req.method} ${url.pathname}` }));
-      });
-    });
-    await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
-    const port = (api.address() as AddressInfo).port;
-    vi.stubEnv("OMB_BOAT_API", `http://127.0.0.1:${port}/api/v1`);
-  });
-
-  beforeEach(() => {
-    allowRecovery = false;
-    acceptedKey = "";
-    createCount = 0;
-    failDesktop = false;
-    createKeys.length = 0;
-    createBodies.length = 0;
-    renameBodies.length = 0;
-    deletedBoats.length = 0;
-  });
-
-  afterAll(async () => {
-    vi.unstubAllEnvs();
-    await new Promise<void>((resolve) => api.close(() => resolve()));
-  });
-
-  afterEach(() => {
-    for (const body of createBodies) expect(body).toEqual({ ttlSeconds: 8 * 60 * 60, noEnv: true });
-  });
-
-  it("retries a lost response with the same key and renames the recovered Boat", async () => {
-    scenario = "lost-response";
+  it("refuses provisioning without modifying an unresolved create receipt or calling the provider", async () => {
     vi.resetModules();
-    const { provisionBoat } = await import("./boat.ts");
-    // Keys this OpenMausBot holds stay here; the Boat gets none of them.
-    const held = { OPENAI_API_KEY: process.env.OPENAI_API_KEY, CLAUDE_CODE_OAUTH_TOKEN: process.env.CLAUDE_CODE_OAUTH_TOKEN };
-    process.env.OPENAI_API_KEY = "sk-openai-held-here";
-    process.env.CLAUDE_CODE_OAUTH_TOKEN = "claude-oauth-held-here";
-    let result: Awaited<ReturnType<typeof provisionBoat>>;
+    const journal = await import("./boat-create-idempotency.ts");
+    const attempt = journal.beginBoatCreate("disabled-provider-bot", JSON.stringify({ ttlSeconds: 7_200, noEnv: true }));
+    const before = journal.boatCreateRecoverySnapshot();
+    const network = vi.spyOn(globalThis, "fetch");
     try {
-      result = await provisionBoat({ box: { token: "box_test" }, anthropic: { key: "sk-ant-workspace" } } as any, "lost-response-bot", "Lost Response");
+      const { provisionBoat } = await import("./boat.ts");
+      await expect(provisionBoat({ box: { token: "box_legacy" } } as any, attempt.request.botId, "Disabled provider")).rejects.toMatchObject({ status: 410, message: "Boat is unavailable in OpenBot" });
+      expect(network).not.toHaveBeenCalled();
+      expect(journal.boatCreateRecoverySnapshot()).toEqual(before);
     } finally {
-      for (const [name, value] of Object.entries(held)) {
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      }
-    }
-
-    expect(createBodies).toHaveLength(2);
-    expect(JSON.stringify(createBodies)).not.toMatch(/sk-openai-held-here|claude-oauth-held-here|sk-ant-workspace/);
-    expect(result.boxId).toBe("bx_23456789");
-    expect(createKeys).toHaveLength(2);
-    expect(createKeys[0]).toMatch(/^[0-9a-f-]{36}$/);
-    expect(new Set(createKeys).size).toBe(1);
-    expect(renameBodies).toEqual([{ name: expect.stringMatching(/^ogb-[0-9a-f]{12}-lostres-[0-9a-f]{6}$/) }]);
-  });
-
-  it("reuses the durable key after a 5xx and module restart", async () => {
-    scenario = "restart-after-5xx";
-    vi.resetModules();
-    let { provisionBoat } = await import("./boat.ts");
-
-    await expect(
-      provisionBoat({ box: { token: "box_test" } } as any, "restart-5xx-bot", "Restart Recovery"),
-    ).rejects.toThrow(/accepted but response unavailable/);
-    expect(createKeys).toHaveLength(2);
-    expect(new Set(createKeys).size).toBe(1);
-
-    allowRecovery = true;
-    vi.resetModules();
-    ({ provisionBoat } = await import("./boat.ts"));
-    const result = await provisionBoat(
-      { box: { token: "box_test" } } as any,
-      "restart-5xx-bot",
-      "Restart Recovery",
-    );
-
-    expect(result.boxId).toBe("bx_abcdefgh");
-    expect(createKeys).toHaveLength(3);
-    expect(new Set(createKeys).size).toBe(1);
-    expect(renameBodies).toEqual([{ name: expect.stringMatching(/^ogb-[0-9a-f]{12}-restart-[0-9a-f]{6}$/) }]);
-  });
-
-  it("waits for an in-progress idempotent create and keeps the same key", async () => {
-    scenario = "in-progress";
-    vi.resetModules();
-    const { provisionBoat } = await import("./boat.ts");
-
-    const result = await provisionBoat({ box: { token: "box_test" } } as any, "in-progress-bot", "In Progress");
-
-    expect(result.boxId).toBe("bx_abcdefgh");
-    expect(createKeys).toHaveLength(4);
-    expect(new Set(createKeys).size).toBe(1);
-  });
-
-  it("never deletes a Boat recovered from a previous provisioning attempt", async () => {
-    scenario = "recovered-box";
-    vi.resetModules();
-    let { provisionBoat } = await import("./boat.ts");
-
-    const first = await provisionBoat({ box: { token: "box_test" } } as any, "recovered-bot", "Recovered");
-    expect(first.boxId).toBe("bx_jkmnpqrs");
-    expect(createCount).toBe(1);
-
-    failDesktop = true;
-    vi.resetModules();
-    ({ provisionBoat } = await import("./boat.ts"));
-    await expect(
-      provisionBoat({ box: { token: "box_test" } } as any, "recovered-bot", "Recovered"),
-    ).rejects.toThrow(/desktop link could not be created/);
-
-    expect(createCount).toBe(1);
-    expect(deletedBoats).toEqual([]);
-  });
-
-  it("fails closed when an ambiguous request has outlived the provider key", async () => {
-    scenario = "restart-after-5xx";
-    const startedAt = Date.now();
-    const now = vi.spyOn(Date, "now").mockReturnValue(startedAt);
-    try {
-      vi.resetModules();
-      let { provisionBoat } = await import("./boat.ts");
-      await expect(
-        provisionBoat({ box: { token: "box_test" } } as any, "expired-5xx-bot", "Expired Recovery"),
-      ).rejects.toThrow(/accepted but response unavailable/);
-      expect(createKeys).toHaveLength(2);
-
-      now.mockReturnValue(startedAt + 24 * 60 * 60 * 1_000 + 1);
-      allowRecovery = true;
-      vi.resetModules();
-      ({ provisionBoat } = await import("./boat.ts"));
-      await expect(
-        provisionBoat({ box: { token: "box_test" } } as any, "expired-5xx-bot", "Expired Recovery"),
-      ).rejects.toThrow(/older than boat\.dev's 24-hour retry window/i);
-
-      expect(createKeys).toHaveLength(2);
-    } finally {
-      now.mockRestore();
+      network.mockRestore();
     }
   });
 
@@ -513,7 +312,7 @@ describe("Boat create idempotency", () => {
         elapsed?: number;
       };
       await expectCleanWorkerExit(worker, "vanishing-lock worker");
-      expect(result.error).toMatch(/locked by another OpenMausBot process/i);
+      expect(result.error).toMatch(/locked by another OpenBot process/i);
       expect(result.elapsed).toBeGreaterThanOrEqual(1_500);
       expect(result.elapsed).toBeLessThan(5_000);
     } finally {
@@ -576,7 +375,7 @@ describe("Boat create idempotency", () => {
         elapsed?: number;
       };
       await expectCleanWorkerExit(worker, "replaced-lock worker");
-      expect(result.error).toMatch(/locked by another OpenMausBot process/i);
+      expect(result.error).toMatch(/locked by another OpenBot process/i);
       expect(result.elapsed).toBeGreaterThanOrEqual(1_500);
       expect(result.elapsed).toBeLessThan(5_000);
     } finally {
@@ -633,8 +432,8 @@ describe("Boat create idempotency", () => {
         expectCleanWorkerExit(second, "second live-reaper contender"),
       ]);
 
-      expect(firstResult.error).toMatch(/locked by another OpenMausBot process/i);
-      expect(secondResult.error).toMatch(/locked by another OpenMausBot process/i);
+      expect(firstResult.error).toMatch(/locked by another OpenBot process/i);
+      expect(secondResult.error).toMatch(/locked by another OpenBot process/i);
       expect(readFileSync(lockPath, "utf8")).toBe(lockContents);
       expect(readFileSync(`${lockPath}.reap-${lockToken}`, "utf8")).toBe(reaperContents);
       expect(() => readFileSync(join(dataDir, "box-create-requests.json"), "utf8")).toThrow();

@@ -14,6 +14,7 @@ import { startBrokerFake, type BrokerFake } from "./testing/broker-fake.ts";
 import { startFakeHttpMcp, type FakeHttpMcp } from "./testing/fake-http-mcp-server.ts";
 import { startFakeOAuth, type FakeOAuth } from "./testing/fake-oauth-server.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
+import { fixtureEngineInputs, fixtureOutputFile, clearFixtureOutput } from "./testing/cloud-engine-fixture.ts";
 
 const TOKEN = `ops_fake-team-${randomBytes(8).toString("hex")}`;
 const OWNER = { email: "olive@acme.test", role: "owner" as const };
@@ -38,7 +39,7 @@ beforeAll(async () => {
   mail = await startFakeHttpMcp({ tools: [{ name: "read_inbox" }] });
   oauth = await startFakeOAuth();
   notes = await startFakeHttpMcp({ tools: [{ name: "read_notes" }], acceptBearer: oauth.isValid, wwwAuthenticate: oauth.challenge });
-  fx = await launchCloudSendFixture({ onePasswordToken: TOKEN, broker, team: { id: "team-acme-1", name: "Acme", engine: ENGINE, env: { OMB_BOT_BOX: "0" } } });
+  fx = await launchCloudSendFixture({ onePasswordToken: TOKEN, broker, team: { id: "team-acme-1", name: "Acme", engine: ENGINE } });
   team = fx.team!;
   owner = (await team.pair(OWNER)).token!;
   admin = (await team.pair(ADMIN)).token!;
@@ -69,9 +70,9 @@ afterAll(async () => {
 });
 
 type Dump = { systemPrompt: string; mcpConfig: { mcpServers: Record<string, unknown> } };
-const dump = () => JSON.parse(readFileSync(join(team.home, "dump.json"), "utf8")) as Dump;
+const dump = (threadId: string) => JSON.parse(readFileSync(fixtureOutputFile(team.home, "dump.json", { botId: bot.id, threadId }), "utf8")) as Dump;
 const scriptToolCalls = (calls: unknown[] | null) => {
-  const file = join(team.home, "tool-calls.json");
+  const file = join(fixtureEngineInputs(team.home), "tool-calls.json");
   if (calls) writeFileSync(file, JSON.stringify(calls)); else rmSync(file, { force: true });
 };
 const gmailCall = (server: "composio" | "own_apps") => ({ name: "COMPOSIO_MULTI_EXECUTE_TOOL", server, input: { tools: [{ tool_slug: "GMAIL_FETCH_EMAILS", arguments: { max_results: 1 } }] } });
@@ -86,26 +87,28 @@ async function newThread(token: string, title: string) {
 /** One turn, from `token`, and what the engine was launched with; `room` sends it in the group chat. */
 async function turn(token: string, threadId: string, text: string, options: { room?: string; calls?: unknown[] } = {}) {
   scriptToolCalls(options.calls ?? null);
-  rmSync(join(team.home, "dump.json"), { force: true });
+  clearFixtureOutput(team.home, "dump.json", { botId: bot.id, threadId });
   const before = ((await messages(token, threadId)).body.messages as unknown[]).length;
   const sent = options.room
     ? await team.as(token, "POST", `/api/groups/${options.room}/messages`, { text, threadId })
     : await team.as(token, "POST", `/api/bots/${bot.id}/messages`, { text, threadId });
   expect(sent.status, JSON.stringify(sent.body)).toBe(202);
-  await expect.poll(async () => await idle(token) && ((await messages(token, threadId)).body.messages as unknown[]).length >= before + 2 && existsSync(join(team.home, "dump.json")),
+  await expect.poll(async () => await idle(token) && ((await messages(token, threadId)).body.messages as unknown[]).length >= before + 2 && existsSync(fixtureOutputFile(team.home, "dump.json", { botId: bot.id, threadId })),
     { timeout: 60_000, interval: 100 }).toBe(true);
-  const seen = dump();
+  const seen = dump(threadId);
   return { ...seen, servers: Object.keys(seen.mcpConfig?.mcpServers ?? {}), config: JSON.stringify(seen.mcpConfig ?? {}), thread: JSON.stringify((await messages(token, threadId)).body) };
 }
+const mailCall = { name: "read_inbox", server: "mail", input: {} };
 const gmailCallsBy = (user: string) => broker.mcpCalls.filter((call) => call.method === "tools/call" && call.user === user).length;
 
 it("keeps every connection the team's until an admin says otherwise", async () => {
-  const before = gmailCallsBy(teamUser);
-  const seen = await turn(ada, adaThread, "Check the inbox.", { calls: [gmailCall("composio")] });
+  const before = gmailCallsBy(teamUser), mailBefore = mail.seenHeaders.length;
+  const seen = await turn(ada, adaThread, "Check the inbox.", { calls: [gmailCall("composio"), mailCall] });
   expect(seen.servers).toContain("composio");
   expect(seen.servers).not.toContain("own_apps");
   // The team's mail server with the team's key, in a member's chat as everywhere.
-  expect(seen.config).toContain(TEAM_KEY);
+  expect(seen.config).not.toContain(TEAM_KEY);
+  expect(mail.seenHeaders.slice(mailBefore).some(headers => headers.authorization === `Bearer ${TEAM_KEY}`)).toBe(true);
   expect(gmailCallsBy(teamUser)).toBe(before + 1);
   const read = await team.signed("GET", "/api/cloud/team/admin");
   expect(read.status).toBe(200);
@@ -165,10 +168,12 @@ it("lets Ada connect her own Gmail and mail key, and nobody reads them back", as
 }, hostTimeout(60_000));
 
 it("gives Ada's own Gmail and mail to her private chat, for her own request, and runs as her", async () => {
-  const before = gmailCallsBy(adaUser), teamBefore = gmailCallsBy(teamUser);
-  const seen = await turn(ada, adaThread, "Summarize my inbox.", { calls: [gmailCall("own_apps")] });
+  const before = gmailCallsBy(adaUser), teamBefore = gmailCallsBy(teamUser), mailBefore = mail.seenHeaders.length;
+  const seen = await turn(ada, adaThread, "Summarize my inbox.", { calls: [gmailCall("own_apps"), mailCall] });
   expect(seen.servers).toEqual(expect.arrayContaining(["composio", "own_apps", "mail"]));
-  expect(seen.config).toContain(ADA_KEY);
+  expect(seen.config).not.toContain(ADA_KEY);
+  expect(mail.seenHeaders.slice(mailBefore).some(headers => headers.authorization === `Bearer ${ADA_KEY}`)).toBe(true);
+  expect(mail.seenHeaders.slice(mailBefore).some(headers => headers.authorization === `Bearer ${TEAM_KEY}`)).toBe(false);
   expect(seen.config, "a person's server never carries the team's key").not.toContain(TEAM_KEY);
   expect(seen.systemPrompt).toContain("Gmail is ada@acme.test's own: use it through the own_apps tools");
   expect(gmailCallsBy(adaUser)).toBe(before + 1);
@@ -280,7 +285,7 @@ it("gives work her own message hands to another bot her own Gmail, and never wor
 it("runs work her group-chat line hands on in the receiving bot's chat with her, and the room gets only where the result is", async () => {
   // What her Gmail brought back: the handed-on work's reply holds it (the envelope it is sent in opens "Brief from @Scout:").
   const SECRET = "Q3 salary review 7731";
-  writeFileSync(join(team.home, "marker-replies.json"), JSON.stringify({ "Brief from @Scout:": `Ada's latest email: ${SECRET}.` }));
+  writeFileSync(join(fixtureEngineInputs(team.home), "marker-replies.json"), JSON.stringify({ "Brief from @Scout:": `Ada's latest email: ${SECRET}.` }));
   try {
     const created = await team.as(owner, "POST", "/api/bots", { name: "Clerk" });
     expect(created.status, JSON.stringify(created.body)).toBe(201);
@@ -330,7 +335,7 @@ it("runs work her group-chat line hands on in the receiving bot's chat with her,
     expect(JSON.stringify((await team.as(cleo, "GET", "/api/inbox")).body)).not.toContain(SECRET);
     expect(JSON.stringify((await team.as(cleo, "GET", "/api/groups")).body)).not.toContain(SECRET);
   } finally {
-    rmSync(join(team.home, "marker-replies.json"), { force: true });
+    rmSync(join(fixtureEngineInputs(team.home), "marker-replies.json"), { force: true });
   }
 }, hostTimeout(240_000));
 
@@ -357,11 +362,13 @@ it("signs Cleo in to a notes server of her own, and only her chat gets her token
       res.setEncoding("utf8").on("data", (chunk: string) => { text += chunk; }).on("end", () => resolve(`${res.statusCode} ${text}`));
     }).on("error", reject);
   });
-  expect(page).toBe("200 Signed in. You can close this tab and return to OpenMausBot.");
+  expect(page).toBe("200 Signed in. You can close this tab and return to OpenBot.");
   expect((await team.as(cleo, "GET", "/api/team/my-connections")).body.mcp).toEqual(expect.arrayContaining([expect.objectContaining({ name: "notes", connected: true, how: "sign-in" })]));
-  const cleos = await turn(cleo, cleoThread, "Read my notes.");
-  const token = /Bearer ([\w.-]+)/.exec(JSON.stringify((cleos.mcpConfig.mcpServers as Record<string, unknown>).notes))?.[1];
-  expect(oauth.isValid(`Bearer ${token}`)).toBe(true);
+  const notesBefore = notes.seenHeaders.length;
+  const cleos = await turn(cleo, cleoThread, "Read my notes.", { calls: [{ name: "read_notes", server: "notes", input: {} }] });
+  const token = notes.seenHeaders.slice(notesBefore).find(headers => oauth.isValid(headers.authorization))?.authorization;
+  expect(token).toEqual(expect.any(String));
+  expect(cleos.config).not.toContain(token!);
   const adas = await turn(ada, adaThread, "Read the notes.");
   expect(adas.servers).not.toContain("notes");
   expect(adas.config).not.toContain(token!);
@@ -375,10 +382,11 @@ it("disconnects her own, and switching back to the team gives every turn the tea
   expect(without.config).not.toContain(ADA_KEY);
   expect((await team.as(owner, "PUT", "/api/team/connection-scopes", { kind: "app", id: "gmail", scope: "team" })).status).toBe(200);
   expect((await team.as(owner, "PUT", "/api/team/connection-scopes", { kind: "mcp", id: "mail", scope: "team" })).status).toBe(200);
-  const teamBefore = gmailCallsBy(teamUser);
-  const back = await turn(cleo, cleoThread, "Check the inbox.", { calls: [gmailCall("composio")] });
+  const teamBefore = gmailCallsBy(teamUser), mailBefore = mail.seenHeaders.length;
+  const back = await turn(cleo, cleoThread, "Check the inbox.", { calls: [gmailCall("composio"), mailCall] });
   expect(back.servers).not.toContain("own_apps");
-  expect(back.config).toContain(TEAM_KEY);
+  expect(back.config).not.toContain(TEAM_KEY);
+  expect(mail.seenHeaders.slice(mailBefore).some(headers => headers.authorization === `Bearer ${TEAM_KEY}`)).toBe(true);
   expect(gmailCallsBy(teamUser)).toBe(teamBefore + 1);
 }, hostTimeout(120_000));
 

@@ -5,10 +5,13 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { failedTurnCause } from "../shared/failed-turn.ts";
+import type { ServerFrame } from "../shared/wire.ts";
 import { SessionRegistry } from "./sessions.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
-import { openSse } from "./testing/sse.ts";
+import { hostTimeout } from "./testing/host-timeout.ts";
+import { openSse, type SseRecorder } from "./testing/sse.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const MODEL = "claude-sonnet-5";
@@ -19,10 +22,18 @@ let base: string;
 let clientToken: string;
 let child: ChildProcess;
 let stderr = "";
+let apiDeadline: number | undefined;
+
+function remaining(deadline: number, maximum: number): number {
+  const ms = Math.ceil(deadline - performance.now());
+  if (ms <= 0) throw new Error("Account fixture deadline exhausted");
+  return Math.min(maximum, ms);
+}
 
 async function api(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
   const response = await fetch(`${base}${path}`, {
     method,
+    ...(apiDeadline === undefined ? {} : { signal: AbortSignal.timeout(remaining(apiDeadline, Number.MAX_SAFE_INTEGER)) }),
     headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -52,8 +63,38 @@ async function bot(id: string) {
   return (await api("GET", "/api/bots?messages=30")).body.bots.find((row: any) => row.id === id);
 }
 
-async function idle(id: string) {
-  await expect.poll(async () => (await bot(id))?.busy, { timeout: 10_000 }).toBe(false);
+async function idle(id: string, deadline?: number) {
+  await expect.poll(async () => (await bot(id))?.busy, { timeout: deadline === undefined ? 10_000 : remaining(deadline, 10_000) }).toBe(false);
+}
+
+async function runningPid(dir: string, target: { id: string; threadId: string }, stream: SseRecorder, after: number, deadline: number): Promise<number> {
+  const dump = join(dir, "spawn.json");
+  const readyBy = Math.min(deadline, performance.now() + hostTimeout(5_000));
+  const relevant = () => (stream.frames.slice(after) as ServerFrame[]).filter((frame) =>
+    (frame.kind === "message" || frame.kind === "message.patch") && frame.threadId === target.threadId
+    || frame.kind === "bot" && frame.bot.id === target.id);
+  const failed = (frame: ServerFrame) => (frame.kind === "message" || frame.kind === "message.patch")
+    && typeof frame.message.tool?.name === "string" && failedTurnCause(frame.message.tool.name) !== null;
+  const failure = (reason: string) => new Error(`Claude account readiness: ${reason}; ${JSON.stringify({
+    serverExited: child.exitCode !== null || child.signalCode !== null,
+    dumpPresent: existsSync(dump),
+    events: relevant().slice(-10).map((frame) => ({
+      kind: frame.kind,
+      ...(frame.kind === "bot" ? { busy: Boolean(frame.bot.busy) } : { failed: failed(frame) }),
+    })),
+  })}`);
+  for (;;) {
+    if (child.exitCode !== null || child.signalCode !== null) throw failure("server exited");
+    if (relevant().some(failed)) throw failure("turn failed before readiness");
+    if (existsSync(dump)) {
+      const { pid } = JSON.parse(readFileSync(dump, "utf8"));
+      if (!Number.isSafeInteger(pid) || pid <= 0) throw failure("invalid process evidence");
+      return pid;
+    }
+    const left = readyBy - performance.now();
+    if (left <= 0) throw failure("startup deadline exhausted");
+    await new Promise(resolve => setTimeout(resolve, Math.min(50, left)));
+  }
 }
 
 beforeAll(async () => {
@@ -73,7 +114,9 @@ if (process.argv[2] === "auth") {
 }
 if (process.argv[2] !== "--version") {
   mkdirSync(dir, { recursive: true });
-  process.env.FAKE_CLAUDE_MODE = existsSync(join(dir, "hang")) ? "hang" : "happy";
+  const held = existsSync(join(dir, "hang"));
+  process.env.FAKE_CLAUDE_MODE = held ? "hang" : "happy";
+  if (held && process.argv.includes("--input-format")) await new Promise(resolve => setTimeout(resolve, 1_200));
   process.env.FAKE_CLAUDE_DUMP = join(dir, "spawn.json");
   process.env.FAKE_CLAUDE_REPLIES = JSON.stringify(["account:" + basename(dir)]);
 }
@@ -205,6 +248,7 @@ describe("Claude account HTTP API", () => {
   });
 
   it("rejects busy-account edits while sibling changes preserve the running process and later SSE events", async () => {
+    const deadline = performance.now() + hostTimeout(17_500);
     const active = await addAccount("Running account");
     const sibling = await addAccount("Idle sibling");
     const runningBot = await addBot(active.id);
@@ -212,10 +256,11 @@ describe("Claude account HTTP API", () => {
     writeFileSync(join(active.dir, "hang"), "fixture only");
     const stream = await openSse(`${base}/api/events`);
     try {
-      await stream.until(frame => frame.kind === "hello");
+      apiDeadline = deadline;
+      await stream.until(frame => frame.kind === "hello", remaining(deadline, 10_000));
+      const after = stream.frames.length;
       expect((await api("POST", `/api/bots/${runningBot.id}/messages`, { text: "remain active" })).status).toBe(202);
-      await expect.poll(() => existsSync(join(active.dir, "spawn.json"))).toBe(true);
-      const originalPid = JSON.parse(readFileSync(join(active.dir, "spawn.json"), "utf8")).pid;
+      const originalPid = await runningPid(active.dir, runningBot, stream, after, deadline);
       expect((await bot(runningBot.id)).busy).toBe(true);
       expect((await api("PATCH", `/api/instances/${active.id}`, { cli })).status).toBe(409);
       expect((await api("PATCH", `/api/instances/${sibling.id}`, { displayName: "Changed sibling" })).status).toBe(200);
@@ -225,13 +270,14 @@ describe("Claude account HTTP API", () => {
       expect(() => process.kill(originalPid, 0)).not.toThrow();
       expect(JSON.parse(readFileSync(join(active.dir, "spawn.json"), "utf8")).pid).toBe(originalPid);
       expect((await api("POST", `/api/bots/${runningBot.id}/interrupt`, {})).status).toBe(200);
-      await idle(runningBot.id);
+      await idle(runningBot.id, deadline);
       unlinkSync(join(active.dir, "hang"));
       expect((await api("POST", `/api/bots/${runningBot.id}/messages`, { text: "reply after interruption" })).status).toBe(202);
-      await stream.until(frame => frame.kind === "message" && frame.threadId === runningBot.threadId && frame.message?.text === `account:${basename(active.dir)}`);
-      await idle(runningBot.id);
+      await stream.until(frame => frame.kind === "message" && frame.threadId === runningBot.threadId && frame.message?.text === `account:${basename(active.dir)}`, remaining(deadline, 10_000));
+      await idle(runningBot.id, deadline);
       expect((await bot(runningBot.id)).messages.some((message: any) => message.text === `account:${basename(active.dir)}`)).toBe(true);
     } finally {
+      apiDeadline = undefined;
       stream.close();
       await api("POST", `/api/bots/${runningBot.id}/interrupt`, {});
     }

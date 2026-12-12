@@ -22,7 +22,7 @@ test("OMB_CLOUD_STAGING=1, and only that, points the app at the fixed staging Ad
 test("the staging address is the one exact https origin; staging checkouts are only Dodo's test page", () => {
   assert.equal(cloudOrigin(STAGING_CLOUD_ORIGIN), STAGING_CLOUD_ORIGIN);
   for (const value of ["http://omb-cloud-staging.fly.dev", `${STAGING_CLOUD_ORIGIN}/`, `${STAGING_CLOUD_ORIGIN}:8443`, "https://omb-cloud-staging.fly.dev.evil.test", "https://evil.fly.dev"]) {
-    assert.throws(() => cloudOrigin(value), /Invalid MausBot Cloud address/, value);
+    assert.throws(() => cloudOrigin(value), /Invalid OpenBot Cloud address/, value);
   }
   const test = "https://test.checkout.dodopayments.com/session/cks_1", live = "https://checkout.dodopayments.com/session/cks_1";
   assert.equal(checkoutDestination(test, { staging: true }), test);
@@ -67,14 +67,12 @@ test("a staging client talks only to the staging Admin, says it is staging, and 
   try { assert.equal("staging" in (await production.start()), false, "production states never carry the marker"); } finally { production.close(); }
 });
 
-test("main keeps each Admin's sign-in, saved servers, Files state and Cloud name in their own files, and gives the client the chosen Admin", () => {
+test("main isolates staging workspace files without constructing a hosted Cloud client or token store", () => {
   const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   assert.match(main, /function environmentsFile\(\) \{\n  return path\.join\(app\.getPath\("userData"\), cloudTarget\(process\.env\)\.environments\);/);
   assert.match(main, /stateDir: cloudTarget\(process\.env\)\.sync,/);
   assert.match(main, /lookFile\(\(\) => path\.join\(app\.getPath\("userData"\), cloudTarget\(process\.env\)\.look\), fs\)/);
   for (const name of ['"environments.json"', '"cloud-home-look.json"']) assert.equal(main.includes(name), false, `no fixed ${name}`);
-  const ensure = main.slice(main.indexOf("function ensureCloudAccount() {"), main.indexOf("\n}\n", main.indexOf("function ensureCloudAccount() {")));
-  assert.match(ensure, /createCloudAccountStore\(\{ file: path\.join\(app\.getPath\("userData"\), cloudTarget\(process\.env\)\.file\)/);
-  assert.match(ensure, /origin: cloudTarget\(process\.env\)\.origin,/);
-  assert.equal(main.includes('"cloud-account.bin"'), false, "no second, fixed token file");
+  assert.doesNotMatch(main, /\bcreateCloudAccount(?:Client|Store)\b/);
+  assert.equal(main.includes('"cloud-account.bin"'), false);
 });
