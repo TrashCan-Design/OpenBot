@@ -161,7 +161,7 @@ export function createComputerRoutes(deps: ComputerRouteDeps): RouteHandler {
       if (method === "POST" && !computerId) {
         const parsed = teamComputerCreate.safeParse(body);
         if (!parsed.success) return json(res, 400, { error: "Provide requestId (UUID), a name, and acknowledgeCost: true to create a paid cloud computer" });
-        if (!boat.boatConfigured(cfg)) return json(res, 409, { error: "Configure Boat in Settings before creating a cloud computer" });
+        if (!boat.boatConfigured(cfg)) return json(res, 410, { error: "Boat is unavailable in OpenBot" });
         const computer = teamComputers.create(parsed.data.name, parsed.data.requestId);
         const release = claimTeamComputerLifecycle(computer);
         try {

@@ -169,7 +169,7 @@ linuxBox("the box plan", () => {
       "bind-data": (plan) => visibleInBox(plan, join(dataDir, "messages.db")) === "rw",
       "bind-otherws": (plan) => visibleInBox(plan, join(dataDir, "workspaces", "bot-b", "MEMORY.md")) === "rw",
       "share-pid": (plan) => !plan.options.includes("--unshare-pid"),
-      "share-net": (plan) => plan.net === "shared",
+      "share-net": (plan) => !plan.options.includes("--unshare-net"),
       "env-all": () => true,
       "tmp-shared": (plan) => visibleInBox(plan, "/tmp/other-turn/mcp.json") === "rw",
       "no-seccomp": (plan) => !plan.options.includes("--seccomp"),
@@ -185,6 +185,22 @@ linuxBox("the box plan", () => {
     expect(flips["share-pid"](turn(["bind-otherws"]))).toBe(false);
     expect(flips["tmp-shared"](turn(["bind-data"]))).toBe(false);
     expect(flips["share-net"](turn(["share-pid"]))).toBe(false);
+    const sharedNet = turn(["share-net"]);
+    expect(sharedNet.net).toBe("isolated");
+    expect(sharedNet.mounts).toEqual(base.mounts);
+  });
+
+  it("keeps declared code roots read-only after private mounts and writable homes", () => {
+    const roots = ["/tmp/openbot-code", "/run/openbot-code", "/data/openbot-code"];
+    const plan = planBox({ ...setup(), codeRoots: roots }, { command: "/usr/bin/node", args: [], cwd, env: {} });
+    for (const root of roots) expect(visibleInBox(plan, join(root, "server", "index.ts"))).toBe("ro");
+    expect(visibleInBox(plan, "/tmp/unrelated-secret")).toBe("none");
+    expect(visibleInBox(plan, "/run/unrelated.sock")).toBe("none");
+    expect(visibleInBox(plan, join(dataDir, "config.json"))).toBe("none");
+    const broad = planBox({ ...setup(), codeRoots: [home, "/tmp"] }, { command: "/usr/bin/node", args: [], cwd, env: {} });
+    expect(visibleInBox(broad, join(dataDir, "config.json"))).toBe("none");
+    expect(visibleInBox(broad, "/tmp/unrelated-secret")).toBe("none");
+    expect(visibleInBox(broad, cwd)).toBe("rw");
   });
 
   it("reads the bot and conversation off a task workspace, and absolute paths off the command line", () => {

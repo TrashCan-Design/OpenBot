@@ -196,6 +196,156 @@ class NsdDiscoveryTest {
     }
 
     @Test
+    fun callbacksFromARejectedAttemptCannotReplaceOrStopItsRetry() = runTest {
+        val lock = FakeMulticastLock(held = true)
+        val listeners = mutableListOf<NsdManager.DiscoveryListener>()
+        val stopped = mutableListOf<NsdManager.DiscoveryListener>()
+        val states = mutableListOf<DiscoveryState>()
+        val collectJob = launch {
+            browseDiscoveryFlow(
+                serviceType = NsdDiscovery.SERVICE_TYPE,
+                acquireMulticastLock = { lock },
+                startBrowse = { listeners += it },
+                stopBrowse = { stopped += it },
+                resolveService = { _, _ -> },
+                hostAddress = { null },
+                failureMessage = { "terminal" },
+            ).collect { states += it }
+        }
+        runCurrent()
+        val rejected = listeners.single()
+        rejected.onStartDiscoveryFailed(NsdDiscovery.SERVICE_TYPE, NsdManager.FAILURE_MAX_LIMIT)
+        rejected.onStartDiscoveryFailed(NsdDiscovery.SERVICE_TYPE, NsdManager.FAILURE_MAX_LIMIT)
+        advanceTimeBy(DiscoveryRetry.BASE_DELAY_MILLIS)
+        runCurrent()
+        assertEquals(2, listeners.size)
+        val retry = listeners.last()
+        retry.onDiscoveryStarted(NsdDiscovery.SERVICE_TYPE)
+        runCurrent()
+        val active = states.last()
+
+        rejected.onDiscoveryStarted(NsdDiscovery.SERVICE_TYPE)
+        rejected.onDiscoveryStopped(NsdDiscovery.SERVICE_TYPE)
+        rejected.onStartDiscoveryFailed(NsdDiscovery.SERVICE_TYPE, NsdManager.FAILURE_INTERNAL_ERROR)
+        rejected.onStopDiscoveryFailed(NsdDiscovery.SERVICE_TYPE, NsdManager.FAILURE_INTERNAL_ERROR)
+        advanceUntilIdle()
+
+        assertEquals(active, states.last())
+        assertFalse(collectJob.isCompleted)
+        assertEquals(2, listeners.size)
+        collectJob.cancel()
+        advanceUntilIdle()
+        assertEquals(listOf(retry), stopped)
+        assertEquals(1, lock.releaseCount)
+    }
+
+    @Test
+    fun callbacksAfterCancellationCannotRestartDiscovery() = runTest {
+        val lock = FakeMulticastLock(held = true)
+        val listeners = mutableListOf<NsdManager.DiscoveryListener>()
+        var resolvesStopped = 0
+        val states = mutableListOf<DiscoveryState>()
+        val collectJob = launch {
+            browseDiscoveryFlow(
+                serviceType = NsdDiscovery.SERVICE_TYPE,
+                acquireMulticastLock = { lock },
+                startBrowse = { listeners += it },
+                stopBrowse = { listener ->
+                    listener.onDiscoveryStopped(NsdDiscovery.SERVICE_TYPE)
+                    listener.onStartDiscoveryFailed(NsdDiscovery.SERVICE_TYPE, NsdManager.FAILURE_MAX_LIMIT)
+                },
+                resolveService = { _, _ -> error("a canceled browse cannot resolve") },
+                stopResolves = { resolvesStopped++ },
+                hostAddress = { null },
+                failureMessage = { "terminal" },
+            ).collect { states += it }
+        }
+        runCurrent()
+        val listener = listeners.single()
+        collectJob.cancel()
+        advanceUntilIdle()
+        val last = states.last()
+
+        listener.onDiscoveryStarted(NsdDiscovery.SERVICE_TYPE)
+        listener.onStartDiscoveryFailed(NsdDiscovery.SERVICE_TYPE, NsdManager.FAILURE_MAX_LIMIT)
+        advanceUntilIdle()
+
+        assertEquals(1, listeners.size)
+        assertEquals(last, states.last())
+        assertEquals(1, resolvesStopped)
+        assertEquals(1, lock.releaseCount)
+        assertTrue(collectJob.isCompleted)
+    }
+
+    @Test
+    fun synchronousTerminalFailureDoesNotStartAnotherServiceType() = runTest {
+        val lock = FakeMulticastLock(held = true)
+        val types = mutableListOf<String>()
+        var resolvesStopped = 0
+        val collectJob = launch {
+            browseDiscoveryFlow(
+                serviceTypes = listOf(NsdDiscovery.SERVICE_TYPE, NsdDiscovery.LEGACY_SERVICE_TYPE),
+                acquireMulticastLock = { lock },
+                startBrowse = { type, listener ->
+                    types += type
+                    listener.onStartDiscoveryFailed(type, NsdManager.FAILURE_INTERNAL_ERROR)
+                },
+                stopBrowse = { error("a rejected listener was not registered") },
+                resolveService = { _, _ -> },
+                stopResolves = { resolvesStopped++ },
+                hostAddress = { null },
+                failureMessage = { "terminal" },
+            ).collect { }
+        }
+        advanceUntilIdle()
+
+        assertEquals(listOf(NsdDiscovery.SERVICE_TYPE), types)
+        assertEquals(1, resolvesStopped)
+        assertEquals(1, lock.releaseCount)
+        assertTrue(collectJob.isCompleted)
+    }
+
+    @Test
+    fun permissionFailureOfAnotherTypeClosesTheActiveBrowseAndReportsItStopped() = runTest {
+        val lock = FakeMulticastLock(held = true)
+        val stopped = mutableListOf<NsdManager.DiscoveryListener>()
+        var primary: NsdManager.DiscoveryListener? = null
+        var stoppedResolves = 0
+        val states = mutableListOf<DiscoveryState>()
+        val collectJob = launch {
+            browseDiscoveryFlow(
+                serviceTypes = listOf(NsdDiscovery.SERVICE_TYPE, NsdDiscovery.LEGACY_SERVICE_TYPE),
+                acquireMulticastLock = { lock },
+                startBrowse = { type, listener ->
+                    if (type == NsdDiscovery.SERVICE_TYPE) {
+                        primary = listener
+                        listener.onDiscoveryStarted(type)
+                    } else {
+                        throw SecurityException("denied")
+                    }
+                },
+                stopBrowse = { listener ->
+                    stopped += listener
+                    listener.onDiscoveryStopped(NsdDiscovery.SERVICE_TYPE)
+                },
+                resolveService = { _, _ -> },
+                stopResolves = { stoppedResolves++ },
+                hostAddress = { null },
+                failureMessage = { "terminal" },
+            ).collect { states += it }
+        }
+        advanceUntilIdle()
+
+        val last = assertIs<DiscoveryState.Active>(states.last())
+        assertFalse(last.browsing)
+        assertTrue(last.failure!!.contains("Local Network"))
+        assertEquals(listOf(primary), stopped)
+        assertEquals(1, stoppedResolves)
+        assertEquals(1, lock.releaseCount)
+        assertTrue(collectJob.isCompleted)
+    }
+
+    @Test
     fun internalErrorIsTerminalWithoutRetrying() = runTest {
         val lock = FakeMulticastLock(held = true)
         val listeners = mutableListOf<NsdManager.DiscoveryListener>()

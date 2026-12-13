@@ -1058,7 +1058,7 @@ export async function boatStatus(cfg: AppConfig, botId: string) {
 export async function provisionBoat(cfg: AppConfig, botId: string, _botName: string) {
   cfg = snapshotBoatConfig(cfg);
   if (!boatConfigured(cfg)) {
-    throw new Error("Boat is not configured — add its API key in Settings → API keys");
+    throw Object.assign(new Error("Boat is unavailable in OpenBot"), { status: 410 });
   }
   await finishPriorDeletionBeforeProvision(cfg, botId);
   const vmName = await boatNameFor(botId);

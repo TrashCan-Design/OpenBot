@@ -626,7 +626,7 @@ it("names a new routine thread with the local dispatch date and time", async () 
 describe("cron routines use the existing persistent scheduler", () => {
   const start = Date.parse("2026-09-13T08:00:00Z");
   const monthly = { type: "cron" as const, expression: "0 9 1 * *", timeZone: "UTC" };
-  const input = (schedule = monthly) => ({ name: "Monthly report", prompt: "Write the report", botId: "maus-1", schedule });
+  const input = (schedule: RoutineSchedule = monthly) => ({ name: "Monthly report", prompt: "Write the report", botId: "maus-1", schedule });
 
   it("normalizes, clones and reloads cron definitions without shifting the cursor", () => {
     const h = harness(start);

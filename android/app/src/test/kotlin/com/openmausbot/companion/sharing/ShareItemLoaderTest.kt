@@ -134,14 +134,12 @@ class ShareItemLoaderTest {
 
     @Test
     fun aShareLargerThanTheCopyCeilingIsRefusedAndLeavesNoPartialFile() {
-        // Image branch: iOS still uses the 25 MB copy ceiling. Without the
-        // in-loop check this would finish the copy and fail later as "10 MB".
         val photo = Uri.parse("content://$AUTHORITY/photo.png")
         provider.types[photo.toString()] = "image/png"
         provider.names[photo.toString()] = "photo.png"
         shadowOf(resolver).registerInputStreamSupplier(photo) {
             object : java.io.InputStream() {
-                private var remaining = 25L * 1_024 * 1_024 + 1
+                private var remaining = 100L * 1_024 * 1_024 + 1
                 override fun read(): Int {
                     if (remaining <= 0) return -1
                     remaining -= 1
@@ -168,19 +166,19 @@ class ShareItemLoaderTest {
             )
         }
 
-        assertEquals("photo.png is larger than 25 MB.", refusal.message)
+        assertEquals("photo.png is larger than 100 MB.", refusal.message)
         assertEquals(emptyList(), inboxRoot.listFiles().orEmpty().toList())
     }
 
     @Test
-    fun aZipIsLeftOutOfAShareThatAlsoCarriesText() {
-        val archive = content("archive.zip", "application/zip", byteArrayOf(0x50, 0x4B, 0x03, 0x04))
+    fun anUnsupportedFileIsLeftOutOfAShareThatAlsoCarriesText() {
+        val unsupported = content("unsupported.bin", "application/x-openbot-unsupported", byteArrayOf(1, 2, 3))
 
         val items = ShareItemLoader.load(
             send {
                 type = "*/*"
                 putExtra(Intent.EXTRA_TEXT, "the build output")
-                putExtra(Intent.EXTRA_STREAM, archive)
+                putExtra(Intent.EXTRA_STREAM, unsupported)
             },
             resolver,
             inboxRoot,
@@ -192,14 +190,14 @@ class ShareItemLoaderTest {
     }
 
     @Test
-    fun aShareOfNothingButAZipIsRefused() {
-        val archive = content("archive.zip", "application/zip", byteArrayOf(0x50, 0x4B, 0x03, 0x04))
+    fun aShareOfNothingButAnUnsupportedFileIsRefused() {
+        val unsupported = content("unsupported.bin", "application/x-openbot-unsupported", byteArrayOf(1, 2, 3))
 
         val refusal = assertFailsWith<ShareLoadException> {
             ShareItemLoader.load(
                 send {
-                    type = "application/zip"
-                    putExtra(Intent.EXTRA_STREAM, archive)
+                    type = "application/x-openbot-unsupported"
+                    putExtra(Intent.EXTRA_STREAM, unsupported)
                 },
                 resolver,
                 inboxRoot,
@@ -207,6 +205,32 @@ class ShareItemLoaderTest {
         }
 
         assertEquals("There isn't any text, link, image, or supported document to send.", refusal.message)
+    }
+
+    @Test
+    fun sharedZipArchivesAreCopiedAsFilesWithTheirCaption() {
+        val bytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
+        for (mime in listOf("application/zip", "application/x-zip-compressed")) {
+            val archive = content("archive.zip", mime, bytes)
+            val items = ShareItemLoader.load(
+                send {
+                    type = mime
+                    putExtra(Intent.EXTRA_TEXT, "the build output")
+                    putExtra(Intent.EXTRA_STREAM, archive)
+                },
+                resolver,
+                inboxRoot,
+            )
+
+            assertEquals(listOf("the build output"), items.text)
+            val attachment = items.attachments.single()
+            assertEquals(LocalShareAttachment.Kind.FILE, attachment.kind)
+            assertEquals("archive.zip", attachment.name)
+            assertEquals(mime, attachment.mime)
+            assertContentEquals(bytes, attachment.file.readBytes())
+            assertEquals(items.inboxDir, attachment.file.parentFile)
+            assertEquals(0, items.ignoredCount)
+        }
     }
 
     private fun send(build: Intent.() -> Unit): Intent = Intent(Intent.ACTION_SEND).apply(build)
