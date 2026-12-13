@@ -1289,8 +1289,8 @@ class CompanionClient(
             credential: String,
             deviceName: String,
             pairRequestId: String? = null,
-            replacesToken: String? = null,
             client: OkHttpClient = OkHttpClient(),
+            replacesToken: String? = null,
         ): PairResponse {
             val field = if (credential.length == 6 && credential.all { it in '0'..'9' }) {
                 "code"
@@ -1349,8 +1349,8 @@ class CompanionClient(
             credential: String,
             deviceName: String,
             pairRequestId: String = UUID.randomUUID().toString(),
-            replacesToken: String? = null,
             client: OkHttpClient = OkHttpClient(),
+            replacesToken: String? = null,
         ): PairingOutcome {
             val endpoints = connection.pairingEndpoints
             val attemptedRoutes = endpoints.map(CompanionEndpoint::url)
