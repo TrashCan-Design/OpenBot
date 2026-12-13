@@ -11,13 +11,10 @@ import { augmentedPath, resolveCliSpawn } from "./env-path.ts";
 import { workspacePreparationDockerfile } from "./container-workspace.ts";
 import { DATA_DIR } from "./config.ts";
 import { PIDS_LIMIT, raisePidsLimit } from "./container-limits.ts";
-import { dockerSecurityIsHardened, podmanSecurityIsHardened, type DockerHardeningConfig } from "./container-security.ts";
 import { SPAWNED_PROXIES } from "./proxy-paths.ts";
 
-export { dockerSecurityIsHardened, podmanSecurityIsHardened, type DockerHardeningConfig } from "./container-security.ts";
-
 const run = promisify(execFile);
-const SCREENSHOT_STATUS_TTL_MS = 60_000;
+const SCREENSHOT_STATUS_TTL_MS = 10_000;
 
 export type CommandRunner = (
   command: string,
@@ -36,12 +33,7 @@ export const IMAGE_REPOSITORY = "localhost/openmausbot/cua-local-vm";
 export const IMAGE_LAYER_VERSION = "7";
 export const IMAGE_LAYER_LABEL = "com.openmausbot.image-layer";
 export const IMAGE = `${IMAGE_REPOSITORY}:driver-${CUA_DRIVER_VERSION}-v${IMAGE_LAYER_VERSION}`;
-// COMPOSE_PROJECT_NAME=openbot in .env.example produces "openbot-computer" via Docker Compose naming.
-// An explicit override takes precedence; otherwise the openbot-first default matches the compose project.
-export const CONTAINER =
-  process.env.OPENBOT_CONTAINER ??
-  process.env.OMB_CONTAINER ??
-  "openbot-computer";
+export const CONTAINER = "openmausbot-computer";
 export const MANAGED_LABEL = "com.openmausbot.local-vm";
 export const DRIVER_LABEL = "com.openmausbot.cua-driver";
 export const BASE_IMAGE_LABEL = "com.openmausbot.cua-base";
@@ -592,16 +584,7 @@ export async function containerComputerStatus(
     try {
       const expected = `cua-driver ${CUA_DRIVER_VERSION}`;
       const version = await runner(status.runtime, cuaExecArgs(["--version"], { container: target.containerName }), 8000);
-      const trimmed = version.stdout.trim();
-      const match = /^cua-driver (\d+)\.(\d+)\.(\d+)/.exec(trimmed);
-      const versionOk =
-        trimmed === expected ||
-        (Boolean(match) && (
-          Number(match![1]) > 0 ||
-          (Number(match![1]) === 0 && Number(match![2]) > 37) ||
-          (Number(match![1]) === 0 && Number(match![2]) === 37 && Number(match![3]) >= 0)
-        ));
-      if (!versionOk) throw new Error(`expected ${expected}`);
+      if (version.stdout.trim() !== expected) throw new Error(`expected ${expected}`);
       await runner(status.runtime, cuaExecArgs(["status", "--socket", CUA_SOCKET], { container: target.containerName }), 8000);
       const health = await runner(
         status.runtime,
@@ -615,6 +598,28 @@ export async function containerComputerStatus(
         (report.overall !== "ok" && report.overall !== "degraded")
       ) {
         throw new Error(`Cua health report is ${report.overall ?? "invalid"}`);
+      }
+      const readinessShot = "/tmp/openmausbot-readiness.png";
+      await runner(
+        status.runtime,
+        cuaExecArgs([
+          "call",
+          "get_desktop_state",
+          "{}",
+          "--socket",
+          CUA_SOCKET,
+          "--screenshot-out-file",
+          readinessShot,
+        ], { container: target.containerName }),
+        20_000,
+      );
+      const captured = await runner(
+        status.runtime,
+        ["exec", target.containerName, "base64", "-w0", readinessShot],
+        20_000,
+      );
+      if (!wholeScreenshot(Buffer.from(captured.stdout.trim(), "base64")).ok) {
+        throw new Error("Cua Driver returned an incomplete readiness screenshot");
       }
       status.desktopReady = true;
     } catch (error) {
@@ -734,6 +739,87 @@ function appleWorkspaceMountIsSafe(
       mounts[0]?.destination === VM_WORKSPACE_GUEST &&
       !options.some((option) => option === "ro" || option === "readonly"),
   );
+}
+
+export interface DockerHardeningConfig {
+  Memory?: number;
+  MemorySwap?: number;
+  NanoCpus?: number;
+  PidsLimit?: number | null;
+  CapDrop?: string[] | null;
+  CapAdd?: string[] | null;
+  Privileged?: boolean;
+  PidMode?: string;
+  IpcMode?: string;
+  UTSMode?: string;
+  ShmSize?: number;
+  Devices?: unknown[] | null;
+  DeviceRequests?: unknown[] | null;
+  SecurityOpt?: string[] | null;
+  UsernsMode?: string;
+  CgroupnsMode?: string;
+  OomKillDisable?: boolean | null;
+  AutoRemove?: boolean;
+  RestartPolicy?: { Name?: string; MaximumRetryCount?: number };
+}
+
+/** Shared isolation contract for Local VM and VPS containers; Podman alone needs chroot for Firefox's sandbox. */
+export function dockerSecurityIsHardened(
+  config: DockerHardeningConfig | undefined,
+  options: { restartPolicy?: "no" | "unless-stopped" | "any"; podmanBrowserSandbox?: boolean } = {},
+): boolean {
+  if (!config) return false;
+  const capDrop = (config.CapDrop ?? []).map((cap) => cap.toLowerCase());
+  const capAdd = (config.CapAdd ?? [])
+    .map((cap) => cap.toLowerCase().replace(/^cap_/, ""))
+    .sort();
+  const unsafeSecurityOption = (config.SecurityOpt ?? []).some((option) => /(?:^|=)(?:unconfined|disable)$/i.test(option));
+  const restartPolicy = config.RestartPolicy?.Name;
+  const restartPolicyOk =
+    options.restartPolicy === "any" || (options.restartPolicy === "unless-stopped"
+      ? restartPolicy === "unless-stopped"
+      : restartPolicy === undefined || restartPolicy === "" || restartPolicy === "no");
+  return (
+    capDrop.includes("all") &&
+    capAdd.join(",") === (options.podmanBrowserSandbox ? "setgid,setuid,sys_chroot" : "setgid,setuid") &&
+    config.Privileged === false &&
+    !config.PidMode &&
+    config.IpcMode === "private" &&
+    !config.UTSMode &&
+    (!config.Devices || config.Devices.length === 0) &&
+    (!config.DeviceRequests || config.DeviceRequests.length === 0) &&
+    !unsafeSecurityOption &&
+    !config.UsernsMode &&
+    config.CgroupnsMode === "private" &&
+    config.AutoRemove !== true &&
+    restartPolicyOk
+  );
+}
+
+/** Podman normalizes HostConfig capability and namespace fields in inspect output, so its effective/bounding sets decide. */
+export function podmanSecurityIsHardened(
+  config: DockerHardeningConfig | undefined,
+  effectiveCaps: string[] | undefined,
+  boundingCaps: string[] | undefined,
+): boolean {
+  if (!config) return false;
+  const normalizeCaps = (caps: string[] | undefined) => (caps ?? [])
+    .map((cap) => cap.toLowerCase().replace(/^cap_/, ""))
+    .sort();
+  const exactCaps = "setgid,setuid,sys_chroot";
+  if (normalizeCaps(effectiveCaps).join(",") !== exactCaps) return false;
+  if (normalizeCaps(boundingCaps).join(",") !== exactCaps) return false;
+  return dockerSecurityIsHardened({
+    ...config,
+    CapDrop: ["all"],
+    CapAdd: effectiveCaps,
+    PidMode: config.PidMode === "private" ? "" : config.PidMode,
+    UTSMode: config.UTSMode === "private" ? "" : config.UTSMode,
+    // Rootless keep-id maps the workspace owner to the guest cua account; never arbitrary userns sharing or host namespaces.
+    UsernsMode: config.UsernsMode === "private" || config.UsernsMode === "keep-id:uid=1000,gid=1000"
+      ? "" : config.UsernsMode,
+    CgroupnsMode: config.CgroupnsMode || "private",
+  }, { podmanBrowserSandbox: true });
 }
 
 export function containerRunArgs(
@@ -927,79 +1013,53 @@ export function wholeScreenshot(bytes: Buffer): ScreenshotCheck {
   };
 }
 
-export const SCREENSHOT_TRANSFER = `/opt/venv/bin/python -I -c 'import base64, io, sys
-from PIL import Image
-with Image.open(sys.argv[1]) as image:
-    image.thumbnail((1280, 720))
-    output = io.BytesIO()
-    image.convert("RGB").save(output, format="JPEG", quality=75)
-sys.stdout.write("jpeg:" + base64.b64encode(output.getvalue()).decode("ascii"))' "$1" 2>/dev/null || { base64 < "$1" | tr -d "\\n"; }`;
-
-const pendingContainerFrames = new Map<string, Promise<{ png: string; format: "png" | "jpeg" }>>();
-
 export async function containerComputerFrame(
   runner: CommandRunner = sh,
   platform: NodeJS.Platform = process.platform,
   target: LocalVmTarget = SHARED_LOCAL_VM_TARGET,
 ): Promise<{ png: string; format: "png" | "jpeg" }> {
   const cacheable = runner === sh && platform === process.platform;
-  if (cacheable) {
-    const pending = pendingContainerFrames.get(target.key);
-    if (pending) return pending;
+  const now = Date.now();
+  const cached = screenshotStatusCache.get(target.key);
+  const status =
+    cacheable && cached && cached.expiresAt > now
+      ? cached.status
+      : await containerComputerStatus(runner, platform, target);
+  if (!status.ready || !status.runtime) {
+    if (cacheable) screenshotStatusCache.delete(target.key);
+    throw Object.assign(new Error(status.problem ?? "The Local VM is not ready"), { status: 409 });
   }
-
-  const capture = async (): Promise<{ png: string; format: "png" | "jpeg" }> => {
-    const now = Date.now();
-    const cached = screenshotStatusCache.get(target.key);
-    const status =
-      cacheable && cached && cached.expiresAt > now
-        ? cached.status
-        : await containerComputerStatus(runner, platform, target);
-    if (!status.ready || !status.runtime) {
-      if (cacheable) screenshotStatusCache.delete(target.key);
-      throw Object.assign(new Error(status.problem ?? "The Local VM is not ready"), { status: 409 });
+  if (cacheable) screenshotStatusCache.set(target.key, { status, expiresAt: now + SCREENSHOT_STATUS_TTL_MS });
+  try {
+    const screenshot = "/tmp/openmausbot-preview.png";
+    await runner(
+      status.runtime,
+      cuaExecArgs([
+        "call",
+        "get_desktop_state",
+        "{}",
+        "--socket",
+        CUA_SOCKET,
+        "--screenshot-out-file",
+        screenshot,
+      ], { container: target.containerName }),
+      30_000,
+    );
+    const { stdout } = await runner(
+      status.runtime,
+      ["exec", target.containerName, "base64", "-w0", screenshot],
+      30_000,
+    );
+    const data = stdout.trim();
+    const checked = wholeScreenshot(Buffer.from(data, "base64"));
+    if (!checked.ok) {
+      throw Object.assign(new Error("Cua Driver returned an incomplete screenshot"), { status: 502 });
     }
-    if (cacheable) screenshotStatusCache.set(target.key, { status, expiresAt: now + SCREENSHOT_STATUS_TTL_MS });
-    try {
-      const screenshot = "/tmp/openmausbot-preview.png";
-      await runner(
-        status.runtime,
-        cuaExecArgs([
-          "call",
-          "get_desktop_state",
-          "{}",
-          "--socket",
-          CUA_SOCKET,
-          "--screenshot-out-file",
-          screenshot,
-        ], { container: target.containerName }),
-        30_000,
-      );
-      const { stdout } = await runner(
-        status.runtime,
-        ["exec", target.containerName, "sh", "-c", SCREENSHOT_TRANSFER, "openmausbot-preview", screenshot],
-        30_000,
-      );
-      const raw = stdout.trim();
-      const isJpegPrefix = raw.startsWith("jpeg:");
-      const data = isJpegPrefix ? raw.slice(5) : raw;
-      const checked = wholeScreenshot(Buffer.from(data, "base64"));
-      if (!checked.ok) {
-        throw Object.assign(new Error("Cua Driver returned an incomplete screenshot"), { status: 502 });
-      }
-      return { png: data, format: isJpegPrefix || checked.mime === "image/jpeg" ? "jpeg" : "png" };
-    } catch (error) {
-      if (cacheable) screenshotStatusCache.delete(target.key);
-      throw error;
-    }
-  };
-
-  if (!cacheable) return capture();
-  const promise = capture().finally(() => {
-    pendingContainerFrames.delete(target.key);
-  });
-  pendingContainerFrames.set(target.key, promise);
-  return promise;
+    return { png: data, format: checked.mime === "image/jpeg" ? "jpeg" : "png" };
+  } catch (error) {
+    if (cacheable) screenshotStatusCache.delete(target.key);
+    throw error;
+  }
 }
 
 export async function containerComputerScreenshot(

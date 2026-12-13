@@ -169,14 +169,6 @@ export class CdpBrowser implements PageHost {
     if (!viewport || page.closed || page.emulated) return null;
     const root = this.connection.root;
     const measure = () => valueInWorld<[number, number]>(page.frames, page.frames.mainFrameId, "[innerWidth, innerHeight]");
-    const changed = async (before: [number, number]) => {
-      let size = before;
-      for (let poll = 0; poll < 20 && size[0] === before[0] && size[1] === before[1]; poll++) {
-        await new Promise((resolve) => setTimeout(resolve, 25));
-        size = await measure();
-      }
-      return size;
-    };
     try {
       const { windowId } = await root.send<{ windowId: number }>("Browser.getWindowForTarget", { targetId: page.targetId });
       let size = await measure();
@@ -187,13 +179,13 @@ export class CdpBrowser implements PageHost {
         const width = Math.min(bounds.width + viewport.width - size[0], screen?.width ?? Infinity);
         const height = Math.min(bounds.height + viewport.height - size[1], screen?.height ?? Infinity);
         if (width === bounds.width && height === bounds.height) break;
+        await root.send("Browser.setWindowBounds", { windowId, bounds: { width, height } });
         const before = size;
-        if (width > 0 && height > 0) await root.send("Browser.setWindowBounds", { windowId, bounds: { width, height } });
-        size = await changed(before);
-        if (size[0] === before[0] && size[1] === before[1]) {
-          if (width <= 0 || height <= 0) throw new DriverError("timeout", "The page kept reporting an emulated size while its window was being fitted.");
-          break;
+        for (let poll = 0; poll < 20 && size[0] === before[0] && size[1] === before[1]; poll++) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          size = await measure();
         }
+        if (size[0] === before[0] && size[1] === before[1]) break;
       }
       return { width: size[0], height: size[1] };
     } catch (error) {

@@ -23,23 +23,12 @@ export interface FailedTurnTool {
   place?: PlaceRow;
   /** epoch ms when the usage limit that stopped this turn resets, when the engine said */
   limitResetsAt?: number;
-  nameCode?: string;
-  nameParams?: Record<string, string | number>;
-  partial?: boolean;
 }
 
 /** The activity row a failed turn is stored as. */
 export function failedTurnTool(
   cause: string,
-  flags: {
-    setup?: boolean;
-    terminal?: boolean;
-    claudeUpdate?: boolean;
-    place?: PlaceRow;
-    limitResetsAt?: number;
-    partial?: boolean;
-    text?: { key: string; params?: Record<string, string | number> };
-  } = {},
+  flags: { setup?: boolean; terminal?: boolean; claudeUpdate?: boolean; place?: PlaceRow; limitResetsAt?: number } = {},
 ): FailedTurnTool {
   const words = cause.length > FAILED_TURN_MAX_CHARS ? `${cause.slice(0, FAILED_TURN_MAX_CHARS - 1)}…` : cause;
   return {
@@ -50,8 +39,6 @@ export function failedTurnTool(
     ...(flags.claudeUpdate ? { claudeUpdate: true } : {}),
     ...(flags.place ? { place: flags.place } : {}),
     ...(flags.limitResetsAt ? { limitResetsAt: flags.limitResetsAt } : {}),
-    ...(flags.text ? { nameCode: flags.text.key, ...(flags.text.params ? { nameParams: flags.text.params } : {}) } : {}),
-    ...(flags.partial ? { partial: true } : {}),
   };
 }
 

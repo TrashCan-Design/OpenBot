@@ -25,11 +25,7 @@ dependencies {
 }
 
 sourceSets.test {
-    resources.srcDir("src/test/resources")
-}
-
-tasks.withType<ProcessResources>().configureEach {
-    duplicatesStrategy = DuplicatesStrategy.INCLUDE
+    resources.srcDir(rootProject.projectDir.resolve("../ios/Tests/CompanionCoreTests/Fixtures"))
 }
 
 tasks.test {

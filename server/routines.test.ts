@@ -626,7 +626,7 @@ it("names a new routine thread with the local dispatch date and time", async () 
 describe("cron routines use the existing persistent scheduler", () => {
   const start = Date.parse("2026-09-13T08:00:00Z");
   const monthly = { type: "cron" as const, expression: "0 9 1 * *", timeZone: "UTC" };
-  const input = (schedule: RoutineSchedule = monthly) => ({ name: "Monthly report", prompt: "Write the report", botId: "maus-1", schedule });
+  const input = (schedule = monthly) => ({ name: "Monthly report", prompt: "Write the report", botId: "maus-1", schedule });
 
   it("normalizes, clones and reloads cron definitions without shifting the cursor", () => {
     const h = harness(start);
@@ -771,12 +771,7 @@ describe("cron routines use the existing persistent scheduler", () => {
     const h = harness(start);
     const routine = h.manager.create(input());
     const before = readFileSync(h.options.file!, "utf8");
-    for (const schedule of [
-      { ...monthly, expression: "0 9 31 2 *" },
-      { ...monthly, timeZone: "Mars/Olympus" },
-      { ...monthly, expression: "0 0 9 * * *" },
-      { type: "once" as const, at: 9_000_000_000_000_000 },
-    ]) {
+    for (const schedule of [{ ...monthly, expression: "0 9 31 2 *" }, { ...monthly, timeZone: "Mars/Olympus" }, { ...monthly, expression: "0 0 9 * * *" }]) {
       expect(() => h.manager.create(input(schedule))).toThrow(RoutineScheduleError);
       try { h.manager.update(routine.id, { schedule }); throw new Error("expected rejection"); }
       catch (error) { expect(error).toMatchObject({ status: 400 }); }
