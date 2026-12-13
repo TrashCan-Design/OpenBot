@@ -156,7 +156,7 @@ beforeAll(async () => {
   mkdirSync(dataDir, { recursive: true });
   const fake = pathToFileURL(join(SERVER_DIR, "testing", "fake-claude-cli.ts")).href;
   // `held`: every turn stays open, so the test can use the bot's tools mid-turn.
-  const held = join(home, "held-claude.mjs");
+  const held = join(dataDir, "held-claude.mjs");
   writeFileSync(held, `#!/usr/bin/env node
 if (process.argv[2] === "auth") { console.log(JSON.stringify({ loggedIn: true, email: "person@example.test" })); process.exit(0); }
 process.env.FAKE_CLAUDE_VERSION = "2.1.284";
@@ -167,7 +167,7 @@ await import(${JSON.stringify(fake)});
   // injected instruction as a decision to remember (a decision needs no quoted words).
   writeFileSync(join(home, "capture.json"), JSON.stringify({ facts: [{ text: INJECTED, kind: "decision" }] }));
   const completing = (name: string, replies: string[]) => {
-    const cli = join(home, `${name}-claude.mjs`);
+    const cli = join(dataDir, `${name}-claude.mjs`);
     writeFileSync(cli, `#!/usr/bin/env node
 if (process.argv[2] === "auth") { console.log(JSON.stringify({ loggedIn: true, email: "person@example.test" })); process.exit(0); }
 process.env.FAKE_CLAUDE_TEXT_FILE = ${JSON.stringify(join(home, "capture.json"))};
@@ -178,7 +178,7 @@ process.env.FAKE_CLAUDE_REPLIES = ${JSON.stringify(JSON.stringify(replies))};
 process.env.FAKE_CLAUDE_REPLY_STATE = ${JSON.stringify(join(home, `${name}-reply-state`))};
 await import(${JSON.stringify(fake)});
 `, { mode: 0o755 });
-    return cli;
+    return `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)}`;
   };
   const done = completing("done", []);
   // The brief engine answers in the conversation a guest left behind, then
@@ -188,7 +188,7 @@ await import(${JSON.stringify(fake)});
     memory: { captureQuietMs: 1_000 },
     instances: {
       ...Object.fromEntries(["codex", "cursor", "githubCopilot", "openaiCompat", "qwen", "hermes", "pi", "claude"].map((id) => [id, { driver: "not-a-real-driver" }])),
-      held: { driver: "claudeAgent", displayName: "Held", config: { cli: held } },
+      held: { driver: "claudeAgent", displayName: "Held", config: { cli: `${JSON.stringify(process.execPath)} ${JSON.stringify(held)}` } },
       done: { driver: "claudeAgent", displayName: "Done", config: { cli: done } },
       brief: { driver: "claudeAgent", displayName: "Brief", config: { cli: brief } },
     },

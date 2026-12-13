@@ -65,7 +65,7 @@ beforeAll(async () => {
   // A signed-in Claude Code whose turns record the environment they were given.
   // While the hang marker exists, a new turn records itself elsewhere and
   // stays running, so its tool token stays live.
-  const cli = join(home, "fixture-claude.mjs");
+  const cli = join(dataDir, "fixture-claude.mjs");
   // While the failure marker exists, a turn fails the way it says.
   writeFileSync(cli, `#!/usr/bin/env node
 import { existsSync, readFileSync } from "node:fs";
@@ -84,7 +84,7 @@ await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-cl
     instances: {
       // Pin the fleet's other defaults so this never probes an installed CLI.
       ...Object.fromEntries(["codex", "cursor", "githubCopilot", "openaiCompat", "qwen", "hermes", "pi"].map((id) => [id, { driver: "not-a-real-driver" }])),
-      claude: { driver: "claudeAgent", displayName: "Claude", config: { cli } },
+      claude: { driver: "claudeAgent", displayName: "Claude", config: { cli: `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)}` } },
     },
   }));
   // Moved here from a Windows PC by a release that left the PC's data folder in memory.
@@ -277,13 +277,13 @@ it("serves its pages to no frame and with no Referer", async () => {
 it("never hands the included tokens or the signing secret to a CLI it probes", async () => {
   // POST /api/cli-test runs `<cli> --version` with a copy of the server's own env, less every shared-list credential.
   const dump = join(home, "cli-env.json");
-  const cli = join(home, "dump-env.mjs");
+  const cli = join(home, ".openmausbot", "dump-env.mjs");
   writeFileSync(cli, `#!/usr/bin/env node
 import { writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(dump)}, JSON.stringify(process.env));
 console.log("dump-env 1.0.0");
 `, { mode: 0o755 });
-  const probe = await api("POST", "/api/cli-test", { body: { cli } });
+  const probe = await api("POST", "/api/cli-test", { body: { cli: `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)}` } });
   expect(probe.body, JSON.stringify(probe.body)).toMatchObject({ ok: true, version: "dump-env 1.0.0" });
   const env = JSON.parse(readFileSync(dump, "utf8"));
   // Proves the dump is the server's environment, not an empty one.
