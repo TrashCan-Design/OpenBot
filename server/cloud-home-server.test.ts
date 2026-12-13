@@ -353,7 +353,7 @@ it("records when a bot's turn first finished here, once, in the Cloud's own sett
   expect(await first()).toBe(recorded);
 });
 
-it("offers its bots the browser and cloud computers only, and tells them they cannot see the person's computer", async () => {
+it("reports unavailable cloud computers and refuses access to the person's computer", async () => {
   const status = await api("GET", "/api/config");
   expect(status.body).toMatchObject({ cloudHome: true, features: { browser: true } });
   writeFileSync(join(home, "hang"), "");
@@ -384,7 +384,10 @@ it("offers its bots the browser and cloud computers only, and tells them they ca
     const listed = await (await select()).json() as { canSelect: boolean; options: Array<{ surface: string }> };
     expect(listed.canSelect).toBe(true);
     expect(listed.options.map((option) => option.surface)).toEqual(["cloud", "browser"]);
-    expect(JSON.stringify(listed)).not.toMatch(/this computer|Local VM|container runtime/i);
+    expect(listed.options.find((option) => option.surface === "cloud")).toMatchObject({
+      available: false, ready: false, canStart: false, canCreate: false,
+      reason: "Managed cloud computers are unavailable. Choose VPS, Local VM, or this computer. Open Settings → Computers to choose a supported computer.",
+    });
     for (const surface of ["local", "vm"] as const) {
       const refused = await select(surface);
       expect(refused.status).toBe(409);
