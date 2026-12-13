@@ -54,6 +54,10 @@ export class TurnResources {
     return index < 0 ? undefined : index + 1;
   }
 
+  isWaiting(owner: TurnOwner): boolean {
+    return [...this.waiters.values()].some(queue => queue.some(waiting => sameOwner(waiting, owner)));
+  }
+
   waiting(resource: string): readonly TurnOwner[] {
     return [...(this.waiters.get(resource) ?? [])];
   }

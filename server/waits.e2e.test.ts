@@ -90,6 +90,7 @@ it("lets a verified completed wait continue in its own chat while denying cancel
     const originalCard = (await transcript()).find((message) => message.card?.waitRequest);
     const originalId = originalCard.card.waitRequest.waitId;
     writeFileSync(gate, "finish"); await settledTurn(); unlinkSync(gate);
+    await api("POST", "/api/internal/waits", { label: "expired turn", kind: "file_changed", path: build }, 401, asked);
     writeFileSync(build, "x");
     await expect.poll(turnPrompt, { timeout: 40_000 }).toContain("[Wait finished: the build] Wait for the build again.");
     expect(await busy()).toBe(true);
