@@ -387,7 +387,8 @@ describe("pairing", () => {
     const opened = await pairingCode(["client"]);
     expect(opened.inviteUrl).not.toBeNull();
     const invite = new URL(opened.inviteUrl!);
-    expect(["openbot:", "openmausbot:"]).toContain(invite.protocol);
+    // Android's PairingInvite.parse accepts only this exact scheme and host (android/core Connection.kt).
+    expect(invite.protocol).toBe("openmausbot:");
     expect(invite.host).toBe("pair");
     expect(invite.searchParams.get("address")).toBe(PUBLIC_URL);
     expect(invite.searchParams.get("token")).toBe(opened.credential);
