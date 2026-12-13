@@ -131,14 +131,14 @@ await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-cl
     person = broker.userFor(installation);
     const pairing = await signed("/api/cloud/pairing", "POST", JSON.stringify({ label: "OpenBot app (Cloud)", ttlSeconds: 300 }));
     token = (await api("POST", "/api/auth/pair", { code: pairing.code })).token;
-    await expect.poll(async () => {
+    await until(async () => {
       const { instances } = await api("GET", "/api/instances");
       const engine = instances.find((instance: any) => instance.instanceId === "claude");
       const bots = (await api("GET", "/api/bots")).bots as any[];
       return engine?.snapshot.state === "available" && engine.snapshot.authenticated === true &&
         bots.some(bot => bot.defaultBot && bot.modelSelection.instanceId === engine.instanceId &&
           engine.models.options.some((model: any) => model.id === bot.modelSelection.model));
-    }, { timeout: 20_000 }).toBe(true);
+    }, "Claude authentication and a selectable default model", 20_000);
     const bots = (await api("GET", "/api/bots")).bots as any[];
     const found = bots.find((bot) => bot.defaultBot && !bot.defaultBot.person);
     chief = { id: found.id, threadId: found.mainThreadId ?? found.threadId };
