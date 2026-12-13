@@ -20,6 +20,10 @@ import {
   IMAGE_LAYER_LABEL,
   IMAGE_LAYER_VERSION,
   MANAGED_LABEL,
+  OPENBOT_BASE_IMAGE_LABEL,
+  OPENBOT_DRIVER_LABEL,
+  OPENBOT_IMAGE_LAYER_LABEL,
+  OPENBOT_MANAGED_LABEL,
 } from "./container-computer.ts";
 import { PER_BOT_VPS_MEMORY, PIDS_LIMIT, considerSharedDesktopMemory, raisePidsLimit, sharedProvisionMemory } from "./container-limits.ts";
 import { DATA_DIR, isValidSshAlias, vpsSshAlias, type AppConfig } from "./config.ts";
@@ -28,8 +32,14 @@ import { killCliTree, spawnCli } from "./procs.ts";
 import { prepareVpsSsh } from "./vps-ssh.ts";
 import { loadEnvironmentId } from "./environment.ts";
 import { SPAWNED_PROXIES } from "./proxy-paths.ts";
+import { privateDockerIpv4, viewerPassword, hasNoHostMounts, hasNoPublishedPorts } from "./vps-security.ts";
 
 export const VPS_IMAGE = CUA_IMAGE;
+export const OPENBOT_VPS_MANAGED_LABEL = "com.openbot.vps";
+export const OPENBOT_VPS_CONTAINER_LABEL = "com.openbot.container";
+export const OPENBOT_VPS_ENVIRONMENT_LABEL = "com.openbot.environment";
+export const OPENBOT_VPS_VIEWER_LABEL = "com.openbot.vps-viewer";
+export const OPENBOT_VPS_CONTAINER_PREFIX = "openbot-vps";
 export const VPS_MANAGED_LABEL = "com.openmausbot.vps";
 export const VPS_CONTAINER_LABEL = "com.openmausbot.container";
 export const VPS_ENVIRONMENT_LABEL = "com.openmausbot.environment";
@@ -49,9 +59,9 @@ const COMMAND_TIMEOUT_KILL_GRACE_MS = COMMAND_TIMEOUT_TERM_GRACE_MS + 1_000;
 const CONTAINER_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/;
 const CONTAINER_ID = /^[a-f0-9]{12,64}$/i;
 const FULL_CONTAINER_ID = /^[a-f0-9]{64}$/i;
-const MANAGED_VPS_CONTAINER_NAME = /^openmausbot-vps-[a-z0-9]{1,12}-[a-f0-9]{12}$/;
+const MANAGED_VPS_CONTAINER_NAME = /^(?:openbot-vps|openmausbot-vps)-[a-z0-9]{1,12}-[a-f0-9]{12}$/;
 const IMAGE_ID = /^sha256:[a-f0-9]{64}$/i;
-const SCREENSHOT_PATH = "/tmp/openmausbot-vps-preview.png";
+const SCREENSHOT_PATH = "/tmp/openbot-vps-preview.png";
 // The Cua XFCE base ships Pillow in /opt/venv; a container without it returns the original PNG.
 const SCREENSHOT_TRANSFER = `/opt/venv/bin/python -I -c 'import base64, io, sys
 from PIL import Image
@@ -176,7 +186,7 @@ function containerNamePart(botId: string): string {
 
 export function vpsContainerName(botId: string): string {
   const hash = createHash("sha256").update(botId).digest("hex").slice(0, 12);
-  return `${VPS_CONTAINER_PREFIX}-${containerNamePart(botId)}-${hash}`;
+  return `${OPENBOT_VPS_CONTAINER_PREFIX}-${containerNamePart(botId)}-${hash}`;
 }
 
 export function vpsDockerArgs(alias: string, args: string[]): string[] {
@@ -419,49 +429,6 @@ function transportFailure(message: string): string {
   return `Docker over SSH failed while checking the VPS: ${message.trim().slice(0, 200) || "unknown transport error"}`;
 }
 
-function privateDockerIpv4(value: string | undefined): boolean {
-  if (!value) return false;
-  const parts = value.split(".").map(Number);
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
-  return (
-    parts[0] === 10 ||
-    (parts[0] === 172 && parts[1]! >= 16 && parts[1]! <= 31) ||
-    (parts[0] === 192 && parts[1] === 168)
-  );
-}
-
-function viewerPassword(env: string[] | undefined): string | null {
-  const value = env?.find((entry) => entry.startsWith("VNC_PW="))?.slice("VNC_PW=".length);
-  return value && /^[A-Za-z0-9_-]{8,128}$/.test(value) ? value : null;
-}
-
-function hasNoHostMounts(detail: {
-  Mounts?: unknown;
-  HostConfig?: { Binds?: string[] | null; VolumesFrom?: string[] | null };
-}): boolean {
-  return (
-    Array.isArray(detail.Mounts) &&
-    detail.Mounts.length === 0 &&
-    (!detail.HostConfig?.Binds || detail.HostConfig.Binds.length === 0) &&
-    (!detail.HostConfig?.VolumesFrom || detail.HostConfig.VolumesFrom.length === 0)
-  );
-}
-
-function hasNoPublishedPorts(config: {
-  NetworkMode?: string;
-  PortBindings?: Record<string, unknown> | null;
-  PublishAllPorts?: boolean;
-} | undefined, networks?: Record<string, unknown> | null): boolean {
-  if (!config) return false;
-  const networkMode = (config.NetworkMode ?? "").toLowerCase();
-  if (!["default", "bridge"].includes(networkMode)) return false;
-  const attached = Object.keys(networks ?? {}).map((name) => name.toLowerCase());
-  if (attached.length !== 1 || !["default", "bridge"].includes(attached[0]!)) return false;
-  return (
-    config.PublishAllPorts !== true &&
-    !Object.values(config.PortBindings ?? {}).some((value) => Array.isArray(value) && value.length > 0)
-  );
-}
 
 function statusProblem(status: VpsComputerStatus): string | null {
   if (!status.configured) return "Configure a VPS SSH alias in Settings → API keys";
@@ -554,11 +521,13 @@ async function computeVpsComputerStatus(
       Boolean(inspectedImageId) &&
       detail?.Image === inspectedImageId &&
       imageLabelsMatch(labels) &&
-      labels?.[VPS_VIEWER_LABEL] === VIEWER_VERSION;
-    const environmentLabel = labels?.[VPS_ENVIRONMENT_LABEL];
+      (labels?.[OPENBOT_VPS_VIEWER_LABEL] ?? labels?.[VPS_VIEWER_LABEL]) === VIEWER_VERSION;
+    const environmentLabel = labels?.[OPENBOT_VPS_ENVIRONMENT_LABEL] ?? labels?.[VPS_ENVIRONMENT_LABEL];
+    const isManaged = (labels?.[OPENBOT_VPS_MANAGED_LABEL] ?? labels?.[VPS_MANAGED_LABEL]) === "1";
+    const containerLabel = labels?.[OPENBOT_VPS_CONTAINER_LABEL] ?? labels?.[VPS_CONTAINER_LABEL];
     status.managed =
-      labels?.[VPS_MANAGED_LABEL] === "1" &&
-      labels?.[VPS_CONTAINER_LABEL] === status.container_name &&
+      isManaged &&
+      containerLabel === status.container_name &&
       (environmentLabel === undefined || environmentLabel === vpsEnvironmentId());
     if (status.managed && status.container_id) raisePidsLimit(status.container_id, detail?.HostConfig?.PidsLimit, run);
     const memoryLock = vpsLockKey(cfg, botId);
@@ -765,13 +734,15 @@ async function scanManagedVpsAlias(
         seenNames.has(name) ||
         !labels ||
         typeof labels !== "object" ||
-        (labels as Record<string, unknown>)[VPS_MANAGED_LABEL] !== "1" ||
-        (labels as Record<string, unknown>)[VPS_CONTAINER_LABEL] !== name
+        ((labels as Record<string, unknown>)[OPENBOT_VPS_MANAGED_LABEL] ?? (labels as Record<string, unknown>)[VPS_MANAGED_LABEL]) !== "1" ||
+        ((labels as Record<string, unknown>)[OPENBOT_VPS_CONTAINER_LABEL] ?? (labels as Record<string, unknown>)[VPS_CONTAINER_LABEL]) !== name
       ) {
         throw new Error("the VPS returned a managed container whose identity could not be verified");
       }
       const owner = ownerByName.get(name);
-      const environmentLabel = (labels as Record<string, unknown>)[VPS_ENVIRONMENT_LABEL];
+      const environmentLabel =
+        (labels as Record<string, unknown>)[OPENBOT_VPS_ENVIRONMENT_LABEL] ??
+        (labels as Record<string, unknown>)[VPS_ENVIRONMENT_LABEL];
       seenIds.add(listedId);
       seenNames.add(name);
       // Another installation may share this daemon: never return an id that would make its container removable.
@@ -831,6 +802,22 @@ export function vpsContainerRunArgs(containerName: string, imageRef = VPS_IMAGE,
     "-d",
     "--name",
     containerName,
+    "--label",
+    `${OPENBOT_VPS_MANAGED_LABEL}=1`,
+    "--label",
+    `${OPENBOT_VPS_CONTAINER_LABEL}=${containerName}`,
+    "--label",
+    `${OPENBOT_VPS_ENVIRONMENT_LABEL}=${vpsEnvironmentId()}`,
+    "--label",
+    `${OPENBOT_VPS_VIEWER_LABEL}=${VIEWER_VERSION}`,
+    "--label",
+    `${OPENBOT_MANAGED_LABEL}=1`,
+    "--label",
+    `${OPENBOT_DRIVER_LABEL}=${CUA_DRIVER_VERSION}`,
+    "--label",
+    `${OPENBOT_BASE_IMAGE_LABEL}=${BASE_IMAGE_DIGEST}`,
+    "--label",
+    `${OPENBOT_IMAGE_LAYER_LABEL}=${IMAGE_LAYER_VERSION}`,
     "--label",
     `${VPS_MANAGED_LABEL}=1`,
     "--label",
@@ -952,7 +939,8 @@ async function waitForVpsReady(
     );
     if (budgetExpired) break;
     if (!driverAnswers && Date.now() < deadline) continue;
-    status = await computeVpsComputerStatus(cfg, botId, boundedRunner);
+    const next = await computeVpsComputerStatus(cfg, botId, boundedRunner);
+    if (!budgetExpired) status = next;
   }
   if (budgetExpired) return {
     ...status,
@@ -1156,6 +1144,21 @@ export async function inspectVpsForAuto(
   finally { if (pendingAutoInspections.get(key) === entry) pendingAutoInspections.delete(key); }
 }
 
+function reuseLiveTunnel(
+  botId: string,
+  existing: { child: ReturnType<typeof spawn>; joinUrl: string; expiry: ReturnType<typeof setTimeout>; viewers: number; localViewer: boolean } | undefined,
+  remoteViewer: boolean,
+): { joinUrl: string; state: "running" } | null {
+  if (!existing || existing.child.exitCode !== null || existing.child.killed) return null;
+  if (!remoteViewer) existing.localViewer = true;
+  if (!existing.viewers || existing.localViewer) {
+    clearTimeout(existing.expiry);
+    existing.expiry = setTimeout(() => stopDesktopTunnel(botId), existing.localViewer ? NATIVE_VIEWER_LIFETIME_MS : REMOTE_VIEWER_GRACE_MS);
+    existing.expiry.unref();
+  }
+  return { joinUrl: existing.joinUrl, state: "running" };
+}
+
 /** The loopback URL carries the container password in its fragment, which is never sent over HTTP. */
 export async function vpsComputerJoin(
   cfg: AppConfig,
@@ -1167,16 +1170,8 @@ export async function vpsComputerJoin(
   const alias = vpsSshAlias(cfg);
   if (!alias) throw Object.assign(new Error("VPS is not configured"), { status: 409 });
 
-  const existing = desktopTunnels.get(botId);
-  if (existing && existing.child.exitCode === null && !existing.child.killed) {
-    if (!remoteViewer) existing.localViewer = true;
-    if (!existing.viewers || existing.localViewer) {
-      clearTimeout(existing.expiry);
-      existing.expiry = setTimeout(() => stopDesktopTunnel(botId), existing.localViewer ? NATIVE_VIEWER_LIFETIME_MS : REMOTE_VIEWER_GRACE_MS);
-      existing.expiry.unref();
-    }
-    return { joinUrl: existing.joinUrl, state: "running" };
-  }
+  const reused = reuseLiveTunnel(botId, desktopTunnels.get(botId), remoteViewer);
+  if (reused) return reused;
   stopDesktopTunnel(botId);
 
   // Always re-inspect: a cached IP or password may predate a container replacement.
@@ -1229,6 +1224,12 @@ export async function vpsComputerJoin(
     throw Object.assign(new Error(`Could not open the VPS live desktop: ${detail}`), { status: 502 });
   }
 
+  const raced = reuseLiveTunnel(botId, desktopTunnels.get(botId), remoteViewer);
+  if (raced) {
+    if (child.exitCode === null && !child.killed) child.kill("SIGTERM");
+    return raced;
+  }
+  stopDesktopTunnel(botId);
   const joinUrl = `http://127.0.0.1:${localPort}/vnc.html#autoconnect=true&resize=scale&password=${encodeURIComponent(connection.password)}`;
   const expiry = setTimeout(() => stopDesktopTunnel(botId), remoteViewer ? REMOTE_VIEWER_GRACE_MS : NATIVE_VIEWER_LIFETIME_MS);
   expiry.unref?.();
@@ -1343,7 +1344,7 @@ export async function vpsComputerScreenshot(
         "sh",
         "-c",
         SCREENSHOT_TRANSFER,
-        "openmausbot-preview",
+        "openbot-preview",
         SCREENSHOT_PATH,
       ]), { timeoutMs: 30_000 })).stdout.trim();
       const checked = wholeScreenshot(Buffer.from(encoded, "base64"));

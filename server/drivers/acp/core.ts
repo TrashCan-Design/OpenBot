@@ -59,6 +59,7 @@ import { openQuestionRequest, questionRequestFor, type AcpQuestionRequest } from
 import { commandSummary, toolDetailPreview } from "../../tool-summary.ts";
 import { acpToolEndEvents } from "./tool-items.ts"; import { screenshotWasRequested } from "../../screenshot-request.ts";
 import { AcpHost } from "./host.ts";
+import { decodeAcpConfig, type AcpConfig } from "./config.ts";
 import { endTurn, trackRunningTool, type AcpAskFinish, type AcpSession, type AcpTurn } from "./turn-state.ts";
 import { recoveryPromptFor } from "../../resume-recovery.ts";
 import { engineIdleMs, sessionIdlePolicy } from "../session-idle.ts";
@@ -77,11 +78,7 @@ const ACCOUNT_ERROR_CODES: ReadonlySet<ProviderErrorCode> = new Set<AccountError
 const isAccountError = (code: ProviderErrorCode | undefined): code is AccountErrorCode =>
   code !== undefined && ACCOUNT_ERROR_CODES.has(code);
 
-export interface AcpConfig {
-  cli: string;
-  fullAuto: boolean;
-  workspace?: string;
-}
+export type { AcpConfig } from "./config.ts";
 
 /** Per-CLI specifics plugged into the shared ACP runtime; `askTool` is the native tool `questionRequests` come from. */
 export interface AcpSupport {
@@ -251,7 +248,12 @@ export interface AcpSupport {
   }): Promise<void>;
 }
 
-const envOr = (key: string, fallback: number): number => Number(process.env[key] ?? fallback);
+const envOr = (key: string, fallback: number, legacyKey?: string): number => {
+  const raw = process.env[key] ?? (legacyKey ? process.env[legacyKey] : undefined);
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+};
 const INIT_TIMEOUT = 300_000;
 const SESSION_CONFIG_TIMEOUT = 300_000;
 const NEW_SESSION_TIMEOUT = 300_000;
@@ -286,16 +288,6 @@ async function readAcpImageBlocks(images: readonly TurnImageInput[]) {
   })));
 }
 
-function decodeAcpConfig(defaultCli: string) {
-  return (raw: unknown): AcpConfig => {
-    const o = (raw ?? {}) as Record<string, unknown>;
-    return {
-      cli: typeof o.cli === "string" ? o.cli : defaultCli,
-      fullAuto: o.fullAuto === true,
-      workspace: typeof o.workspace === "string" ? o.workspace : undefined,
-    };
-  };
-}
 
 export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> {
   if (support.sessionScopedApproval && !support.configureSession) {
@@ -459,7 +451,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             for (const link of host.links) closeSession(link.threadId, "recycle");
           }
           host.recycle = null;
-        }, envOr("OMB_ACP_SHARED_RECYCLE_MS", 60_000));
+        }, envOr("OPENBOT_ACP_SHARED_RECYCLE_MS", 60_000, "OMB_ACP_SHARED_RECYCLE_MS"));
         host.recycle.unref?.();
       };
       const armIdle = (threadId: string) => {
@@ -563,8 +555,12 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           if (logged?.signal.kind === "retry"
               && now - logged.at > (logged.signal.delayMs ?? 60_000) + 120_000) logged = null;
           probing = true;
-          const sample = session.child.pid ? await sampleProcessTree(session.child.pid) : { cpuMs: null, connections: null };
-          probing = false;
+          let sample: ProcessSample;
+          try {
+            sample = session.child.pid ? await sampleProcessTree(session.child.pid) : { cpuMs: null, connections: null };
+          } finally {
+            probing = false;
+          }
           if (current.state.settled || session.current !== current) return;
           let next = classifyQuiet({
             logged: logged?.signal ?? null, context, sample, previous, sinceMs: previous ? now - previousAt : 0,
@@ -778,7 +774,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               return send({ jsonrpc: "2.0", id: msg.id, result: { outcome: { outcome: "selected", optionId: allow } } });
             }
           }
-          const tool = kind === "execute" ? "shell" : kind === "edit" ? "edit" : kind || "tool";
+          const mcpTitle = !isQuestion && !/^(?:execute|edit|delete|move)$/.test(kind) && typeof toolCall.title === "string" && /^mcp__[\w.-]+__[\w.-]+$/.test(toolCall.title) ? toolCall.title : undefined;
+          const tool = mcpTitle ?? (kind === "execute" ? "shell" : kind === "edit" ? "edit" : kind || "tool");
           const isShellCommand = !isQuestion && kind === "execute" && !/^mcp(?:__|[.:])/i.test(String(toolCall.title ?? ""));
           const rawSummary = String(cmd ?? toolCall.title ?? tool);
           const summary = rawSummary.slice(0, isQuestion ? MAX_QUESTION_TEXT : 200);
@@ -1313,9 +1310,15 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               }
               if (loaded) break;
               if (cursor && liveSessionId === cursor) {
-                session.current = null;
+                const previous = session;
+                previous.current = null;
                 closeSession(threadId, "reestablish");
-                session = launchSession();
+                try {
+                  session = launchSession();
+                } catch (error) {
+                  previous.current = current;
+                  throw error;
+                }
                 sessions.set(threadId, session);
                 session.current = current;
                 runtimeAcceptsImages = await handshake();

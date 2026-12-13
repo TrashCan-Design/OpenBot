@@ -1,16 +1,19 @@
 // Stage the Windows CUA executable and native SDK outside ASAR.
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
+import { execFile } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { build } from "esbuild";
+import { probeCuaVersion, windowsRunnerFacts } from "./cua-binary-version.mjs";
 import { createBackgroundExecutable } from "./cua-windows-background.mjs";
-import { boundedOutput, extractCuaArchive, probeCuaBinary, requireCuaBinaryVersion } from "./cua-windows-version.mjs";
 
 if (process.platform !== "win32" || process.arch !== "x64") throw new Error("prepare-cua-win requires Windows x64");
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const run = promisify(execFile);
 const stage = join(root, "dist-native", "cua-win32-x64");
 const sdkEntry = fileURLToPath(import.meta.resolve("@trycua/cua-driver"));
 const sdkRoot = realpathSync(join(dirname(sdkEntry), ".."));
@@ -30,14 +33,13 @@ if (expectedVersion !== release.version) {
   );
 }
 
+/** What the executable says, or why it says nothing (`why`), in the words of the failure itself. */
+const reported = ({ version, why }) => (version ? `it reports ${version}` : why);
+
 async function officialBinary() {
-  const cache = join(root, "node_modules", ".cache", "openmausbot", `cua-driver-${release.version}-win`);
+  const cache = join(root, "node_modules", ".cache", "openbot", `cua-driver-${release.version}-win`);
   const cachedBinary = join(cache, "cua-driver.exe");
-  if (existsSync(cachedBinary)) {
-    const probe = await probeCuaBinary(cachedBinary);
-    if (probe.version === expectedVersion) return cachedBinary;
-    console.warn(`Cached CUA Driver version check failed: ${probe.diagnostic}`);
-  }
+  if (existsSync(cachedBinary) && (await probeCuaVersion(cachedBinary, { attempts: 1 })).version === expectedVersion) return cachedBinary;
 
   await rm(cache, { recursive: true, force: true });
   await mkdir(cache, { recursive: true });
@@ -55,36 +57,34 @@ async function officialBinary() {
   }
   const archive = join(cache, release.file);
   await writeFile(archive, bytes);
-  const extraction = { code: 0, signal: null, killed: false, stdout: "", stderr: "", error: null };
+  // Windows' own bsdtar reads zip archives, and says so when it cannot. PowerShell's Expand-Archive, run from here,
+  // exited 0 on the windows-2025 runner image of 2026-11-16 while extracting nothing; the Git tar first on a runner's
+  // PATH cannot read zip, hence the full path.
+  const tar = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
   try {
-    Object.assign(extraction, await extractCuaArchive(archive, cache));
+    await run(tar, ["-xf", archive, "-C", cache], { timeout: 120_000, windowsHide: true });
   } catch (error) {
-    const { code = null, signal = null, killed = false, stdout = "", stderr = "" } = error;
-    Object.assign(extraction, { code, signal, killed, stdout, stderr, error: boundedOutput(error.message) });
+    console.error(windowsRunnerFacts(cache));
+    throw new Error(`extracting ${release.file} with ${tar} failed: ${error instanceof Error ? error.message : String(error)}`);
   }
-  extraction.stdout = boundedOutput(extraction.stdout);
-  extraction.stderr = boundedOutput(extraction.stderr);
-  const extracted = await stat(cachedBinary).then(
-    details => ({ exists: true, isFile: details.isFile(), bytes: details.size }),
-    error => ({ exists: false, error: boundedOutput(error.message) }),
-  );
-  const listing = await readdir(cache, { withFileTypes: true }).then(
-    entries => ({ count: entries.length, entries: entries.slice(0, 16).map(entry => ({ name: boundedOutput(entry.name), file: entry.isFile(), directory: entry.isDirectory() })) }),
-    error => ({ error: boundedOutput(error.message) }),
-  );
-  console.log(`CUA Driver extraction: ${JSON.stringify({ archiveSha256: digest, cwd: process.cwd(), cache,
-    expectedBinary: cachedBinary, extraction, extracted, listing })}`);
-  if (extraction.code !== 0 || extraction.signal || extraction.killed || extraction.error) {
-    throw new Error("CUA Driver archive extraction failed; see the extraction diagnostic");
+  if (!existsSync(cachedBinary)) {
+    console.error(windowsRunnerFacts(cache));
+    throw new Error(`extracting ${release.file} with ${tar} exited 0 but left no cua-driver.exe in ${cache}`);
   }
-  if (!extracted.isFile) throw new Error("CUA Driver archive extraction did not leave the expected executable; see the extraction diagnostic");
-  await requireCuaBinaryVersion(cachedBinary, expectedVersion, "Downloaded CUA Driver");
+  const probe = await probeCuaVersion(cachedBinary);
+  if (probe.version !== expectedVersion) {
+    console.error(windowsRunnerFacts(cache));
+    throw new Error(`downloaded CUA Driver passed its sha256 check but did not report version ${expectedVersion}: ${reported(probe)}`);
+  }
   return cachedBinary;
 }
 
 let binary;
 if (process.env.CUA_DRIVER_PATH) {
-  await requireCuaBinaryVersion(process.env.CUA_DRIVER_PATH, expectedVersion, "CUA_DRIVER_PATH");
+  const supplied = await probeCuaVersion(process.env.CUA_DRIVER_PATH);
+  if (supplied.version !== expectedVersion) {
+    throw new Error(`CUA_DRIVER_PATH must point to cua-driver ${expectedVersion}; ${reported(supplied)}`);
+  }
   binary = process.env.CUA_DRIVER_PATH;
 } else {
   const nativePackage = join(dependencyRoot, "@trycua", "cua-driver-win32-x64-msvc");
@@ -101,7 +101,10 @@ if (process.env.CUA_DRIVER_PATH) {
   }
 }
 
-await requireCuaBinaryVersion(binary, expectedVersion, "CUA executable");
+const staged = await probeCuaVersion(binary);
+if (staged.version !== expectedVersion) {
+  throw new Error(`CUA executable must match SDK ${expectedVersion}: ${reported(staged)}`);
+}
 const details = await stat(binary);
 if (!details.isFile()) {
   throw new Error(`cua-driver is not a file: ${binary}`);

@@ -171,14 +171,14 @@ class ShareItemLoaderTest {
     }
 
     @Test
-    fun aZipIsLeftOutOfAShareThatAlsoCarriesText() {
-        val archive = content("archive.zip", "application/zip", byteArrayOf(0x50, 0x4B, 0x03, 0x04))
+    fun anUnsupportedFileIsLeftOutOfAShareThatAlsoCarriesText() {
+        val unsupported = content("unsupported.bin", "application/x-openbot-unsupported", byteArrayOf(1, 2, 3))
 
         val items = ShareItemLoader.load(
             send {
                 type = "*/*"
                 putExtra(Intent.EXTRA_TEXT, "the build output")
-                putExtra(Intent.EXTRA_STREAM, archive)
+                putExtra(Intent.EXTRA_STREAM, unsupported)
             },
             resolver,
             inboxRoot,
@@ -190,14 +190,14 @@ class ShareItemLoaderTest {
     }
 
     @Test
-    fun aShareOfNothingButAZipIsRefused() {
-        val archive = content("archive.zip", "application/zip", byteArrayOf(0x50, 0x4B, 0x03, 0x04))
+    fun aShareOfNothingButAnUnsupportedFileIsRefused() {
+        val unsupported = content("unsupported.bin", "application/x-openbot-unsupported", byteArrayOf(1, 2, 3))
 
         val refusal = assertFailsWith<ShareLoadException> {
             ShareItemLoader.load(
                 send {
-                    type = "application/zip"
-                    putExtra(Intent.EXTRA_STREAM, archive)
+                    type = "application/x-openbot-unsupported"
+                    putExtra(Intent.EXTRA_STREAM, unsupported)
                 },
                 resolver,
                 inboxRoot,
@@ -205,6 +205,32 @@ class ShareItemLoaderTest {
         }
 
         assertEquals("There isn't any text, link, image, or supported document to send.", refusal.message)
+    }
+
+    @Test
+    fun sharedZipArchivesAreCopiedAsFilesWithTheirCaption() {
+        val bytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
+        for (mime in listOf("application/zip", "application/x-zip-compressed")) {
+            val archive = content("archive.zip", mime, bytes)
+            val items = ShareItemLoader.load(
+                send {
+                    type = mime
+                    putExtra(Intent.EXTRA_TEXT, "the build output")
+                    putExtra(Intent.EXTRA_STREAM, archive)
+                },
+                resolver,
+                inboxRoot,
+            )
+
+            assertEquals(listOf("the build output"), items.text)
+            val attachment = items.attachments.single()
+            assertEquals(LocalShareAttachment.Kind.FILE, attachment.kind)
+            assertEquals("archive.zip", attachment.name)
+            assertEquals(mime, attachment.mime)
+            assertContentEquals(bytes, attachment.file.readBytes())
+            assertEquals(items.inboxDir, attachment.file.parentFile)
+            assertEquals(0, items.ignoredCount)
+        }
     }
 
     private fun send(build: Intent.() -> Unit): Intent = Intent(Intent.ACTION_SEND).apply(build)

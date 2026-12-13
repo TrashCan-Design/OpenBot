@@ -22,17 +22,26 @@ import { capToolListResult, toolLimitFromEnv } from "./tool-count-limit.ts";
 
 type Json = Record<string, unknown>;
 
-const UPSTREAM = process.env.OMB_CONNECTOR_UPSTREAM_URL ?? "";
-const HARNESS = process.env.OMB_HARNESS_URL ?? "http://127.0.0.1:8799";
-const BOT_ID = process.env.OMB_BOT_ID ?? "";
-const THREAD_ID = process.env.OMB_THREAD_ID ?? "";
-const TOKEN = process.env.OMB_CONNECTOR_TOKEN ?? process.env.OMB_COMMS_TOKEN ?? "";
-const ALLOWED_TOOLS = parseConnectorAllowedToolsEnv(process.env[CONNECTOR_ALLOWED_TOOLS_ENV]);
-const SERVICE_SLUGS = parseConnectorServiceSlugsEnv(process.env[CONNECTOR_SERVICE_SLUGS_ENV]);
+const UPSTREAM = process.env.OPENBOT_CONNECTOR_UPSTREAM_URL ?? process.env.OMB_CONNECTOR_UPSTREAM_URL ?? "";
+const HARNESS = process.env.OPENBOT_HARNESS_URL ?? process.env.OMB_HARNESS_URL ?? "http://127.0.0.1:8799";
+const BOT_ID = process.env.OPENBOT_BOT_ID ?? process.env.OMB_BOT_ID ?? "";
+const THREAD_ID = process.env.OPENBOT_THREAD_ID ?? process.env.OMB_THREAD_ID ?? "";
+const TOKEN = process.env.OPENBOT_CONNECTOR_TOKEN ?? process.env.OMB_CONNECTOR_TOKEN ?? process.env.OPENBOT_COMMS_TOKEN ?? process.env.OMB_COMMS_TOKEN ?? "";
+const ALLOWED_TOOLS = parseConnectorAllowedToolsEnv(
+  process.env.OPENBOT_CONNECTOR_ALLOWED_TOOLS ?? process.env[CONNECTOR_ALLOWED_TOOLS_ENV],
+);
+const SERVICE_SLUGS = parseConnectorServiceSlugsEnv(
+  process.env.OPENBOT_CONNECTOR_SERVICE_SLUGS ?? process.env[CONNECTOR_SERVICE_SLUGS_ENV],
+);
 const SCHEMA_PROFILE = toolSchemaProfileFromEnv(process.env);
 const TOOL_LIMIT = toolLimitFromEnv(process.env);
-const APP_TOOLS = parseAppToolsEnv(process.env[APP_TOOLS_ENV]);
-const APP_TOOL_NAMES = process.env[APP_TOOL_NAMES_ENV] === "dotted" ? "dotted" : "plain";
+const APP_TOOLS = parseAppToolsEnv(
+  process.env.OPENBOT_CONNECTOR_APP_TOOLS ?? process.env[APP_TOOLS_ENV],
+);
+const APP_TOOL_NAMES =
+  (process.env.OPENBOT_CONNECTOR_APP_TOOL_NAMES ?? process.env[APP_TOOL_NAMES_ENV]) === "dotted"
+    ? "dotted"
+    : "plain";
 const MAX_RESPONSE_BYTES = 20 * 1024 * 1024;
 const INITIALIZE_RELAY_TIMEOUT_MS = 1_000;
 const RELAY_TIMEOUT_MS = 10 * 60_000;
@@ -40,7 +49,9 @@ const TOOLS_LIST_RETRY_MS = 500;
 
 function parsedHeaders(): Record<string, string> {
   try {
-    const value: unknown = JSON.parse(process.env.OMB_CONNECTOR_UPSTREAM_HEADERS ?? "{}");
+    const value: unknown = JSON.parse(
+      process.env.OPENBOT_CONNECTOR_UPSTREAM_HEADERS ?? process.env.OMB_CONNECTOR_UPSTREAM_HEADERS ?? "{}",
+    );
     if (!value || typeof value !== "object" || Array.isArray(value)) return {};
     return Object.fromEntries(
       Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
@@ -73,7 +84,7 @@ function initializeResult(id: unknown, protocolVersion: unknown): Json {
     result: {
       protocolVersion: typeof protocolVersion === "string" && protocolVersion ? protocolVersion : "2024-11-05",
       capabilities: { tools: {} },
-      serverInfo: { name: "openmausbot-connectors", version: "1" },
+      serverInfo: { name: "openbot-connectors", version: "1" },
     },
   };
 }
@@ -102,7 +113,10 @@ async function readBounded(response: Response): Promise<string> {
 function parseUpstream(text: string, id: unknown): Json | null {
   const trimmed = text.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith("{")) return JSON.parse(trimmed) as Json;
+  if (trimmed.startsWith("{")) {
+    const parsed: unknown = JSON.parse(trimmed);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Json) : null;
+  }
   const frames = trimmed
     .split(/\r?\n/)
     .filter((line) => line.startsWith("data:"))
@@ -110,7 +124,8 @@ function parseUpstream(text: string, id: unknown): Json | null {
     .filter((line) => line && line !== "[DONE]")
     .flatMap((line) => {
       try {
-        return [JSON.parse(line) as Json];
+        const parsed: unknown = JSON.parse(line);
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? [parsed as Json] : [];
       } catch {
         return [];
       }
@@ -170,6 +185,7 @@ function connectorAdds(args: unknown): { requests: ConnectorRequest[]; badAuthCo
   for (const item of toolkits) {
     if (typeof item === "string") {
       const slug = item.trim().toLowerCase();
+      if (!slug) continue;
       const key = JSON.stringify([slug, ""]);
       if (!seen.has(key)) {
         seen.add(key);
@@ -184,6 +200,7 @@ function connectorAdds(args: unknown): { requests: ConnectorRequest[]; badAuthCo
     const slug = typeof row.toolkit === "string" ? row.toolkit : row.name;
     if (typeof slug !== "string") continue;
     const normalized = slug.trim().toLowerCase();
+    if (!normalized) continue;
     const alias = (typeof row.alias === "string" ? row.alias : typeof row.account === "string" ? row.account : "").trim();
     const key = JSON.stringify([normalized, alias.toLowerCase()]);
     if (seen.has(key)) continue;
@@ -280,12 +297,12 @@ async function handle(received: Json): Promise<void> {
   }
   let changed: string[] = [];
   if (method === "tools/call") {
-    const given = (message.params ?? {}) as Json;
+    const given = (message.params && typeof message.params === "object" && !Array.isArray(message.params) ? message.params : {}) as Json;
     const name = String(given.name ?? "");
     const fitted = SCHEMAS.has(name) ? fitArguments(given.arguments, SCHEMAS.get(name)) : { args: given.arguments, changed: [] };
     changed = fitted.changed;
     if (changed.length) message = { ...message, params: { ...given, arguments: fitted.args } };
-    const params = (message.params ?? {}) as Json;
+    const params = (changed.length ? message.params : given) as Json;
     const { requests, badAuthConfig } = /MANAGE_CONNECTIONS$/i.test(name)
       ? connectorAdds(params.arguments)
       : { requests: [], badAuthConfig: false };
@@ -371,6 +388,7 @@ input.on("line", (line) => {
   } catch {
     return;
   }
+  if (!message || typeof message !== "object" || Array.isArray(message)) return;
   if (message.method === "tools/call" && message.params !== null && typeof message.params === "object"
     && unsafeArgumentOwners.has(message.params)) {
     if (message.id !== undefined) send(textResult(message.id,

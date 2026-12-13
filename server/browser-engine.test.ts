@@ -230,6 +230,17 @@ describe("deleting one browser session's saved logins", () => {
     expect(vi.mocked(spawn).mock.calls.map((call) => call[1])).toEqual([["session", "list", "--json"], ["close"], ["session", "list", "--json"]]);
   });
 
+  it("escapes dotted session ids when removing temporary candidate files", async () => {
+    const { directory, options } = fixture();
+    const target = ".tmp/work.1-work.1-candidate-123.json.enc";
+    const unrelated = ".tmp/workX1-workX1-candidate-123.json.enc";
+    writeFileSync(join(directory, target), "dot session");
+    writeFileSync(join(directory, unrelated), "other session");
+    expect(await clearBrowserSessionState("fixture-browser", "work.1", options)).toBe(true);
+    expect(existsSync(join(directory, target))).toBe(false);
+    expect(readFileSync(join(directory, unrelated), "utf8")).toBe("other session");
+  });
+
   it("never sends close to a browser that is not running", async () => {
     const { options, running } = fixture();
     running.clear();
@@ -252,7 +263,7 @@ describe("deleting one browser session's saved logins", () => {
       expect(env).not.toHaveProperty("AGENT_BROWSER_NO_WEBMCP");
       expect(env).not.toHaveProperty("AGENT_BROWSER_PROFILE");
       expect(env?.AGENT_BROWSER_SOCKET_DIR).toBe("/fixture/sockets");
-      expect(env?.AGENT_BROWSER_CONFIG).toBe(join(home, ".agent-browser", "omb-managed-config.json"));
+      expect(env?.AGENT_BROWSER_CONFIG).toBe(join(home, ".agent-browser", "openbot-managed-config.json"));
       expect(readFileSync(env!.AGENT_BROWSER_CONFIG!, "utf8")).toBe("{}\n");
     }
   });
@@ -634,6 +645,42 @@ describe("restoring exactly one browser profile", () => {
     expect(readFileSync(path, "utf8")).toBe('{"profile":"/fixture/shared"}');
     expect(spawn).not.toHaveBeenCalled();
   });
+
+  it("does not overwrite an unexpected openbot managed config or start a browser with it", async () => {
+    const { directory, options } = fixture();
+    const path = join(directory, "..", "openbot-managed-config.json");
+    writeFileSync(path, '{"profile":"/fixture/shared"}');
+    await expect(prepareBrowserSessionState("fixture-browser", "work", options)).rejects.toThrow(/configuration was changed/);
+    expect(readFileSync(path, "utf8")).toBe('{"profile":"/fixture/shared"}');
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("prefers openbot-managed-config.json over legacy omb-managed-config.json when both exist", async () => {
+    const { directory, options } = fixture();
+    const legacyPath = join(directory, "..", "omb-managed-config.json");
+    const openbotPath = join(directory, "..", "openbot-managed-config.json");
+    writeFileSync(legacyPath, '{"profile":"/fixture/legacy"}');
+    writeFileSync(openbotPath, "{}\n");
+    await expect(prepareBrowserSessionState("fixture-browser", "work", options)).resolves.not.toThrow();
+    expect(vi.mocked(spawn)).toHaveBeenCalled();
+    const env = vi.mocked(spawn).mock.calls[0]?.[2]?.env;
+    expect(env?.AGENT_BROWSER_CONFIG).toBe(openbotPath);
+    expect(env?.AGENT_BROWSER_CONFIG).not.toBe(legacyPath);
+    expect(env?.AGENT_BROWSER_PROFILE).not.toBe("/fixture/legacy");
+    expect(env?.AGENT_BROWSER_PROFILE).toBeUndefined();
+    expect(readFileSync(openbotPath, "utf8")).toBe("{}\n");
+    expect(readFileSync(legacyPath, "utf8")).toBe('{"profile":"/fixture/legacy"}');
+
+    const integration = agentBrowserIntegration({
+      binaryPath: "fixture-browser",
+      session: "work",
+      encryptionKey: "key",
+      env: options.env,
+    });
+    expect(integration.env.AGENT_BROWSER_CONFIG).toBe(openbotPath);
+    expect(integration.env.AGENT_BROWSER_CONFIG).not.toBe(legacyPath);
+    expect(integration.env.AGENT_BROWSER_PROFILE).not.toBe("/fixture/legacy");
+  });
 });
 
 describe("finding the browser engine", () => {
@@ -696,6 +743,34 @@ describe("finding the browser engine", () => {
     const external = join(tmpdir(), "external-engine");
     files.add(external);
     expect(resolveAgentBrowserBinary({ ...options, env: { ...env, OMB_AGENT_BROWSER_PATH: external } })).toBe(external);
+    expect(resolveAgentBrowserBinary({ ...options, env: { ...env, OPENBOT_AGENT_BROWSER_PATH: external, OMB_AGENT_BROWSER_PATH: join(tmpdir(), "missing") } })).toBe(external);
+    expect(resolveAgentBrowserBinary({ ...options, env: { ...env, OPENBOT_AGENT_BROWSER_PATH: " ", OMB_AGENT_BROWSER_PATH: external } })).toBe(external);
+  });
+
+  it("prefers OPENBOT_RESOURCES_PATH over OMB_RESOURCES_PATH and falls back when empty", () => {
+    const primaryRoot = join(tmpdir(), "openbot-resources");
+    const legacyRoot = join(tmpdir(), "omb-resources");
+    const primaryBundle = browserBundlePaths(join(primaryRoot, "browser-engine"), "linux-x64");
+    const legacyBundle = browserBundlePaths(join(legacyRoot, "browser-engine"), "linux-x64");
+    const files = new Set([
+      primaryBundle.directory, primaryBundle.engine, primaryBundle.chrome, primaryBundle.manifest, primaryBundle.licenses,
+      legacyBundle.directory, legacyBundle.engine, legacyBundle.chrome, legacyBundle.manifest, legacyBundle.licenses,
+    ]);
+    const exists = (p: string) => files.has(p);
+    expect(resolveAgentBrowserBinary({
+      env: { OPENBOT_RESOURCES_PATH: primaryRoot, OMB_RESOURCES_PATH: legacyRoot, PATH: "" },
+      platform: "linux", arch: "x64", exists,
+    })).toBe(primaryBundle.engine);
+    expect(resolveAgentBrowserBinary({
+      env: { OPENBOT_RESOURCES_PATH: "", OMB_RESOURCES_PATH: legacyRoot, PATH: "" },
+      platform: "linux", arch: "x64", exists,
+    })).toBe(legacyBundle.engine);
+    const spec = agentBrowserIntegration({
+      binaryPath: primaryBundle.engine, session: "isolated", encryptionKey: "key",
+      env: { OPENBOT_RESOURCES_PATH: primaryRoot, PATH: "" }, platform: "linux", arch: "x64",
+    });
+    expect(spec.env).not.toHaveProperty("OPENBOT_RESOURCES_PATH");
+    expect(spec.env).not.toHaveProperty("OMB_RESOURCES_PATH");
   });
 
   it("mounts the bundled browser with no download and keeps explicit Chrome overrides", async () => {
@@ -890,6 +965,20 @@ describe("installing the browser engine", () => {
     await expect(installAgentBrowserBinary({ dataDir, platform: "linux", asset, fetchImpl: async () => new Response(Buffer.from("hi")) })).rejects.toThrow(/pinned size/u);
     expect(() => statSync(pinnedBinaryPath(dataDir, "linux"))).toThrow();
   });
+
+  it("ignores an empty content-length header and still validates streamed size and digest", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-engine-empty-cl-"));
+    scratch.push(dataDir);
+    const body = Buffer.from("#!/bin/sh\necho ok\n");
+    const asset = { target: "linux-x64", asset: "agent-browser-linux-x64", sha256: createHash("sha256").update(body).digest("hex"), bytes: body.length };
+    const installed = await installAgentBrowserBinary({
+      dataDir,
+      platform: "linux",
+      asset,
+      fetchImpl: async () => new Response(body, { headers: { "content-length": "" } }),
+    });
+    expect(readFileSync(installed, "utf8")).toContain("echo ok");
+  });
 });
 
 describe("what a bot gets", () => {
@@ -975,7 +1064,7 @@ describe("what a bot gets", () => {
     expect(spec.env).toEqual({
       AGENT_BROWSER_SESSION: "bot-1", AGENT_BROWSER_NO_WEBMCP: "1", AGENT_BROWSER_RESTORE: browserRestoreKey("bot-1"),
       AGENT_BROWSER_RESTORE_SAVE: "auto", AGENT_BROWSER_ENCRYPTION_KEY: "session-key",
-      AGENT_BROWSER_CONFIG: expect.stringContaining("omb-managed-config.json"),
+      AGENT_BROWSER_CONFIG: expect.stringContaining("openbot-managed-config.json"),
       AGENT_BROWSER_HEADLESS: "1", AGENT_BROWSER_HEADED: "0", PATH: "/usr/bin",
       AGENT_BROWSER_EXECUTABLE_PATH: "/opt/trusted chrome/chrome", ...keptNoGate("bot-1"),
       HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE,
@@ -991,7 +1080,7 @@ describe("what a bot gets", () => {
     expect(spec.env).toEqual({
       AGENT_BROWSER_SESSION: "bot-1", AGENT_BROWSER_NO_WEBMCP: "1", AGENT_BROWSER_RESTORE: browserRestoreKey("bot-1"),
       AGENT_BROWSER_RESTORE_SAVE: "auto", AGENT_BROWSER_ENCRYPTION_KEY: "session-key",
-      AGENT_BROWSER_CONFIG: expect.stringContaining("omb-managed-config.json"),
+      AGENT_BROWSER_CONFIG: expect.stringContaining("openbot-managed-config.json"),
       AGENT_BROWSER_HEADLESS: "1", AGENT_BROWSER_HEADED: "0", PATH: "/usr/bin",
       AGENT_BROWSER_EXECUTABLE_PATH: "/opt/process-chrome/chrome", ...keptNoGate("bot-1"),
       HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE,

@@ -98,8 +98,8 @@ class MessageAttachmentsTest {
         assertEquals(PendingMessageAttachment.Kind.IMAGE, AttachmentPolicy.kindForMime(" IMAGE/JPEG "))
         assertEquals(PendingMessageAttachment.Kind.FILE, AttachmentPolicy.kindForMime("application/pdf"))
         assertEquals(PendingMessageAttachment.Kind.FILE, AttachmentPolicy.kindForMime("application/zip"))
+        assertNull(AttachmentPolicy.kindForMime("application/x-unknown"))
         assertEquals(PendingMessageAttachment.Kind.FILE, AttachmentPolicy.kindForMime("application/x-zip-compressed"))
-        assertNull(AttachmentPolicy.kindForMime("application/x-openbot-unsupported"))
     }
 
     @Test
@@ -110,11 +110,12 @@ class MessageAttachmentsTest {
             assertFailsWith<AttachmentPolicyException> { AttachmentPolicy.validate(List(5) { valid }) }.message,
         )
         assertEquals(
-            "unsupported.bin isn't a supported file. Try PDF, text, Word, Excel, or PowerPoint.",
+            "archive.unknown isn't a supported file. Try PDF, text, Word, Excel, or PowerPoint.",
             assertFailsWith<AttachmentPolicyException> {
-                AttachmentPolicy.validate(listOf(PendingMessageAttachment(data = byteArrayOf(1), name = "unsupported.bin", mime = "application/x-openbot-unsupported", kind = PendingMessageAttachment.Kind.FILE)))
+                AttachmentPolicy.validate(listOf(PendingMessageAttachment(data = byteArrayOf(1), name = "archive.unknown", mime = "application/x-unknown", kind = PendingMessageAttachment.Kind.FILE)))
             }.message,
         )
+        AttachmentPolicy.validate(listOf(PendingMessageAttachment(data = byteArrayOf(1), name = "archive.zip", mime = "application/zip", kind = PendingMessageAttachment.Kind.FILE)))
         assertEquals(
             AttachmentPolicy.INVALID_NAME,
             assertFailsWith<AttachmentPolicyException> {

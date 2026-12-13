@@ -16,6 +16,8 @@ interface ViewerSession {
   sockets: Set<{ destroy(): void }>;
   /** A Local VM viewer lives only as long as its control lease holds. */
   watch?: ReturnType<typeof setInterval>;
+  /** Whether that lease still holds; any failure answers false. */
+  leaseHolds?: () => Promise<boolean>;
 }
 
 /** Whether `controlLeaseId` still holds `botId`'s computer, asked on behalf of
@@ -79,7 +81,7 @@ function socketError(socket: Duplex, status: number, message: string): void {
   if (socket.destroyed) return;
   const body = JSON.stringify({ error: message });
   socket.end(
-    `HTTP/1.1 ${status} ${status === 401 ? "Unauthorized" : status === 403 ? "Forbidden" : "Not Found"}\r\n`
+    `HTTP/1.1 ${status} ${status === 401 ? "Unauthorized" : status === 403 ? "Forbidden" : status === 502 ? "Bad Gateway" : "Not Found"}\r\n`
       + "Connection: close\r\n"
       + "Content-Type: application/json\r\n"
       + `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
@@ -130,11 +132,15 @@ export class CompanionViewerRelay {
     this.#checkMs = options.checkIntervalMs ?? CONTROL_CHECK_MS;
   }
 
-  #prune(): void {
+  #pruneExpired(): void {
     const now = Date.now();
     for (const session of this.#sessions.values()) {
       if (session.expiresAt <= now) this.#remove(session);
     }
+  }
+
+  #pruneForInsert(): void {
+    this.#pruneExpired();
     while (this.#sessions.size >= MAX_SESSIONS) {
       const oldest = this.#sessions.values().next().value as ViewerSession | undefined;
       if (!oldest) break;
@@ -173,6 +179,11 @@ export class CompanionViewerRelay {
     this.#upgrades.clear();
   }
 
+  /** Whether rewriteJoinResponse may change this path's answer, which it does to the whole parsed body. */
+  rewritesJoin(path: string): boolean {
+    return BOT_JOIN_PATH.test(path);
+  }
+
   rewriteJoinResponse(path: string, value: unknown, deviceId?: string, controlLeaseId?: string | null): unknown {
     const join = BOT_JOIN_PATH.exec(path);
     const botId = join?.[1];
@@ -189,7 +200,7 @@ export class CompanionViewerRelay {
       throw new Error("a Local VM viewer needs a control lease");
     }
 
-    this.#prune();
+    this.#pruneForInsert();
     this.close(deviceId, botId);
     const id = randomBytes(24).toString("base64url");
     const session: ViewerSession = {
@@ -204,16 +215,24 @@ export class CompanionViewerRelay {
     if (localVm) {
       const check = this.#checkControl!;
       const lease = controlLeaseId!;
+      const leaseHolds = () => check(deviceId, botId, lease).catch(() => false);
+      session.leaseHolds = leaseHolds;
       let checking = false;
+      const failWatch = () => {
+        checking = false;
+        if (this.#isActive(session)) this.#remove(session);
+      };
       session.watch = setInterval(() => {
-        if (checking) return;
+        if (checking || !session.sockets.size) return;
         checking = true;
-        check(deviceId, botId, lease)
-          .catch(() => false)
-          .then((owned) => {
+        try {
+          void Promise.resolve(leaseHolds()).then((owned) => {
             checking = false;
             if (!owned && this.#isActive(session)) this.#remove(session);
-          });
+          }, failWatch);
+        } catch {
+          failWatch();
+        }
       }, this.#checkMs);
       session.watch.unref?.();
     }
@@ -227,7 +246,7 @@ export class CompanionViewerRelay {
   }
 
   #target(rawUrl: string | undefined, device: ViewerDevice | null): { session: ViewerSession; target: URL } | null {
-    this.#prune();
+    this.#pruneExpired();
     if (!device?.id || !device.cloudDesktopAccess) return null;
     const incoming = requestTarget(rawUrl);
     const match = incoming && VIEWER_PATH.exec(incoming.pathname);
@@ -251,9 +270,9 @@ export class CompanionViewerRelay {
   }
 
   handleHttp(req: IncomingMessage, res: ServerResponse, device: ViewerDevice | null): void {
-    const resolved = this.#target(req.url, device);
     if (!device) return sendJson(res, 401, { error: "pair this device first" });
     if (!device.cloudDesktopAccess) return sendJson(res, 403, { error: "cloud desktop access is off for this device" });
+    const resolved = this.#target(req.url, device);
     if (!resolved || req.method !== "GET") return sendJson(res, 404, { error: "viewer session not found" });
 
     const headers: Record<string, string> = { accept: String(req.headers.accept ?? "*/*") };
@@ -301,7 +320,31 @@ export class CompanionViewerRelay {
     const resolved = this.#target(req.url, device);
     const headers = websocketHeaders(req);
     if (!resolved || !headers) return socketError(socket, 404, "viewer session not found");
+    const { session } = resolved;
+    if (!session.leaseHolds) return this.#pipe(resolved, socket, head, headers);
 
+    // The lease may have lapsed while no socket was open to check it. Reading meanwhile is what shows a hang-up.
+    const early = [head];
+    const keep = (chunk: Buffer) => early.push(chunk);
+    const hangUp = () => socket.destroy();
+    socket.on("data", keep).once("end", hangUp);
+    const fail = () => {
+      socket.off("data", keep).off("end", hangUp).pause();
+      if (!socket.destroyed) socketError(socket, 502, "viewer lease check failed");
+    };
+    try {
+      void session.leaseHolds().then((owned) => {
+        socket.off("data", keep).off("end", hangUp).pause();
+        if (owned && this.#isActive(session) && !socket.destroyed) return this.#pipe(resolved, socket, Buffer.concat(early), headers);
+        if (!owned && this.#isActive(session)) this.#remove(session);
+        socketError(socket, 404, "viewer session not found");
+      }).catch(fail);
+    } catch {
+      fail();
+    }
+  }
+
+  #pipe(resolved: { session: ViewerSession; target: URL }, socket: Duplex, head: Buffer, headers: Record<string, string>): void {
     const upstream = httpRequest(resolved.target, { method: "GET", headers });
     resolved.session.sockets.add(socket);
     resolved.session.sockets.add(upstream);

@@ -60,7 +60,7 @@ describe("connector MCP bridge", () => {
         response.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "accepted" }] } }));
       });
     });
-    const lines = start({ OMB_CONNECTOR_UPSTREAM_URL: upstream });
+    const lines = start({ OPENBOT_CONNECTOR_UPSTREAM_URL: upstream });
     const unsafe = [
       '{"id":9007199254740993}',
       '{"id":-9007199254740993}',
@@ -259,7 +259,7 @@ describe("connector MCP bridge", () => {
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({ jsonrpc: "2.0", id: 5, result: { tools: [manage, { name: "COMPOSIO_SEARCH_TOOLS" }] } }));
     });
-    const lines = start({ OMB_CONNECTOR_UPSTREAM_URL: upstream });
+    const lines = start({ OPENBOT_CONNECTOR_UPSTREAM_URL: upstream });
     child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/list", params: {} })}\n`);
     const [listed, search] = (await nextJson(lines)).result.tools;
     expect(listed.inputSchema.required).toEqual(["toolkits"]);
@@ -283,7 +283,7 @@ describe("connector MCP bridge", () => {
       result: {
         protocolVersion: "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "openmausbot-connectors", version: "1" },
+        serverInfo: { name: "openbot-connectors", version: "1" },
       },
     });
     expect(reply.result).not.toHaveProperty("isError");
@@ -299,7 +299,7 @@ describe("connector MCP bridge", () => {
       // Deliberately never respond. The proxy must abort this request and
       // return its local capability result instead of hanging OpenCode.
     });
-    const lines = start({ OMB_CONNECTOR_UPSTREAM_URL: upstream });
+    const lines = start({ OPENBOT_CONNECTOR_UPSTREAM_URL: upstream });
     child!.stdin.write(`${JSON.stringify({
       jsonrpc: "2.0",
       id: 11,
@@ -347,7 +347,7 @@ describe("connector MCP bridge", () => {
     child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "2024-11-05" } })}\n`);
     const reply = await nextJson(lines);
     expect(reply.result.protocolVersion).toBe("2024-11-05");
-    expect(reply.result.serverInfo).toEqual({ name: "openmausbot-connectors", version: "1" });
+    expect(reply.result.serverInfo).toEqual({ name: "openbot-connectors", version: "1" });
     expect(upstreamAuthorization).toBe("Bearer upstream-secret");
     expect(upstreamBody).toMatchObject({ method: "initialize" });
     expect(JSON.stringify(reply)).not.toContain("upstream-secret");
@@ -430,7 +430,7 @@ describe("connector MCP bridge", () => {
         response.end(JSON.stringify({ jsonrpc: "2.0", id, result: answers.shift() }));
       });
     });
-    const lines = start({ OMB_CONNECTOR_UPSTREAM_URL: upstream });
+    const lines = start({ OPENBOT_CONNECTOR_UPSTREAM_URL: upstream });
     const call = (id: number) => child!.stdin.write(`${JSON.stringify({
       jsonrpc: "2.0",
       id,
@@ -651,5 +651,62 @@ describe("connected-app tools by name", () => {
     expect(refused.result.isError).toBe(true);
     expect(refused.result.content[1].text).toContain('Call it again with the arguments its schema names, for example {"code_to_execute":"…"} with your own values.');
     expect(refused.result.content[1].text).toContain("it says nothing about which apps or tools exist, so do not tell the person a tool is missing. Connected apps you can use: gemini, gmail.");
+  });
+
+  it("falls back to OMB_CONNECTOR_UPSTREAM_URL when OPENBOT_CONNECTOR_UPSTREAM_URL is unset", async () => {
+    const upstream = await listen((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: [] } }));
+    });
+    const lines = start({ OMB_CONNECTOR_UPSTREAM_URL: upstream });
+    child!.stdin.write('{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}\n');
+    const result = await nextJson(lines);
+    expect(result.id).toBe(1);
+    expect(result.result.tools).toEqual([]);
+  });
+
+  it("ignores non-object JSON lines, non-object params, blank toolkit slugs, and non-object SSE frames", async () => {
+    const requestedItems: unknown[] = [];
+    const upstream = await listen((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => { body += chunk; });
+      request.on("end", () => {
+        if (request.url === "/api/internal/connectors/request") {
+          requestedItems.push(JSON.parse(body).items);
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify({}));
+          return;
+        }
+        const rpc = JSON.parse(body);
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end([
+          "data: null",
+          "data: [1, 2, 3]",
+          `data: ${JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { tools: [] } })}`,
+          "",
+        ].join("\n\n"));
+      });
+    });
+    const lines = start({
+      OMB_CONNECTOR_UPSTREAM_URL: `${upstream}/mcp`,
+      OMB_HARNESS_URL: upstream,
+      OMB_CONNECTOR_TOKEN: "test-token",
+    });
+
+    child!.stdin.write("null\n[1,2]\n\"hello\"\n");
+    child!.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: ["bad"] }) + "\n");
+    const nonObjectParamsReply = await nextJson(lines);
+    expect(nonObjectParamsReply.id).toBe(1);
+    expect(nonObjectParamsReply.result.tools).toEqual([]);
+
+    child!.stdin.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "COMPOSIO_MANAGE_CONNECTIONS", arguments: { toolkits: ["   ", { toolkit: "  " }, "gmail"] } },
+    }) + "\n");
+    const manageReply = await nextJson(lines);
+    expect(manageReply.id).toBe(2);
+    expect(requestedItems).toEqual([[{ slug: "gmail" }]]);
   });
 });

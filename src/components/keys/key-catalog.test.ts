@@ -13,6 +13,7 @@ const NOT_A_PERSONS_KEY: Record<string, string> = {
   OMB_COMPOSIO_BROKER_TOKEN: "OpenBot Cloud's connected-apps broker",
   OMB_CLOUD_BOAT_TOKEN: "OpenBot Cloud's included computers",
   OMB_CLOUD_VOICE_TOKEN: "OpenBot Cloud's included voice",
+  OMB_CUSTOM_DECIDER_KEY: "a reserved internal decision credential with no settings row",
   OMB_CLOUD_DECIDER_TOKEN: "OpenBot Cloud's included decisions",
   OMB_CLOUD_AI_TOKEN: "OpenBot Cloud's included AI",
   OMB_CLOUD_X_TOKEN: "OpenBot Cloud's included X research",
