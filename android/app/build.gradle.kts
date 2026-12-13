@@ -197,7 +197,8 @@ android {
             // runs out before the swipe being tested can land.
             all { test ->
                 test.maxHeapSize = "2g"
-                test.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+                test.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
+                test.systemProperty("robolectric.dependency.repo.id", "gcs-maven-central-mirror")
             }
         }
     }

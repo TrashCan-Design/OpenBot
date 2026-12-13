@@ -34,7 +34,6 @@ const EXCLUDED = new Set([
   "team-computers.json",
   "openbot-server.lease", "openmausbot-server.lease", "box-create-requests.lock", "messages.db-wal", "messages.db-shm",
   "runtime.db-wal", "runtime.db-shm",
-  "bursts.db-wal", "bursts.db-shm",
   "decider-log",
   "cloud-owner.json",
   "sync",
