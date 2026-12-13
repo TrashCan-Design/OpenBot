@@ -6,7 +6,7 @@ import { createDelegatedLevel, type DelegatedLevelDeps, type Hop } from "./deleg
 
 // Clive (a Chief) handed work to Ada, and Ada's turn hands work on: the chain is the hand-off nodes' parents.
 function world(levels: Record<string, ApprovalMode>, nodes: Record<string, Hop>, guest = new Set<string>(), _outside = new Set<string>(),
-  saved: Record<string, ApprovalMode> = {}) {
+  saved: Record<string, ApprovalMode> = {}, projected: Partial<BotRecord> = {}) {
   const bots: Record<string, Partial<BotRecord>> = {
     clive: { id: "clive", name: "Clive", chiefOfStaff: true }, ada: { id: "ada", name: "Ada" }, bea: { id: "bea", name: "Bea" }, ola: { id: "ola", name: "Ola" },
   };
@@ -14,7 +14,7 @@ function world(levels: Record<string, ApprovalMode>, nodes: Record<string, Hop>,
   const lines: string[] = [];
   const store = {
     bot: (id: string) => bots[id],
-    projectBotForTask: () => undefined,
+    projectBotForTask: (botId: string) => Object.keys(projected).length ? { ...bots[botId], ...projected } : undefined,
     taskByThread: (_botId: string, threadId: string) => saved[threadId] ? { approvalMode: saved[threadId] } : undefined,
     patchTask: (botId: string, threadId: string, patch: { approvalMode?: ApprovalMode }) => { patched.push({ botId, threadId, ...patch }); },
     appendMessage: (_threadId: string, message: { tool?: { name: string } }) => { lines.push(message.tool!.name); },
@@ -22,7 +22,7 @@ function world(levels: Record<string, ApprovalMode>, nodes: Record<string, Hop>,
   const level = (botId: string, threadId: string) => levels[`${botId}:${threadId}`] ?? levels[botId] ?? "ask";
   const delegated = createDelegatedLevel({
     store, node: id => nodes[id], sourceLevel: level, turnLevel: (bot, _peer, threadId) => level(bot.id, threadId),
-    driverKind: () => "claudeAgent", guestDriven: threadId => guest.has(threadId),
+    driverKind: bot => bot.modelSelection?.instanceId ?? "claudeAgent", guestDriven: threadId => guest.has(threadId),
   });
   return { ...delegated, patched, lines, bot: (id: string) => bots[id] as BotRecord };
 }
@@ -49,6 +49,20 @@ describe("a Chief's level, every hop down", () => {
       "Approve for me — delegated by Clive, a Chief of Staff on Approve for me",
       "Approve for me — delegated by Ada, from Clive, a Chief of Staff on Approve for me",
     ]);
+  });
+
+  it("caps the Chief's delegated level at the engine of the receiving conversation", () => {
+    const w = world({ "clive:clive-chat": "edits" }, chain, new Set(), new Set(), {}, {
+      modelSelection: { instanceId: "codex", model: "gpt-5.5" },
+    });
+    w.apply(w.bot("clive"), "clive-chat", "root", w.bot("ada"), "ada-codex");
+    expect(w.patched).toEqual([]);
+    expect(w.lines).toEqual([]);
+    const auto = world({ "clive:clive-chat": "auto" }, chain, new Set(), new Set(), {}, {
+      modelSelection: { instanceId: "codex", model: "gpt-5.5" },
+    });
+    auto.apply(auto.bot("clive"), "clive-chat", "root", auto.bot("ada"), "ada-codex");
+    expect(auto.patched).toMatchObject([{ approvalMode: "auto" }]);
   });
 
   it("runs a room turn at the level its hand-off's chain brings down, and a guest's room at Ask", () => {

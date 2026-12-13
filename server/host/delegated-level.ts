@@ -50,13 +50,11 @@ export function createDelegatedLevel(deps: DelegatedLevelDeps) {
     return level ? { level, chief: above.chief, chiefMode } : null;
   }
 
-  /** The teammate's thread switches to the level the work came down with, keeps it, and says so once. A thread this hand-off
-   * just `opened` already took the sending conversation's level (spawn-level.ts): the Chief's is measured against the
-   * teammate's own, replaces it unless that is higher, and says so. */
   function apply(from: BotRecord, fromThreadId: string, fromNodeId: string | undefined, target: BotRecord, threadId: string, opened = false): void {
     const parentId = fromNodeId ? deps.node(fromNodeId)?.parentId : undefined;
-    const own = deps.turnLevel(opened ? target : store.projectBotForTask(target.id, threadId) ?? target, false, threadId);
-    const passed = handedDown({ botId: from.id, threadId: fromThreadId, ...(parentId ? { parentId } : {}) }, target, own);
+    const running = store.projectBotForTask(target.id, threadId) ?? target;
+    const own = deps.turnLevel(opened ? { ...running, approvalMode: target.approvalMode, autoApprove: target.autoApprove } : running, false, threadId);
+    const passed = handedDown({ botId: from.id, threadId: fromThreadId, ...(parentId ? { parentId } : {}) }, running, own);
     const saved = store.taskByThread(target.id, threadId)?.approvalMode;
     if (!passed || (opened ? approvalModeWidens(passed.level, saved ?? own) : saved === passed.level)) return;
     store.patchTask(target.id, threadId, { approvalMode: passed.level, autoApprove: false, alwaysAllow: [] });
@@ -83,7 +81,7 @@ export function createDelegatedLevel(deps: DelegatedLevelDeps) {
     if (!bot) return { level: "ask" };
     const running = store.projectBotForTask(bot.id, target.threadId) ?? bot;
     const level = target.groupId ? roomTurn(bot, target.threadId, source) : deps.turnLevel(running, true, target.threadId);
-    const passed = handedDown(source, bot, "ask");
+    const passed = handedDown(source, running, "ask");
     return { level, ...(passed?.level === level ? { chief: passed.chiefMode } : {}), driverKind: deps.driverKind(running) };
   }
 

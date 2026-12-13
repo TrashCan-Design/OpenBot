@@ -4993,7 +4993,13 @@ function stoppedTurnText(threadId: string, turnId: string | undefined, cause?: s
 }
 const watchdog = new TurnWatchdog({
   stallMs: TURN_STALL_MS, toolStallMs: TOOL_STALL_MS, parkedStallMs: COMPUTER_WAIT_MAX_MS + TURN_STALL_MS, engineExitStallMs: ENGINE_EXIT_STALL_MS, commandCpuMs: (turn, since) => engineCommandCpuMs(runningTurnInstance(botForThread(turn.botId, turn.threadId), turn.threadId)?.adapter, turn.threadId, since),
-  checkMs: 60_000, engineGone: (turn) => engineProcessGone(runningTurnInstance(botForThread(turn.botId, turn.threadId), turn.threadId)?.adapter, turn.threadId), engineExited: (turn) => engineProcessExited(runningTurnInstance(botForThread(turn.botId, turn.threadId), turn.threadId)?.adapter, turn.threadId),
+  checkMs: 60_000, engineGone: (turn) => {
+    const owner = turnResourceOwners.get(turn.threadId);
+    const claim = directTurnDispatchClaims.get(turn.threadId);
+    if (turn.waitingOnComputer && owner && claim?.phase === "setup" && claim.id === owner.generation &&
+        activeInternalGenerationByThread.get(turn.threadId) === owner.generation && turnResources.isWaiting(owner)) return false;
+    return engineProcessGone(runningTurnInstance(botForThread(turn.botId, turn.threadId), turn.threadId)?.adapter, turn.threadId);
+  }, engineExited: (turn) => engineProcessExited(runningTurnInstance(botForThread(turn.botId, turn.threadId), turn.threadId)?.adapter, turn.threadId),
   onStall: (turn, silentMs, reason) => {
     const stalledResourceOwner = turnResourceOwners.get(turn.threadId);
     const stalledGeneration = directTurnGenerationByThread.get(turn.threadId);
@@ -13938,7 +13944,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             if (lane) delegatedLevel.apply(internalSender, internalCapability.threadId, internalCapability.roomHandoffId ?? generation, recipient, lane.threadId);
             if (!room) {
               const opened = { botId: internalSender.id, name: internalSender.name, threadId: address.threadId, at: Date.now() };
-              const level = call.ownThread ? call.ownThread.approvalMode : EXTERNAL || mode === "consult" ? undefined : spawnLevel(recipient, undefined, address);
+              const level = call.ownThread?.approvalMode;
               const task = continued ?? (fresh
                 ? store.createTask(target.botId, call.title ?? (call.message.replace(/\s+/g, " ").trim().slice(0, 60) || `From ${internalSender.name}`), false, call.projectId, opened, level, call.ownThread?.modelSelection, folder.cwd)
                 : store.createTask(target.botId, `@${internalSender.name} · work`, false, undefined, { ...opened, kind: "work" }, level, undefined, folder.cwd));

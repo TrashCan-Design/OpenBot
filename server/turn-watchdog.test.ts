@@ -613,7 +613,8 @@ describe("the stall handler", () => {
       TurnStops, stoppedTurnOutcome, reportsToRequester: () => true, stallLimitMs, ENGINE_EXIT_STALL_MS,
       TurnWatchdog: class { options: unknown; constructor(options: { onStall: (turn: WatchedTurn) => void }) { this.options = options; } },
       store: { messagesFor: () => messages, activePath: () => messages, appendMessage() {} },
-      turnResourceOwners: new Map(), directTurnGenerationByThread: new Map([["t1", "gen-1"]]), directRequestOwners: new Map(),
+      turnResourceOwners: new Map(), directTurnDispatchClaims: new Map(), activeInternalGenerationByThread: new Map(),
+      turnResources: { isWaiting: () => true }, engineProcessGone: () => true, directTurnGenerationByThread: new Map([["t1", "gen-1"]]), directRequestOwners: new Map(),
       localVmThreadTargets: new Map(), liveTurnByThread: new Map([["t1", "turn-1"]]), turnUsage: new Map(), turnContext: new Map(),
       cancelDirectTurnDispatch() {}, revokeInternalCapabilitiesForThread() {}, repeats: { settle() {} },
       botForThread: () => ({ id: "eli" }), activeRoutineRunForThread: () => undefined,
@@ -627,6 +628,30 @@ describe("the stall handler", () => {
     vm.runInContext(code, context, { filename: "index.ts (stall handler fixture)" });
     return { context, settled, delegations };
   }
+
+  it("spares only the current queued setup generation before its provider starts", () => {
+    const { context } = load();
+    const owner = { threadId: "t1", generation: "gen-1" };
+    const turn = { threadId: "t1", botId: "eli", waitingOnComputer: true };
+    context.turnResourceOwners.set("t1", owner);
+    context.directTurnDispatchClaims.set("t1", { id: "gen-1", phase: "setup" });
+    context.activeInternalGenerationByThread.set("t1", "gen-1");
+    const gone = () => context.watchdog.options.engineGone(turn);
+    expect(gone()).toBe(false);
+    context.directTurnDispatchClaims.set("t1", { id: "replacement", phase: "setup" });
+    expect(gone()).toBe(true);
+    context.directTurnDispatchClaims.set("t1", { id: "gen-1", phase: "dispatching" });
+    expect(gone()).toBe(true);
+    context.directTurnDispatchClaims.set("t1", { id: "gen-1", phase: "setup" });
+    context.activeInternalGenerationByThread.set("t1", "replacement");
+    expect(gone()).toBe(true);
+    context.activeInternalGenerationByThread.set("t1", "gen-1");
+    context.turnResources.isWaiting = () => false;
+    expect(gone()).toBe(true);
+    context.turnResources.isWaiting = () => true;
+    turn.waitingOnComputer = false;
+    expect(gone()).toBe(true);
+  });
 
   it("tells a stalled turn's requester why it stopped and what it did", () => {
     const { context, settled, delegations } = load();

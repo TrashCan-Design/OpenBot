@@ -78,7 +78,7 @@ it("waits for a file with no AI, posts once in the asked chat, notifies, and con
   }
 }, 120_000);
 
-it("refuses a new wait in the run a wait's follow-up started, so a wait never renews itself", async () => {
+it("lets only the verified live follow-up create a continuation wait, and never cancel one", async () => {
   const { folder, gate, api, busy, settledTurn, transcript, send, turnPrompt, turnToken, close } = await scout("renew");
   const build = join(folder, "build.txt");
   try {
@@ -86,16 +86,20 @@ it("refuses a new wait in the run a wait's follow-up started, so a wait never re
     const asked = await turnToken();
     await api("POST", "/api/internal/waits", { label: "the build", kind: "file_exists", path: build, follow_up: "Wait for the build again." }, 201, asked);
     writeFileSync(gate, "finish"); await settledTurn(); unlinkSync(gate);
+    await api("POST", "/api/internal/waits", { label: "expired turn", kind: "file_changed", path: build }, 401, asked);
     writeFileSync(build, "x");
     await expect.poll(turnPrompt, { timeout: 40_000 }).toContain("[Wait finished: the build] Wait for the build again.");
     expect(await busy()).toBe(true);
     const followUp = await turnToken();
     expect(await api("GET", "/api/internal/waits", undefined, 200, followUp)).toEqual({ text: WAIT_MESSAGES.none });
     const again = { label: "the build", kind: "file_changed", path: build, follow_up: "Wait for the build again." };
-    expect(await api("POST", "/api/internal/waits", again, 403, followUp)).toEqual({ error: WAIT_MESSAGES.notPerson });
+    expect((await api("POST", "/api/internal/waits", again, 201, followUp)).text).toContain("Waiting for the build");
     expect(await api("POST", "/api/internal/waits/cancel", { id: "any" }, 403, followUp)).toEqual({ error: WAIT_MESSAGES.notPerson });
     writeFileSync(gate, "finish"); await settledTurn();
-    expect((await transcript()).filter((m) => m.card?.waitRequest).map((m) => m.card.waitRequest)).toMatchObject([{ label: "the build", settled: "fired" }]);
+    await api("POST", "/api/internal/waits", again, 401, followUp);
+    expect((await transcript()).filter((m) => m.card?.waitRequest).map((m) => m.card.waitRequest)).toMatchObject([
+      { label: "the build", settled: "fired" }, { label: "the build" },
+    ]);
   } finally {
     await close();
   }

@@ -83,7 +83,7 @@ describe("a new Cloud's first hour", () => {
     const markers = join(home, "markers.json");
     writeFileSync(markers, JSON.stringify({ "OpenBot first look": LOOK_REPLY, "inbox is a mess": FIRST_REPLY }));
     writeFileSync(toolCalls(), "[]");
-    const cli = join(home, "fake-claude.mjs");
+    const cli = join(dataDir, "fake-claude.mjs");
     writeFileSync(cli, `#!/usr/bin/env node
 if (process.argv[2] === "auth") { console.log(JSON.stringify({ loggedIn: true, email: "sam.lee@example.test" })); process.exit(0); }
 process.env.FAKE_CLAUDE_VERSION = "2.1.284";
@@ -96,7 +96,7 @@ await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-cl
       profile: { name: "Sam Lee" },
       instances: {
         ...Object.fromEntries(["codex", "cursor", "githubCopilot", "openaiCompat", "qwen", "hermes", "pi"].map((id) => [id, { driver: "not-a-real-driver" }])),
-        claude: { driver: "claudeAgent", displayName: "Fixture", config: { cli } },
+        claude: { driver: "claudeAgent", displayName: "Fixture", config: { cli: `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)}` } },
       },
     }));
     const port = await freePortBlock([0, 1]);
@@ -131,6 +131,14 @@ await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-cl
     person = broker.userFor(installation);
     const pairing = await signed("/api/cloud/pairing", "POST", JSON.stringify({ label: "OpenBot app (Cloud)", ttlSeconds: 300 }));
     token = (await api("POST", "/api/auth/pair", { code: pairing.code })).token;
+    await expect.poll(async () => {
+      const { instances } = await api("GET", "/api/instances");
+      const engine = instances.find((instance: any) => instance.instanceId === "claude");
+      const bots = (await api("GET", "/api/bots")).bots as any[];
+      return engine?.snapshot.state === "available" && engine.snapshot.authenticated === true &&
+        bots.some(bot => bot.defaultBot && bot.modelSelection.instanceId === engine.instanceId &&
+          engine.models.options.some((model: any) => model.id === bot.modelSelection.model));
+    }, { timeout: 20_000 }).toBe(true);
     const bots = (await api("GET", "/api/bots")).bots as any[];
     const found = bots.find((bot) => bot.defaultBot && !bot.defaultBot.person);
     chief = { id: found.id, threadId: found.mainThreadId ?? found.threadId };
