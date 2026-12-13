@@ -45,7 +45,7 @@ export async function verifyPublicWindowsRelease({ version, bundle, fetchImpl = 
   }
 }
 
-export async function publishWindowsRelease({ directory, version, sha, repository, gh = args => execFileSync("gh", args, { encoding: "utf8" }),
+export async function publishWindowsRelease({ directory, version, sha, repository, gh = args => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 }),
   verifyPublic = verifyPublicWindowsRelease, sleep = ms => new Promise(r => setTimeout(r, ms)), attempts = 12 }) {
   if (repository !== REPO || !/^[a-f0-9]{40}$/.test(sha ?? "")) throw new Error("Unexpected release repository or source commit");
   const bundle = validateWindowsBundle(directory, version);

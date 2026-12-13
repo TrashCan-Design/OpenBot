@@ -110,6 +110,47 @@ describe("Windows updater release validation", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")("reads large commit responses through the default gh process and still rejects mismatched tags", async () => {
+    const f = fixture(), g = github(f.directory, [{ tagName: `v${VERSION}` }]);
+    const commands = [
+      ["release", "list", "--repo", REPO, "--limit", "100", "--json", "tagName,isDraft,isPrerelease"],
+      ["release", "view", `v${VERSION}`, "--repo", REPO, "--json", "targetCommitish"],
+      ["api", `repos/${REPO}/git/matching-refs/tags/v${VERSION}`],
+      ["api", `repos/${REPO}/commits/v${VERSION}`],
+      ["release", "view", `v${VERSION}`, "--repo", REPO, "--json", "apiUrl"],
+      ["api", `https://api.github.com/repos/${REPO}/releases/123`],
+    ];
+    const responses = Object.fromEntries(commands.map(args => [JSON.stringify(args), g.gh(args)]));
+    const commitKey = JSON.stringify(commands[3]);
+    const responsePath = join(f.directory, "gh-responses.json");
+    const callsPath = join(f.directory, "gh-calls.jsonl");
+    writeFileSync(join(f.directory, "gh"), `#!${process.execPath}
+const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
+const key = JSON.stringify(process.argv.slice(2));
+const responses = JSON.parse(readFileSync(${JSON.stringify(responsePath)}, "utf8"));
+if (!Object.hasOwn(responses, key)) throw new Error("Unexpected fixture gh command");
+appendFileSync(${JSON.stringify(callsPath)}, key + "\\n");
+writeFileSync(1, responses[key]);
+`, { mode: 0o755 });
+    const originalPath = process.env.PATH;
+    process.env.PATH = f.directory;
+    try {
+      for (const sha of [SHA, OTHER]) {
+        responses[commitKey] = JSON.stringify({ sha, fixturePadding: "x".repeat(2 * 1024 * 1024) });
+        writeFileSync(responsePath, JSON.stringify(responses));
+        const result = publishWindowsRelease({ ...f, version: VERSION, sha: SHA, repository: REPO, verifyPublic: async () => {} });
+        if (sha === SHA) await expect(result).resolves.toContain(`/releases/tag/v${VERSION}`);
+        else await expect(result).rejects.toThrow("already belongs to another build");
+      }
+      const calls = readFileSync(callsPath, "utf8").trim().split("\n").map(line => JSON.parse(line));
+      expect(calls.filter(args => JSON.stringify(args) === commitKey)).toHaveLength(3);
+      expect(calls.some(args => ["create", "edit", "upload"].includes(args[1]) || args.includes("POST"))).toBe(false);
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+    }
+  });
+
   it("retries propagation failures and fails visibly if public latest never becomes available", async () => {
     const f = fixture(), g = github(f.directory); let checks = 0, waits = 0;
     await publishWindowsRelease({ ...f, version: VERSION, sha: SHA, repository: REPO, gh: g.gh, attempts: 3,
