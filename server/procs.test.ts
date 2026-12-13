@@ -150,6 +150,26 @@ describe("linuxGroupOnlyExited", () => {
     expect(linuxGroupOnlyExited(500, list, stat)).toBe(false);
   });
 
+  it.each(["EACCES", "EPERM", "EIO"])("does not call a partly unreadable group exited (%s)", (code) => {
+    const stat = (pid: number) => {
+      if (pid === 100) return "100 (node) Z 1 500";
+      throw Object.assign(new Error("unreadable"), { code });
+    };
+    expect(linuxGroupOnlyExited(500, () => ["100", "101"], stat)).toBe(false);
+  });
+
+  it.each(["ENOENT", "ESRCH"])("accepts a group member disappearing during the snapshot (%s)", (code) => {
+    const stat = (pid: number) => {
+      if (pid === 100) return "100 (node) Z 1 500";
+      throw Object.assign(new Error("gone"), { code });
+    };
+    expect(linuxGroupOnlyExited(500, () => ["100", "101"], stat)).toBe(true);
+  });
+
+  it("does not infer group membership from malformed process data", () => {
+    expect(linuxGroupOnlyExited(500, () => ["100", "101"], (pid) => pid === 100 ? "100 (node) Z 1 500" : "unreadable")).toBe(false);
+  });
+
   it("returns false when /proc fails to read", () => {
     const list = () => { throw new Error("EACCES"); };
     expect(linuxGroupOnlyExited(500, list)).toBe(false);
