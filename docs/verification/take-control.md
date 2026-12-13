@@ -4,7 +4,7 @@ Run the focused checks in disposable homes:
 
 ```sh
 pnpm exec vitest run src/components/ComputerPanel.takeover.test.ts src/components/computer-takeover.test.ts src/components/ComputerPanel.simple.test.ts
-pnpm exec vitest run server/computer-take-control.e2e.test.ts server/container-computer.test.ts server/vps-computer.test.ts server/routes/desktop-viewer.test.ts
+pnpm exec vitest run server/container-computer.test.ts server/vps-computer.test.ts server/routes/desktop-viewer.test.ts
 ```
 
 The panel checks mount the real `ComputerPanel` with its real control requests;
@@ -28,10 +28,8 @@ only the live desktop itself is a stand-in. They prove:
   control back, and a failed join closes it and releases control. These UI
   checks do not enable Boat access.
 
-The isolated `server/computer-take-control.e2e.test.ts` fixture checks the
-retained disabled-provider contract: bot and team provisioning return HTTP 410
-with `Boat is unavailable in OpenBot`, leave the saved configuration unchanged,
-and send no requests to the loopback provider stand-in.
+Boat cloud computers are unavailable in OpenBot. The legacy Boat provisioning
+and desktop-link fixtures do not qualify the retained Local VM and VPS paths.
 
 The container and VPS checks verify bounded desktop inspection, preview
 coordination and viewer tunnel ownership. A Local VM or VPS desktop gets a
