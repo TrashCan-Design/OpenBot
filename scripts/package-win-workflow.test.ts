@@ -4,10 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { evaluate } from "./testing/github-expression.ts";
 const workflow = parse(readFileSync(new URL("../.github/workflows/package-win.yml", import.meta.url), "utf8"));
 describe("OpenBot Windows build and updater release", () => {
-  it("builds the existing installer branch on Windows with a read-only build token", () => {
-    expect(workflow.on.push.branches).toEqual(["codex/windows-installer", "release/0.1.143"]);
+  it("builds installer and release branches on Windows with a read-only build token", () => {
+    expect(workflow.on.push.branches).toEqual(["codex/windows-installer", "release/0.1.143", "release/0.1.144"]);
+    expect(Object.keys(workflow.on).sort()).toEqual(["push", "workflow_dispatch"]);
     expect(workflow.on.workflow_dispatch.inputs.ref.required).toBe(false);
     expect(workflow.permissions).toEqual({ contents: "read" });
     expect(workflow.jobs.package["runs-on"]).toBe("windows-latest");
@@ -23,6 +25,14 @@ describe("OpenBot Windows build and updater release", () => {
     const publish = workflow.jobs.publish;
     expect(publish.needs).toEqual(["package", "android"]);
     expect(publish.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/codex/windows-installer' && github.repository == 'TrashCan-Design/OpenBot'");
+    for (const event of ["push", "workflow_dispatch", "pull_request"]) {
+      for (const branch of [...workflow.on.push.branches, "main"]) {
+        for (const repository of ["TrashCan-Design/OpenBot", "other/OpenBot"]) {
+          expect(evaluate(publish.if, { github: { event_name: event, ref: `refs/heads/${branch}`, repository } }))
+            .toBe(event === "push" && branch === "codex/windows-installer" && repository === "TrashCan-Design/OpenBot");
+        }
+      }
+    }
     expect(publish.permissions).toEqual({ contents: "write" });
     expect(publish.steps[0].with).toEqual({ ref: "${{ github.sha }}", "persist-credentials": false });
     const downloads = publish.steps
