@@ -25,6 +25,8 @@ const UPLOAD = /^\/api\/bots\/([\w-]+)\/browser\/upload$/;
 const DOWNLOAD = /^\/api\/bots\/([\w-]+)\/browser\/download\/([\w-]{1,64})$/;
 const CHOOSER = /^[\w-]{1,64}$/;
 const UPLOAD_MAX_FILES = 20;
+const REFUSED_UPLOAD_DRAIN_BYTES = 64 * 1024;
+const REFUSED_UPLOAD_DRAIN_MS = 1_000;
 const PICKER_CLOSED = "The page's file picker is no longer open.";
 
 type Spec = Parameters<BrowserLive["open"]>[0]["spec"];
@@ -57,6 +59,32 @@ class UploadError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+async function discardSmallUpload(req: IncomingMessage): Promise<boolean> {
+  if (req.readableEnded) return true;
+  const length = Number(req.headers["content-length"]);
+  if (req.destroyed || !Number.isSafeInteger(length) || length < 0 || length > REFUSED_UPLOAD_DRAIN_BYTES) return false;
+  // Node 24.22.3's fetch can lose an early refusal when Connection: close interrupts its multipart writer.
+  return new Promise((resolve) => {
+    const done = (drained: boolean) => {
+      clearTimeout(timer);
+      req.off("end", ended);
+      req.off("error", failed);
+      req.off("aborted", failed);
+      req.pause();
+      resolve(drained);
+    };
+    const ended = () => done(true);
+    const failed = () => done(false);
+    const timer = setTimeout(failed, REFUSED_UPLOAD_DRAIN_MS);
+    timer.unref();
+    req.once("end", ended);
+    req.once("error", failed);
+    req.once("aborted", failed);
+    req.unpipe();
+    req.resume();
+  });
 }
 
 /** The multipart `file` parts of an upload, read whole: at most 20 files and 100 MiB in all. */
@@ -168,7 +196,7 @@ export function createBrowserViewerRoutes(deps: BrowserViewerRouteDeps): RouteHa
       const refused = !deps.viewers.fileChooserOffered(browser, owner, chooser) ? { status: 409, error: PICKER_CLOSED }
         : uploading.has(owner) ? { status: 429, error: "Your previous upload is still on its way. Wait for it, then try again." } : null;
       if (refused) {
-        res.setHeader("connection", "close");
+        if (!await discardSmallUpload(req)) res.setHeader("connection", "close");
         return json(res, refused.status, { error: refused.error });
       }
       uploading.add(owner);
@@ -177,8 +205,7 @@ export function createBrowserViewerRoutes(deps: BrowserViewerRouteDeps): RouteHa
         res.writeHead(204).end();
         return;
       }
-      // The rest of a refused body is never read.
-      if (unanswered.unread) res.setHeader("connection", "close");
+      if (unanswered.unread && !await discardSmallUpload(req)) res.setHeader("connection", "close");
       return json(res, unanswered.status, { error: unanswered.error });
     }
 

@@ -33,10 +33,12 @@ import {
   prepareBrowserSessionState,
   resolveAgentBrowserBinary,
   setBrowserViewport,
+  startBrowserSession,
 } from "./browser-engine.ts";
 import { AGENT_BROWSER_VERSION, agentBrowserReleaseUrl, agentBrowserReleaseVersion, resolveAgentBrowserReleaseAsset } from "./browser-engine-release.ts";
 import { browserBundlePaths, browserBundleSpec, SUPPORTED_BROWSER_TARGETS } from "./browser-bundle-release.ts";
 import { spawnBotWork } from "./oom-score.ts";
+import { browserRuntimeEnv } from "./browser-runtime.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 
 const posix = process.platform !== "win32";
@@ -156,6 +158,39 @@ describe("asking a running browser", () => {
 });
 
 describe("deleting one browser session's saved logins", () => {
+  it("runs Node browser commands directly and clears only the closed session", async () => {
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    vi.mocked(spawn).mockImplementation(actual.spawn);
+    const home = mkdtempSync(join(tmpdir(), "omb-browser cli-"));
+    scratch.push(home);
+    const binary = join(home, "agent-browser.ts");
+    writeFileSync(binary, readFileSync(new URL("./testing/fake-browser-engine.ts", import.meta.url)), { mode: 0o755 });
+    const env = { HOME: home, USERPROFILE: home, PATH: resolve(process.execPath, ".."), XDG_RUNTIME_DIR: "", AGENT_BROWSER_HEADLESS: "1" };
+    for (const session of ["work", "other"]) {
+      expect(await startBrowserSession(binary, { ...env, AGENT_BROWSER_SESSION: session })).toBe(true);
+      mkdirSync(browserProfileDirectory(session, home), { recursive: true });
+      mkdirSync(join(home, ".agent-browser", "sessions"), { recursive: true });
+      writeFileSync(join(home, ".agent-browser", "sessions", `${session}-${session}.json.enc`), "saved login");
+    }
+    expect(await setBrowserViewport(binary, { ...env, AGENT_BROWSER_SESSION: "work" })).toBe(true);
+    expect(await clearBrowserSessionState(binary, "work", { env, dataDir: home })).toBe(true);
+    expect(JSON.parse(readFileSync(`${binary}.sessions.json`, "utf8"))).toEqual(["other"]);
+    expect(readFileSync(`${binary}.log`, "utf8").split("\n")).toContain("work close");
+    expect(existsSync(browserProfileDirectory("work", home))).toBe(false);
+    expect(existsSync(join(home, ".agent-browser", "sessions", "work-work.json.enc"))).toBe(false);
+    expect(existsSync(browserProfileDirectory("other", home))).toBe(true);
+    expect(readFileSync(join(home, ".agent-browser", "sessions", "other-other.json.enc"), "utf8")).toBe("saved login");
+    for (const [command, args, options] of vi.mocked(spawn).mock.calls) {
+      expect(options?.shell).not.toBe(true);
+      if (process.platform === "win32") {
+        expect(command).toBe(process.execPath);
+        expect(args[0]).toBe(binary);
+      }
+    }
+    expect(cachedAgentBrowserVersion(binary)).toBeUndefined();
+    expect(await pendingAgentBrowserVersionProbe(binary)).toBe("0.37.0");
+  });
+
   function fixture(closeCode = 0) {
     const home = mkdtempSync(join(tmpdir(), "omb-browser-cleanup-"));
     scratch.push(home);
@@ -318,7 +353,7 @@ describe("deleting one browser session's saved logins", () => {
 
 describe("a browser daemon that will not close (#2603)", () => {
   it.each([
-    [{ AGENT_BROWSER_SOCKET_DIR: "/s", XDG_RUNTIME_DIR: "/x", AGENT_BROWSER_NAMESPACE: "ns" }, "/s/work.pid"],
+    [{ AGENT_BROWSER_SOCKET_DIR: "/s", XDG_RUNTIME_DIR: "/x", AGENT_BROWSER_NAMESPACE: "ns" }, "/s/namespaces/ns/run/work.pid"],
     [{ XDG_RUNTIME_DIR: "/x" }, "/x/agent-browser/work.pid"],
     [{ XDG_RUNTIME_DIR: "/x", AGENT_BROWSER_NAMESPACE: "ns" }, "/x/agent-browser/namespaces/ns/run/work.pid"],
     [{ AGENT_BROWSER_NAMESPACE: "ns" }, "/h/.agent-browser/namespaces/ns/run/work.pid"],
@@ -925,6 +960,7 @@ describe("what a bot gets", () => {
   });
 
   it("forwards the explicit Chrome path without copying arbitrary environment or overriding session isolation", () => {
+    vi.stubEnv("XDG_RUNTIME_DIR", "");
     vi.stubEnv("AGENT_BROWSER_EXECUTABLE_PATH", "/process/chrome");
     const spec = agentBrowserIntegration({
       binaryPath: "/x/agent-browser", session: "bot-1", encryptionKey: "session-key",
@@ -942,10 +978,12 @@ describe("what a bot gets", () => {
       AGENT_BROWSER_CONFIG: expect.stringContaining("omb-managed-config.json"),
       AGENT_BROWSER_HEADLESS: "1", AGENT_BROWSER_HEADED: "0", PATH: "/usr/bin",
       AGENT_BROWSER_EXECUTABLE_PATH: "/opt/trusted chrome/chrome", ...keptNoGate("bot-1"),
+      HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE,
     });
   });
 
   it("reads the configured Chrome path from the process only when no explicit environment is supplied", () => {
+    vi.stubEnv("XDG_RUNTIME_DIR", "");
     vi.stubEnv("PATH", "/usr/bin");
     vi.stubEnv("AGENT_BROWSER_EXECUTABLE_PATH", "/opt/process-chrome/chrome");
     vi.stubEnv("PRIVATE_WORKSPACE_SECRET", "synthetic-process-secret");
@@ -956,12 +994,25 @@ describe("what a bot gets", () => {
       AGENT_BROWSER_CONFIG: expect.stringContaining("omb-managed-config.json"),
       AGENT_BROWSER_HEADLESS: "1", AGENT_BROWSER_HEADED: "0", PATH: "/usr/bin",
       AGENT_BROWSER_EXECUTABLE_PATH: "/opt/process-chrome/chrome", ...keptNoGate("bot-1"),
+      HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE,
     });
     for (const env of [{}, { AGENT_BROWSER_EXECUTABLE_PATH: "" }]) {
       const explicit = agentBrowserIntegration({ binaryPath: "/x", session: "s", encryptionKey: "k", env });
       expect(explicit.env.AGENT_BROWSER_EXECUTABLE_PATH).toBeUndefined();
       expect(explicit.env.PRIVATE_WORKSPACE_SECRET).toBeUndefined();
     }
+  });
+
+  it("shares the host runtime directory across explicit environments unless the caller overrides it", () => {
+    vi.stubEnv("XDG_RUNTIME_DIR", "/fixture/ambient-runtime");
+    const spec = (env?: NodeJS.ProcessEnv) => agentBrowserIntegration({ binaryPath: "/x", session: "work", encryptionKey: "k", env });
+    expect(spec().env.XDG_RUNTIME_DIR).toBe("/fixture/ambient-runtime");
+    expect(spec({}).env.XDG_RUNTIME_DIR).toBe("/fixture/ambient-runtime");
+    expect(spec({ XDG_RUNTIME_DIR: "/fixture/explicit-runtime" }).env.XDG_RUNTIME_DIR).toBe("/fixture/explicit-runtime");
+    const cleared = spec({ XDG_RUNTIME_DIR: "" }).env;
+    expect(cleared.XDG_RUNTIME_DIR).toBe("");
+    expect(browserRuntimeEnv(cleared).XDG_RUNTIME_DIR).toBe("");
+    expect(browserRuntimeEnv(spec({ XDG_RUNTIME_DIR: "/fixture/explicit-runtime" }).env).XDG_RUNTIME_DIR).toBe("/fixture/explicit-runtime");
   });
 
   it("attaches to Chrome only when the caller passes attach explicitly, never from the ambient process environment", () => {

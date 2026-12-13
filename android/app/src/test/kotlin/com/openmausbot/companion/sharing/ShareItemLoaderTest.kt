@@ -134,14 +134,12 @@ class ShareItemLoaderTest {
 
     @Test
     fun aShareLargerThanTheCopyCeilingIsRefusedAndLeavesNoPartialFile() {
-        // Image branch: iOS still uses the 25 MB copy ceiling. Without the
-        // in-loop check this would finish the copy and fail later as "10 MB".
         val photo = Uri.parse("content://$AUTHORITY/photo.png")
         provider.types[photo.toString()] = "image/png"
         provider.names[photo.toString()] = "photo.png"
         shadowOf(resolver).registerInputStreamSupplier(photo) {
             object : java.io.InputStream() {
-                private var remaining = 25L * 1_024 * 1_024 + 1
+                private var remaining = 100L * 1_024 * 1_024 + 1
                 override fun read(): Int {
                     if (remaining <= 0) return -1
                     remaining -= 1
@@ -168,7 +166,7 @@ class ShareItemLoaderTest {
             )
         }
 
-        assertEquals("photo.png is larger than 25 MB.", refusal.message)
+        assertEquals("photo.png is larger than 100 MB.", refusal.message)
         assertEquals(emptyList(), inboxRoot.listFiles().orEmpty().toList())
     }
 

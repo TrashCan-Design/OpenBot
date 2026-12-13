@@ -118,7 +118,7 @@ const PRIVATE_INSIDE = ["/tmp", "/var/tmp", "/run", "/dev", "/proc"];
 export function planBox(setup: BoxSetup, request: BoxRequest): BoxPlan {
   const mutate = setup.mutate ?? new Set<BoxMutation>();
   const dataDir = resolve(setup.dataDir), home = resolve(setup.home);
-  const net: BoxNet = mutate.has("share-net") ? "shared" : request.net ?? "isolated";
+  const net: BoxNet = request.net ?? "isolated";
   const mounts: Mount[] = [
     { kind: "ro", source: "/usr", target: "/usr" },
     { kind: "symlink", link: "/bin", target: "usr/bin" },
@@ -128,12 +128,12 @@ export function planBox(setup: BoxSetup, request: BoxRequest): BoxPlan {
     { kind: "ro", source: "/etc", target: "/etc" },
     { kind: "ro", source: "/opt", target: "/opt", optional: true },
     { kind: "ro", source: "/var/lib", target: "/var/lib", optional: true },
+    { kind: "ro", source: "/sys/devices/system/cpu/possible", target: "/sys/devices/system/cpu/possible", optional: true },
+    { kind: "ro", source: "/sys/devices/system/cpu/online", target: "/sys/devices/system/cpu/online", optional: true },
   ];
-  for (const root of setup.codeRoots) {
-    const code = resolve(root);
-    if (["/usr", "/etc", "/opt", "/var/lib"].some((base) => under(code, base))) continue;
-    mounts.push({ kind: "ro", source: code, target: code });
-  }
+  const codeRoots = setup.codeRoots.map((root) => resolve(root)).filter((code) => !["/usr", "/etc", "/opt", "/var/lib"].some((base) => under(code, base)));
+  const mountCode = (code: string) => mounts.push({ kind: "ro", source: code, target: code });
+  for (const code of codeRoots) if (PRIVATE_INSIDE.some((base) => under(base, code))) mountCode(code);
   mounts.push({ kind: "proc", target: "/proc" }, { kind: "dev", target: "/dev" });
   if (mutate.has("tmp-shared")) mounts.push({ kind: "bind", source: "/tmp", target: "/tmp" });
   else mounts.push({ kind: "tmpfs", target: "/tmp" });
@@ -148,6 +148,7 @@ export function planBox(setup: BoxSetup, request: BoxRequest): BoxPlan {
   // An engine home lives in the data folder, so it goes back after that.
   const ownHome = request.home ? resolve(request.home) : null;
   if (!ownHome) rw(home);
+  for (const code of codeRoots) if (!PRIVATE_INSIDE.some((base) => under(base, code))) mountCode(code);
   const dataInsideHome = under(dataDir, home);
   if (!mutate.has("bind-data")) {
     if (dataInsideHome) mounts.push({ kind: "tmpfs", target: dataDir });
@@ -201,7 +202,7 @@ export function planBox(setup: BoxSetup, request: BoxRequest): BoxPlan {
   if (!mutate.has("share-pid")) options.push("--unshare-pid");
   if (setup.seccompFd !== undefined && !mutate.has("no-seccomp")) options.push("--seccomp", String(setup.seccompFd));
   if (net === "isolated") {
-    options.push("--unshare-net");
+    if (!mutate.has("share-net")) options.push("--unshare-net");
     mounts.push({ kind: "dir", target: IN_BOX_SOCKET_DIR });
     for (const bridge of setup.bridges) mounts.push({ kind: "bind", source: bridge.socket, target: join(IN_BOX_SOCKET_DIR, `${bridge.name}.sock`) });
   }

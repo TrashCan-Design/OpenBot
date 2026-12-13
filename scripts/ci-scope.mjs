@@ -202,7 +202,8 @@ export const WINDOWS_OS = ["ubuntu-latest", "windows-latest"];
 export const FULL_LANE_EVENTS = ["schedule", "workflow_dispatch"];
 
 /** Which lane an event's run is: a pull request's own areas, main's, or every check on every platform. */
-export function laneOf(event) {
+export function laneOf(event, ref = "") {
+  if (event === "push" && ref === "refs/heads/release/0.1.143") return "full";
   if (event === "pull_request") return "pr";
   if (event === "push" || event === "merge_group") return "main";
   return "full";
@@ -337,7 +338,7 @@ async function passedMergeQueue(sha) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const lane = laneOf(process.env.GITHUB_EVENT_NAME);
+  const lane = laneOf(process.env.GITHUB_EVENT_NAME, process.env.GITHUB_REF);
   let scope = lane === "main" ? MAIN_SCOPE : FULL_SCOPE;
   let vitestOs = lane === "main" ? WINDOWS_OS : ALL_OS;
   if (lane === "pr") {
@@ -365,7 +366,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     } catch (error) {
       console.warn(`CI scope: using all checks because the pull request diff is unavailable: ${error.message}`);
     }
-  } else if (process.env.GITHUB_EVENT_NAME === "push") {
+  } else if (lane === "main" && process.env.GITHUB_EVENT_NAME === "push") {
     // A push to main is scoped by its own commits; the release gate counts only
     // a run of every platform's shards as tested.
     try {

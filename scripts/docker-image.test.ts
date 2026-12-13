@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { cloudHomeConfiguration } from "../server/cloud-home.ts";
 import { cloudHomeChildEnvironments } from "../server/cloud-home-start.ts";
+import { evaluate } from "./testing/github-expression.ts";
 
 // The published images: the self-hosted server (the default target) and the
 // Cloud home. A pull downloads every layer whose digest changed, and a layer's
@@ -209,6 +210,27 @@ describe("container images", () => {
     const script = run("agent-browser-linux-x64", false);
     expect(script.status).not.toBe(0);
     expect(script.left).toEqual(script.names);
+  });
+
+  it.each([
+    ["push", "refs/heads/release/0.1.143", false],
+    ["push", "refs/heads/release/0.1.144", false],
+    ["push", "refs/heads/release/0.1.145", false],
+    ["push", "refs/heads/main", true],
+    ["push", "refs/tags/v0.1.143", true],
+    ["workflow_dispatch", "refs/heads/release/0.1.143", false],
+    ["workflow_dispatch", "refs/tags/v0.1.143", true],
+    ["pull_request", "refs/tags/v0.1.143", false],
+  ])("publishes images for %s on %s: %s", (event, ref, publishes) => {
+    expect(workflow.on.push.branches).toEqual(["main", "release/0.1.143"]);
+    expect(evaluate(workflow.jobs.publish.if, { github: { event_name: event, ref } })).toBe(publishes);
+  });
+
+  it("checks tunnel lockout for one verified client while varying untrusted headers", () => {
+    const smoke = workflow.jobs["build-and-smoke"].steps.find((step: { name?: string }) => step.name?.startsWith("Cloud home on an own server")).run;
+    expect(smoke).toContain("for i in $(seq 1 10); do\n  expect_status 401 bad_pair_from_tunnel own -H 'Cf-Connecting-IP: 198.51.100.201' -H \"Fly-Client-IP: 203.0.113.$i\"");
+    expect(smoke).toContain("expect_status 429 bad_pair_from_tunnel own -H 'Cf-Connecting-IP: 198.51.100.201' -H 'Fly-Client-IP: 203.0.113.202'");
+    expect(smoke).toContain("expect_status 401 bad_pair_from_tunnel own -H 'Cf-Connecting-IP: 198.51.100.202'");
   });
 
   it("builds Cloud home from the same Dockerfile in CI, with its own layer cache", () => {

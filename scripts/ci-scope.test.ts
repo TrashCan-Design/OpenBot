@@ -48,7 +48,7 @@ function run(directory: string, event: string, payload: unknown) {
   writeFileSync(eventPath, JSON.stringify(payload));
   const result = spawnSync(process.execPath, [script], {
     cwd: directory,
-    env: { ...process.env, GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: eventPath, GITHUB_OUTPUT: outputPath },
+    env: { ...process.env, GITHUB_EVENT_NAME: event, GITHUB_REF: event === "pull_request" ? "refs/pull/1/merge" : "refs/heads/main", GITHUB_EVENT_PATH: eventPath, GITHUB_OUTPUT: outputPath },
     encoding: "utf8",
     timeout: 5_000,
   });
@@ -235,6 +235,10 @@ describe("CI outputs", () => {
   it("names each event's lane: a pull request its areas, main and the merge queue Linux, the rest every platform", () => {
     expect(laneOf("pull_request")).toBe("pr");
     expect(laneOf("push")).toBe("main");
+    expect(laneOf("push", "refs/heads/release/0.1.143")).toBe("full");
+    expect(laneOf("push", "refs/heads/main")).toBe("main");
+    expect(laneOf("push", "refs/heads/release/0.1.144")).toBe("main");
+    expect(laneOf("pull_request", "refs/heads/release/0.1.143")).toBe("pr");
     expect(laneOf("merge_group")).toBe("main");
     for (const event of FULL_LANE_EVENTS) expect(laneOf(event), event).toBe("full");
     expect(FULL_LANE_EVENTS).toEqual(["schedule", "workflow_dispatch"]);
@@ -280,7 +284,7 @@ describe("the Linux work in the static job, on a Boat VM", () => {
     writeFileSync(eventPath, JSON.stringify({ pull_request: { base: { sha: base }, head: { sha: git("rev-parse", "HEAD") } } }));
     const result = spawnSync(process.execPath, [script], {
       cwd: directory, encoding: "utf8", timeout: 5_000,
-      env: { ...process.env, GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventPath, GITHUB_OUTPUT: outputPath, OMB_CI_LINUX_IN_STATIC: "true" },
+      env: { ...process.env, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_PATH: eventPath, GITHUB_OUTPUT: outputPath, OMB_CI_LINUX_IN_STATIC: "true" },
     });
     expect(result.status, result.stderr).toBe(0);
     expect(outputs(readFileSync(outputPath, "utf8"))).toEqual(moveLinuxIntoStatic(ciOutputs(selectCiScope(["src/App.tsx"]), LINUX)));
@@ -599,7 +603,7 @@ async function runPush(directory: string, payload: unknown, env: Record<string, 
   const eventPath = join(directory, "event.json");
   const outputPath = join(directory, "output.txt");
   writeFileSync(eventPath, JSON.stringify(payload));
-  const childEnv: Record<string, string | undefined> = { ...process.env, GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: eventPath, GITHUB_OUTPUT: outputPath, ...env };
+  const childEnv: Record<string, string | undefined> = { ...process.env, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", GITHUB_EVENT_PATH: eventPath, GITHUB_OUTPUT: outputPath, ...env };
   for (const [key, value] of Object.entries(childEnv)) if (value === undefined) delete childEnv[key];
   const stderr = await new Promise<string>((resolve, reject) => {
     execFile(process.execPath, [script], { cwd: directory, env: childEnv as NodeJS.ProcessEnv, encoding: "utf8", timeout: 10_000 },
@@ -750,7 +754,7 @@ describe("CI scope CLI on a pull request's Windows jobs", () => {
     const eventPath = join(directory, "event.json");
     const outputPath = join(directory, "output.txt");
     writeFileSync(eventPath, JSON.stringify(payload));
-    const childEnv: NodeJS.ProcessEnv = { ...process.env, GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventPath, GITHUB_OUTPUT: outputPath, ...env };
+    const childEnv: NodeJS.ProcessEnv = { ...process.env, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_PATH: eventPath, GITHUB_OUTPUT: outputPath, ...env };
     if (!env.GH_TOKEN) delete childEnv.GH_TOKEN;
     const { stdout, stderr } = await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
       execFile(process.execPath, [script], { cwd: directory, env: childEnv, encoding: "utf8", timeout: 10_000 },

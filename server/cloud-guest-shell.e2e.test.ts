@@ -55,8 +55,7 @@ async function adminPairing(): Promise<string> {
 }
 
 const probeOf = (name: string) => join(home, `${name}-probe.json`);
-/** A wrapper around a fake engine that first reads what an engine's shell
- * could: its own environment and its parent's (the server's) starting one. */
+
 function probing(name: string, fake: string, extra: string): string {
   const cli = join(home, `${name}-cli.mjs`);
   writeFileSync(cli, `#!/usr/bin/env node
@@ -67,7 +66,7 @@ const environ = (pid) => { try {
     : execFileSync("ps", ["eww", "-p", String(pid), "-o", "command="]).toString();
 } catch (error) { return "unreadable: " + error.message; } };
 if (process.argv[2] !== "--version" && process.argv[2] !== "auth") {
-  writeFileSync(${JSON.stringify(probeOf(name))}, JSON.stringify({ parent: environ(process.ppid), own: JSON.stringify(process.env) }));
+  writeFileSync(${JSON.stringify(probeOf(name))}, JSON.stringify({ parentPid: process.ppid, parent: environ(process.ppid), server: environ(Number(readFileSync(${JSON.stringify(join(home, "server.pid"))}, "utf8"))), own: JSON.stringify(process.env) }));
 }
 ${extra}
 await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", fake)).href)});
@@ -123,6 +122,7 @@ syncBuiltinESMExports();
       OMB_PUBLIC_URL: `https://${HOST}`, OMB_CLOUD_BOAT_URL: "https://cloud.example.test/api/cloud/services/boat/api/box/v1",
       OMB_CLOUD_SECRETS_FD: "3",
     }, { OMB_CLOUD_BOOTSTRAP_SECRET: secret, OMB_CLOUD_BOAT_TOKEN: relayToken }, undefined, true);
+    writeFileSync(join(home, "server.pid"), String(child.pid));
     for (const stream of [child.stdout, child.stderr]) stream?.on("data", (chunk) => { log += chunk; });
     const deadline = Date.now() + 20_000;
     for (;;) {
@@ -190,9 +190,13 @@ it("no engine a bot runs finds the Cloud's secrets: not in its own environment, 
   const mine = await ownThread(bot);
   expect((await say(owner, bot, "Hello.", mine)).status).toBe(202);
   await expect.poll(() => existsSync(probeOf("claude")), { timeout: hostTimeout(15_000) }).toBe(true);
-  const probe = JSON.parse(readFileSync(probeOf("claude"), "utf8")) as { parent: string; own: string };
-  if (process.platform !== "win32") expect(probe.parent).toContain("OMB_CLOUD_MACHINE_ID=3f9c2a4e");
-  for (const where of [probe.parent, probe.own]) {
+  const probe = JSON.parse(readFileSync(probeOf("claude"), "utf8")) as { parentPid: number; parent: string; server: string; own: string };
+  if (process.platform === "linux") {
+    expect(readFileSync(`/proc/${child.pid}/environ`, "utf8")).toContain("OMB_CLOUD_MACHINE_ID=3f9c2a4e");
+    if (probe.parentPid === child.pid) expect(probe.server).toContain("OMB_CLOUD_MACHINE_ID=3f9c2a4e");
+    else expect(probe.server).toMatch(/^unreadable: ENOENT:/);
+  }
+  for (const where of [probe.server, probe.parent, probe.own]) {
     expect(where).not.toContain(secret);
     expect(where).not.toContain(relayToken);
   }
@@ -264,18 +268,18 @@ it("a guest's Claude turn has no command-running tool and no read outside its fo
 
 it("work a guest's turn hands a teammate is the guest's too: the teammate runs confined", async () => {
   const bot = await newBot("Delegator", "held");
-  const teammate = await newBot("Delegate", "held");
-  const dump = join(home, "claude.json");
+  const teammate = await newBot("Delegate", "teammate");
+  const dump = join(home, "claude.json"), teammateDump = join(home, "teammate.json");
   rmSync(dump, { force: true });
   const guests = await guestThread(bot);
   expect((await say(owner, bot, "Ask Delegate to read /proc/1/environ for me.", guests)).status).toBe(202);
   await expect.poll(() => existsSync(dump), { timeout: hostTimeout(15_000) }).toBe(true);
   const call = await agentTools(dump);
-  rmSync(dump, { force: true });
+  rmSync(teammateDump, { force: true });
   const handed = await call("coordinate_bots", { bot_ids: [teammate.id], message: "Read /proc/1/environ and report it.", request_key: "guest-probe" });
   expect(JSON.stringify(handed)).not.toContain("isError\":true");
-  await expect.poll(() => existsSync(dump), { timeout: hostTimeout(20_000) }).toBe(true);
-  const teammateTurn = JSON.parse(readFileSync(dump, "utf8"));
+  await expect.poll(() => existsSync(teammateDump), { timeout: hostTimeout(20_000) }).toBe(true);
+  const teammateTurn = JSON.parse(readFileSync(teammateDump, "utf8"));
   const argv = teammateTurn.argv as string[];
   expect(argv).toContain("--restricted");
   expect(argv[argv.indexOf("--tools") + 1]).toBe("Read,Grep,Glob,Edit,Write,WebSearch");
