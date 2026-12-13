@@ -95,7 +95,7 @@ class SessionOnboardingMarkerTest {
         onboardingStore = onboardingStore,
         deviceNameProvider = { "Pixel" },
         clientFactory = { c, token -> CompanionClient(c, token) },
-        pairFn = { c, _, _, _ -> paired(c) },
+        pairFn = { c, _, _, _, _ -> paired(c) },
         eventsFn = { _, _, _ -> emptyFlow() },
         hydrateFn = { _, _ -> Fleet(emptyList(), emptyList()) },
         metadataFn = { throw APIError.Status(404) },

@@ -332,7 +332,15 @@ class Session(
                 serverScopes = paired.session.scopes,
             ) to paired.token
         }
-        val replacesToken = registry.matchingConnection(invited)?.let { tokenStore.read(it.id) }
+        val replacesToken = registry.matchingConnection(invited)?.let { existing ->
+            when (val stored = tokenStore.read(existing.id)) {
+                is TokenStore.ReadResult.Found -> stored.token
+                TokenStore.ReadResult.Missing -> null
+                is TokenStore.ReadResult.Unavailable -> throw APIError.Transport(
+                    if (stored.locked) "Unlock this phone, then try pairing again." else stored.message,
+                )
+            }
+        }
         val outcome = pairFn(invited, credential, deviceName, requestId, replacesToken)
         val paired = outcome.response
         val winner = outcome.connection.activeEndpoint

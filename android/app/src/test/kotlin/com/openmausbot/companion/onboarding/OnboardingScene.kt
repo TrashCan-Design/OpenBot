@@ -111,7 +111,7 @@ class OnboardingScene(
         onboardingStore = onboarding,
         deviceNameProvider = { "Pixel" },
         clientFactory = { c, token -> CompanionClient(c, token) },
-        pairFn = { c, _, _, _ ->
+        pairFn = { c, _, _, _, _ ->
             pairSuspendsUntil?.await()
             PairingOutcome(
                 PairResponse(
