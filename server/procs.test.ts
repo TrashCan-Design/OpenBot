@@ -146,8 +146,47 @@ describe("linuxGroupOnlyExited", () => {
 
   it("returns false when no process belongs to the group", () => {
     const list = () => ["100", "101"];
-    const stat = (_pid: number) => `100 (node) Z 1 999`;
+    const stat = (pid: number) => `${pid} (node) Z 1 999`;
     expect(linuxGroupOnlyExited(500, list, stat)).toBe(false);
+  });
+
+  it.each(["EACCES", "EPERM", "EIO", undefined])("does not call a partly unreadable group exited (%s)", (code) => {
+    const stat = (pid: number) => {
+      if (pid === 100) return "100 (node) Z 1 500";
+      throw Object.assign(new Error("unreadable"), { code });
+    };
+    expect(linuxGroupOnlyExited(500, () => ["100", "101"], stat)).toBe(false);
+  });
+
+  it.each(["ENOENT", "ESRCH"])("accepts a group member disappearing during the snapshot (%s)", (code) => {
+    const stat = (pid: number) => {
+      if (pid === 100) return "100 (node) Z 1 500";
+      throw Object.assign(new Error("gone"), { code });
+    };
+    expect(linuxGroupOnlyExited(500, () => ["100", "101"], stat)).toBe(true);
+  });
+
+  it.each([
+    "unreadable",
+    "101 (node Z 1 500",
+    "999 (node) Z 1 500",
+    "101 (node) Zombie 1 500",
+    "101 (node) Q 1 999",
+    "101 (node) Z nope 500",
+    "101 (node) Z 1 ",
+    "101 (node) Z 1 500.0",
+    "101 (node) Z 1 0x1f4",
+  ])("does not infer group membership from malformed process data: %s", (malformed) => {
+    expect(linuxGroupOnlyExited(500, () => ["100", "101"], (pid) => pid === 100 ? "100 (node) Z 1 500" : malformed)).toBe(false);
+  });
+
+  it("reads process names containing spaces and parentheses", () => {
+    expect(linuxGroupOnlyExited(500, () => ["100"], () => "100 (a (worker) name) Z 1 500")).toBe(true);
+  });
+
+  it("does not call an entirely disappeared group exited", () => {
+    const stat = () => { throw Object.assign(new Error("gone"), { code: "ENOENT" }); };
+    expect(linuxGroupOnlyExited(500, () => ["100"], stat)).toBe(false);
   });
 
   it("returns false when /proc fails to read", () => {
