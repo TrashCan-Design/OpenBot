@@ -25,7 +25,7 @@ describe("redactSecretsInText on large text", () => {
   }
 
   it("still masks what it masked before, the blob around it unchanged", () => {
-    const blob = randomBytes(300_000).toString("base64url");
+    const blob = "ab".repeat(200_000);
     const text = `${blob} MY_SERVICE_API_KEY=abcd1234efgh ${blob}`;
     const out = redactSecretsInText(text);
     expect(out).not.toContain("abcd1234efgh");

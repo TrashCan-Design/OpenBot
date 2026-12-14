@@ -27,6 +27,7 @@ async function serve(options: { hosted?: boolean; botInstance?: string } = {}) {
   const deps = {
     store: { bots, tasks: () => [] },
     cfg,
+    registry: { get: () => undefined },
     hostedModels: Boolean(options.hosted),
     providerConfigBusy: { get: () => busy, set: (value: boolean) => { busy = value; } },
     providerInstancesChanging: new Set<string>(),

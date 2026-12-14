@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { userInfo } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
 import { createConnection } from "node:net";
@@ -116,7 +116,7 @@ it.skipIf(process.env.OPENBOT_VPS_RFB_SMOKE !== "1")("keeps real same-host SSH p
 }, 45000);
 
 it("forwards isolated private streams and stops each owned child when viewer authority changes", async () => {
-  const root = await mkdtemp("/tmp/openbot-viewer-stream-"), files: string[] = []; let active = true;
+  const root = await mkdtemp(join(tmpdir(), "openbot-viewer-stream-")), files: string[] = []; let active = true;
   const current = () => { if (!active) throw new Error("viewer revoked"); };
   const bridge = await openVpsDesktopBridge({ current, async open() {
     const file = join(root, String(files.length)); files.push(file);

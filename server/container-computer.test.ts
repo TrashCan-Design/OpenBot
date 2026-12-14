@@ -289,7 +289,7 @@ function perBotReadyInspect(botId: string, viewerPort: number, targetLabel?: str
 
 describe("containerComputerStatus", () => {
   it("requires exactly the scoped workspace and native profile mounts in either inspect order", () => {
-    const target = perBotLocalVmTarget("mount-order");
+    const target = perBotLocalVmTarget("mount-order", undefined, "linux");
     const mounts = [{ Type: "bind", Source: target.workspaceDir, Destination: VM_WORKSPACE_GUEST, RW: true }, { Type: "bind", Source: target.quteProfile!.source, Destination: target.quteProfile!.destination, RW: true }];
     expect(dockerWorkspaceMountIsSafe(mounts, "linux", target.workspaceDir, "docker", target.quteProfile)).toBe(true);
     expect(dockerWorkspaceMountIsSafe([...mounts].reverse(), "linux", target.workspaceDir, "docker", target.quteProfile)).toBe(true);
@@ -1340,7 +1340,7 @@ describe("setupCommands", () => {
   });
 
   it("keeps per-bot viewers private and mounts only their scoped browser profiles", () => {
-    const target = perBotLocalVmTarget("bot-a");
+    const target = perBotLocalVmTarget("bot-a", undefined, "linux");
     const args = containerRunArgs("docker", "secret", target);
     const command = ["docker", ...args].join(" ");
 
@@ -1406,7 +1406,7 @@ describe("setupCommands", () => {
 
   it("keeps per-bot Podman workspaces separate without recursively changing their owner", () => {
     for (const id of ["podman-a", "podman-b"]) {
-      const target = perBotLocalVmTarget(id);
+      const target = perBotLocalVmTarget(id, undefined, "linux");
       const args = containerRunArgs("podman", "secret", target);
       expect(args.slice(args.indexOf("--userns"), args.indexOf("--userns") + 4))
         .toEqual(["--userns", "keep-id:uid=1000,gid=1000", "--user", "0:0"]);

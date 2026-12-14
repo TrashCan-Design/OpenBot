@@ -117,6 +117,17 @@ print(json.dumps(present))`;
 export async function retainedBrowserProfilesExist(source: string, session?: string, remote?: { alias: string; base: string }): Promise<boolean> {
   const base = remote?.base ?? join(source, "..", "..");
   if (session && !/^[A-Za-z0-9_.-]{1,96}$/.test(session)) throw new Error("Invalid retained browser profile recipient.");
+  if (!remote && process.platform !== "linux") {
+    const details = await fs.lstat(source).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!details) return false;
+    if (!details.isDirectory() || details.isSymbolicLink() || (await fs.readdir(source)).length) throw new Error("Retained native browser profiles require verified Linux cleanup.");
+    const verified = await fs.lstat(source);
+    if (verified.dev !== details.dev || verified.ino !== details.ino || !verified.isDirectory() || verified.isSymbolicLink()) throw new Error("Native browser profile changed during inspection.");
+    return false;
+  }
   let command = "/usr/bin/python3", args = ["-I", "-c", retainedBrowserProfileProbeProgram, base, source, session ?? "", remote ? "remote" : "local"];
   let env: NodeJS.ProcessEnv | undefined;
   if (remote) {

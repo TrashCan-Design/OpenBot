@@ -12974,8 +12974,19 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           return json(res, 400, { error: "unsupported browser method" });
         }
         let params = body.params;
-        if (body.method === "tools/call" && params?.name === "agent_browser_open" && typeof params.arguments?.url === "string") {
+        const requireBrowserAuthority = () => {
           requireActiveInternalCapability();
+          const current = store.bot(bot.id);
+          if (!browser || !current || current.browser === false || current.computer === "off" || !builtInBrowserEnabled(cfg) ||
+              currentBrowserSession(current.id, current.browserProfile, teamHost.browserAudience(internalCapability.threadId)) !== browser.session) {
+            throw Object.assign(new Error("Browser access changed while connecting."), { status: 409 });
+          }
+          if (body.method === "tools/call" && !claimTurnResource(internalCapability, `browser:${browser.session}`)) {
+            throw Object.assign(new Error("another thread is using this browser — pause browser work until that thread finishes"), { status: 409 });
+          }
+        };
+        if (body.method === "tools/call" && params?.name === "agent_browser_open" && typeof params.arguments?.url === "string") {
+          requireBrowserAuthority();
           if (await hydrateBrowserNavigation(browser.session, params.arguments.url, { ...internalCapability, current: requireActiveInternalCapability })) browser = await browserIntegration(bot.id, bot.browserProfile, undefined, teamHost.browserAudience(internalCapability.threadId), { threadId: internalCapability.threadId });
           requireActiveInternalCapability();
           if (!browser || browser.session !== internalCapability.browserSession) return json(res, 409, { error: "Browser setup changed while preparing authentication." });
@@ -12987,17 +12998,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             params = { ...params, arguments: { ...params.arguments, files: await uploadPaths(upload.files.map((file, i) => ({ file, name: attachmentNameInThread(internalCapability.threadId, params.arguments.files[i]) })), browser.session, browser.spec) } };
           } catch (error) { requireActiveInternalCapability(); if (!(error instanceof BrowserUploadRefusal)) throw error; return json(res, 200, { result: { isError: true, content: [{ type: "text", text: error.message }] } }); }
         }
-        const result = await browserRuntime.agentRpc(browser.session, browser.spec, body.method, params, () => {
-          requireActiveInternalCapability();
-          const current = store.bot(bot.id);
-          if (!current || current.browser === false || current.computer === "off" || !builtInBrowserEnabled(cfg) ||
-              currentBrowserSession(current.id, current.browserProfile, teamHost.browserAudience(internalCapability.threadId)) !== browser.session) {
-            throw Object.assign(new Error("Browser access changed while connecting."), { status: 409 });
-          }
-          if (body.method === "tools/call" && !claimTurnResource(internalCapability, `browser:${browser.session}`)) {
-            throw Object.assign(new Error("another thread is using this browser — pause browser work until that thread finishes"), { status: 409 });
-          }
-        }, stepContext(bot, internalCapability, () => liveTurnByThread.get(internalCapability.threadId) ?? null));
+        const result = await browserRuntime.agentRpc(browser.session, browser.spec, body.method, params, requireBrowserAuthority, stepContext(bot, internalCapability, () => liveTurnByThread.get(internalCapability.threadId) ?? null));
         requireActiveInternalCapability();
         return json(res, 200, { result });
       }

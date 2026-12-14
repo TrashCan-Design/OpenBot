@@ -3,6 +3,8 @@ import { spawn } from "node:child_process";
 import { createServer as createTcpServer } from "node:net";
 import { mkdtemp, chmod, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { saveEncryptedVault, SHARED_BROWSER_UA } from "./auth-vault.ts";
 import { nativeAuthSessionDirectory, prepareNativeAuthProfile, prepareEmptyNativeProfile, claimNativeProfileLock } from "./native-state.ts";
@@ -24,7 +26,7 @@ afterEach(async () => { vi.restoreAllMocks(); await Promise.all(clients.splice(0
 
 describe("native process environment", () => {
   it("excludes credentials, ambient proxies and browser flags from a real spawned child while retaining trusted CA settings", async () => {
-    const directory = await mkdtemp("/tmp/openbot-native-env-"); await chmod(directory, 0o700);
+    const directory = await mkdtemp(join(tmpdir(), "openbot-native-env-")); await chmod(directory, 0o700);
     const ca = `${directory}/roots.pem`; await writeFile(ca, "fixture-public-ca", { mode: 0o600 });
     const env = obscuraProcessEnv({ ...process.env, OPENBOT_AUTH_VAULT_KEY: "fixture-secret", OPENMAUSBOT_COMPANY_API_KEY: "fixture-company-key", OPENAI_API_KEY: "fixture-provider-key", NO_PROXY: "*", HTTP_PROXY: "http://untrusted", OBSCURA_PROXY: "http://untrusted", AGENT_BROWSER_ARGS: "--ignore-certificate-errors", SSL_CERT_FILE: ca, SSL_CERT_DIR: directory });
     const script = `const readline=require('node:readline');readline.createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(!m.id)return;const result=m.method==='initialize'?{protocolVersion:'2024-11-05'}:{keys:Object.keys(process.env),caFile:process.env.SSL_CERT_FILE,caDir:process.env.SSL_CERT_DIR};process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n')});`;
@@ -38,7 +40,7 @@ describe("native process environment", () => {
     } finally { await client.stop(); await rm(directory, { recursive: true, force: true }); }
   });
   it("rejects relative or writable custom TLS trust paths", async () => {
-    const directory = await mkdtemp("/tmp/openbot-native-env-");
+    const directory = await mkdtemp(join(tmpdir(), "openbot-native-env-"));
     try {
       const ca = `${directory}/roots.pem`; await writeFile(ca, "fixture-public-ca", { mode: 0o600 }); await chmod(ca, 0o666);
       expect(() => obscuraProcessEnv({ SSL_CERT_FILE: "relative.pem" })).toThrow(/absolute/);
@@ -46,7 +48,7 @@ describe("native process environment", () => {
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
   it("inspects Windows DACL/owner privacy and fails closed when process.getuid is unavailable or ACLs cannot be proved", async () => {
-    const directory = await mkdtemp("/tmp/openbot-native-env-win32-"); await chmod(directory, 0o700);
+    const directory = await mkdtemp(join(tmpdir(), "openbot-native-env-win32-")); await chmod(directory, 0o700);
     try {
       const ca = `${directory}/roots.pem`; await writeFile(ca, "fixture-public-ca", { mode: 0o600 });
       // On win32 without an explicit verifier (or when PowerShell fails on non-Windows), fail closed.
@@ -206,7 +208,7 @@ describe("native BrowserRuntime integration", () => {
 });
 
 it.runIf(process.platform === "linux")("never signals a different live executable named by a native ownership record", async () => {
-  const fs = await import("node:fs/promises"), directory = await mkdtemp("/tmp/openbot-native-foreign-owner-"); await chmod(directory, 0o700);
+  const fs = await import("node:fs/promises"), directory = await mkdtemp(join(tmpdir(), "openbot-native-foreign-owner-")); await chmod(directory, 0o700);
   const current = () => {}, options = fixtureOptions(), scope = { ...options.scope, dataDir: directory };
   const profile = await prepareEmptyNativeProfile(scope, options.aclTools, current), args = ["-e", "setInterval(()=>{},1000)"];
   const child = spawn(process.execPath, args, { stdio: ["ignore", "ignore", "ignore", profile.lockFd] });
@@ -229,7 +231,7 @@ const nativeSmokeSkip = process.platform !== "linux" || process.arch !== "x64" ?
 it.skipIf(Boolean(nativeSmokeSkip))(`verified Obscura 0.2.8 imports native state and obeys the repository SOCKS gate${nativeSmokeSkip ? ` (${nativeSmokeSkip})` : ""}`, async () => {
   const binary = resolveObscuraBinary([nativeSmokeBinary!]);
   expect(binary, "Both actual executables must match the approved release bytes").toBe(nativeSmokeBinary);
-  const dataDir = await mkdtemp("/tmp/openbot-obscura-smoke-"); await chmod(dataDir, 0o700);
+  const dataDir = await mkdtemp(join(tmpdir(), "openbot-obscura-smoke-")); await chmod(dataDir, 0o700);
   let requests = 0, cookieSeen = false, secureWithheld = true, domainSeen = false, denied = false;
   const fixture = createServer((req, res) => {
     requests++; cookieSeen ||= req.headers.cookie?.includes("session=fixture-cookie") ?? false;
