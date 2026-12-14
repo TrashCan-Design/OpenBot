@@ -185,7 +185,8 @@ class SessionTest {
             if (outcome is TokenStore.ReadResult.Unavailable) {
                 val failure = assertFailsWith<APIError.Transport> { session.pair(connection, "123456") }
                 assertEquals(
-                    if (outcome.locked) "Unlock this phone, then try pairing again." else outcome.message,
+                    if (outcome.locked) "Unlock this phone, then try pairing again."
+                    else "This phone couldn't read its saved connection just now.",
                     failure.message,
                 )
                 assertTrue(replacements.isEmpty())

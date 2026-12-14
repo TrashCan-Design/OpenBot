@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { verificationServerEnvironment } from "../scripts/control-omb.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { privateFixtureDirectory } from "./testing/private-fixture.ts";
 import { freePortBlock } from "./testing/ports.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -35,6 +36,7 @@ async function launch(port: number) {
 }
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "omb-google-accounts-"));
+  privateFixtureDirectory(home);
   mkdirSync(join(home, "tmp"));
   const port = await freePortBlock([0, 1]); base = `http://127.0.0.1:${port}`;
   logPath = join(tmpdir(), `omb-google-accounts-${port}-${process.pid}.log`);
@@ -47,7 +49,7 @@ await import(${JSON.stringify(pathToFileURL(join(ROOT, "server/testing/fake-acp-
 `, { mode: 0o755 });
   copyFileSync(cli, join(home, process.platform === "win32" ? "localharness_external.exe" : "localharness_external"));
   mkdirSync(join(tokenPath("google-original"), ".."), { recursive: true });
-  writeFileSync(tokenPath("google-original"), "{}");
+  writeFileSync(tokenPath("google-original"), "{}", { mode: 0o600 });
   writeFileSync(join(home, "config.json"), JSON.stringify({ instances: {
     fixture: { driver: "claudeAgent", config: { cli: join(ROOT, "server/testing/fake-claude-cli.ts") } },
     "google-original": { driver: "antigravityAgent", displayName: "Original Google", config: { cli, fullAuto: true }, environment: { GOOGLE_API_KEY: "synthetic-do-not-copy" } },
@@ -93,7 +95,7 @@ it("adds independent accounts, switches a bot between their models, and preserve
   for (const id of ids) {
     expect(saved.instances[id].config).toEqual({ cli });
     expect(saved.instances[id]).not.toHaveProperty("environment");
-    writeFileSync(tokenPath(id), "{}"); // Synthetic sign-in, never a Google token.
+    writeFileSync(tokenPath(id), "{}", { mode: 0o600 }); // Synthetic sign-in, never a Google token.
     expect((await api("POST", `/api/instances/${id}/refresh-models`, {})).status).toBe(200);
   }
   const created = await api("POST", "/api/bots", { name: "Google switch fixture", modelSelection: { instanceId: ids[0], model: "gemini-fixture" }, requireAvailableModel: true });

@@ -12,6 +12,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ENVELOPE_MARK } from "./runtime/envelope.ts";
 import { mentionedBots, normalizeGroupDefaultResponder, roomResponders } from "./store.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { privateFixtureDirectory } from "./testing/private-fixture.ts";
 import { readHandoffs } from "./testing/handoff-rows.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -191,6 +192,7 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
   beforeAll(async () => {
     chmodSync(FAKE_CLI, 0o755);
     home = mkdtempSync(join(tmpdir(), "omb-comms-test-"));
+    privateFixtureDirectory(home);
     gateFile = join(home, "helper-gate");
     holdFile = join(home, "helper-hold");
     const antigravityDirectory = join(home, "fake-antigravity");
@@ -215,7 +217,7 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
       "antigravity-acp",
     );
     mkdirSync(antigravityProfile, { recursive: true });
-    writeFileSync(join(antigravityProfile, "acp_token.json"), "{}\n");
+    writeFileSync(join(antigravityProfile, "acp_token.json"), "{}\n", { mode: 0o600 });
     compat = createServer(async (req, res) => {
       for await (const _ of req) {}
       if (req.url?.endsWith("/models")) {

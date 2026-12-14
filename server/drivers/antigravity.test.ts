@@ -2,12 +2,13 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR, ensureDirs } from "../config.ts";
 import { TurnNotStartedError, type ProviderInstance } from "../contracts.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
+import { privateFixtureDirectory } from "../testing/private-fixture.ts";
 import * as procs from "../procs.ts";
 import * as envPath from "../env-path.ts";
 import * as managedRuntime from "./antigravity-runtime.ts";
@@ -49,6 +50,7 @@ const scratch: string[] = [];
 function fakeRuntime(startupDelayMs = 0): { directory: string; executable: string; harness: string } {
   const directory = mkdtempSync(join(tmpdir(), "omb-antigravity-acp-"));
   scratch.push(directory);
+  privateFixtureDirectory(directory);
   const executable = join(directory, "fake-antigravity.ts");
   const harness = join(directory, process.platform === "win32" ? "localharness_external.exe" : "localharness_external");
   copyFileSync(FAKE_ACP, executable);
@@ -62,6 +64,11 @@ function fakeRuntime(startupDelayMs = 0): { directory: string; executable: strin
   }
   return { directory, executable, harness };
 }
+
+beforeAll(() => {
+  ensureDirs();
+  privateFixtureDirectory(join(DATA_DIR, "providers", "antigravity"));
+});
 
 afterEach(async () => {
   vi.restoreAllMocks();
