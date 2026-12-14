@@ -11,7 +11,7 @@ import { resolveAgentBrowserReleaseAsset } from "../browser-engine-release.ts";
 import type { BrowserSpawnSpec } from "../browser-runtime.ts";
 import { exportFromQutebrowserCdp } from "../browser/auth-vault.ts";
 import { createObscuraSession, resolveObscuraBinary, obscuraProcessEnv, purgeObscuraAuthProfiles } from "../browser/obscura.ts";
-import type { NativeProfileAclTools } from "../browser/native-state.ts";
+import { nativeAuthBotDirectory, type NativeProfileAclTools } from "../browser/native-state.ts";
 import { browserEgress } from "../browser/egress/registry.ts";
 import { openQutebrowserExportTransport } from "../browser-dual-transport.ts";
 import { IMAGE, OPENBOT_IMAGE_LAYER_LABEL, dockerSecurityIsHardened, imageLabelsMatch, containerOwnershipLabelsMatch, qutebrowserProfileMount, perBotLocalVmTarget, containerComputerAction, containerComputerStatus, type CommandRunner, type ContainerComputerStatus, type LocalVmTarget, type Runtime } from "../container-computer.ts";
@@ -555,6 +555,14 @@ export function createNativeBrowserProvider(options: NativeBrowserProviderOption
     const recipient = { dataDir: rootDir, botId: actorId, profile }, dataDir = browserRecipientDataDir(rootDir, recipient), botId = browserRecipientVaultId(recipient), ownerId = browserRecipientOwnerId(recipient);
     const binding = profile ? await readNativeProfileBinding(rootDir, profile, current) : undefined;
     const eraseVault = async () => {
+      if (process.platform !== "linux") {
+        for (const directory of [nativeAuthBotDirectory(dataDir, botId), browserAuthVaultBotDirectory(dataDir, botId)]) {
+          const retained = await lstat(directory).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return null; throw error; });
+          current();
+          if (retained) throw new Error("Retained native browser authentication requires verified Linux cleanup.");
+        }
+        return;
+      }
       await purgeObscuraAuthProfiles(dataDir, botId, current, onlySession); current();
       if (onlySession) await deleteBrowserAuthVault(dataDir, botId, onlySession, current);
       else await deleteBrowserAuthVaultBot(dataDir, botId, current);

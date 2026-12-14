@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
-import { mkdtemp, writeFile, readFile, rm, lstat, chmod, mkdir } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, rm, lstat, chmod, mkdir, symlink } from "node:fs/promises";
 import { createServer, createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +20,9 @@ import { nativeGuestIsSafe, createNativeBrowserProvider, qutebrowserRuntimeSpec,
 import { spawnCli, killCliTree } from "../procs.ts";
 import { perBotLocalVmTarget, OPENBOT_MANAGED_LABEL, OPENBOT_DRIVER_LABEL, OPENBOT_BASE_IMAGE_LABEL, OPENBOT_IMAGE_LAYER_LABEL, OPENBOT_WORKSPACE_LABEL, OPENBOT_TARGET_LABEL, BASE_IMAGE_DIGEST, CUA_DRIVER_VERSION, IMAGE, IMAGE_LAYER_VERSION, MANAGED_LABEL, DRIVER_LABEL, BASE_IMAGE_LABEL, IMAGE_LAYER_LABEL, managedImageDockerfile, type CommandRunner } from "../container-computer.ts";
 import { browserRecipientDataDir, browserRecipientOwnerId, prepareBrowserRecipientDataDir } from "../browser-profile-scope.ts";
-import { vpsBrowserProfileMount } from "../vps-browser-profile.ts";
+import { nativeAuthBotDirectory } from "../browser/native-state.ts";
+import { browserAuthVaultBotDirectory } from "../browser/auth-vault.ts";
+import { qutebrowserProfileMount, vpsBrowserProfileMount } from "../vps-browser-profile.ts";
 import { OPENBOT_VPS_MANAGED_LABEL, OPENBOT_VPS_CONTAINER_LABEL, OPENBOT_VPS_VIEWER_LABEL, vpsContainerName } from "../vps-computer.ts";
 
 const context = { botId: "fixture", session: "bot-fixture", threadId: "fixture-thread", dataDir: "/fixture" };
@@ -423,4 +425,38 @@ it("resolves native routes with the captured thread while preserving one-argumen
   expect(localTarget).toHaveBeenCalledWith(context.botId, selected.threadId);
   const legacy = createNativeBrowserProvider({ cfg: {}, botComputer: () => "vm", localTarget, obscuraCandidates: ["/missing/openbot-obscura"] });
   await expect(legacy.resolve("obscura", selected)).rejects.toMatchObject({ retryable: false });
+});
+
+
+it.each(["win32", "darwin"] as const)("purges only provably absent native state on %s through bot and session cleanup", async (platform) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "openbot-native-cleanup-portable-"));
+  const scope = { ...context, dataDir };
+  const provider = createNativeBrowserProvider({ cfg: {}, botComputer: () => "off", localTarget: () => { throw new Error("Unexpected local desktop lookup"); }, vpsSsh: { path: "", configPath: null } });
+  const paths = [nativeAuthBotDirectory(dataDir, scope.botId), browserAuthVaultBotDirectory(dataDir, scope.botId), qutebrowserProfileMount(scope.botId, dataDir).source];
+  const foreign = join(dataDir, "foreign");
+  await mkdir(foreign); await writeFile(join(foreign, "state"), "keep foreign state");
+  vi.stubGlobal("process", { ...process, platform });
+  try {
+    await provider.purgeBot!(dataDir, scope.botId, () => {});
+    await provider.purge!(scope, () => {});
+    await expect(provider.purgeBot!(dataDir, scope.botId, () => { throw new Error("Cleanup authority expired"); })).rejects.toThrow("Cleanup authority expired");
+    for (const path of paths) {
+      await mkdir(path, { recursive: true });
+      await writeFile(join(path, "state"), "keep native state");
+      await expect(provider.purgeBot!(dataDir, scope.botId, () => {})).rejects.toThrow("verified Linux cleanup");
+      await expect(provider.purge!(scope, () => {})).rejects.toThrow("verified Linux cleanup");
+      expect(await readFile(join(path, "state"), "utf8")).toBe("keep native state");
+      await rm(path, { recursive: true });
+      await symlink(foreign, path, "junction");
+      await expect(provider.purgeBot!(dataDir, scope.botId, () => {})).rejects.toThrow("verified Linux cleanup");
+      expect(await readFile(join(foreign, "state"), "utf8")).toBe("keep foreign state");
+      await rm(path);
+      await writeFile(path, "keep foreign file");
+      await expect(provider.purgeBot!(dataDir, scope.botId, () => {})).rejects.toThrow("verified Linux cleanup");
+      expect(await readFile(path, "utf8")).toBe("keep foreign file");
+      await rm(path);
+    }
+    await provider.purgeBot!(dataDir, scope.botId, () => {});
+    await provider.purge!(scope, () => {});
+  } finally { vi.unstubAllGlobals(); await rm(dataDir, { recursive: true, force: true }); }
 });
