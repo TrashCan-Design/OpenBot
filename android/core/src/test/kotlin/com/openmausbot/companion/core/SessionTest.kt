@@ -148,6 +148,58 @@ class SessionTest {
     }
 
     @Test
+    fun replacementPairingReadsTheSavedTokenWithoutBypassingUnavailableStorage() = runTest {
+        val connection = Connection(id = "c1", name = "Mac", host = "192.168.1.2", port = 8810)
+        val unreadable = listOf(
+            TokenStore.ReadResult.Unavailable(locked = true, message = "locked"),
+            TokenStore.ReadResult.Unavailable(locked = false, message = "Secure storage is unavailable."),
+        )
+        val outcomes = listOf(TokenStore.ReadResult.Found("old-token"), TokenStore.ReadResult.Missing) + unreadable
+        for (outcome in outcomes) {
+            val connections = FakeConnectionStore(connection)
+            val tokens = FakeTokenStore().apply { saved[connection.id] = "old-token" }
+            val replacements = mutableListOf<String?>()
+            val session = Session(
+                scope = backgroundScope,
+                connectionStore = connections,
+                tokenStore = tokens,
+                onboardingStore = InMemoryOnboardingStore(),
+                deviceNameProvider = { "Pixel" },
+                pairFn = { invited, _, _, _, replacementForRoute ->
+                    replacements += replacementForRoute(invited)?.tokenFor(invited)
+                    PairingOutcome(
+                        PairResponse(token = "new-token", device = PairedDevice("d1", "Pixel", 1.0, 1.0), serverName = "Mac"),
+                        invited,
+                    )
+                },
+                eventsFn = { _, _, _ -> emptyFlow() },
+                hydrateFn = { _, _ -> Fleet(emptyList(), emptyList()) },
+                metadataFn = { throw APIError.Status(404) },
+            )
+            session.awaitRestored()
+            when (outcome) {
+                is TokenStore.ReadResult.Found -> tokens.saved[connection.id] = outcome.token
+                TokenStore.ReadResult.Missing -> tokens.saved.remove(connection.id)
+                is TokenStore.ReadResult.Unavailable -> tokens.unavailable[connection.id] = outcome
+            }
+            if (outcome is TokenStore.ReadResult.Unavailable) {
+                val failure = assertFailsWith<APIError.Transport> { session.pair(connection, "123456") }
+                assertEquals(
+                    if (outcome.locked) "Unlock this phone, then try pairing again." else outcome.message,
+                    failure.message,
+                )
+                assertTrue(replacements.isEmpty())
+                assertEquals("old-token", tokens.saved[connection.id])
+                assertEquals(connection, connections.saved)
+            } else {
+                session.pair(connection, "123456")
+                assertEquals(listOf((outcome as? TokenStore.ReadResult.Found)?.token), replacements)
+                assertEquals("new-token", tokens.saved[connection.id])
+            }
+        }
+    }
+
+    @Test
     fun pairEstablishesPolicyBeforeAnyProbeAndFiltersTheResponse() = runTest {
         val connections = FakeConnectionStore()
         val selected = assertNotNull(

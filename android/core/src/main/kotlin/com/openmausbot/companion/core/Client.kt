@@ -1426,6 +1426,14 @@ class CompanionClient(
             connection: Connection,
             credential: String,
             deviceName: String,
+            pairRequestId: String?,
+            httpClient: OkHttpClient,
+        ): PairResponse = pair(connection, credential, deviceName, pairRequestId, client = httpClient)
+
+        suspend fun pair(
+            connection: Connection,
+            credential: String,
+            deviceName: String,
             pairRequestId: String? = null,
             replacesToken: PairingReplacement? = null,
             client: OkHttpClient = OkHttpClient(),
@@ -1484,6 +1492,14 @@ class CompanionClient(
          * rather than response speed, and only the first route that identifies itself as
          * OpenBot receives the credential.
          */
+        suspend fun pairFirstReachable(
+            connection: Connection,
+            credential: String,
+            deviceName: String,
+            pairRequestId: String,
+            httpClient: OkHttpClient,
+        ): PairingOutcome = pairFirstReachable(connection, credential, deviceName, pairRequestId, client = httpClient)
+
         suspend fun pairFirstReachable(
             connection: Connection,
             credential: String,

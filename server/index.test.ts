@@ -1,5 +1,4 @@
 // The config pins one deliberately unknown driver, so the suite is deterministic with or without agent CLIs installed.
-import { HIGHLEVEL_TOOLS } from "./highlevel/tools.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -146,6 +145,7 @@ let fakeDockerLog: string;
 let stderr = "";
 let connectorAccounts: Array<{ id: string; alias?: string; status: string; toolkit: { slug: string } }> = [];
 let connectorAccountsGate: DeferredGate | null = null;
+let providerValidationGate: DeferredGate | null = null;
 // Project keys served by the stubbed marketplace catalog; empty means composio falls back to its curated list.
 let connectorCatalogToolkits: Array<{ slug: string; name: string }> = [];
 const connectorLinkRequests: Array<{ toolkit: string; alias?: string }> = [];
@@ -867,6 +867,12 @@ beforeAll(async () => {
       return res.end(JSON.stringify(id ? found ?? { error: { message: "Auth config not found" } } : { items: connectorAuthConfigs }));
     }
     if (req.url?.startsWith("/api/v3.1/tool_router/session")) {
+      if (providerValidationGate) {
+        const gate = providerValidationGate;
+        providerValidationGate = null;
+        gate.enter();
+        await gate.wait;
+      }
       if (req.headers["x-api-key"] !== "ak_good") {
         res.writeHead(401, { "content-type": "application/json" });
         return res.end(JSON.stringify({ error: { message: "invalid project key" } }));
@@ -890,6 +896,10 @@ beforeAll(async () => {
         mcp: { type: "http", url: "https://app.composio.dev/tool_router/v3/trs_config_test/mcp" },
         config: { user_id: body.user_id },
       }));
+    }
+    if (req.method === "GET" && req.url === "/broker/v1/connectors/connected") {
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ services: {} }));
     }
     if (req.url?.startsWith("/broker/v1/mcp")) {
       let raw = "";
@@ -4655,8 +4665,7 @@ describe("harness HTTP API", () => {
     } finally {
       stream?.close();
       if (botId) await api("DELETE", `/api/bots/${botId}`);
-      // The token is write-only: leave the boat unconfigured rather than half-set for whatever runs next.
-      await api("PUT", "/api/config", { box: { token: "" } });
+
     }
   });
 
@@ -4782,7 +4791,7 @@ describe("harness HTTP API", () => {
       if (botId) await api("POST", `/api/bots/${botId}/interrupt`, {}).catch(() => undefined);
       stream?.close();
       if (botId) await api("DELETE", `/api/bots/${botId}`);
-      await api("PUT", "/api/config", { box: { token: "" } });
+
       rmSync(fakeClaudeDump, { force: true });
     }
   });
@@ -5105,7 +5114,7 @@ describe("harness HTTP API", () => {
       expect(fresh).toMatchObject({ status: 200, body: { dismissed: true } });
     } finally {
       if (botId) await api("DELETE", `/api/bots/${botId}`);
-      await api("PUT", "/api/config", { box: { token: "" } });
+
     }
   });
 
@@ -5154,7 +5163,7 @@ describe("harness HTTP API", () => {
       expect((await card(thirdCard.messageId))?.secret?.superseded).toBeUndefined();
     } finally {
       if (botId) await api("DELETE", `/api/bots/${botId}`);
-      await api("PUT", "/api/config", { box: { token: "" } });
+
     }
   });
 
@@ -5564,7 +5573,7 @@ describe("harness HTTP API", () => {
       stream?.close();
       if (routineId) await api("DELETE", `/api/routines/${routineId}`);
       if (botId) await api("DELETE", `/api/bots/${botId}`);
-      await api("PUT", "/api/config", { box: { token: "" } });
+
     }
   });
 
@@ -8401,7 +8410,7 @@ describe("harness HTTP API", () => {
       if (room) await api("POST", `/api/groups/${room.id}/interrupt`, {}).catch(() => undefined);
       await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
       await api("PATCH", "/api/config", { localVm: { mode: "shared", maxInstances: 2 } }).catch(() => undefined);
-      await api("PUT", "/api/config", { box: { token: "" } }).catch(() => undefined);
+
       if (room) await api("DELETE", `/api/groups/${room.id}`).catch(() => undefined);
       await api("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
       rmSync(fakeClaudeDump, { force: true });
@@ -8610,6 +8619,7 @@ describe("harness HTTP API", () => {
 
   it("rechecks profile use after awaited provider validation before deleting it", async () => {
     const bot = (await api("POST", "/api/bots")).body.bot;
+    const validation = deferredGate();
     try {
       expect((await api("PATCH", "/api/config", {
         browserProfiles: [{ id: "late-claim", name: "Late claim" }],
@@ -8620,17 +8630,19 @@ describe("harness HTTP API", () => {
         modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
       })).status).toBe(200);
 
+      providerValidationGate = validation;
       const removing = api("PATCH", "/api/config", {
-        tts: { key: "voice_slow" },
+        composio: { apiKey: "ak_good" },
         browserProfiles: [],
       });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await validation.entered;
       expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "start during validation" })).status).toBe(202);
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots")).body;
         return state.bots.find((candidate: { id: string }) => candidate.id === bot.id)?.busy;
       }, { timeout: 5_000 }).toBe(true);
 
+      validation.release();
       const blocked = await removing;
       expect(blocked.status).toBe(409);
       expect(blocked.body.error).toMatch(/stop .* turn/i);
@@ -8641,6 +8653,8 @@ describe("harness HTTP API", () => {
         name: "Late claim",
       });
     } finally {
+      validation.release();
+      providerValidationGate = null;
       await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots")).body;
@@ -10669,8 +10683,6 @@ describe("harness HTTP API", () => {
           { name: "GMAIL_SEND_EMAIL", description: "Send an email" },
         ],
         slack: [{ name: "SLACK_POST_MESSAGE", description: "a".repeat(240) }],
-        // HighLevel's tools are listed whenever its relay is configured, so grants can be set before connecting.
-        highlevel: HIGHLEVEL_TOOLS.map(({ name, description }) => ({ name, description })),
       },
     });
   });
@@ -12350,11 +12362,18 @@ describe("instance CLI override API", () => {
   });
 
   it("rejects overlapping provider configuration writes", async () => {
-    const slowConfigWrite = api("PUT", "/api/config", { tts: { key: "voice_slow" } });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    const overlapping = await api("PATCH", "/api/instances/ghost", { cli: "/tmp/ghost-overlap" });
-    expect(overlapping.status).toBe(409);
-    expect((await slowConfigWrite).status).toBe(200);
+    const validation = deferredGate();
+    providerValidationGate = validation;
+    const slowConfigWrite = api("PUT", "/api/config", { composio: { apiKey: "ak_good" } });
+    try {
+      await validation.entered;
+      const overlapping = await api("PATCH", "/api/instances/ghost", { cli: "/tmp/ghost-overlap" });
+      expect(overlapping.status).toBe(409);
+    } finally {
+      validation.release();
+      providerValidationGate = null;
+      expect((await slowConfigWrite).status).toBe(200);
+    }
   });
 });
 

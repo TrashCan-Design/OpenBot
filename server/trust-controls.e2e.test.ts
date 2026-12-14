@@ -156,6 +156,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   blockSession?.();
+  const planEvidence = join(fixture.info.dataDir, "gmail-plan.json.evidence.jsonl");
+  if (existsSync(planEvidence)) evidence.push({ gmailPlan: readFileSync(planEvidence, "utf8") });
   const evidencePath = fixture.info.logPath + ".trust-controls.json";
   writeFileSync(evidencePath, JSON.stringify({ fixture: fixture.info, evidence, relayed }, null, 2));
   await waitForExit(child, { signal: "SIGTERM" });
@@ -502,6 +504,22 @@ it("sends nothing when a duplicate draft refuses a mixed batch", async () => {
     { tool_slug: "GMAIL_SEND_EMAIL", arguments: { to: "sam@example.test" } },
   ] });
   expect(duplicate.body.result.isError).toBe(true);
+  expect(relayed).toHaveLength(before + 1);
+});
+
+it("refuses reordered new-email draft retries before a mixed batch can send", async () => {
+  const b = await bot("Canonical Gmail draft");
+  expect((await api("PATCH", `/api/bots/${b.id}`, { outbound: { policy: "allow" } })).status).toBe(200);
+  const token = await mint(b.id, b.threadId);
+  const draft = { recipient_email: "sam@example.test", subject: "New reply", body: "Private draft", options: { style: "plain", labels: ["one", "two"] } };
+  const before = relayed.length;
+  expect((await relay(token, "GMAIL_CREATE_EMAIL_DRAFT", draft)).body.result.isError).not.toBe(true);
+  const reordered = { options: { labels: ["one", "two"], style: "plain" }, body: draft.body, subject: draft.subject, recipient_email: draft.recipient_email };
+  expect((await relay(token, "GMAIL_CREATE_EMAIL_DRAFT", reordered)).body.result.isError).toBe(true);
+  expect((await relay(token, "COMPOSIO_MULTI_EXECUTE_TOOL", { tools: [
+    { tool_slug: "GMAIL_CREATE_EMAIL_DRAFT", arguments: reordered },
+    { tool_slug: "GMAIL_SEND_EMAIL", arguments: { to: "sam@example.test" } },
+  ] })).body.result.isError).toBe(true);
   expect(relayed).toHaveLength(before + 1);
 });
 

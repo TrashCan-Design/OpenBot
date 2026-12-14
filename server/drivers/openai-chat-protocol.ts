@@ -16,6 +16,47 @@ export function object(value: unknown): Record<string, unknown> | undefined {
     ? value as Record<string, unknown> : undefined;
 }
 
+export interface CompletionJson {
+  model?: string;
+  choices?: Array<{
+    index?: number;
+    message?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown; reasoning_details?: unknown; tool_calls?: unknown; function_call?: unknown };
+    delta?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown; reasoning_details?: unknown; tool_calls?: unknown; function_call?: unknown };
+    finish_reason?: string | null;
+  }>;
+  error?: unknown;
+  base_resp?: { status_code?: unknown; status_msg?: unknown };
+  usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number }; cost?: number };
+  /** Groq reports streaming usage in its final x_groq envelope. */
+  x_groq?: { usage?: CompletionJson["usage"] };
+}
+
+/** MiniMax reports auth, balance and parameter failures as `base_resp` with HTTP 200. */
+export function providerError(json: CompletionJson): string | null {
+  if (typeof json.error === "string") return json.error;
+  const error = object(json.error);
+  if (error) return typeof error.message === "string" ? error.message : "unknown error";
+  const code = json.base_resp?.status_code;
+  if (typeof code === "number" && code !== 0) {
+    const msg = typeof json.base_resp?.status_msg === "string" ? json.base_resp.status_msg : "";
+    return `upstream error ${code}${msg ? `: ${msg}` : ""}`;
+  }
+  return null;
+}
+
+const MACHINE_CODE = /^[a-z][a-z0-9_]*$/;
+
+/** A failed response's own error message, then its machine code (trial-credit.ts parses it), else the raw body. */
+export function httpErrorDetail(body: string, limit = 500): string {
+  let json: CompletionJson | undefined;
+  try { json = object(JSON.parse(body)); } catch { json = undefined; }
+  const message = json ? providerError(json) : null;
+  if (!message || message === "unknown error") return body.slice(0, limit);
+  const code = object(json?.error)?.code;
+  const suffix = typeof code === "string" && MACHINE_CODE.test(code) ? ` (${code})` : "";
+  return message.slice(0, limit) + suffix;
+}
+
 /** Opaque provider reasoning blocks must keep their original order/signatures.
  * OpenRouter streams the sequence as arrays of blocks, not tool-call deltas. */
 export class ChatReasoningDetails {

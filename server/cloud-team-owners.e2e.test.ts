@@ -10,6 +10,7 @@ import { launchCloudSendFixture, type CloudSendFixture, type CloudTeamFixture } 
 import { personKey } from "./person-key.ts";
 import { startBrokerFake, type BrokerFake } from "./testing/broker-fake.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
+import { fixtureEngineInputs, fixtureOutputFile, clearFixtureOutput } from "./testing/cloud-engine-fixture.ts";
 
 const TOKEN = `ops_fake-team-${randomBytes(8).toString("hex")}`;
 const OLIVE = { email: "olive@acme.test", role: "owner" as const };
@@ -31,7 +32,7 @@ let fox: Bot, owl: Bot, lead: Bot;
 const sockets: Socket[] = [];
 const streams: AbortController[] = [];
 
-const release = () => join(team.home, "release");
+const release = () => join(fixtureEngineInputs(team.home), "release");
 const hold = () => rmSync(release(), { force: true });
 const letGo = () => writeFileSync(release(), "");
 
@@ -93,13 +94,13 @@ const notified = (frames: Frame[], kind: string, bot: Bot) => frames.filter((fra
 /** As `token`, a message holds `bot`'s turn in `threadId` while the bot asks a card through its permission socket. */
 async function askedBy(token: string, bot: Bot, threadId: string, card: { question: string } | { tool: string; command: string }) {
   hold();
-  rmSync(join(team.home, "dump.json"), { force: true });
+  clearFixtureOutput(team.home, "dump.json", { botId: bot.id, threadId });
   const sent = await team.as(token, "POST", `/api/bots/${bot.id}/messages`, { text: "Please look into it", threadId });
   expect(sent.status, JSON.stringify(sent.body)).toBe(202);
   await expect.poll(() => busy(bot.id), { timeout: 20_000 }).toBe(true);
   const socketPath = await expect.poll(() => {
-    try { return JSON.parse(readFileSync(join(team.home, "dump.json"), "utf8")).mcpConfig?.mcpServers?.ogb?.args?.[1] as string | undefined; } catch { return undefined; }
-  }, { timeout: 10_000 }).toEqual(expect.any(String)).then(() => JSON.parse(readFileSync(join(team.home, "dump.json"), "utf8")).mcpConfig.mcpServers.ogb.args[1] as string);
+    try { return JSON.parse(readFileSync(fixtureOutputFile(team.home, "dump.json", { botId: bot.id, threadId }), "utf8")).mcpConfig?.mcpServers?.ogb?.args?.[1] as string | undefined; } catch { return undefined; }
+  }, { timeout: 10_000 }).toEqual(expect.any(String)).then(() => JSON.parse(readFileSync(fixtureOutputFile(team.home, "dump.json", { botId: bot.id, threadId }), "utf8")).mcpConfig.mcpServers.ogb.args[1] as string);
   const socket = connect(socketPath);
   sockets.push(socket);
   socket.on("error", () => {});
@@ -204,11 +205,11 @@ it("gives each person a Chief of Staff of their own whose team is the bots that 
   expect(second.body.error).toContain("Ada already has a Chief of Staff");
 
   const prompt = async (token: string, chief: Bot) => {
-    rmSync(join(team.home, "dump.json"), { force: true });
+    clearFixtureOutput(team.home, "dump.json", { botId: chief.id, threadId: chief.threadId });
     expect((await team.as(token, "POST", `/api/bots/${chief.id}/messages`, { text: "Who is on my side?", threadId: chief.threadId })).status).toBe(202);
-    await expect.poll(() => existsSync(join(team.home, "dump.json")), { timeout: 20_000 }).toBe(true);
+    await expect.poll(() => existsSync(fixtureOutputFile(team.home, "dump.json", { botId: chief.id, threadId: chief.threadId })), { timeout: 20_000 }).toBe(true);
     await expect.poll(() => busy(chief.id), { timeout: 20_000 }).toBe(false);
-    return JSON.parse(readFileSync(join(team.home, "dump.json"), "utf8")).systemPrompt as string;
+    return JSON.parse(readFileSync(fixtureOutputFile(team.home, "dump.json", { botId: chief.id, threadId: chief.threadId }), "utf8")).systemPrompt as string;
   };
   // Each Chief's own team, then everyone else it can reach.
   const split = (text: string, person: string) => {

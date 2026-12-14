@@ -86,17 +86,20 @@ class MessageAttachmentsTest {
     }
 
     @Test
-    fun attachmentPolicyAcceptsSupportedImageAndMarkdown() {
+    fun attachmentPolicyAcceptsSupportedImagesDocumentsAndArchives() {
         AttachmentPolicy.validate(
             listOf(
                 PendingMessageAttachment(data = byteArrayOf(0x89.toByte(), 0x50), name = "photo.png", mime = "IMAGE/PNG; charset=binary", kind = PendingMessageAttachment.Kind.IMAGE),
                 PendingMessageAttachment(data = "# Notes".toByteArray(), name = "notes.md", mime = "text/markdown", kind = PendingMessageAttachment.Kind.FILE),
+                PendingMessageAttachment(data = byteArrayOf(1), name = "archive.zip", mime = "application/zip", kind = PendingMessageAttachment.Kind.FILE),
+                PendingMessageAttachment(data = byteArrayOf(1), name = "another.zip", mime = "application/x-zip-compressed", kind = PendingMessageAttachment.Kind.FILE),
             ),
         )
         assertEquals(PendingMessageAttachment.Kind.IMAGE, AttachmentPolicy.kindForMime(" IMAGE/JPEG "))
         assertEquals(PendingMessageAttachment.Kind.FILE, AttachmentPolicy.kindForMime("application/pdf"))
         assertEquals(PendingMessageAttachment.Kind.FILE, AttachmentPolicy.kindForMime("application/zip"))
         assertNull(AttachmentPolicy.kindForMime("application/x-unknown"))
+        assertEquals(PendingMessageAttachment.Kind.FILE, AttachmentPolicy.kindForMime("application/x-zip-compressed"))
     }
 
     @Test

@@ -437,7 +437,7 @@ describe("optional built-in question compatibility", () => {
   });
 
   it.each([
-    [401, unsupported], [403, unsupported], [429, unsupported], [500, unsupported],
+    [401, unsupported], [403, unsupported],
     [400, { error: { message: "Invalid API key; tools are not supported." } }],
     [400, { error: { message: "Invalid schema for tools[0].function.parameters." } }],
     [400, { error: { message: "Unsupported parameter: tools[0].function.parameters." } }],
@@ -623,6 +623,50 @@ describe("OpenAI-compatible computer images", () => {
     expect(f.requests[1].messages.at(-1)).toBe(result);
     expect(f.recorder.events).toContainEqual(expect.objectContaining({ type: "item.completed", itemType: "tool", itemId: "call_write", ok: false }));
     expect(f.recorder.events).toContainEqual(expect.objectContaining({ type: "item.completed", itemType: "assistant_text", text: "The receipt was stored; the image result is unavailable." }));
+  });
+
+  describe.each(["gpt-oss-120b", "qwen-3.8-27b"])("Cerebras %s", (model) => {
+    async function withoutComputer(source: "browser" | "localComputer", script: Script) {
+      const f = await fixture(script, "cerebras");
+      const imagePath = join(f.directory, "input.png");
+      writeFileSync(imagePath, Buffer.from(png, "base64"));
+      await f.start({ model, integrations: { [source]: f.integrations!.custom!.audit },
+        images: [{ path: imagePath, mime: "image/png", bytes: Buffer.from(png, "base64").length }] });
+      return f;
+    }
+
+    function expectComputerDisabled(f: Awaited<ReturnType<typeof fixture>>) {
+      for (const capability of ["computerMcp", "localComputerMcp", "browserMcp", "nativeImageInput", "images"] as const) {
+        expect(f.instance.adapter.capabilities?.[capability]).toBeFalsy();
+      }
+      for (const request of f.requests) expect(request.tools?.map(tool => tool.function.name)).toEqual(["ask_user"]);
+      expect(f.requests[0].messages.at(-1)?.content).toBe("Store the synthetic receipt.");
+      expect(JSON.stringify(f.requests)).not.toContain("image_url");
+      expect(JSON.stringify(f.requests)).not.toContain(png);
+      expect(existsSync(join(f.directory, "pid"))).toBe(false);
+      expect(f.effects()).toEqual([]);
+      expect(f.recorder.events.filter(event => event.type === "request.opened")).toEqual([]);
+      expect(f.recorder.events.filter(event => event.type === "turn.completed")).toHaveLength(1);
+    }
+
+    it.each(["browser", "localComputer"] as const)("keeps %s tools and image input disabled for a text answer", async (source) => {
+      const f = await withoutComputer(source, (_body, response) => answer(response, "Text-only response."));
+      expect(await f.completed()).toMatchObject({ ok: true });
+      expect(f.requests).toHaveLength(1);
+      expectComputerDisabled(f);
+    });
+
+    it.each(["browser", "localComputer"] as const)("rejects a fabricated %s call without starting MCP or requesting approval", async (source) => {
+      const name = source === "browser" ? "browser_write" : "computer_write";
+      const f = await withoutComputer(source, (_body, response, round) => round === 1
+        ? sse(response, [chunk({ tool_calls: [toolCall(name)] }, "tool_calls")])
+        : answer(response, "The computer tool is unavailable."));
+      expect(await f.completed()).toMatchObject({ ok: false });
+      expect(f.requests).toHaveLength(2);
+      expectComputerDisabled(f);
+      expect(f.requests[1].messages.at(-1)).toMatchObject({ role: "tool", tool_call_id: "call_write", content: JSON.stringify({ ok: false, result: "The requested tool was not advertised for this turn" }) });
+      expect(f.recorder.events).toContainEqual(expect.objectContaining({ type: "item.completed", itemType: "tool", ok: false }));
+    });
   });
 
   it("resends a round the provider refuses as too large once, without the older screenshot and without running the tool again", async () => {

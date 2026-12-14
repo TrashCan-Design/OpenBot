@@ -316,6 +316,77 @@ class RouteConsentTest {
     }
 
     @Test
+    fun protectedRedemptionDropsTheInvitedTailnetAndLocalRoutes() {
+        val invite = Connection(
+            name = "Mac",
+            host = tailnet.host,
+            port = tailnet.port,
+            activeEndpoint = tailnet,
+            endpoints = listOf(tailnet, hosted),
+        ).establishingRoutePolicyFromInvite()
+        val paired = invite.dialing(hosted).pinningRouteConsent(hosted, invite)
+            .applyingPairingAdvertisement(
+                advertisedHosts = listOf(tailnet.host, local.host, otherLocal.host),
+                advertisedEndpoints = listOf(tailnet, hosted, local, otherLocal),
+            )
+
+        assertEquals(setOf(CompanionEndpointKind.HOSTED), paired.allowedRouteKinds)
+        assertEquals(emptySet(), paired.allowedLocalRouteURLs)
+        assertEquals(listOf(hosted), paired.endpoints)
+        assertEquals(emptyList(), paired.hosts)
+        assertEquals(paired, paired.dialing(tailnet))
+        assertEquals(paired, paired.dialing(local))
+        assertEquals(paired, paired.dialing(otherLocal))
+    }
+
+    @Test
+    fun protectedRedemptionOfALocalInviteExcludesItsSelectedLocalOrigin() {
+        val invite = Connection(
+            name = "Mac",
+            host = local.host,
+            port = local.port,
+            activeEndpoint = local,
+            endpoints = listOf(local, hosted),
+        ).establishingRoutePolicyFromInvite()
+        val paired = invite.dialing(hosted).pinningRouteConsent(hosted, invite)
+            .applyingPairingAdvertisement(
+                advertisedHosts = listOf(local.host, otherLocal.host, tailnet.host),
+                advertisedEndpoints = listOf(local, hosted, otherLocal, tailnet),
+            )
+
+        assertEquals(setOf(CompanionEndpointKind.HOSTED), paired.allowedRouteKinds)
+        assertEquals(emptySet(), paired.allowedLocalRouteURLs)
+        assertEquals(listOf(hosted), paired.endpoints)
+        assertEquals(emptyList(), paired.hosts)
+        assertEquals(paired, paired.dialing(local))
+        assertEquals(paired, paired.dialing(otherLocal))
+        assertEquals(paired, paired.dialing(tailnet))
+    }
+
+    @Test
+    fun protectedRedemptionCannotLearnAnUnconsentedTailnetFromThePairResponse() {
+        val invite = Connection(
+            name = "Mac",
+            host = hosted.host,
+            port = hosted.port,
+            activeEndpoint = hosted,
+            endpoints = listOf(hosted),
+        ).establishingRoutePolicyFromInvite()
+        val paired = invite.pinningRouteConsent(hosted, invite)
+            .applyingPairingAdvertisement(
+                advertisedHosts = listOf(tailnet.host, local.host),
+                advertisedEndpoints = listOf(hosted, tailnet, local),
+            )
+
+        assertEquals(setOf(CompanionEndpointKind.HOSTED), paired.allowedRouteKinds)
+        assertEquals(emptySet(), paired.allowedLocalRouteURLs)
+        assertEquals(listOf(hosted), paired.endpoints)
+        assertEquals(emptyList(), paired.hosts)
+        assertEquals(paired, paired.dialing(tailnet))
+        assertEquals(paired, paired.dialing(local))
+    }
+
+    @Test
     fun nonNullRoutePolicyRoundTripsWithThePersistedConnection() {
         val connection = Connection(
             id = "policy",
