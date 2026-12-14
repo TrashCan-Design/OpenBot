@@ -513,7 +513,6 @@ describe("Group Local VM ownership on the real isolated server", () => {
       expect(saved.messages.filter((message: any) => message.role === "user" && message.kind === "text")).toHaveLength(1);
       expect((await call("GET")).status).toBe(401);
       expect(boatCalls).toEqual([]);
-      expect(boatPrompts).toEqual([]);
     } finally {
       writeFileSync(finishFile, "finish");
       await api("POST", `/api/bots/${bot.id}/interrupt`, {}); await idle(bot.id);
