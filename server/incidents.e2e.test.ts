@@ -159,7 +159,6 @@ it("files a failed run's incident only once its thread has settled, so the Chief
 it("queues reports that find the Chief's incidents thread busy, answers them together, and runs each without a computer it cannot have", async () => {
   const { api, control, file, dump, messages, useCli, incidentsThread, close } = await launch();
   try {
-    // The Chief works on a cloud computer this home has no Boat key for.
     const chief = (await control(["new-bot", "--name", "Clive", "--section", "Ops"])).bot;
     await api("PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: true, computer: "cloud" });
     const ada = (await control(["new-bot", "--name", "Ada", "--section", "Ops"])).bot;
@@ -173,7 +172,7 @@ it("queues reports that find the Chief's incidents thread busy, answers them tog
     expect(JSON.stringify(first.prompt)).toContain("Ada's run in its thread #Reconcile the September invoices. failed");
     expect(Object.keys(first.mcpConfig.mcpServers)).toContain("agents");
     expect(Object.keys(first.mcpConfig.mcpServers)).not.toContain("computer");
-    expect(first.systemPrompt).toContain("This turn answers a Team incidents report and your computer could not be prepared for it (Cloud desktops can't start right now.");
+    expect(first.systemPrompt).toContain("This turn answers a Team incidents report and your computer could not be prepared for it (Managed cloud computers are unavailable.");
 
     const failsWhileBusy = async (bot: { id: string; activeTaskId: string }, name: string, request: string) => {
       await control(["send", "--bot", bot.id, "--text", request]);
@@ -227,8 +226,8 @@ it("reviews the work it handed on from a report without the Chief's computer, ev
     await turnEnded(chief.id, incidents);
 
     await control(["send", "--bot", chief.id, "--task", incidents, "--text", "Any update on the invoices?"]);
-    await expect.poll(async () => (await messages(incidents)).some((m) => m.kind === "activity" && /Cloud desktops can't start right now/.test(m.tool?.name ?? "")), { timeout: 20_000 }).toBe(true);
-    const refusals = (await messages(incidents)).filter((m) => m.kind === "activity" && /Cloud desktops can't start right now/.test(m.tool?.name ?? "")).length;
+    await expect.poll(async () => (await messages(incidents)).some((m) => m.kind === "activity" && /Managed cloud computers are unavailable/.test(m.tool?.name ?? "")), { timeout: 20_000 }).toBe(true);
+    const refusals = (await messages(incidents)).filter((m) => m.kind === "activity" && /Managed cloud computers are unavailable/.test(m.tool?.name ?? "")).length;
 
     writeFileSync(file(caraThread, "gate"), "finish");
     await expect.poll(async () => (await messages(incidents)).some((m) =>
@@ -239,7 +238,7 @@ it("reviews the work it handed on from a report without the Chief's computer, ev
     expect(review.systemPrompt).toContain("This turn answers a Team incidents report and your computer could not be prepared for it");
     expect((await control(["wait", "--bot", chief.id, "--task", incidents, "--timeout", "30"])).status).toBe("settled");
     const lines = await messages(incidents);
-    expect(lines.filter((m) => m.kind === "activity" && /Cloud desktops can't start right now/.test(m.tool?.name ?? "")).length).toBe(refusals);
+    expect(lines.filter((m) => m.kind === "activity" && /Managed cloud computers are unavailable/.test(m.tool?.name ?? "")).length).toBe(refusals);
     expect(lines.some((m) => /could not reach/.test(m.tool?.name ?? ""))).toBe(false);
     const reviewReply = lines.findLast((m) => m.role === "bot" && m.kind === "text" && m.turnTerminal);
     expect(lines.indexOf(reviewReply)).toBeGreaterThan(lines.findIndex((m) => m.tool?.name === "Resumed with Cara results, reviewing"));
@@ -262,11 +261,12 @@ it("keeps incident reporting available after a retired team computer is refused"
     const chief = (await control(["new-bot", "--name", "Clive", "--section", "Ops"])).bot;
     await api("PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: true });
     const ada = (await control(["new-bot", "--name", "Ada", "--section", "Ops"])).bot;
-    const before = await api("GET", "/api/team-computers");
+    const before = await api("GET", "/api/team-computers", undefined, undefined, 410);
+    expect(before).toEqual({ error: "Boat is unavailable in OpenBot" });
     expect(await api("POST", "/api/team-computers", {
       requestId: randomUUID(), name: "Ops desktop", acknowledgeCost: true,
     }, undefined, 410)).toEqual({ error: "Boat is unavailable in OpenBot" });
-    expect(await api("GET", "/api/team-computers")).toEqual(before);
+    expect(await api("GET", "/api/team-computers", undefined, undefined, 410)).toEqual(before);
     await useCli(`thread === ${JSON.stringify(ada.activeTaskId)} ? "exit-early" : "happy"`);
     await control(["send", "--bot", ada.id, "--text", "Reconcile the September invoices."]);
     const incidents = (await incidentsThread(chief.id)).threadId;
@@ -276,7 +276,7 @@ it("keeps incident reporting available after a retired team computer is refused"
     expect(report.mcpConfig?.mcpServers?.computer?.args?.[1]).not.toBe("computer");
     expect((await control(["wait", "--bot", chief.id, "--task", incidents, "--timeout", "30"])).status).toBe("settled");
     expect((await messages(incidents)).some((message: any) => message.role === "bot" && message.kind === "text" && message.turnTerminal)).toBe(true);
-    expect(await api("GET", "/api/team-computers")).toEqual(before);
+    expect(await api("GET", "/api/team-computers", undefined, undefined, 410)).toEqual(before);
     expect(requests).toEqual([]);
   } finally {
     await close();
@@ -288,7 +288,6 @@ it("keeps incident reporting available after a retired team computer is refused"
 it("adds no push for answering reports that waited, about failures the person already heard of", async () => {
   const { api, control, file, dump, messages, useCli, incidentsThread, pushes, close } = await launch();
   try {
-    // Ada, Ben and Cara work on a cloud computer this home has no Boat key for, so none of their runs can start.
     const chief = (await control(["new-bot", "--name", "Clive", "--section", "Ops"])).bot;
     await api("PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: true });
     const team: Array<{ id: string; activeTaskId: string }> = [];

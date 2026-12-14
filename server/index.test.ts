@@ -146,6 +146,7 @@ let stderr = "";
 let connectorAccounts: Array<{ id: string; alias?: string; status: string; toolkit: { slug: string } }> = [];
 let connectorAccountsGate: DeferredGate | null = null;
 let providerValidationGate: DeferredGate | null = null;
+let connectorBrokerServices: string[] = [];
 // Project keys served by the stubbed marketplace catalog; empty means composio falls back to its curated list.
 let connectorCatalogToolkits: Array<{ slug: string; name: string }> = [];
 const connectorLinkRequests: Array<{ toolkit: string; alias?: string }> = [];
@@ -899,7 +900,7 @@ beforeAll(async () => {
     }
     if (req.method === "GET" && req.url === "/broker/v1/connectors/connected") {
       res.writeHead(200, { "content-type": "application/json" });
-      return res.end(JSON.stringify({ services: {} }));
+      return res.end(JSON.stringify({ services: Object.fromEntries(connectorBrokerServices.map(slug => [slug, { connected: true, status: "ACTIVE" }])) }));
     }
     if (req.url?.startsWith("/broker/v1/mcp")) {
       let raw = "";
@@ -1073,6 +1074,7 @@ afterAll(async () => {
 
 describe("harness HTTP API", () => {
   afterEach(async () => {
+    connectorBrokerServices = [];
     // One shared server and store: drain busy holds between tests so a leak fails in its own test, not the next one's 409.
     const deadline = Date.now() + 15_000;
     let stuck = { bots: [] as string[], groups: [] as string[], computers: [] as string[] };
@@ -2900,6 +2902,7 @@ describe("harness HTTP API", () => {
   });
 
   it("creates, patches, and deletes a bot", async () => {
+    connectorBrokerServices = ["gmail", "github"];
     const created = await api("POST", "/api/bots");
     expect(created.status).toBe(201);
     const bot = created.body.bot;
@@ -8772,7 +8775,7 @@ describe("harness HTTP API", () => {
       const join = `/api/bots/${bot.id}/local-computer/join?controlLeaseId=${lease}`;
       for (const response of [await owner.call("POST", join, {}), await api("POST", join, {})]) {
         expect(response.status).toBe(409);
-        expect(response.body.error).toContain("per-bot Local VM");
+        expect(response.body.error).toBe("Phone control requires a dedicated desktop. Select per-bot mode in Settings → Computers.");
         expect(response.body.joinUrl).toBeUndefined();
         expect(response.body.socketPath).toBeUndefined();
         expect(response.body.password).toBeUndefined();
@@ -10414,6 +10417,7 @@ describe("harness HTTP API", () => {
   });
 
   it("enforces per-bot connector tool grants on relayed tool calls", async () => {
+    connectorBrokerServices = ["gmail", "slack"];
     // Clear any project key an earlier test left, so the relay uses the stubbed managed broker.
     expect((await api("PUT", "/api/config", { composio: { apiKey: "" } })).status).toBe(200);
     const bot = (await api("POST", "/api/bots")).body.bot;
@@ -10528,6 +10532,7 @@ describe("harness HTTP API", () => {
   });
 
   it("refuses MULTI_EXECUTE shapes it cannot read and writes connector-scope denial rows", async () => {
+    connectorBrokerServices = ["gmail"];
     expect((await api("PUT", "/api/config", { composio: { apiKey: "" } })).status).toBe(200);
     const bot = (await api("POST", "/api/bots")).body.bot;
     connectorRelayCalls.length = 0;
@@ -10606,6 +10611,7 @@ describe("harness HTTP API", () => {
         /missing from the connected-apps catalog: customcrm/,
       );
       expect((await api("PUT", "/api/config", { composio: { apiKey: "" } })).status).toBe(200);
+      connectorBrokerServices = ["linear"];
       expect((await patch({ linear: { tools: ["LINEAR_CREATE_TICKET"] } })).status).toBe(200);
     } finally {
       connectorAccounts = [];

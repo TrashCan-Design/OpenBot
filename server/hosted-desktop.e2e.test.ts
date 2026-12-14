@@ -35,7 +35,7 @@ it("keeps a legacy cloud selection on the bot's own engine without calling the r
         const rows = (await api("GET", `/api/threads/${bot.activeTaskId}/messages?limit=30`)).messages;
         expect(rows.at(-1)).toMatchObject({
           turnSucceeded: false,
-          tool: { ok: false, place: { state: "cc-unavailable", source: "works-on" } },
+          tool: { ok: false, place: { state: "cc-retired", source: "works-on" } },
         });
         expect(JSON.stringify(rows)).not.toContain("cc-needs-key");
       } else {

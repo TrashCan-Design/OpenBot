@@ -70,7 +70,7 @@ describe("J11: a failed place's row", () => {
 
   it("leads a person's pin back to the grid's choice in Simple, and to the composer's in Advanced", () => {
     const pinned = stored({ state: "cc-no-start", params: { bot: "Scout" }, source: "pin" });
-    expect(show(pinned).buttons[0]).toContain("Use Cloud desktop");
+    expect(show(pinned).buttons[0]).toContain("Use Self-hosted VPS");
     fixture.advanced = true;
     expect(show(pinned).buttons[0]).toContain("Clear this conversation&#x27;s place");
   });
@@ -106,7 +106,7 @@ describe("the phone row", () => {
       [{ state: "cc-unavailable", params: { bot: "Scout" }, source: "routine" },
         "Cloud desktops can't start right now. It isn't anything you did. Change where this routine runs."],
       [{ state: "cc-at-once", params: { bot: "Bo", plan: "Personal", max: 1, holders: ["Ada"] }, source: "works-on" },
-        "Your Personal plan includes 1 cloud desktop, and Ada has it. Manage your cloud desktops in Settings → Bot desktops."],
+        "Your Personal plan includes 1 cloud desktop, and Ada has it. Open Settings → Computers to choose a supported computer."],
     ];
     for (const [place, words] of rows) {
       const tool = stored(place);
