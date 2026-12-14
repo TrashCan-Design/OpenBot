@@ -990,6 +990,12 @@ beforeAll(async () => {
     const base = ${JSON.stringify(home)};
     childProcess.spawn = function(command, args, options) {
       if (command !== process.env.OMB_AGENT_BROWSER_PATH) return spawn(command, args, options);
+      const result = path.join(base, "browser-mcp-result.txt");
+      if (args[0] === "mcp" && fs.existsSync(result)) {
+        return spawn(process.execPath, [${JSON.stringify(FAKE_MCP_SERVER)}], { ...options, env: {
+          ...options.env, FAKE_MCP_RESULT_FILE: result, FAKE_MCP_CALL_FILE: path.join(base, "browser-mcp-call.json"),
+        } });
+      }
       const program = 'const fs = require("node:fs"); const path = require("node:path"); '
         + 'const base = ' + JSON.stringify(base) + '; '
         + 'fs.appendFileSync(path.join(base, "browser-calls.jsonl"), JSON.stringify({args: process.argv.slice(1), session: process.env.AGENT_BROWSER_SESSION}) + "\\\\n"); '
@@ -8176,6 +8182,67 @@ describe("harness HTTP API", () => {
         expect(configCleanup.status, JSON.stringify(configCleanup.body)).toBe(200);
         expect(botCleanup.status, JSON.stringify(botCleanup.body)).toBe(200);
       }
+    }
+  });
+
+  it("claims browser ownership before the first navigation and rejects competing or stale turns", async () => {
+    const bots: Array<{ id: string; threadId: string }> = [];
+    const resultFile = join(home, "browser-mcp-result.txt");
+    const callFile = join(home, "browser-mcp-call.json");
+    const open = async (token: string) => {
+      const response = await fetch(`${BASE}/api/internal/browser/mcp`, {
+        method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ method: "tools/call", params: { name: "agent_browser_open", arguments: { url: "https://example.invalid/fixture" } } }),
+      });
+      return { status: response.status, body: await response.json() as any };
+    };
+    const start = async () => {
+      const bot = (await api("POST", "/api/bots")).body.bot;
+      bots.push(bot);
+      expect((await api("PATCH", `/api/bots/${bot.id}`, {
+        browserProfile: "navigation-authority", approvalMode: "auto",
+        modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
+      })).status).toBe(200);
+      rmSync(fakeClaudeDump, { force: true });
+      expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "Check the fixture page." })).status).toBe(202);
+      const dump = await readJsonFileWhenReady<{ mcpConfig: { mcpServers: { browser: { env: Record<string, string> } } } }>(fakeClaudeDump);
+      return { bot, token: dump.mcpConfig.mcpServers.browser.env.OMB_MCP_TOKEN_BROWSER! };
+    };
+    try {
+      writeFileSync(resultFile, "Fixture page opened through the browser MCP transport.");
+      expect((await api("PATCH", "/api/config", {
+        features: { browser: true }, browserEngine: { engine: "agent-browser" },
+        browserProfiles: [{ id: "navigation-authority", name: "Navigation authority" }],
+      })).status).toBe(200);
+      const first = await start();
+      const second = await start();
+      const opened = await open(first.token);
+      expect(opened.status, JSON.stringify(opened.body)).toBe(200);
+      expect(opened.body.result.isError).not.toBe(true);
+      expect(opened.body.result.content).toContainEqual({ type: "text", text: "Fixture page opened through the browser MCP transport." });
+      const lastCall = readFileSync(callFile, "utf8");
+      const lastWrite = statSync(callFile, { bigint: true }).mtimeNs;
+      expect(JSON.parse(lastCall)).toMatchObject({ name: "agent_browser_snapshot" });
+      const competing = await open(second.token);
+      expect(competing.status).toBe(409);
+      expect(competing.body.error).toContain("another thread is using this browser");
+      expect(readFileSync(callFile, "utf8")).toBe(lastCall);
+      expect(statSync(callFile, { bigint: true }).mtimeNs).toBe(lastWrite);
+      expect((await api("POST", `/api/bots/${first.bot.id}/interrupt`, {})).status).toBe(200);
+      await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots
+        .find((bot: { id: string }) => bot.id === first.bot.id)?.busy, { timeout: 5_000 }).toBe(false);
+      expect((await open(first.token)).status).toBe(401);
+      expect(readFileSync(callFile, "utf8")).toBe(lastCall);
+      expect(statSync(callFile, { bigint: true }).mtimeNs).toBe(lastWrite);
+      const handedOver = await open(second.token);
+      expect(handedOver.status, JSON.stringify(handedOver.body)).toBe(200);
+      expect(handedOver.body.result.isError).not.toBe(true);
+    } finally {
+      for (const bot of bots) await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
+      await api("PATCH", "/api/config", { features: { browser: false }, browserProfiles: [] }).catch(() => undefined);
+      for (const bot of bots) await api("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
+      rmSync(resultFile, { force: true });
+      rmSync(callFile, { force: true });
     }
   });
 
