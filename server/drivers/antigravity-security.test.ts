@@ -1,4 +1,4 @@
-import { chmod, link, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import * as fs from "node:fs/promises";
 import { execFile } from "node:child_process";
 import * as os from "node:os";
@@ -65,6 +65,25 @@ describe.skipIf(process.platform === "win32")("isolated Antigravity credential a
     await expect(prepareAntigravityProfile({ instanceId: "fixture", runtime: f.runtime, profileDirectory })).rejects.toThrow(/canonical private/);
     expect((await stat(foreign)).mode).toBe(before.mode);
     await expect(stat(join(foreign, "missing-profile"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each([false, true])("rejects an ancestor replaced during canonicalization before foreign profile mutation (missing: %s)", async missing => {
+    const f = await fixture(), parent = join(f.directory, "parent"), retired = join(f.directory, "retired"), foreign = join(f.directory, "foreign");
+    await mkdir(parent, { mode: 0o700 }); await mkdir(foreign, { mode: 0o755 });
+    if (!missing) await mkdir(join(parent, "profile"), { mode: 0o700 });
+    const originalRealpath = fs.realpath; let foreignProfileMode: number | undefined;
+    vi.spyOn(fs, "realpath").mockImplementation((async path => {
+      if (String(path) === (missing ? parent : join(parent, "profile"))) {
+        await rename(parent, retired); await symlink(foreign, parent, "dir");
+        if (!missing) { await mkdir(join(foreign, "profile"), { mode: 0o755 }); foreignProfileMode = (await stat(join(foreign, "profile"))).mode; }
+      }
+      return originalRealpath(path);
+    }) as typeof fs.realpath);
+    const before = await stat(foreign);
+    await expect(prepareAntigravityProfile({ instanceId: "fixture", runtime: f.runtime, profileDirectory: join(parent, "profile") })).rejects.toThrow(/canonical private/);
+    expect((await stat(foreign)).mode).toBe(before.mode);
+    if (missing) await expect(stat(join(foreign, "profile"))).rejects.toMatchObject({ code: "ENOENT" });
+    else expect((await stat(join(foreign, "profile"))).mode).toBe(foreignProfileMode);
   });
 
   it("recovers after sixteen uncertain probes only when their exact process trees can be retired", async () => {

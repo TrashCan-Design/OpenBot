@@ -115,20 +115,29 @@ function readWindowsAcl(path: string): Promise<WindowsAclInfo> {
 }
 
 export async function canonicalAntigravityProfileDirectory(path: string, create = false): Promise<string> {
-  const directory = resolve(path), components = [directory];
+  const directory = resolve(path), components = [directory], checked: [string, Stats][] = [];
   while (dirname(components[0]) !== components[0]) components.unshift(dirname(components[0]));
-  let existing = components[0];
   for (const component of components) {
-    let stat = await fs.lstat(component).catch(error => { if (error?.code === "ENOENT") return undefined; throw error; });
-    if (!stat && create) {
-      await fs.mkdir(component, { mode: 0o700 }).catch(error => { if (error?.code !== "EEXIST") throw error; });
-      stat = await fs.lstat(component);
-    }
+    const stat = await fs.lstat(component).catch(error => { if (error?.code === "ENOENT") return undefined; throw error; });
     if (!stat) break;
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("A canonical private Antigravity CLI profile is required.");
-    existing = component;
+    checked.push([component, stat]);
   }
-  return join(await fs.realpath(existing), relative(existing, directory));
+  const [existing, before] = checked[checked.length - 1], canonical = await fs.realpath(existing);
+  for (const [component, expected] of [...checked, [canonical, before] as const]) {
+    const stat = await fs.lstat(component);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.dev !== expected.dev || stat.ino !== expected.ino) throw new Error("A canonical private Antigravity CLI profile is required.");
+  }
+  let target = canonical;
+  for (const component of components.slice(checked.length)) {
+    target = join(canonical, relative(existing, component));
+    if (create) {
+      await fs.mkdir(target, { mode: 0o700 }).catch(error => { if (error?.code !== "EEXIST") throw error; });
+      const stat = await fs.lstat(target);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("A canonical private Antigravity CLI profile is required.");
+    }
+  }
+  return target;
 }
 async function canonicalTokenPath(path: string): Promise<string> {
   const token = resolve(path), cli = basename(token) === "antigravity-oauth-token" && basename(dirname(token)) === "antigravity-cli" && basename(dirname(dirname(token))) === ".gemini";
