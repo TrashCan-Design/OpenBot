@@ -98,16 +98,16 @@ const windowsAclScript = [
   "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
   "$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
   "$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { @{ sid = $_.IdentityReference.Value; type = $_.AccessControlType.ToString(); rights = [int64]$_.FileSystemRights } })",
-  "$response = @{ me = $me; owner = $owner; rules = $rules } | ConvertTo-Json -Compress -Depth 4",
+  "$info = @{ me = $me; owner = $owner; rules = $rules }",
 ].join("; ");
 function windowsPowerShell(): string {
   return join(process.env.SystemRoot || process.env.WINDIR || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 }
 function readWindowsAcl(path: string): Promise<WindowsAclInfo> {
-  const script = "$ErrorActionPreference = 'Stop'; $p = $env:OPENBOT_ACL_PATH; " + windowsAclScript + "; $response";
+  const script = "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $p = $env:OPENBOT_ACL_PATH; " + windowsAclScript + "; $info | ConvertTo-Json -Compress -Depth 4";
   return new Promise((resolveAcl, rejectAcl) => {
     execFile(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
-      env: { ...process.env, OPENBOT_ACL_PATH: path }, windowsHide: true, timeout: 5_000, maxBuffer: 256 * 1024,
+      env: { ...process.env, OPENBOT_ACL_PATH: path }, windowsHide: true, timeout: 20_000, maxBuffer: 256 * 1024,
     }, (error, stdout) => {
       if (error) { rejectAcl(error); return; }
       try { resolveAcl(JSON.parse(stdout) as WindowsAclInfo); }
@@ -121,14 +121,16 @@ export async function withAntigravityProfileAcl<T>(paths: readonly string[], ope
   if (process.platform !== "win32" || inspectAcl) return operation(inspectAcl ?? readWindowsAcl);
   const script = [
     "$ErrorActionPreference = 'Stop'",
-    "$paths = @($env:OPENBOT_ACL_PATHS | ConvertFrom-Json)",
+    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+    "$rawPaths = ConvertFrom-Json -InputObject $env:OPENBOT_ACL_PATHS",
+    "[string[]]$paths = @(foreach ($path in $rawPaths) { [string]$path })",
     "while ($null -ne ($line = [Console]::ReadLine())) {",
     "if ($line -notmatch '^([0-9]+):([0-9]+)$') { throw 'path' }",
     "$request = [int]$Matches[1]; $index = [int]$Matches[2]",
     "if ($index -ge $paths.Count) { throw 'path' }",
     "$p = $paths[$index]",
     windowsAclScript,
-    "$response = @{ id = $request; info = ($response | ConvertFrom-Json) } | ConvertTo-Json -Compress -Depth 6",
+    "$response = @{ id = $request; info = $info } | ConvertTo-Json -Compress -Depth 6",
     "[Console]::Out.WriteLine($response)",
     "[Console]::Out.Flush()",
     "}",
@@ -138,7 +140,7 @@ export async function withAntigravityProfileAcl<T>(paths: readonly string[], ope
   let resolveExit!: (error: Error | null) => void;
   const exited = new Promise<Error | null>(resolve => { resolveExit = resolve; });
   const child = execFile(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
-    env: { ...process.env, OPENBOT_ACL_PATHS: JSON.stringify(paths) }, windowsHide: true, timeout: 5_000, maxBuffer: 256 * 1024,
+    env: { ...process.env, OPENBOT_ACL_PATHS: JSON.stringify(paths) }, windowsHide: true, timeout: 20_000, maxBuffer: 256 * 1024,
   }, error => {
     closed = true;
     if (remainder.length) failure ??= new Error("Invalid Antigravity ACL response.");
@@ -176,6 +178,9 @@ export async function withAntigravityProfileAcl<T>(paths: readonly string[], ope
     const error = await exited;
     if (error) throw error;
     return result;
+  } catch (error) {
+    child.kill();
+    throw error;
   } finally {
     child.stdin!.end();
     await exited;
