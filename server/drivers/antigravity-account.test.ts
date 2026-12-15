@@ -216,6 +216,36 @@ describe.skipIf(process.platform === "win32")("private CLI metadata child", () =
       await rm(f.home, { recursive: true });
     } finally { resume(); }
   });
+  it.skipIf(process.platform !== "linux").each([false, true])("requires final Linux group death proof after a disappearing snapshot (remains unverified: %s)", async remainsUnverified => {
+    const f = await fixture(), kill = procs.killCliTree, signal = process.kill;
+    let retiredPid: number | undefined, probes = 0;
+    const retirement = vi.spyOn(procs, "killCliTree").mockImplementation(async (child, timeout) => {
+      const stopped = await kill(child, timeout);
+      if (stopped) retiredPid = child.pid;
+      return stopped;
+    });
+    const probe = vi.spyOn(process, "kill").mockImplementation((pid, value) => {
+      if (pid === -Number(retiredPid) && value === 0 && (remainsUnverified || probes++ === 0)) return true;
+      return signal(pid, value);
+    });
+    const snapshot = vi.spyOn(procs, "linuxGroupOnlyExited").mockReturnValue(false);
+    try {
+      const result = await antigravityMetadata(f.tokenPath, f.options);
+      expect(snapshot).toHaveBeenCalled();
+      if (remainsUnverified) {
+        expect(result).toBeUndefined();
+        await expect(pauseAntigravityMetadata(f.tokenPath)).rejects.toThrow("retirement could not be verified");
+        expect(await antigravityMetadata(f.tokenPath, f.options)).toBeUndefined();
+        expect(await f.count()).toBe(1);
+      } else {
+        expect(result?.usage).toBeDefined();
+        expect(probes).toBeGreaterThan(1);
+      }
+    } finally {
+      retirement.mockRestore(); probe.mockRestore(); snapshot.mockRestore();
+      await invalidateAntigravityMetadata(f.tokenPath);
+    }
+  });
   it.each(["retained", "evicted", "paused"])("quarantines an unverified %s tree without consuming another account's slot and allows explicit cleanup", async kind => {
     const f = await fixture(), other = await fixture(); let now = 1000, injected = false;
     await f.command({ resist: true });

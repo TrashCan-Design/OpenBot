@@ -324,11 +324,18 @@ function runCli(state: State, file: string, env: NodeJS.ProcessEnv, home: string
     const retire = (): Promise<void> => {
       if (retirement) return retirement;
       const pending = (async () => {
-      const treeStopped = await killCliTree(child, process.platform === "win32" ? 2_000 : 250).catch(() => false);
+      const treeStopped = await killCliTree(child, process.platform === "win32" ? 2_000 : process.platform === "linux" ? 1_000 : 250).catch(() => false);
       let drain: NodeJS.Timeout | undefined;
-      await Promise.race([pipesClosed, new Promise<void>(resolve => { drain = setTimeout(resolve, 250); })]);
+      await Promise.race([pipesClosed, new Promise<void>(resolve => { drain = setTimeout(resolve, process.platform === "linux" ? 500 : 250); })]);
       clearTimeout(drain); clearTimeout(timeout);
-      const safe = treeStopped && closed && processGroupStopped(child.pid);
+      let safe = treeStopped && closed && processGroupStopped(child.pid);
+      if (!safe && treeStopped && closed && process.platform === "linux") {
+        const deadline = Date.now() + 500;
+        do {
+          await new Promise(resolve => setTimeout(resolve, Math.min(25, Math.max(0, deadline - Date.now()))));
+          safe = processGroupStopped(child.pid);
+        } while (!safe && Date.now() < deadline);
+      }
       if (safe || closed) { child.stdout.destroy(); child.stderr.destroy(); }
       if (safe) { state.running.delete(running); if (!state.running.size) state.unconfirmed = false; release(); }
       else state.unconfirmed = true;
