@@ -324,6 +324,23 @@ process.stdin.on('end',()=>{fs.writeFileSync(file('auth-closing'),'');const time
     await expect(controller.start({ executablePath: f.home + "/invalid\0", harnessPath: f.executable, source: "managed", version: "1.1.1" }, { directory: f.home, tokenPath: f.tokenPath, environment: { PATH: process.env.PATH } })).rejects.toThrow();
     expect((await antigravityMetadata(f.tokenPath, f.options))?.account).toBeDefined(); expect(await f.count()).toBe(2);
   });
+  it.each([false, true])("revokes metadata before its profile canonicalization completes (alias: %s)", async aliasCaller => {
+    const f = await fixture(), alias = join(f.base, "PROFIL~1"), requestedHome = aliasCaller ? alias : f.home;
+    const requestedToken = join(requestedHome, "antigravity-acp", "acp_token.json"), originalLstat = fs.lstat, originalRealpath = fs.realpath;
+    let release!: () => void, entered!: () => void, held = false;
+    const gate = new Promise<void>(resolve => { release = resolve; }), started = new Promise<void>(resolve => { entered = resolve; });
+    vi.spyOn(fs, "lstat").mockImplementation(((path, options) => originalLstat(String(path) === alias ? f.home : path, options)) as typeof fs.lstat);
+    vi.spyOn(fs, "realpath").mockImplementation((async (path, options) => {
+      if (String(path) === requestedHome && !held) { held = true; entered(); await gate; }
+      return originalRealpath(String(path) === alias ? f.home : path, options);
+    }) as typeof fs.realpath);
+    const pending = antigravityMetadata(requestedToken, f.options);
+    try { await started; await invalidateAntigravityMetadata(f.tokenPath); }
+    finally { release(); }
+    expect(await pending).toBeUndefined(); expect(await f.count()).toBe(0);
+    expect((await antigravityMetadata(f.tokenPath, f.options))?.account).toBeDefined(); expect(await f.count()).toBe(1);
+  });
+
   it("limits actual CLI children to two and never forks a queued revoked profile", async () => {
     const first = await fixture(), second = await fixture(), queued = await fixture();
     await first.command({ wait: true }); await second.command({ wait: true });

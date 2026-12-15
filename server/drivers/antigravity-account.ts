@@ -25,6 +25,7 @@ interface Entry { key: string; expires: number; result: Promise<AntigravityMetad
 interface State { epoch: number; entry?: Entry; running: Set<Running>; tokenPaths: Set<string>; unconfirmed?: boolean }
 const states = new Map<string, State>();
 const paused = new Map<string, number>();
+const pendingAdmissions = new Set<{ revoked: Set<string> }>();
 const retiring = new Map<string, Set<State>>();
 const MAX_BYTES = 64 * 1024;
 let activeChildren = 0;
@@ -294,7 +295,10 @@ async function retirementTokenPath(tokenPath: string): Promise<string> {
 
 /** Revokes metadata work before the owning profile's authentication files are removed or replaced. */
 export async function invalidateAntigravityMetadata(tokenPath: string): Promise<void> {
-  const path = await retirementTokenPath(tokenPath), state = states.get(path);
+  const admissions = [...pendingAdmissions], requested = resolve(tokenPath);
+  for (const admission of admissions) admission.revoked.add(requested);
+  const path = await retirementTokenPath(requested), state = states.get(path);
+  for (const admission of admissions) admission.revoked.add(path);
   const owned = new Set([...(state ? [state] : []), ...retiring.get(path) ?? []]);
   await Promise.all([...owned].map(held => retireState(path, held)));
 }
@@ -309,8 +313,11 @@ export async function pauseAntigravityMetadata(tokenPath: string): Promise<() =>
 }
 
 export async function antigravityMetadata(tokenPath: string, options: AntigravityMetadataOptions = {}): Promise<AntigravityMetadata | undefined> {
-  const path = await canonicalTokenPath(tokenPath).catch(() => undefined), now = options.now ?? Date.now;
-  if (!path) return;
+  const requested = resolve(tokenPath), admission = { revoked: new Set<string>() };
+  pendingAdmissions.add(admission);
+  const path = await canonicalTokenPath(requested).catch(() => undefined), now = options.now ?? Date.now;
+  pendingAdmissions.delete(admission);
+  if (!path || admission.revoked.has(requested) || admission.revoked.has(path)) return;
   if (paused.has(path) || retiring.has(path) || options.current?.() === false) return;
   let state = states.get(path), retirement: Promise<void> | undefined;
   if (!state) {
