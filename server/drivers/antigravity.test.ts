@@ -427,7 +427,7 @@ describe("official Antigravity runtime", () => {
     expect(antigravityPermissionMode(true, "ask", ["default", "auto_edit", "yolo"])).toBe("yolo");
   });
   function embeddedCli(name = "Antigravity ACP Server") {
-    const directory = realpathSync(mkdtempSync(join(tmpdir(), "omb-antigravity-cli-"))); scratch.push(directory);
+    const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "omb-antigravity-cli-"))); scratch.push(directory);
     const executable = join(directory, "agy");
     writeFileSync(executable, `#!${process.execPath}
 const fs=require('node:fs'),path=require('node:path'),rl=require('node:readline').createInterface({input:process.stdin});
@@ -684,7 +684,7 @@ rl.on('line',line=>{const request=JSON.parse(line);const result=request.method==
   }, 20_000);
 
   it("rejects a download redirected to insecure HTTP", async () => {
-    const baseDir = realpathSync(mkdtempSync(join(tmpdir(), "omb-antigravity-insecure-")));
+    const baseDir = realpathSync.native(mkdtempSync(join(tmpdir(), "omb-antigravity-insecure-")));
     scratch.push(baseDir);
     const asset: AntigravityReleaseAsset = {
       version: "insecure-test",
@@ -704,7 +704,7 @@ rl.on('line',line=>{const request=JSON.parse(line);const result=request.method==
   });
 
   it("coalesces, verifies, extracts, and reuses a pinned download without touching another install", async () => {
-    const baseDir = realpathSync(mkdtempSync(join(tmpdir(), "omb-antigravity-install-")));
+    const baseDir = realpathSync.native(mkdtempSync(join(tmpdir(), "omb-antigravity-install-")));
     scratch.push(baseDir);
     const versions = join(baseDir, "tools", "antigravity-acp", `${process.platform}-${process.arch}`, "versions");
     const otherStaging = join(versions, ".install-other-active", "runtime");

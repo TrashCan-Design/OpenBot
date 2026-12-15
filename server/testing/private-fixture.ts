@@ -31,6 +31,6 @@ function privateFixturePath(path: string, kind: "Directory" | "File"): void {
   ].join("; ");
   execFileSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], {
     env: { ...process.env, OPENBOT_TEST_PRIVATE_PATH: path },
-    windowsHide: true, timeout: 5_000, stdio: "pipe",
+    windowsHide: true, timeout: 20_000, stdio: "pipe",
   });
 }
