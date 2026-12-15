@@ -8,7 +8,7 @@ import { DATA_DIR, ensureDirs } from "../config.ts";
 import { TurnNotStartedError, type ProviderInstance } from "../contracts.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
-import { privateFixtureDirectory } from "../testing/private-fixture.ts";
+import { privateFixtureDirectory, privateFixtureFile } from "../testing/private-fixture.ts";
 import * as procs from "../procs.ts";
 import * as envPath from "../env-path.ts";
 import * as managedRuntime from "./antigravity-runtime.ts";
@@ -195,8 +195,10 @@ describe("Antigravity sign-in lifecycle", () => {
     const fake = fakeRuntime();
     const instanceId = "antigravity-revalidation-clears-account";
     const tokenDirectory = join(antigravityProfileDirectory(instanceId), "antigravity-acp");
-    mkdirSync(tokenDirectory, { recursive: true });
+    privateFixtureDirectory(dirname(tokenDirectory));
+    privateFixtureDirectory(tokenDirectory);
     writeFileSync(join(tokenDirectory, "acp_token.json"), "{}", { mode: 0o600 });
+    privateFixtureFile(join(tokenDirectory, "acp_token.json"));
     const metadata = vi.spyOn(accountMetadata, "antigravityMetadata")
       .mockResolvedValueOnce({ account: { email: "active@example.test", method: "login" }, usage: { groups: [] } })
       .mockResolvedValueOnce(undefined);
@@ -222,8 +224,10 @@ describe("Antigravity sign-in lifecycle", () => {
     const fake = fakeRuntime();
     const instanceId = "antigravity-refresh-abort";
     const tokenDirectory = join(antigravityProfileDirectory(instanceId), "antigravity-acp");
-    mkdirSync(tokenDirectory, { recursive: true });
+    privateFixtureDirectory(dirname(tokenDirectory));
+    privateFixtureDirectory(tokenDirectory);
     writeFileSync(join(tokenDirectory, "acp_token.json"), "{}", { mode: 0o600 });
+    privateFixtureFile(join(tokenDirectory, "acp_token.json"));
     const spawned = vi.spyOn(procs, "spawnCli");
     const instance = await AntigravityDriver.create({
       instanceId,
@@ -658,7 +662,10 @@ rl.on('line',line=>{const request=JSON.parse(line);const result=request.method==
     const runtime = await resolveAntigravityRuntime(fake.executable);
     const input = { instanceId: "persistent", runtime, baseEnv: {}, baseDir: fake.directory };
     const before = await prepareAntigravityProfile(input);
+    privateFixtureDirectory(before.directory);
+    privateFixtureDirectory(dirname(before.tokenPath));
     writeFileSync(before.tokenPath, '{"fixture":"existing-login"}', { mode: 0o600 });
+    privateFixtureFile(before.tokenPath);
     const after = await prepareAntigravityProfile({ ...input, runtime: { ...runtime, version: "new-version" } });
     expect(after.tokenPath).toBe(before.tokenPath);
     expect(readFileSync(after.tokenPath, "utf8")).toBe('{"fixture":"existing-login"}');
@@ -917,8 +924,10 @@ describe("Antigravity driver over shared ACP", () => {
     const dump = join(fake.directory, "dump.json");
     const instanceId = "antigravity-work";
     const tokenDirectory = join(antigravityProfileDirectory(instanceId), "antigravity-acp");
-    mkdirSync(tokenDirectory, { recursive: true });
+    privateFixtureDirectory(dirname(tokenDirectory));
+    privateFixtureDirectory(tokenDirectory);
     writeFileSync(join(tokenDirectory, "acp_token.json"), "{}", { mode: 0o600 });
+    privateFixtureFile(join(tokenDirectory, "acp_token.json"));
     instance = await AntigravityDriver.create({
       instanceId,
       displayName: "Antigravity Work",
@@ -988,8 +997,10 @@ describe("Antigravity driver over shared ACP", () => {
     const fake = fakeRuntime();
     const dump = join(fake.directory, "dump.json");
     const tokenDirectory = join(antigravityProfileDirectory(instanceId), "antigravity-acp");
-    mkdirSync(tokenDirectory, { recursive: true });
+    privateFixtureDirectory(dirname(tokenDirectory));
+    privateFixtureDirectory(tokenDirectory);
     writeFileSync(join(tokenDirectory, "acp_token.json"), "{}", { mode: 0o600 });
+    privateFixtureFile(join(tokenDirectory, "acp_token.json"));
     instance = await AntigravityDriver.create({
       instanceId,
       displayName: "Antigravity",
@@ -1061,8 +1072,10 @@ describe("Antigravity driver over shared ACP", () => {
     const launches = join(fake.directory, "launches");
     const instanceId = "antigravity-pooled";
     const tokenDirectory = join(antigravityProfileDirectory(instanceId), "antigravity-acp");
-    mkdirSync(tokenDirectory, { recursive: true });
+    privateFixtureDirectory(dirname(tokenDirectory));
+    privateFixtureDirectory(tokenDirectory);
     writeFileSync(join(tokenDirectory, "acp_token.json"), "{}", { mode: 0o600 });
+    privateFixtureFile(join(tokenDirectory, "acp_token.json"));
     instance = await AntigravityDriver.create({
       instanceId,
       displayName: "Antigravity",
@@ -1105,8 +1118,10 @@ describe("Antigravity driver over shared ACP", () => {
     const dump = join(fake.directory, "dump.json");
     const instanceId = "antigravity-unavailable";
     const tokenDirectory = join(antigravityProfileDirectory(instanceId), "antigravity-acp");
-    mkdirSync(tokenDirectory, { recursive: true });
+    privateFixtureDirectory(dirname(tokenDirectory));
+    privateFixtureDirectory(tokenDirectory);
     writeFileSync(join(tokenDirectory, "acp_token.json"), "{}", { mode: 0o600 });
+    privateFixtureFile(join(tokenDirectory, "acp_token.json"));
     instance = await AntigravityDriver.create({
       instanceId,
       displayName: "Antigravity",
@@ -1143,8 +1158,10 @@ describe("Antigravity driver over shared ACP", () => {
     const fake = fakeRuntime();
     const instanceId = "antigravity-unconfirmed-mode";
     const tokenDirectory = join(antigravityProfileDirectory(instanceId), "antigravity-acp");
-    mkdirSync(tokenDirectory, { recursive: true });
+    privateFixtureDirectory(dirname(tokenDirectory));
+    privateFixtureDirectory(tokenDirectory);
     writeFileSync(join(tokenDirectory, "acp_token.json"), "{}", { mode: 0o600 });
+    privateFixtureFile(join(tokenDirectory, "acp_token.json"));
     instance = await AntigravityDriver.create({
       instanceId,
       displayName: undefined,
@@ -1176,8 +1193,10 @@ describe("Antigravity driver over shared ACP", () => {
     const fake = fakeRuntime();
     const instanceId = "antigravity-unadvertised-mode";
     const tokenDirectory = join(antigravityProfileDirectory(instanceId), "antigravity-acp");
-    mkdirSync(tokenDirectory, { recursive: true });
+    privateFixtureDirectory(dirname(tokenDirectory));
+    privateFixtureDirectory(tokenDirectory);
     writeFileSync(join(tokenDirectory, "acp_token.json"), "{}", { mode: 0o600 });
+    privateFixtureFile(join(tokenDirectory, "acp_token.json"));
     instance = await AntigravityDriver.create({
       instanceId,
       displayName: undefined,
@@ -1207,8 +1226,10 @@ describe("Antigravity driver over shared ACP", () => {
     const launches = join(fake.directory, "launches");
     const instanceId = "antigravity-mode-per-turn";
     const tokenDirectory = join(antigravityProfileDirectory(instanceId), "antigravity-acp");
-    mkdirSync(tokenDirectory, { recursive: true });
+    privateFixtureDirectory(dirname(tokenDirectory));
+    privateFixtureDirectory(tokenDirectory);
     writeFileSync(join(tokenDirectory, "acp_token.json"), "{}", { mode: 0o600 });
+    privateFixtureFile(join(tokenDirectory, "acp_token.json"));
     instance = await AntigravityDriver.create({
       instanceId,
       displayName: "Antigravity",
@@ -1260,8 +1281,10 @@ describe("Antigravity driver over shared ACP", () => {
       const modeAck = join(fake.directory, "mode-ack");
       const instanceId = `antigravity-unconfirmed-downgrade-${answer}`;
       const tokenDirectory = join(antigravityProfileDirectory(instanceId), "antigravity-acp");
-      mkdirSync(tokenDirectory, { recursive: true });
+      privateFixtureDirectory(dirname(tokenDirectory));
+      privateFixtureDirectory(tokenDirectory);
       writeFileSync(join(tokenDirectory, "acp_token.json"), "{}", { mode: 0o600 });
+      privateFixtureFile(join(tokenDirectory, "acp_token.json"));
       instance = await AntigravityDriver.create({
         instanceId,
         displayName: "Antigravity",
@@ -1328,8 +1351,10 @@ describe("Antigravity driver over shared ACP", () => {
     if (commandInput) mkdirSync(commandCwd);
     const instanceId = "antigravity-question";
     const tokenDirectory = join(antigravityProfileDirectory(instanceId), "antigravity-acp");
-    mkdirSync(tokenDirectory, { recursive: true });
+    privateFixtureDirectory(dirname(tokenDirectory));
+    privateFixtureDirectory(tokenDirectory);
     writeFileSync(join(tokenDirectory, "acp_token.json"), "{}", { mode: 0o600 });
+    privateFixtureFile(join(tokenDirectory, "acp_token.json"));
     instance = await AntigravityDriver.create({
       instanceId,
       displayName: undefined,

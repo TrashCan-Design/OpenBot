@@ -3,12 +3,12 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { verificationServerEnvironment } from "../scripts/control-omb.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
-import { privateFixtureDirectory } from "./testing/private-fixture.ts";
+import { privateFixtureDirectory, privateFixtureFile } from "./testing/private-fixture.ts";
 import { freePortBlock } from "./testing/ports.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -48,8 +48,10 @@ process.env.FAKE_ACP_AGENT_NAME = "Google Antigravity";
 await import(${JSON.stringify(pathToFileURL(join(ROOT, "server/testing/fake-acp-cli.ts")).href)});
 `, { mode: 0o755 });
   copyFileSync(cli, join(home, process.platform === "win32" ? "localharness_external.exe" : "localharness_external"));
-  mkdirSync(join(tokenPath("google-original"), ".."), { recursive: true });
+  privateFixtureDirectory(dirname(dirname(tokenPath("google-original"))));
+  privateFixtureDirectory(dirname(tokenPath("google-original")));
   writeFileSync(tokenPath("google-original"), "{}", { mode: 0o600 });
+  privateFixtureFile(tokenPath("google-original"));
   writeFileSync(join(home, "config.json"), JSON.stringify({ instances: {
     fixture: { driver: "claudeAgent", config: { cli: join(ROOT, "server/testing/fake-claude-cli.ts") } },
     "google-original": { driver: "antigravityAgent", displayName: "Original Google", config: { cli, fullAuto: true }, environment: { GOOGLE_API_KEY: "synthetic-do-not-copy" } },
@@ -95,7 +97,10 @@ it("adds independent accounts, switches a bot between their models, and preserve
   for (const id of ids) {
     expect(saved.instances[id].config).toEqual({ cli });
     expect(saved.instances[id]).not.toHaveProperty("environment");
+    privateFixtureDirectory(dirname(dirname(tokenPath(id))));
+    privateFixtureDirectory(dirname(tokenPath(id)));
     writeFileSync(tokenPath(id), "{}", { mode: 0o600 }); // Synthetic sign-in, never a Google token.
+    privateFixtureFile(tokenPath(id));
     expect((await api("POST", `/api/instances/${id}/refresh-models`, {})).status).toBe(200);
   }
   const created = await api("POST", "/api/bots", { name: "Google switch fixture", modelSelection: { instanceId: ids[0], model: "gemini-fixture" }, requireAvailableModel: true });
@@ -119,8 +124,10 @@ it("removes an unused added account but never the original Antigravity account",
   const created = await api("POST", "/api/instances/antigravity-accounts", { displayName: "Remove me", sourceInstanceId: "google-original" });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   const id = created.body.instanceId as string;
-  mkdirSync(join(tokenPath(id), ".."), { recursive: true });
+  privateFixtureDirectory(dirname(dirname(tokenPath(id))));
+  privateFixtureDirectory(dirname(tokenPath(id)));
   writeFileSync(tokenPath(id), JSON.stringify({ refresh_token: "synthetic-removed" }));
+  privateFixtureFile(tokenPath(id));
   expect((await api("DELETE", "/api/instances/google-original")).status).toBe(400);
   const removed = await api("DELETE", `/api/instances/${id}`);
   expect(removed.status, JSON.stringify(removed.body)).toBe(200);

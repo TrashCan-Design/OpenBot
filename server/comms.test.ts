@@ -12,7 +12,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ENVELOPE_MARK } from "./runtime/envelope.ts";
 import { mentionedBots, normalizeGroupDefaultResponder, roomResponders } from "./store.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
-import { privateFixtureDirectory } from "./testing/private-fixture.ts";
+import { privateFixtureDirectory, privateFixtureFile } from "./testing/private-fixture.ts";
 import { readHandoffs } from "./testing/handoff-rows.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -216,8 +216,11 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
       createHash("sha256").update("geminiAsker").digest("hex"),
       "antigravity-acp",
     );
-    mkdirSync(antigravityProfile, { recursive: true });
-    writeFileSync(join(antigravityProfile, "acp_token.json"), "{}\n", { mode: 0o600 });
+    privateFixtureDirectory(dirname(antigravityProfile));
+    privateFixtureDirectory(antigravityProfile);
+    const antigravityToken = join(antigravityProfile, "acp_token.json");
+    writeFileSync(antigravityToken, "{}\n", { mode: 0o600 });
+    privateFixtureFile(antigravityToken);
     compat = createServer(async (req, res) => {
       for await (const _ of req) {}
       if (req.url?.endsWith("/models")) {
