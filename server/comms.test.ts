@@ -191,7 +191,7 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
 
   beforeAll(async () => {
     chmodSync(FAKE_CLI, 0o755);
-    home = realpathSync(mkdtempSync(join(tmpdir(), "omb-comms-test-")));
+    home = realpathSync.native(mkdtempSync(join(tmpdir(), "omb-comms-test-")));
     privateFixtureDirectory(home);
     gateFile = join(home, "helper-gate");
     holdFile = join(home, "helper-hold");

@@ -48,7 +48,7 @@ const FAKE_ACP = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", 
 const scratch: string[] = [];
 
 function fakeRuntime(startupDelayMs = 0): { directory: string; executable: string; harness: string } {
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), "omb-antigravity-acp-")));
+  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "omb-antigravity-acp-")));
   scratch.push(directory);
   privateFixtureDirectory(directory);
   const executable = join(directory, "fake-antigravity.ts");
@@ -239,7 +239,7 @@ describe("Antigravity sign-in lifecycle", () => {
     const refreshing = instance.refreshModels!();
     await vi.waitFor(() => {
       expect(spawned).toHaveBeenCalledTimes(1);
-    });
+    }, { timeout: process.platform === "win32" ? 10_000 : 1_000 });
     const child = spawned.mock.results[0]!.value;
     await instance.dispose();
     await refreshing;

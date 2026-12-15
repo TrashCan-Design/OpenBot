@@ -7,7 +7,7 @@ import { afterAll, afterEach } from "vitest";
 
 import { removeTempDir } from "./cleanup.ts";
 
-const home = realpathSync(mkdtempSync(join(tmpdir(), "omb-test-home-")));
+const home = realpathSync.native(mkdtempSync(join(tmpdir(), "omb-test-home-")));
 process.env.HOME = home;
 process.env.USERPROFILE = home;
 // OMB_DATA_DIR must never escape the throwaway home the suite deletes.

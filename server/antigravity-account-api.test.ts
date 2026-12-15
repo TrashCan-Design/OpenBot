@@ -26,7 +26,7 @@ async function launch(port: number) {
   const log = openSync(logPath, "a", 0o600);
   try {
     child = spawn(process.execPath, ["--experimental-strip-types", join(ROOT, "server/index.ts")], {
-      cwd: ROOT, env: verificationServerEnvironment({}, home, port), stdio: ["ignore", log, log],
+      cwd: ROOT, env: verificationServerEnvironment(process.env, home, port), stdio: ["ignore", log, log],
     });
   } finally { closeSync(log); }
   await vi.waitFor(async () => {
@@ -35,7 +35,7 @@ async function launch(port: number) {
   }, { timeout: 20_000, interval: 100 });
 }
 beforeAll(async () => {
-  home = realpathSync(mkdtempSync(join(tmpdir(), "omb-google-accounts-")));
+  home = realpathSync.native(mkdtempSync(join(tmpdir(), "omb-google-accounts-")));
   privateFixtureDirectory(home);
   mkdirSync(join(home, "tmp"));
   const port = await freePortBlock([0, 1]); base = `http://127.0.0.1:${port}`;
