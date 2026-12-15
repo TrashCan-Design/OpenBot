@@ -127,7 +127,7 @@ describe("platform-injected Windows ACL policy (native Windows unqualified)", ()
     await writeFile(original.tokenPath, "synthetic", { mode: 0o600 });
     const originalLstat = fs.lstat, originalRealpath = fs.realpath;
     vi.spyOn(fs, "lstat").mockImplementation(((path, options) => originalLstat(String(path) === alias ? original.directory : path, options)) as typeof fs.lstat);
-    vi.spyOn(fs, "realpath").mockImplementation(((path, options) => originalRealpath(String(path) === alias ? original.directory : path, options)) as typeof fs.realpath);
+    vi.spyOn(fs, "realpath").mockImplementation(((path) => originalRealpath(String(path) === alias ? original.directory : path)) as typeof fs.realpath);
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     const profile = await prepareAntigravityProfile({ instanceId: "fixture", runtime: f.runtime, profileDirectory: alias, platform: "linux", baseEnv: {}, inspectWindowsAcl: async () => privateAcl });
     expect(profile.directory).toBe(original.directory);

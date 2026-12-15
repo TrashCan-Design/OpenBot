@@ -83,7 +83,7 @@ describe.skipIf(process.platform === "win32")("private CLI metadata child", () =
     const aliasToken = cli ? join(alias, ".gemini", "antigravity-cli", "antigravity-oauth-token") : join(alias, "antigravity-acp", "acp_token.json");
     const originalLstat = fs.lstat, originalRealpath = fs.realpath;
     vi.spyOn(fs, "lstat").mockImplementation(((path, options) => originalLstat(String(path) === alias ? f.home : path, options)) as typeof fs.lstat);
-    vi.spyOn(fs, "realpath").mockImplementation(((path, options) => originalRealpath(String(path) === alias ? f.home : path, options)) as typeof fs.realpath);
+    vi.spyOn(fs, "realpath").mockImplementation(((path) => originalRealpath(String(path) === alias ? f.home : path)) as typeof fs.realpath);
     const token = await readFile(f.tokenPath, "utf8"), cliToken = await readFile(f.cliToken, "utf8");
     const first = await antigravityMetadata(aliasToken, f.options);
     expect(first?.account?.email).toBe("fixture@example.test");
@@ -330,9 +330,9 @@ process.stdin.on('end',()=>{fs.writeFileSync(file('auth-closing'),'');const time
     let release!: () => void, entered!: () => void, held = false;
     const gate = new Promise<void>(resolve => { release = resolve; }), started = new Promise<void>(resolve => { entered = resolve; });
     vi.spyOn(fs, "lstat").mockImplementation(((path, options) => originalLstat(String(path) === alias ? f.home : path, options)) as typeof fs.lstat);
-    vi.spyOn(fs, "realpath").mockImplementation((async (path, options) => {
+    vi.spyOn(fs, "realpath").mockImplementation((async path => {
       if (String(path) === requestedHome && !held) { held = true; entered(); await gate; }
-      return originalRealpath(String(path) === alias ? f.home : path, options);
+      return originalRealpath(String(path) === alias ? f.home : path);
     }) as typeof fs.realpath);
     const pending = antigravityMetadata(requestedToken, f.options);
     try { await started; await invalidateAntigravityMetadata(f.tokenPath); }
