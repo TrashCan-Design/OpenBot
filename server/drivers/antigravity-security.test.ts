@@ -127,6 +127,33 @@ describe("platform-injected Windows ACL policy (native Windows unqualified)", ()
 
 interface NativeAclSnapshot extends WindowsAclInfo { sddl: string }
 
+function sddlForRestoreComparison(sddl: string): string {
+  // Windows records automatic DACL inheritance as AI separately from ACEs and protection: https://learn.microsoft.com/windows/win32/secauthz/security-descriptor-string-format
+  return sddl.replace(/^([^()]*)D:AI\(/, "$1D:(");
+}
+
+describe("native Windows ACL restore comparison", () => {
+  const sddl = "O:SYG:BAD:(D;OICI;FW;;;WD)(OA;ID;FR;11111111-1111-1111-1111-111111111111;;SY)(A;;FA;;;BA)";
+  it("accepts only the added auto-inherited marker on an otherwise identical unprotected DACL", () => {
+    expect(sddlForRestoreComparison(sddl.replace("D:(", "D:AI("))).toBe(sddlForRestoreComparison(sddl));
+  });
+  it.each([
+    ["owner", sddl.replace("O:SY", "O:BA")], ["group", sddl.replace("G:BA", "G:SY")],
+    ["ACE type", sddl.replace("(D;", "(A;")], ["ACE flags", sddl.replace(";OICI;", ";CI;")],
+    ["rights", sddl.replace(";FW;", ";FR;")], ["trustee", sddl.replace(";;;WD)", ";;;AU)")],
+    ["object GUID", sddl.replace("11111111-", "22222222-")],
+    ["ACE order", sddl.replace("(A;;FA;;;BA)", "").replace("D:(", "D:(A;;FA;;;BA)(")],
+    ["protected DACL", sddl.replace("D:(", "D:P(")], ["inheritance request", sddl.replace("D:(", "D:AR(")],
+    ["protected auto-inherited DACL", sddl.replace("D:(", "D:PAI(")],
+  ])("retains a difference in %s", (_difference, changed) => {
+    expect(sddlForRestoreComparison(changed)).not.toBe(sddlForRestoreComparison(sddl));
+  });
+  it("preserves SACL markers and D:AI text inside conditional ACEs", () => {
+    const conditional = 'O:SYG:BAD:(XA;;FR;;;WD;(@User.note == "D:AI("))S:AI(AU;SA;FR;;;WD)';
+    expect(sddlForRestoreComparison(conditional)).toBe(conditional);
+  });
+});
+
 async function nativeWindowsAcl(path: string, action: "read" | "private" | "grant" | "restore", rights = "", sddl = ""): Promise<NativeAclSnapshot> {
   const powershell = join(process.env.SystemRoot || process.env.WINDIR || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const script = [
@@ -173,7 +200,7 @@ async function withNativeWindowsAclFixture(run: (fixture: { directory: string; p
     const sddl = originals.get(path);
     expect(sddl).toBeDefined();
     await nativeWindowsAcl(path, "restore", "", sddl!);
-    expect((await nativeWindowsAcl(path, "read")).sddl).toBe(sddl);
+    expect(sddlForRestoreComparison((await nativeWindowsAcl(path, "read")).sddl)).toBe(sddlForRestoreComparison(sddl!));
   };
   const errors: unknown[] = [];
   try {
