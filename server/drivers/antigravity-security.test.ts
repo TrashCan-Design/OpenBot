@@ -132,7 +132,8 @@ async function nativeWindowsAcl(path: string, action: "read" | "private" | "gran
   const script = [
     "$ErrorActionPreference = 'Stop'",
     "$path = $env:OPENBOT_TEST_ACL_PATH",
-    "$acl = Get-Acl -LiteralPath $path",
+    "$directory = [System.IO.Directory]::Exists($path)",
+    "$acl = if ($directory) { [System.IO.Directory]::GetAccessControl($path) } else { [System.IO.File]::GetAccessControl($path) }",
     "$sections = [System.Security.AccessControl.AccessControlSections]'Access,Owner,Group'",
     "$sddl = $acl.GetSecurityDescriptorSddlForm($sections)",
     "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User",
@@ -140,7 +141,7 @@ async function nativeWindowsAcl(path: string, action: "read" | "private" | "gran
       "$acl.SetAccessRuleProtection($true, $false); " +
       "@($acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier])) | ForEach-Object { $acl.RemoveAccessRuleSpecific($_) }; " +
       "$acl.SetOwner($me); " +
-      "$inherit = if ((Get-Item -LiteralPath $path).PSIsContainer) { [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' } else { [System.Security.AccessControl.InheritanceFlags]::None }; " +
+      "$inherit = if ($directory) { [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' } else { [System.Security.AccessControl.InheritanceFlags]::None }; " +
       "$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($me, [System.Security.AccessControl.FileSystemRights]::FullControl, $inherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)) " +
       "} elseif ($env:OPENBOT_TEST_ACL_ACTION -eq 'grant') { " +
       "$users = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'); " +
@@ -148,8 +149,8 @@ async function nativeWindowsAcl(path: string, action: "read" | "private" | "gran
       "$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($users, $rights, [System.Security.AccessControl.AccessControlType]::Allow)) " +
       "} elseif ($env:OPENBOT_TEST_ACL_ACTION -eq 'restore') { $acl.SetSecurityDescriptorSddlForm($env:OPENBOT_TEST_ACL_SDDL, $sections) " +
       "} elseif ($env:OPENBOT_TEST_ACL_ACTION -ne 'read') { throw 'Unsupported fixture ACL action' }",
-    "if ($env:OPENBOT_TEST_ACL_ACTION -ne 'read') { Set-Acl -LiteralPath $path -AclObject $acl }",
-    "$current = Get-Acl -LiteralPath $path",
+    "if ($env:OPENBOT_TEST_ACL_ACTION -ne 'read') { if ($directory) { [System.IO.Directory]::SetAccessControl($path, $acl) } else { [System.IO.File]::SetAccessControl($path, $acl) } }",
+    "$current = if ($directory) { [System.IO.Directory]::GetAccessControl($path) } else { [System.IO.File]::GetAccessControl($path) }",
     "$rules = @($current.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { @{ sid = $_.IdentityReference.Value; type = $_.AccessControlType.ToString(); rights = [int64]$_.FileSystemRights } })",
     "@{ sddl = $sddl; me = $me.Value; owner = $current.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; rules = $rules } | ConvertTo-Json -Compress -Depth 4",
   ].join("; ");
@@ -162,6 +163,7 @@ async function nativeWindowsAcl(path: string, action: "read" | "private" | "gran
 
 async function withNativeWindowsAclFixture(run: (fixture: { directory: string; protect(path: string): Promise<void> }) => Promise<void>) {
   const directory = await mkdtemp(join(await realpath(os.tmpdir()), "omb-agy-native-acl-"));
+  vi.stubEnv("PSModulePath", join(directory, "unavailable-modules"));
   const originals = new Map<string, string>();
   const protect = async (path: string) => {
     if (!originals.has(path)) originals.set(path, (await nativeWindowsAcl(path, "read")).sddl);

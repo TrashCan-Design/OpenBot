@@ -97,7 +97,7 @@ function readWindowsAcl(path: string): Promise<WindowsAclInfo> {
     "$p = $env:OPENBOT_ACL_PATH",
     "$item = Get-Item -LiteralPath $p -Force",
     "if ($item.LinkType) { throw 'link' }",
-    "$acl = Get-Acl -LiteralPath $p",
+    "$acl = if ($item.PSIsContainer) { [System.IO.Directory]::GetAccessControl($p) } else { [System.IO.File]::GetAccessControl($p) }",
     "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
     "$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
     "$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { @{ sid = $_.IdentityReference.Value; type = $_.AccessControlType.ToString(); rights = [int64]$_.FileSystemRights } })",
