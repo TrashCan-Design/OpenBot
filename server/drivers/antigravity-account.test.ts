@@ -1,4 +1,5 @@
-import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +7,8 @@ import { distrustHomePrograms } from "../bot-box/program-trust.ts";
 import * as procs from "../procs.ts";
 import { AntigravityAcpClient, AntigravityAuthController, antigravityProfileDirectory, removeAntigravityProfile } from "./antigravity-acp.ts";
 import { antigravityAccount, antigravityMetadata, invalidateAntigravityMetadata, isWindowsAclPrivate, parseAntigravityCliUsage, pauseAntigravityMetadata } from "./antigravity-account.ts";
+
+vi.mock("node:fs/promises", async importOriginal => ({ ...await importOriginal<typeof import("node:fs/promises")>() }));
 
 const folders: string[] = [], tokens: string[] = [];
 const reply = { status: "SUCCESS", num_turns: 0, command: { name: "usage", data: { groups: [{ name: "Gemini Models", buckets: [
@@ -73,6 +76,35 @@ describe.skipIf(process.platform === "win32")("private CLI metadata child", () =
     expect(first).toEqual({ account: { email: "fixture@example.test", method: "login" }, usage: parseAntigravityCliUsage(reply) });
     expect(second).toEqual(first); expect(await f.count()).toBe(1);
     await rm(f.cliToken); expect(await antigravityMetadata(f.cliToken, f.options)).toBeUndefined(); expect(await f.count()).toBe(1);
+  });
+
+  it.each([false, true])("shares metadata admission and revocation across non-link profile aliases (CLI: %s)", async cli => {
+    const f = await fixture(), alias = join(f.base, "PROFIL~1"), canonicalToken = cli ? f.cliToken : f.tokenPath;
+    const aliasToken = cli ? join(alias, ".gemini", "antigravity-cli", "antigravity-oauth-token") : join(alias, "antigravity-acp", "acp_token.json");
+    const originalLstat = fs.lstat, originalRealpath = fs.realpath;
+    vi.spyOn(fs, "lstat").mockImplementation(((path, options) => originalLstat(String(path) === alias ? f.home : path, options)) as typeof fs.lstat);
+    vi.spyOn(fs, "realpath").mockImplementation(((path, options) => originalRealpath(String(path) === alias ? f.home : path, options)) as typeof fs.realpath);
+    const token = await readFile(f.tokenPath, "utf8"), cliToken = await readFile(f.cliToken, "utf8");
+    const first = await antigravityMetadata(aliasToken, f.options);
+    expect(first?.account?.email).toBe("fixture@example.test");
+    expect(await antigravityMetadata(canonicalToken, f.options)).toEqual(first);
+    expect(await f.count()).toBe(1);
+    expect(JSON.parse(await readFile(join(f.home, "observed.json"), "utf8"))).toMatchObject({ home: f.home, profile: f.home });
+    const resume = await pauseAntigravityMetadata(aliasToken);
+    try { expect(await antigravityMetadata(canonicalToken, f.options)).toBeUndefined(); }
+    finally { resume(); }
+    expect(await antigravityMetadata(canonicalToken, f.options)).toEqual(first);
+    expect(await f.count()).toBe(2);
+    await invalidateAntigravityMetadata(aliasToken);
+    expect(await antigravityMetadata(canonicalToken, f.options)).toEqual(first);
+    expect(await f.count()).toBe(3);
+    expect(await readFile(f.tokenPath, "utf8")).toBe(token); expect(await readFile(f.cliToken, "utf8")).toBe(cliToken);
+    await invalidateAntigravityMetadata(aliasToken); await f.command({ wait: true });
+    const pending = antigravityMetadata(aliasToken, f.options); await f.entered();
+    const retired = join(f.base, "retired-profile"); await rename(f.home, retired); await symlink(retired, f.home, "dir");
+    expect(await antigravityMetadata(aliasToken, f.options)).toBeUndefined();
+    await invalidateAntigravityMetadata(aliasToken);
+    expect(await pending).toBeUndefined(); expect(await f.count()).toBe(4);
   });
 
   it("retires embedded CLI metadata before deleting its owning account profile", async () => {

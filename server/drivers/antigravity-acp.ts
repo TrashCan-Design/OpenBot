@@ -1,4 +1,4 @@
-import { antigravityPrivateRead, antigravityPrivateStat, antigravityTokenPath, invalidateAntigravityMetadata, pauseAntigravityMetadata, type WindowsAclInfo } from "./antigravity-account.ts";
+import { canonicalAntigravityProfileDirectory, antigravityPrivateRead, antigravityPrivateStat, antigravityTokenPath, invalidateAntigravityMetadata, pauseAntigravityMetadata, type WindowsAclInfo } from "./antigravity-account.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
@@ -145,7 +145,7 @@ export async function prepareAntigravityProfile(input: {
   platform?: NodeJS.Platform;
   inspectWindowsAcl?: (path: string) => Promise<WindowsAclInfo>;
 }): Promise<AntigravityProfile> {
-  const directory = resolve(input.profileDirectory ?? antigravityProfileDirectory(input.instanceId, input.baseDir));
+  const directory = await canonicalAntigravityProfileDirectory(input.profileDirectory ?? antigravityProfileDirectory(input.instanceId, input.baseDir), true);
   if (input.runtime.kind === "cli") {
     for (const path of [directory, join(directory, ".gemini"), join(directory, ".gemini", "antigravity-cli")]) {
       await mkdir(path, { recursive: true, mode: 0o700 });

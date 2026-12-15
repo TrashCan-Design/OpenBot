@@ -3,7 +3,7 @@ import { execFile, type ChildProcess } from "node:child_process";
 import { constants } from "node:fs";
 import type { Stats } from "node:fs";
 import * as fs from "node:fs/promises";
-import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { augmentedPath } from "../env-path.ts";
 import { serverMayRunFrom, serverPath } from "../bot-box/program-trust.ts";
 import { under } from "../bot-box/plan.ts";
@@ -22,7 +22,7 @@ export function antigravityTokenPath(home: string, cli = false): string {
 }
 interface Running { child: ChildProcess; stop(): Promise<void> }
 interface Entry { key: string; expires: number; result: Promise<AntigravityMetadata | undefined> }
-interface State { epoch: number; entry?: Entry; running: Set<Running>; unconfirmed?: boolean }
+interface State { epoch: number; entry?: Entry; running: Set<Running>; tokenPaths: Set<string>; unconfirmed?: boolean }
 const states = new Map<string, State>();
 const paused = new Map<string, number>();
 const retiring = new Map<string, Set<State>>();
@@ -112,6 +112,28 @@ function readWindowsAcl(path: string): Promise<WindowsAclInfo> {
       catch (parseError) { rejectAcl(parseError); }
     });
   });
+}
+
+export async function canonicalAntigravityProfileDirectory(path: string, create = false): Promise<string> {
+  const directory = resolve(path), components = [directory];
+  while (dirname(components[0]) !== components[0]) components.unshift(dirname(components[0]));
+  let existing = components[0];
+  for (const component of components) {
+    let stat = await fs.lstat(component).catch(error => { if (error?.code === "ENOENT") return undefined; throw error; });
+    if (!stat && create) {
+      await fs.mkdir(component, { mode: 0o700 }).catch(error => { if (error?.code !== "EEXIST") throw error; });
+      stat = await fs.lstat(component);
+    }
+    if (!stat) break;
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("A canonical private Antigravity CLI profile is required.");
+    existing = component;
+  }
+  return join(await fs.realpath(existing), relative(existing, directory));
+}
+async function canonicalTokenPath(path: string): Promise<string> {
+  const token = resolve(path), cli = basename(token) === "antigravity-oauth-token" && basename(dirname(token)) === "antigravity-cli" && basename(dirname(dirname(token))) === ".gemini";
+  const home = cli ? dirname(dirname(dirname(token))) : dirname(dirname(token));
+  return join(await canonicalAntigravityProfileDirectory(home), relative(home, token));
 }
 
 export async function antigravityPrivateStat(path: string, directory: boolean, boundary = false, inspectAcl = readWindowsAcl) {
@@ -253,15 +275,23 @@ function retireState(path: string, state: State): Promise<void> {
   return stopState(state).then(() => { retained.delete(state); if (!retained.size && retiring.get(path) === retained) retiring.delete(path); });
 }
 
+async function retirementTokenPath(tokenPath: string): Promise<string> {
+  const path = resolve(tokenPath);
+  if (states.has(path) || retiring.has(path) || paused.has(path)) return path;
+  for (const [key, state] of states) if (state.tokenPaths.has(path)) return key;
+  for (const [key, held] of retiring) if ([...held].some(state => state.tokenPaths.has(path))) return key;
+  return canonicalTokenPath(path).catch(() => path);
+}
+
 /** Revokes metadata work before the owning profile's authentication files are removed or replaced. */
 export async function invalidateAntigravityMetadata(tokenPath: string): Promise<void> {
-  const path = resolve(tokenPath), state = states.get(path);
+  const path = await retirementTokenPath(tokenPath), state = states.get(path);
   const owned = new Set([...(state ? [state] : []), ...retiring.get(path) ?? []]);
   await Promise.all([...owned].map(held => retireState(path, held)));
 }
 
 export async function pauseAntigravityMetadata(tokenPath: string): Promise<() => void> {
-  const path = resolve(tokenPath); paused.set(path, (paused.get(path) ?? 0) + 1);
+  const path = await retirementTokenPath(tokenPath); paused.set(path, (paused.get(path) ?? 0) + 1);
   let released = false;
   const resume = () => { if (released) return; released = true; const count = (paused.get(path) ?? 1) - 1; if (count) paused.set(path, count); else paused.delete(path); };
   try { await invalidateAntigravityMetadata(path); }
@@ -270,15 +300,17 @@ export async function pauseAntigravityMetadata(tokenPath: string): Promise<() =>
 }
 
 export async function antigravityMetadata(tokenPath: string, options: AntigravityMetadataOptions = {}): Promise<AntigravityMetadata | undefined> {
-  const path = resolve(tokenPath), now = options.now ?? Date.now;
+  const path = await canonicalTokenPath(tokenPath).catch(() => undefined), now = options.now ?? Date.now;
+  if (!path) return;
   if (paused.has(path) || retiring.has(path) || options.current?.() === false) return;
   let state = states.get(path), retirement: Promise<void> | undefined;
   if (!state) {
     const oldest = states.size >= 128 ? states.keys().next().value : undefined, evicted = oldest ? states.get(oldest) : undefined;
     if (oldest && evicted) retirement = retireState(oldest, evicted);
     if (oldest) states.delete(oldest);
-    state = { epoch: 0, running: new Set() }; states.set(path, state);
+    state = { epoch: 0, running: new Set(), tokenPaths: new Set() }; states.set(path, state);
   }
+  state.tokenPaths.add(resolve(tokenPath));
   const held = state, epoch = held.epoch;
   const deliver = async (entry: Entry) => {
     const result = await entry.result;

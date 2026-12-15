@@ -1,6 +1,6 @@
 // Real server and provider registry; only synthetic Google profiles and ACP.
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -35,7 +35,7 @@ async function launch(port: number) {
   }, { timeout: 20_000, interval: 100 });
 }
 beforeAll(async () => {
-  home = mkdtempSync(join(tmpdir(), "omb-google-accounts-"));
+  home = realpathSync(mkdtempSync(join(tmpdir(), "omb-google-accounts-")));
   privateFixtureDirectory(home);
   mkdirSync(join(home, "tmp"));
   const port = await freePortBlock([0, 1]); base = `http://127.0.0.1:${port}`;

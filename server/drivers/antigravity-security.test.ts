@@ -1,13 +1,16 @@
-import { chmod, link, mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import * as fs from "node:fs/promises";
 import { execFile } from "node:child_process";
 import * as os from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as procs from "../procs.ts";
-import { antigravityExecutableTrusted, antigravityPrivateRead, isWindowsAclPrivate, type WindowsAclInfo } from "./antigravity-account.ts";
+import { antigravityExecutableTrusted, antigravityPrivateRead, antigravityPrivateStat, isWindowsAclPrivate, type WindowsAclInfo } from "./antigravity-account.ts";
 import { antigravityProfileAuthenticated, inspectAntigravityRuntime, prepareAntigravityProfile } from "./antigravity-acp.ts";
 import { resolveAntigravityRuntime, type AntigravityRuntime } from "./antigravity-runtime.ts";
+
+vi.mock("node:fs/promises", async importOriginal => ({ ...await importOriginal<typeof import("node:fs/promises")>() }));
 
 const folders: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); await Promise.all(folders.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
@@ -55,6 +58,15 @@ describe.skipIf(process.platform === "win32")("isolated Antigravity credential a
     expect(await antigravityProfileAuthenticated(profile)).toBe(false);
   });
 
+  it.each(["profile", "parent"])("rejects a linked %s before private profile creation", async kind => {
+    const f = await fixture(), foreign = join(f.directory, "foreign"), alias = join(f.directory, "alias");
+    await mkdir(foreign, { mode: 0o755 }); await symlink(foreign, alias, "dir");
+    const before = await stat(foreign), profileDirectory = kind === "profile" ? alias : join(alias, "missing-profile");
+    await expect(prepareAntigravityProfile({ instanceId: "fixture", runtime: f.runtime, profileDirectory })).rejects.toThrow(/canonical private/);
+    expect((await stat(foreign)).mode).toBe(before.mode);
+    await expect(stat(join(foreign, "missing-profile"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("recovers after sixteen uncertain probes only when their exact process trees can be retired", async () => {
     const fixtures = await Promise.all(Array.from({ length: 17 }, fixture));
     const originalSpawn = procs.spawnCli;
@@ -91,6 +103,22 @@ describe.skipIf(process.platform === "win32")("isolated Antigravity credential a
 describe("platform-injected Windows ACL policy (native Windows unqualified)", () => {
   const me = "S-1-5-21-1-2-3-1001";
   const privateAcl: WindowsAclInfo = { me, owner: me, rules: [{ sid: me, type: "Allow" }, { sid: "S-1-5-18", type: "Allow" }] };
+  it("canonicalizes a non-link profile alias before enforcing exact private paths", async () => {
+    const f = await fixture(), original = await f.profile(), alias = join(f.directory, "PROFIL~1");
+    await writeFile(original.tokenPath, "synthetic", { mode: 0o600 });
+    const originalLstat = fs.lstat, originalRealpath = fs.realpath;
+    vi.spyOn(fs, "lstat").mockImplementation(((path, options) => originalLstat(String(path) === alias ? original.directory : path, options)) as typeof fs.lstat);
+    vi.spyOn(fs, "realpath").mockImplementation(((path, options) => originalRealpath(String(path) === alias ? original.directory : path, options)) as typeof fs.realpath);
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const profile = await prepareAntigravityProfile({ instanceId: "fixture", runtime: f.runtime, profileDirectory: alias, platform: "linux", baseEnv: {}, inspectWindowsAcl: async () => privateAcl });
+    expect(profile.directory).toBe(original.directory);
+    expect(profile.tokenPath).toBe(original.tokenPath);
+    expect(profile.environment).toMatchObject({ HOME: original.directory, USERPROFILE: original.directory, GEMINI_HOME: original.directory });
+    expect(await antigravityProfileAuthenticated(profile, async () => privateAcl)).toBe(true);
+    await expect(antigravityPrivateStat(alias, true, true, async () => privateAcl)).rejects.toThrow(/Canonical/);
+    expect(await readFile(original.tokenPath, "utf8")).toBe("synthetic");
+  });
+
   it("allows trusted system executable ownership while keeping credentials owned by the current user", () => {
     const system = { ...privateAcl, owner: "S-1-5-18" };
     expect(isWindowsAclPrivate(system, true)).toBe(true); expect(isWindowsAclPrivate(system)).toBe(false);
