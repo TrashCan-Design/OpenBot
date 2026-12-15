@@ -91,21 +91,22 @@ export function isWindowsAclPrivate(info: unknown, executable = false): boolean 
   return ownerAllowed;
 }
 
+const windowsAclScript = [
+  "$item = Get-Item -LiteralPath $p -Force",
+  "if ($item.LinkType -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { throw 'link' }",
+  "$acl = if ($item.PSIsContainer) { [System.IO.Directory]::GetAccessControl($p) } else { [System.IO.File]::GetAccessControl($p) }",
+  "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+  "$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
+  "$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { @{ sid = $_.IdentityReference.Value; type = $_.AccessControlType.ToString(); rights = [int64]$_.FileSystemRights } })",
+  "$response = @{ me = $me; owner = $owner; rules = $rules } | ConvertTo-Json -Compress -Depth 4",
+].join("; ");
+function windowsPowerShell(): string {
+  return join(process.env.SystemRoot || process.env.WINDIR || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
 function readWindowsAcl(path: string): Promise<WindowsAclInfo> {
-  const ps = join(process.env.SystemRoot || process.env.WINDIR || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const script = [
-    "$ErrorActionPreference = 'Stop'",
-    "$p = $env:OPENBOT_ACL_PATH",
-    "$item = Get-Item -LiteralPath $p -Force",
-    "if ($item.LinkType) { throw 'link' }",
-    "$acl = if ($item.PSIsContainer) { [System.IO.Directory]::GetAccessControl($p) } else { [System.IO.File]::GetAccessControl($p) }",
-    "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-    "$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
-    "$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { @{ sid = $_.IdentityReference.Value; type = $_.AccessControlType.ToString(); rights = [int64]$_.FileSystemRights } })",
-    "@{ me = $me; owner = $owner; rules = $rules } | ConvertTo-Json -Compress -Depth 4",
-  ].join("; ");
+  const script = "$ErrorActionPreference = 'Stop'; $p = $env:OPENBOT_ACL_PATH; " + windowsAclScript + "; $response";
   return new Promise((resolveAcl, rejectAcl) => {
-    execFile(ps, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
+    execFile(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
       env: { ...process.env, OPENBOT_ACL_PATH: path }, windowsHide: true, timeout: 5_000, maxBuffer: 256 * 1024,
     }, (error, stdout) => {
       if (error) { rejectAcl(error); return; }
@@ -113,6 +114,72 @@ function readWindowsAcl(path: string): Promise<WindowsAclInfo> {
       catch (parseError) { rejectAcl(parseError); }
     });
   });
+}
+
+// Each request observes the current ACL, including the check after the credential read.
+export async function withAntigravityProfileAcl<T>(paths: readonly string[], operation: (inspectAcl: (path: string) => Promise<WindowsAclInfo>) => Promise<T>, inspectAcl?: (path: string) => Promise<WindowsAclInfo>): Promise<T> {
+  if (process.platform !== "win32" || inspectAcl) return operation(inspectAcl ?? readWindowsAcl);
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$paths = @($env:OPENBOT_ACL_PATHS | ConvertFrom-Json)",
+    "while ($null -ne ($line = [Console]::ReadLine())) {",
+    "if ($line -notmatch '^([0-9]+):([0-9]+)$') { throw 'path' }",
+    "$request = [int]$Matches[1]; $index = [int]$Matches[2]",
+    "if ($index -ge $paths.Count) { throw 'path' }",
+    "$p = $paths[$index]",
+    windowsAclScript,
+    "$response = @{ id = $request; info = ($response | ConvertFrom-Json) } | ConvertTo-Json -Compress -Depth 6",
+    "[Console]::Out.WriteLine($response)",
+    "[Console]::Out.Flush()",
+    "}",
+  ].join("; ");
+  let pending: { id: number; resolve(info: WindowsAclInfo): void; reject(error: Error): void } | undefined;
+  let closed = false, remainder = "", nextId = 0, failure: Error | undefined;
+  let resolveExit!: (error: Error | null) => void;
+  const exited = new Promise<Error | null>(resolve => { resolveExit = resolve; });
+  const child = execFile(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
+    env: { ...process.env, OPENBOT_ACL_PATHS: JSON.stringify(paths) }, windowsHide: true, timeout: 5_000, maxBuffer: 256 * 1024,
+  }, error => {
+    closed = true;
+    if (remainder.length) failure ??= new Error("Invalid Antigravity ACL response.");
+    pending?.reject(error ?? failure ?? new Error("Antigravity ACL inspection ended.")); pending = undefined;
+    resolveExit(error ?? failure ?? null);
+  });
+  child.stdin!.on("error", error => { failure ??= error; child.kill(); });
+  child.stdout!.setEncoding("utf8").on("data", (chunk: string) => {
+    remainder += chunk;
+    const end = remainder.indexOf("\n");
+    if (end < 0) return;
+    const line = remainder.slice(0, end); remainder = remainder.slice(end + 1);
+    const request = pending; pending = undefined;
+    try {
+      const response = record(JSON.parse(line));
+      if (!request || remainder.length || response?.id !== request.id) throw new Error("Invalid Antigravity ACL response.");
+      request.resolve(response.info as WindowsAclInfo);
+    } catch {
+      failure ??= new Error("Invalid Antigravity ACL response.");
+      request?.reject(failure); child.kill();
+    }
+  });
+  const inspect = (path: string): Promise<WindowsAclInfo> => {
+    const index = paths.indexOf(path);
+    if (failure || closed || pending || index < 0) return Promise.reject(failure ?? new Error("Antigravity ACL inspection unavailable."));
+    return new Promise((resolveAcl, reject) => {
+      const id = nextId++;
+      pending = { id, resolve: resolveAcl, reject };
+      child.stdin!.write(`${id}:${index}\n`);
+    });
+  };
+  try {
+    const result = await operation(inspect);
+    child.stdin!.end();
+    const error = await exited;
+    if (error) throw error;
+    return result;
+  } finally {
+    child.stdin!.end();
+    await exited;
+  }
 }
 
 export async function canonicalAntigravityProfileDirectory(path: string, create = false): Promise<string> {
@@ -186,17 +253,20 @@ function cachedIdentity(value: unknown): AntigravityIdentity | undefined {
   if (extra !== undefined || !local || !domain || local.length > 64 || local.startsWith(".") || local.endsWith(".") || local.includes("..") || !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i.test(local) || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i.test(domain)) return;
   return { email: value, method: "login" };
 }
-async function credentials(tokenPath: string, inspectAcl = readWindowsAcl) {
+async function credentials(tokenPath: string, inspectAcl?: (path: string) => Promise<WindowsAclInfo>) {
   const cliProfile = basename(tokenPath) === "antigravity-oauth-token" && basename(dirname(tokenPath)) === "antigravity-cli" && basename(dirname(dirname(tokenPath))) === ".gemini";
   const home = cliProfile ? dirname(dirname(dirname(tokenPath))) : dirname(dirname(tokenPath));
-  await antigravityPrivateStat(home, true, true, inspectAcl);
-  for (const directory of [dirname(tokenPath), join(home, ".gemini"), join(home, ".gemini", "antigravity-cli")]) await antigravityPrivateStat(directory, true, false, inspectAcl);
-  const cli = await privateJson(antigravityTokenPath(home, true), inspectAcl);
-  const acp = cliProfile ? cli : await privateJson(tokenPath, inspectAcl);
-  const token = record(cli.value.token), refresh = cliProfile ? token?.refresh_token : acp.value.refresh_token;
-  if (!text(refresh) || !text(token?.refresh_token) || token.refresh_token !== refresh || cli.value.auth_method !== "consumer") throw new Error("Matching Antigravity CLI sign-in unavailable.");
-  const account = cachedIdentity(cli.value.id_token_email);
-  return { home, account, fingerprint: createHash("sha256").update(acp.raw).update("\0").update(cli.raw).digest("hex") };
+  const directories = [home, dirname(tokenPath), join(home, ".gemini"), join(home, ".gemini", "antigravity-cli")];
+  return withAntigravityProfileAcl([...directories, antigravityTokenPath(home, true), tokenPath], async inspect => {
+    await antigravityPrivateStat(home, true, true, inspect);
+    for (const directory of directories.slice(1)) await antigravityPrivateStat(directory, true, false, inspect);
+    const cli = await privateJson(antigravityTokenPath(home, true), inspect);
+    const acp = cliProfile ? cli : await privateJson(tokenPath, inspect);
+    const token = record(cli.value.token), refresh = cliProfile ? token?.refresh_token : acp.value.refresh_token;
+    if (!text(refresh) || !text(token?.refresh_token) || token.refresh_token !== refresh || cli.value.auth_method !== "consumer") throw new Error("Matching Antigravity CLI sign-in unavailable.");
+    const account = cachedIdentity(cli.value.id_token_email);
+    return { home, account, fingerprint: createHash("sha256").update(acp.raw).update("\0").update(cli.raw).digest("hex") };
+  }, inspectAcl);
 }
 async function executable(options: AntigravityMetadataOptions, home: string) {
   const roots = [home, resolve(DATA_DIR, "providers", "antigravity")];

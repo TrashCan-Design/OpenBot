@@ -1,15 +1,17 @@
 import { chmod, link, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import * as fs from "node:fs/promises";
 import { execFile } from "node:child_process";
+import * as childProcess from "node:child_process";
 import * as os from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as procs from "../procs.ts";
-import { antigravityExecutableTrusted, antigravityPrivateRead, antigravityPrivateStat, isWindowsAclPrivate, type WindowsAclInfo } from "./antigravity-account.ts";
+import { antigravityMetadata, antigravityExecutableTrusted, antigravityPrivateRead, antigravityPrivateStat, isWindowsAclPrivate, type WindowsAclInfo } from "./antigravity-account.ts";
 import { antigravityProfileAuthenticated, inspectAntigravityRuntime, prepareAntigravityProfile } from "./antigravity-acp.ts";
 import { resolveAntigravityRuntime, type AntigravityRuntime } from "./antigravity-runtime.ts";
 
+vi.mock("node:child_process", async importOriginal => ({ ...await importOriginal<typeof import("node:child_process")>() }));
 vi.mock("node:fs/promises", async importOriginal => ({ ...await importOriginal<typeof import("node:fs/promises")>() }));
 
 const folders: string[] = [];
@@ -123,7 +125,7 @@ describe("platform-injected Windows ACL policy (native Windows unqualified)", ()
   const me = "S-1-5-21-1-2-3-1001";
   const privateAcl: WindowsAclInfo = { me, owner: me, rules: [{ sid: me, type: "Allow" }, { sid: "S-1-5-18", type: "Allow" }] };
   it("canonicalizes a non-link profile alias before enforcing exact private paths", async () => {
-    const f = await fixture(), original = await f.profile(), alias = join(f.directory, "PROFIL~1");
+    const f = await fixture(), original = await f.profile(async () => privateAcl), alias = join(f.directory, "PROFIL~1");
     await writeFile(original.tokenPath, "synthetic", { mode: 0o600 });
     const originalLstat = fs.lstat, originalRealpath = fs.realpath;
     vi.spyOn(fs, "lstat").mockImplementation(((path, options) => originalLstat(String(path) === alias ? original.directory : path, options)) as typeof fs.lstat);
@@ -136,6 +138,125 @@ describe("platform-injected Windows ACL policy (native Windows unqualified)", ()
     expect(await antigravityProfileAuthenticated(profile, async () => privateAcl)).toBe(true);
     await expect(antigravityPrivateStat(alias, true, true, async () => privateAcl)).rejects.toThrow(/Canonical/);
     expect(await readFile(original.tokenPath, "utf8")).toBe("synthetic");
+  });
+
+  function aclWorker(profile: { tokenPath: string }, change = "") {
+    const originalExecFile = childProcess.execFile, children: childProcess.ChildProcess[] = [], inputs: { mock: { calls: unknown[][] } }[] = [];
+    const source = `const fs = require('node:fs'), paths = JSON.parse(process.env.OPENBOT_ACL_PATHS);
+const rl = require('node:readline').createInterface({input:process.stdin}); let tokenChecks = 0;
+rl.on('line', line => {
+  const [id, index] = line.split(':').map(Number), path = paths[index], token = path === ${JSON.stringify(profile.tokenPath)};
+  if (token) tokenChecks++;
+  let acl = ${JSON.stringify(privateAcl)};
+  ${change}
+  process.stdout.write(JSON.stringify({id,info:acl})+'\\n');
+});`;
+    const spawn = vi.spyOn(childProcess, "execFile").mockImplementation(((file: string, args: readonly string[], options: childProcess.ExecFileOptions, callback: (error: childProcess.ExecFileException | null, stdout: string | Buffer, stderr: string | Buffer) => void) => {
+      expect(String(file)).toMatch(/WindowsPowerShell/);
+      expect(args.at(-1)).toContain("[System.IO.File]::GetAccessControl($p)");
+      expect(args.at(-1)).toContain("[System.IO.Directory]::GetAccessControl($p)");
+      expect(args.at(-1)).toContain("[System.IO.FileAttributes]::ReparsePoint");
+      expect(options).toMatchObject({ timeout: 5_000, maxBuffer: 256 * 1024 });
+      const child = originalExecFile(process.execPath, ["-e", source], options, callback);
+      inputs.push(vi.spyOn(child.stdin!, "write"));
+      children.push(child); return child;
+    }) as typeof childProcess.execFile);
+    return { spawn, children, requests: () => inputs.flatMap(input => input.mock.calls.map(call => Number(String(call[0]).trim().split(':')[1]))) };
+  }
+
+  it.each(["cli", "acp"])("checks %s readiness with one bounded ACL process and fresh token ACLs before and after reading", async kind => {
+    const f = await fixture(), profile = await f.profile(async () => privateAcl);
+    if (kind === "acp") profile.tokenPath = join(profile.directory, "antigravity-acp", "acp_token.json");
+    await writeFile(profile.tokenPath, "synthetic", { mode: 0o600 });
+    const worker = aclWorker(profile);
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    expect(await antigravityProfileAuthenticated(profile)).toBe(true);
+    expect(worker.spawn).toHaveBeenCalledTimes(1);
+    expect(worker.requests()).toEqual(kind === "cli" ? [0, 1, 2, 3, 3] : [0, 1, 2, 2]);
+    expect(worker.children[0].exitCode).toBe(0);
+    expect(await readFile(profile.tokenPath, "utf8")).toBe("synthetic");
+  });
+
+  it.each([false, true])("prepares a profile with one ACL process when a token exists: %s", async exists => {
+    const f = await fixture(), profile = await f.profile(async () => privateAcl);
+    if (exists) await writeFile(profile.tokenPath, "synthetic", { mode: 0o600 });
+    const worker = aclWorker(profile);
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    await expect(f.profile()).resolves.toMatchObject({ directory: profile.directory });
+    expect(worker.spawn).toHaveBeenCalledTimes(1);
+    expect(worker.requests()).toEqual(exists ? [0, 1, 2, 3] : [0, 1, 2]);
+    expect(worker.children[0].exitCode).toBe(0);
+  });
+
+  it("batches fresh CLI and ACP credential checks before refusing unmatched metadata sign-ins", async () => {
+    const f = await fixture(), profile = await f.profile(async () => privateAcl), tokenPath = join(profile.directory, "antigravity-acp", "acp_token.json");
+    await writeFile(profile.tokenPath, JSON.stringify({ auth_method: "consumer", token: { refresh_token: "synthetic-cli" } }), { mode: 0o600 });
+    await writeFile(tokenPath, JSON.stringify({ refresh_token: "synthetic-other" }), { mode: 0o600 });
+    const worker = aclWorker(profile);
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    expect(await antigravityMetadata(tokenPath)).toBeUndefined();
+    expect(worker.spawn).toHaveBeenCalledTimes(1);
+    expect(worker.requests()).toEqual([0, 1, 2, 3, 4, 4, 5, 5]);
+    expect(worker.children[0].exitCode).toBe(0);
+  });
+
+  it.each([
+    ["owner", "if (token && tokenChecks === 2) acl.owner = 'S-1-5-18';"],
+    ["DACL", "if (token && tokenChecks === 2) acl.rules.push({sid:'S-1-1-0',type:'Allow'});"],
+    ["identity", "if (token && tokenChecks === 1) { fs.renameSync(path,path+'.retired'); fs.writeFileSync(path,'synthetic'); }"],
+    ["hardlink", "if (token && tokenChecks === 1) fs.linkSync(path,path+'.other');"],
+    ["exit after valid responses", "process.exitCode = 1;"],
+    ["native failure", "if (token && tokenChecks === 2) process.exit(1);"],
+    ["output overflow", "if (token) { process.stdout.write('x'.repeat(256*1024+1)); return; }"],
+    ["timeout", "if (token) return;"],
+    ["malformed output", "if (token) { process.stdout.write('invalid\\n'); return; }"],
+    ["stale response", "if (token && tokenChecks === 2) { process.stdout.write(JSON.stringify({id:id-1,info:acl})+'\\n'); return; }"],
+    ["trailing output", "if (token && tokenChecks === 2) rl.on('close',()=>process.stdout.write('invalid'));"],
+    ["unsolicited output", "if (token && tokenChecks === 2) rl.on('close',()=>process.stdout.write(JSON.stringify({id,info:acl})+'\\n'));"],
+    ["extra output", "if (token) { process.stdout.write(JSON.stringify({id,info:acl})+'\\n'+JSON.stringify({id,info:acl})+'\\n'); return; }"],
+  ])("rejects a changed %s during the scoped readiness check and retires its ACL process", async (_kind, change) => {
+    const f = await fixture(), profile = await f.profile(async () => privateAcl);
+    await writeFile(profile.tokenPath, "synthetic", { mode: 0o600 });
+    const worker = aclWorker(profile, change);
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    expect(await antigravityProfileAuthenticated(profile)).toBe(false);
+    expect(worker.spawn).toHaveBeenCalledTimes(1);
+    expect(worker.children[0].exitCode !== null || worker.children[0].signalCode !== null).toBe(true);
+  });
+
+  it("rejects credential content changed after the held read and retires its ACL process", async () => {
+    const f = await fixture(), profile = await f.profile(async () => privateAcl);
+    await writeFile(profile.tokenPath, "synthetic", { mode: 0o600 });
+    const originalLstat = fs.lstat; let tokenStats = 0;
+    vi.spyOn(fs, "lstat").mockImplementation((async (path, options) => {
+      if (String(path) === profile.tokenPath && ++tokenStats === 2) await writeFile(profile.tokenPath, "different-content");
+      return originalLstat(path, options);
+    }) as typeof fs.lstat);
+    const worker = aclWorker(profile);
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    expect(await antigravityProfileAuthenticated(profile)).toBe(false);
+    expect(worker.spawn).toHaveBeenCalledTimes(1);
+    expect(worker.children[0].exitCode).toBe(0);
+  });
+
+  it("fails closed when the ACL process cannot be spawned", async () => {
+    const f = await fixture(), profile = await f.profile(async () => privateAcl);
+    await writeFile(profile.tokenPath, "synthetic", { mode: 0o600 });
+    vi.spyOn(childProcess, "execFile").mockImplementation(() => { throw new Error("Spawn unavailable"); });
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    expect(await antigravityProfileAuthenticated(profile)).toBe(false);
+  });
+
+  it("does not retain ACL decisions between readiness checks", async () => {
+    const f = await fixture(), profile = await f.profile(async () => privateAcl);
+    await writeFile(profile.tokenPath, "synthetic", { mode: 0o600 });
+    const worker = aclWorker(profile);
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    expect(await antigravityProfileAuthenticated(profile)).toBe(true);
+    await rm(profile.tokenPath);
+    expect(await antigravityProfileAuthenticated(profile)).toBe(false);
+    expect(worker.spawn).toHaveBeenCalledTimes(2);
+    expect(worker.children.every(child => child.exitCode === 0)).toBe(true);
   });
 
   it("allows trusted system executable ownership while keeping credentials owned by the current user", () => {
