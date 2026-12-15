@@ -61,18 +61,26 @@ for name in entries:
  if record is None:
   for pid in os.listdir('/proc'):
    if not pid.isdecimal() or int(pid)==os.getpid(): continue
+   proc_fields=None
    try:
     proc_fields=open('/proc/'+pid+'/stat').read().rsplit(')',1)[1].split()
     if proc_fields[0] in ['Z','X'] or os.stat('/proc/'+pid).st_uid!=os.getuid(): continue
+    inaccessible=False
     for descriptor in os.listdir('/proc/'+pid+'/fd'):
      try:
       target=os.readlink('/proc/'+pid+'/fd/'+descriptor).removesuffix(' (deleted)')
       if target==profile or target.startswith(profile+'/'): raise RuntimeError('live native profile lacks a verified owner')
      except FileNotFoundError: pass
+     except PermissionError: inaccessible=True
+    if inaccessible: raise PermissionError('native profile descriptors are inaccessible')
    except FileNotFoundError: pass
    except PermissionError:
     try:
-     if open('/proc/'+pid+'/stat').read().rsplit(')',1)[1].split()[0] not in ['Z','X']: raise
+     command=open('/proc/'+pid+'/cmdline','rb').read().split(bytes([0]))
+     current=open('/proc/'+pid+'/stat').read().rsplit(')',1)[1].split()
+     if current[0] in ['Z','X']: continue
+     if proc_fields is None or current[19]!=proc_fields[19] or not command[0]: raise
+     if any(os.path.basename(arg).lower().startswith((b'qutebrowser',b'qtwebengine',b'python')) or arg==os.fsencode(profile) or arg.startswith(os.fsencode(profile) + b'/') for arg in command): raise
     except FileNotFoundError: pass
  profiles.append({'profile':profile,'session':fields[2],'record':record,'profileDevice':details.st_dev,'profileInode':details.st_ino})
 print(json.dumps(profiles))`;

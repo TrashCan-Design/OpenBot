@@ -1,11 +1,12 @@
-import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, rm, lstat, symlink } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { mkdtemp, mkdir, rm, lstat, symlink, writeFile, readFile, readdir, readlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { vpsBrowserProfileMount, vpsBrowserProfileSshArgs, prepareVpsBrowserProfileProgram, prepareLocalBrowserProfile, discoverGuestBrowserProfilesProgram, purgeGuestBrowserProfileProgram, retainedBrowserProfilesExist, retainedBrowserProfileProbeProgram, readNativeProfileBinding, saveNativeProfileBinding } from "./vps-browser-profile.ts";
+import { qutebrowserGuestPrograms } from "./host/native-browser-guest.ts";
 import { browserRecipientOwnerId, browserRecipientDataDir } from "./browser-profile-scope.ts";
 const run = promisify(execFile);
 
@@ -213,3 +214,71 @@ it.each(["win32", "darwin"] as const)("proves local native absence on %s without
     await expect(retainedBrowserProfilesExist(source)).rejects.toThrow("verified Linux cleanup");
   } finally { vi.unstubAllGlobals(); await rm(base, { recursive: true, force: true }); }
 });
+
+
+it.skipIf(process.platform !== "linux")("ignores a real unrelated non-dumpable daemon while refusing browser launchers and visible profile holders", async () => {
+  const root = await mkdtemp(join(tmpdir(), "openbot-proc-permissions-")), session = "inactive-session", bot = "a".repeat(64);
+  const profile = join(root, createHash("sha256").update(session).digest("hex")), owner = join(profile, ".openbot-owner");
+  const executable = join(root, "host-daemon"), source = join(root, "daemon.c");
+  const children: ReturnType<typeof spawn>[] = [];
+  const start = async (command: string, args: string[], argv0?: string) => {
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], ...(argv0 === undefined ? {} : { argv0 }) });
+    children.push(child);
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", code => reject(new Error(`Daemon exited before readiness: ${code}`)));
+      child.stdout!.once("data", () => resolve());
+    });
+    return child;
+  };
+  const stop = async (child: ReturnType<typeof spawn>) => {
+    const exited = new Promise<void>(resolve => child.once("exit", () => resolve()));
+    child.kill("SIGKILL"); await exited;
+  };
+  const discover = () => run("/usr/bin/python3", ["-I", "-c", discoverGuestBrowserProfilesProgram, root, bot, session]);
+  const reconcile = () => run("/usr/bin/python3", ["-I", "-c", qutebrowserGuestPrograms.owner, profile]);
+  const refuses = async () => {
+    await expect(discover()).rejects.toThrow();
+    await writeFile(owner, '{"pid":', { mode: 0o600 });
+    await expect(reconcile()).rejects.toThrow();
+    expect(await readFile(owner, "utf8")).toBe('{"pid":');
+    await rm(owner);
+  };
+  try {
+    await mkdir(profile, { mode: 0o700 });
+    await writeFile(join(profile, ".openbot-profile"), `openbot-qutebrowser-v1\n${bot}\n${session}\nteam\n`, { mode: 0o600 });
+    await writeFile(join(profile, "retained"), "authentication", { mode: 0o600 });
+    await writeFile(source, `#include <sys/prctl.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  if (argc > 2 && open(argv[2], O_RDONLY | O_DIRECTORY) < 0) return 1;
+  if (argv[1][0] == '0' && prctl(PR_SET_DUMPABLE, 0) != 0) return 2;
+  puts("ready"); fflush(stdout);
+  for (;;) pause();
+}
+`);
+    await run("cc", [source, "-o", executable]);
+    const unrelated = await start(executable, ["0"]);
+    expect((await lstat(`/proc/${unrelated.pid}`)).uid).toBe(process.getuid!());
+    await expect(readdir(`/proc/${unrelated.pid}/fd`)).rejects.toMatchObject({ code: "EACCES" });
+    await expect(readlink(`/proc/${unrelated.pid}/fd/0`)).rejects.toMatchObject({ code: "EACCES" });
+    expect((JSON.parse((await discover()).stdout) as { profile: string }[]).map(row => row.profile)).toEqual([profile]);
+    await writeFile(owner, '{"pid":', { mode: 0o600 }); await reconcile();
+    await expect(lstat(owner)).rejects.toMatchObject({ code: "ENOENT" });
+    await stop(unrelated);
+    const launcher = await start("/usr/bin/python3", ["-u", "-c", "import ctypes,time; assert ctypes.CDLL(None).prctl(4,0,0,0,0)==0; print('ready',flush=True); time.sleep(60)"]);
+    await expect(readdir(`/proc/${launcher.pid}/fd`)).rejects.toMatchObject({ code: "EACCES" });
+    await refuses(); await stop(launcher);
+    const unknown = await start(executable, ["0"], "");
+    await refuses(); await stop(unknown);
+    const holder = await start(executable, ["1", profile]);
+    expect(await readlink(`/proc/${holder.pid}/fd/3`)).toBe(profile);
+    await refuses(); await stop(holder);
+    expect(await readFile(join(profile, "retained"), "utf8")).toBe("authentication");
+  } finally {
+    await Promise.all(children.filter(child => child.exitCode === null && child.signalCode === null).map(stop));
+    await rm(root, { recursive: true, force: true });
+  }
+}, 20_000);
