@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -37,7 +37,7 @@ describe("verified Qutebrowser shutdown", () => {
     expect(f.events).toEqual(["SIGTERM:20", "SIGKILL:21", "SIGKILL:20"]);
   });
   it("surfaces a missing SQLite executable for an existing database and still cleans up the verified tree", async () => {
-    const profile = await mkdtemp(join(tmpdir(), "openbot-qute-checkpoint-"));
+    const profile = await realpath(await mkdtemp(join(tmpdir(), "openbot-qute-checkpoint-")));
     const database = join(profile, "data/webengine/Cookies");
     const missingSqlite = Object.assign(new Error("spawn sqlite3 ENOENT"), { code: "ENOENT", syscall: "spawn sqlite3" });
     const checkpoint = vi.fn(async () => { throw missingSqlite; });
@@ -65,7 +65,7 @@ describe("verified Qutebrowser shutdown", () => {
     expect(f.events).toEqual([]);
     expect(f.ops.checkpoint).not.toHaveBeenCalled();
   });
-  it("rejects invalid or the server's own process before inspecting a profile", async () => {
+  it.skipIf(process.platform !== "linux")("rejects invalid or the server's own process before inspecting a profile", async () => {
     await expect(stopQutebrowser(process.pid, "/tmp/profile")).rejects.toThrow(/Invalid/);
     await expect(stopQutebrowser(1, "/tmp/profile")).rejects.toThrow(/Invalid/);
     await expect(stopQutebrowser(25, "relative-profile")).rejects.toThrow(/Invalid/);

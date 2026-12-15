@@ -252,7 +252,7 @@ describe("encrypted Auth Vault transactions", () => {
     if (separation === "bot") expect(await readdir(join(f.directory, "auth-vault"))).toHaveLength(2);
   });
 
-  it.each(["save", "load", "export"] as const)("releases %s admission after real ENOTDIR and recovers the exact same recipient", async (operation) => {
+  it.skipIf(process.platform === "win32").each(["save", "load", "export"] as const)("releases %s admission after real ENOTDIR and recovers the exact same recipient", async (operation) => {
     const f = await fixture(), parent = join(f.directory, "blocked-parent"), directory = join(parent, "child");
     await writeFile(parent, "not a directory");
     const browser = qute();
@@ -611,12 +611,18 @@ describe("native Vault audience recipients", () => {
     expect((await loadEncryptedVault(f.directory, f.botId, f.key, undefined, "audience-A"))?.cookies[0].value).toBe("audience-A");
     expect((await loadEncryptedVault(f.directory, f.botId, f.key, undefined, "audience-B"))?.cookies[0].value).toBe("audience-B");
     expect(await loadEncryptedVault(f.directory, f.botId, f.key, undefined, "new-guest")).toBeNull();
+    expect((await loadEncryptedVault(f.directory, f.botId, f.key))?.cookies[0].value).toBe("legacy-token");
+  });
+  it.skipIf(process.platform === "win32")("deletes only the captured session and preserves other sessions and its legacy Vault", async () => {
+    const f = await fixture();
+    await saveEncryptedVault(f.directory, f.botId, f.key, vault({ cookies: [cookie({ value: "legacy-token" })] }));
+    for (const session of ["audience-A", "audience-B"]) await saveEncryptedVault(f.directory, f.botId, f.key, vault({ cookies: [cookie({ value: session })] }), session);
     await deleteBrowserAuthVault(f.directory, f.botId, "audience-A", () => {});
     expect(await loadEncryptedVault(f.directory, f.botId, f.key, undefined, "audience-A")).toBeNull();
     expect((await loadEncryptedVault(f.directory, f.botId, f.key, undefined, "audience-B"))?.cookies[0].value).toBe("audience-B");
     expect((await loadEncryptedVault(f.directory, f.botId, f.key))?.cookies[0].value).toBe("legacy-token");
   });
-  it("binds a read scope's actual browser session and rejects a conflicting explicit recipient", async () => {
+  it.skipIf(process.platform !== "linux")("binds a read scope's actual browser session and rejects a conflicting explicit recipient", async () => {
     const f = await fixture(); await saveEncryptedVault(f.directory, f.botId, f.key, vault(), "audience-A");
     const root = await open(f.directory, "r");
     try {
@@ -625,7 +631,7 @@ describe("native Vault audience recipients", () => {
       await expect(loadEncryptedVault(f.directory, f.botId, f.key, scope, "audience-B")).rejects.toThrow(/session changed/);
     } finally { await root.close(); }
   });
-  it("purges every scoped session after restart without any active session registry and preserves other bots/legacy files", async () => {
+  it.skipIf(process.platform !== "linux")("purges every scoped session after restart without any active session registry and preserves other bots/legacy files", async () => {
     const f = await fixture();
     await saveEncryptedVault(f.directory, f.botId, f.key, vault({ cookies: [cookie({ value: "legacy" })] }));
     for (const session of ["closed-audience", "crashed-guest", "new-profile"]) await saveEncryptedVault(f.directory, f.botId, f.key, vault(), session);
@@ -640,14 +646,14 @@ describe("native Vault audience recipients", () => {
     expect(await loadEncryptedVault(f.directory, "other-bot", f.key, undefined, "other-session")).not.toBeNull();
     await deleteBrowserAuthVaultBot(f.directory, f.botId, () => {});
   });
-  it("refuses unrelated entries during restart cleanup before deleting any scoped state", async () => {
+  it.skipIf(process.platform !== "linux")("refuses unrelated entries during restart cleanup before deleting any scoped state", async () => {
     const f = await fixture(); await saveEncryptedVault(f.directory, f.botId, f.key, vault(), "closed-session");
     const file = await vaultPath(f.directory), before = await readFile(file), unrelated = join(file, "..", "unrelated");
     await writeFile(unrelated, "retained", { mode: 0o600 });
     await expect(deleteBrowserAuthVaultBot(f.directory, f.botId, () => {})).rejects.toThrow(/unrelated/);
     expect(await readFile(file)).toEqual(before); expect(await readFile(unrelated, "utf8")).toBe("retained");
   });
-  it("refuses stale guest cleanup and preserves the exact encrypted recipient", async () => {
+  it.skipIf(process.platform === "win32")("refuses stale guest cleanup and preserves the exact encrypted recipient", async () => {
     const f = await fixture(); await saveEncryptedVault(f.directory, f.botId, f.key, vault(), "guest-A");
     const file = await vaultPath(f.directory), before = await readFile(file);
     await expect(deleteBrowserAuthVault(f.directory, f.botId, "guest-A", () => { throw new Error("stale"); })).rejects.toThrow(/stale/);

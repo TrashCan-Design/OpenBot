@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { launchVerificationServer, runControlOmb, type VerificationServer } from "./control-omb.ts";
 import { agentBrowser, ensureUiBrowser, sessionEnv } from "./testing/control-omb-ui.ts";
@@ -380,7 +380,10 @@ async function inspectFixtureGuest(docker: FixtureDocker, reference: string): Pr
 
 export function nativeFixtureGuestId(value: unknown, target: LocalVmTarget, dataDir: string, imageId: string, capturedId?: string): string {
   const guest = value as { Id?: string; Name?: string; Image?: string; Config?: { Image?: string; Labels?: Record<string, string> }; Mounts?: Parameters<typeof dockerWorkspaceMountIsSafe>[0] };
-  assert.ok(resolve(target.workspaceDir).startsWith(`${resolve(dataDir)}/`) && target.quteProfile && resolve(target.quteProfile.source).startsWith(`${resolve(dataDir)}/`), "Fixture guest mounts must belong to its disposable data directory.");
+  assert.ok(target.quteProfile && [target.workspaceDir, target.quteProfile.source].every(directory => {
+    const path = relative(resolve(dataDir), resolve(directory));
+    return path !== "" && path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+  }), "Fixture guest mounts must belong to its disposable data directory.");
   assert.match(imageId, /^sha256:[a-f0-9]{64}$/);
   assert.match(guest?.Id ?? "", /^[a-f0-9]{64}$/);
   if (capturedId) assert.equal(guest.Id, capturedId, "Fixture guest identity changed.");

@@ -28,7 +28,7 @@ import { OPENBOT_VPS_MANAGED_LABEL, OPENBOT_VPS_CONTAINER_LABEL, OPENBOT_VPS_VIE
 const context = { botId: "fixture", session: "bot-fixture", threadId: "fixture-thread", dataDir: "/fixture" };
 const run = promisify(execFile);
 function fixture() {
-  const target = perBotLocalVmTarget(context.botId, context.dataDir);
+  const target = perBotLocalVmTarget(context.botId, context.dataDir, "linux");
   const labels = { [OPENBOT_MANAGED_LABEL]: "1", [OPENBOT_DRIVER_LABEL]: CUA_DRIVER_VERSION, [OPENBOT_BASE_IMAGE_LABEL]: BASE_IMAGE_DIGEST, [OPENBOT_IMAGE_LAYER_LABEL]: "8", [OPENBOT_WORKSPACE_LABEL]: "1", [OPENBOT_TARGET_LABEL]: target.label };
   const image = { Id: `sha256:${"b".repeat(64)}`, Config: { Labels: labels } };
   const detail = { Id: "a".repeat(64), Image: image.Id, State: { Running: true }, Config: { Labels: labels }, NetworkSettings: { Networks: { bridge: {} }, Ports: {} }, HostConfig: { NetworkMode: "bridge", Privileged: false, CapDrop: ["ALL"], CapAdd: ["SETUID", "SETGID"], IpcMode: "private", CgroupnsMode: "private" }, Mounts: [
@@ -127,7 +127,7 @@ describe("native profile desktop cold readiness", () => {
     expect(f.calls.at(-1)!.args).toContain("health_report");
   });
 
-  it("forwards stdin Dockerfile input when provisioning a cold VPS profile desktop", async () => {
+  it.skipIf(process.platform !== "linux" || process.arch !== "x64")("forwards stdin Dockerfile input when provisioning a cold VPS profile desktop", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "openbot-native-vps-prov-"));
     await chmod(dataDir, 0o700);
     const profile = { profileId: "work", partitionId: "p-vps-cold" };
@@ -203,7 +203,7 @@ describe("native profile desktop cold readiness", () => {
     }
   });
 
-  it("enforces vmLifecycle capacity/registration and shares one 60s provisioning deadline across status, run, and readiness", async () => {
+  it.skipIf(process.platform !== "linux" || process.arch !== "x64")("enforces vmLifecycle capacity/registration and shares one 60s provisioning deadline across status, run, and readiness", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "openbot-native-vm-prov-"));
     await chmod(dataDir, 0o700);
     const profile = { profileId: "work", partitionId: "p-vm-cap" };
@@ -320,7 +320,7 @@ describe("native guest admission", () => {
       expect(nativeGuestIsSafe({ ...detail, Mounts: [detail.Mounts[0], { ...detail.Mounts[1], ...change }] }, image, context, target)).toBe(false);
     }
   });
-  it("refuses successful profile purge acknowledgement while its workspace is retained and completes a retry", async () => {
+  it.skipIf(process.platform !== "linux")("refuses successful profile purge acknowledgement while its workspace is retained and completes a retry", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "openbot-profile-purge-"));
     const profile = { profileId: "retained", partitionId: "p-retained" };
     const provider = createNativeBrowserProvider({ cfg: {}, botComputer: () => "off", localTarget: () => { throw new Error("unexpected local target lookup"); }, obscuraCandidates: ["/nonexistent/openbot-fixture-obscura"] });
@@ -360,7 +360,7 @@ it("rejects an unapproved explicit controller and a symlink substitution", async
   } finally { if (previous === undefined) delete process.env.OPENBOT_AGENT_BROWSER_PATH; else process.env.OPENBOT_AGENT_BROWSER_PATH = previous; await rm(directory, { recursive: true, force: true }); }
 });
 
-it("reconciles a confirmed exited or partial owner without adopting a paused live process", async () => {
+it.skipIf(process.platform !== "linux")("reconciles a confirmed exited or partial owner without adopting a paused live process", async () => {
   const profile = await mkdtemp(join(tmpdir(), "openbot-profile-owner-")), owner = join(profile, ".openbot-owner");
   const child = spawnCli("/usr/bin/python3", ["-I", "-u", "-c", "import os,json,time; print(json.dumps({'pid':os.getpid(),'start':open('/proc/self/stat').read().rsplit(')',1)[1].split()[19]}),flush=True); time.sleep(60)"], { stdio: ["pipe", "pipe", "pipe"], box: false });
   try {
@@ -380,7 +380,7 @@ it("reconciles a confirmed exited or partial owner without adopting a paused liv
   } finally { child.kill("SIGCONT"); await killCliTree(child, 1000); await rm(profile, { recursive: true, force: true }); }
 });
 
-it("closes the real private proxy and buffered sockets when its input pipe closes", async () => {
+it.skipIf(process.platform === "win32")("closes the real private proxy and buffered sockets when its input pipe closes", async () => {
   const sockets = new Set<import("node:net").Socket>();
   const server = createServer(socket => { sockets.add(socket); socket.on("data", bytes => socket.write(bytes)); socket.on("error", () => {}); socket.once("close", () => sockets.delete(socket)); });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -396,7 +396,7 @@ it("closes the real private proxy and buffered sockets when its input pipe close
   } finally { client.destroy(); await proxy.close(); for (const socket of sockets) socket.destroy(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });
 
-it("refuses unclaimed guest egress without destroying the physical helper and admits a later authorized actor", async () => {
+it.skipIf(process.platform === "win32")("refuses unclaimed guest egress without destroying the physical helper and admits a later authorized actor", async () => {
   let authorized = false, received = 0;
   const peers = new Set<import("node:net").Socket>(), server = createServer(socket => { peers.add(socket); socket.on("data", bytes => { received += bytes.length; socket.write(bytes); }); socket.on("error", () => {}); socket.once("close", () => peers.delete(socket)); });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve)); const address = server.address(); if (!address || typeof address === "string") throw new Error("Fixture gate did not listen.");

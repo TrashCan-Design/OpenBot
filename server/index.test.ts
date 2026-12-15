@@ -8618,7 +8618,7 @@ describe("harness HTTP API", () => {
     }
   });
 
-  it("refuses native profile and engine mutations while the exact physical control lease is held", async () => {
+  it.skipIf(process.platform !== "linux")("refuses native profile and engine mutations while the exact physical control lease is held", async () => {
     const configFile = join(home, ".openmausbot", "config.json"), before = JSON.parse(readFileSync(configFile, "utf8"));
     const profiles = before.browserProfiles ?? [], engine = before.browserEngine ?? { engine: "agent-browser" }, browserEnabled = before.features?.browser !== false;
     const bot = (await api("POST", "/api/bots")).body.bot, profile = { id: "native-control-guard", name: "Native control guard" };
