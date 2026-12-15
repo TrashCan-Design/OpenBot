@@ -10,7 +10,7 @@ import { saveEncryptedVault, SHARED_BROWSER_UA } from "./auth-vault.ts";
 import { nativeAuthSessionDirectory, prepareNativeAuthProfile, prepareEmptyNativeProfile, claimNativeProfileLock } from "./native-state.ts";
 import { openGate } from "./egress/gate.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { privateFixtureDirectory } from "../testing/private-fixture.ts";
+import { privateFixtureDirectory, privateFixtureFile } from "../testing/private-fixture.ts";
 import { BrowserClient, BrowserRuntime, TransportError } from "../browser-runtime.ts";
 import { OBSERVE_PAGE_SCRIPT } from "../browser-tool-shape.ts";
 import { createObscuraSession, NativeBrowserEscalationError, OBSCURA_TOOLS, obscuraBinaryCandidates, obscuraProcessEnv, nativeRequiresEscalation, obscuraRuntimeClient, obscuraToolRequest, purgeObscuraAuthProfiles, resolveObscuraBinary, type ObscuraMcpClient } from "./obscura.ts";
@@ -28,7 +28,7 @@ afterEach(async () => { vi.restoreAllMocks(); await Promise.all(clients.splice(0
 describe("native process environment", () => {
   it("excludes credentials, ambient proxies and browser flags from a real spawned child while retaining trusted CA settings", async () => {
     const directory = await realpath(await mkdtemp(join(tmpdir(), "openbot-native-env-"))); privateFixtureDirectory(directory);
-    const ca = join(directory, "roots.pem"); await writeFile(ca, "fixture-public-ca", { mode: 0o600 });
+    const ca = join(directory, "roots.pem"); await writeFile(ca, "fixture-public-ca", { mode: 0o600 }); privateFixtureFile(ca);
     const env = obscuraProcessEnv({ ...process.env, OPENBOT_AUTH_VAULT_KEY: "fixture-secret", OPENMAUSBOT_COMPANY_API_KEY: "fixture-company-key", OPENAI_API_KEY: "fixture-provider-key", NO_PROXY: "*", HTTP_PROXY: "http://untrusted", OBSCURA_PROXY: "http://untrusted", AGENT_BROWSER_ARGS: "--ignore-certificate-errors", SSL_CERT_FILE: ca, SSL_CERT_DIR: directory });
     const script = `const readline=require('node:readline');readline.createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(!m.id)return;const result=m.method==='initialize'?{protocolVersion:'2024-11-05'}:{keys:Object.keys(process.env),caFile:process.env.SSL_CERT_FILE,caDir:process.env.SSL_CERT_DIR};process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n')});`;
     const client = new BrowserClient({ command: process.execPath, args: ["-e", script], env }, 2000, 10000, 4, () => {}, () => {});
@@ -51,7 +51,7 @@ describe("native process environment", () => {
   it("honors the Windows privacy verifier and fails closed without a provable Unix owner", async () => {
     const directory = await realpath(await mkdtemp(join(tmpdir(), "openbot-native-env-win32-"))); await chmod(directory, 0o700);
     try {
-      const ca = join(directory, "roots.pem"); await writeFile(ca, "fixture-public-ca", { mode: 0o600 });
+      const ca = join(directory, "roots.pem"); await writeFile(ca, "fixture-public-ca", { mode: 0o600 }); privateFixtureFile(ca);
       expect(() => obscuraProcessEnv({ SSL_CERT_FILE: ca }, { platform: "win32", isWin32Private: () => false })).toThrow(/trusted host/);
       expect(obscuraProcessEnv({ SSL_CERT_FILE: ca, SSL_CERT_DIR: directory }, { platform: "win32", isWin32Private: () => true })).toMatchObject({ SSL_CERT_FILE: ca, SSL_CERT_DIR: directory });
       const descriptor = Object.getOwnPropertyDescriptor(process, "getuid");
@@ -70,7 +70,7 @@ describe("native process environment", () => {
     vi.stubEnv("PSModulePath", join(directory, "unavailable-modules"));
     try {
       privateFixtureDirectory(directory);
-      const ca = join(directory, "roots.pem"); await writeFile(ca, "fixture-public-ca", { mode: 0o600 });
+      const ca = join(directory, "roots.pem"); await writeFile(ca, "fixture-public-ca", { mode: 0o600 }); privateFixtureFile(ca);
       const name = kind === "file" ? "SSL_CERT_FILE" : "SSL_CERT_DIR", path = kind === "file" ? ca : directory;
       expect(obscuraProcessEnv({ [name]: path })[name]).toBe(path);
       const searchPath = process.env.PATH;
