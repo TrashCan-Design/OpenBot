@@ -1,15 +1,16 @@
 import { createServer } from "node:http";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createServer as createTcpServer } from "node:net";
 import { mkdtemp, chmod, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { saveEncryptedVault, SHARED_BROWSER_UA } from "./auth-vault.ts";
 import { nativeAuthSessionDirectory, prepareNativeAuthProfile, prepareEmptyNativeProfile, claimNativeProfileLock } from "./native-state.ts";
 import { openGate } from "./egress/gate.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { privateFixtureDirectory } from "../testing/private-fixture.ts";
 import { BrowserClient, BrowserRuntime, TransportError } from "../browser-runtime.ts";
 import { OBSERVE_PAGE_SCRIPT } from "../browser-tool-shape.ts";
 import { createObscuraSession, NativeBrowserEscalationError, OBSCURA_TOOLS, obscuraBinaryCandidates, obscuraProcessEnv, nativeRequiresEscalation, obscuraRuntimeClient, obscuraToolRequest, purgeObscuraAuthProfiles, resolveObscuraBinary, type ObscuraMcpClient } from "./obscura.ts";
@@ -26,8 +27,8 @@ afterEach(async () => { vi.restoreAllMocks(); await Promise.all(clients.splice(0
 
 describe("native process environment", () => {
   it("excludes credentials, ambient proxies and browser flags from a real spawned child while retaining trusted CA settings", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "openbot-native-env-")); await chmod(directory, 0o700);
-    const ca = `${directory}/roots.pem`; await writeFile(ca, "fixture-public-ca", { mode: 0o600 });
+    const directory = await mkdtemp(join(tmpdir(), "openbot-native-env-")); privateFixtureDirectory(directory);
+    const ca = join(directory, "roots.pem"); await writeFile(ca, "fixture-public-ca", { mode: 0o600 });
     const env = obscuraProcessEnv({ ...process.env, OPENBOT_AUTH_VAULT_KEY: "fixture-secret", OPENMAUSBOT_COMPANY_API_KEY: "fixture-company-key", OPENAI_API_KEY: "fixture-provider-key", NO_PROXY: "*", HTTP_PROXY: "http://untrusted", OBSCURA_PROXY: "http://untrusted", AGENT_BROWSER_ARGS: "--ignore-certificate-errors", SSL_CERT_FILE: ca, SSL_CERT_DIR: directory });
     const script = `const readline=require('node:readline');readline.createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(!m.id)return;const result=m.method==='initialize'?{protocolVersion:'2024-11-05'}:{keys:Object.keys(process.env),caFile:process.env.SSL_CERT_FILE,caDir:process.env.SSL_CERT_DIR};process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n')});`;
     const client = new BrowserClient({ command: process.execPath, args: ["-e", script], env }, 2000, 10000, 4, () => {}, () => {});
@@ -42,17 +43,15 @@ describe("native process environment", () => {
   it("rejects relative or writable custom TLS trust paths", async () => {
     const directory = await mkdtemp(join(tmpdir(), "openbot-native-env-"));
     try {
-      const ca = `${directory}/roots.pem`; await writeFile(ca, "fixture-public-ca", { mode: 0o600 }); await chmod(ca, 0o666);
+      const ca = join(directory, "roots.pem"); await writeFile(ca, "fixture-public-ca", { mode: 0o600 }); await chmod(ca, 0o666);
       expect(() => obscuraProcessEnv({ SSL_CERT_FILE: "relative.pem" })).toThrow(/absolute/);
-      expect(() => obscuraProcessEnv({ SSL_CERT_FILE: ca })).toThrow(/trusted host/);
+      expect(() => obscuraProcessEnv({ SSL_CERT_FILE: ca }, { platform: "linux" })).toThrow(/trusted host/);
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
-  it("inspects Windows DACL/owner privacy and fails closed when process.getuid is unavailable or ACLs cannot be proved", async () => {
+  it("honors the Windows privacy verifier and fails closed without a provable Unix owner", async () => {
     const directory = await mkdtemp(join(tmpdir(), "openbot-native-env-win32-")); await chmod(directory, 0o700);
     try {
-      const ca = `${directory}/roots.pem`; await writeFile(ca, "fixture-public-ca", { mode: 0o600 });
-      // On win32 without an explicit verifier (or when PowerShell fails on non-Windows), fail closed.
-      expect(() => obscuraProcessEnv({ SSL_CERT_FILE: ca }, { platform: "win32" })).toThrow(/trusted host/);
+      const ca = join(directory, "roots.pem"); await writeFile(ca, "fixture-public-ca", { mode: 0o600 });
       expect(() => obscuraProcessEnv({ SSL_CERT_FILE: ca }, { platform: "win32", isWin32Private: () => false })).toThrow(/trusted host/);
       expect(obscuraProcessEnv({ SSL_CERT_FILE: ca, SSL_CERT_DIR: directory }, { platform: "win32", isWin32Private: () => true })).toMatchObject({ SSL_CERT_FILE: ca, SSL_CERT_DIR: directory });
       const descriptor = Object.getOwnPropertyDescriptor(process, "getuid");
@@ -61,9 +60,42 @@ describe("native process environment", () => {
         expect(() => obscuraProcessEnv({ SSL_CERT_FILE: ca }, { platform: "linux" })).toThrow(/trusted host/);
       } finally {
         if (descriptor) Object.defineProperty(process, "getuid", descriptor);
+        else Reflect.deleteProperty(process, "getuid");
       }
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
+
+  it.runIf(process.platform === "win32").each(["file", "directory"] as const)("checks real Windows %s ACLs without PowerShell modules", async (kind) => {
+    const directory = await mkdtemp(join(tmpdir(), "openbot-native-env-acl-"));
+    vi.stubEnv("PSModulePath", join(directory, "unavailable-modules"));
+    try {
+      privateFixtureDirectory(directory);
+      const ca = join(directory, "roots.pem"); await writeFile(ca, "fixture-public-ca", { mode: 0o600 });
+      const name = kind === "file" ? "SSL_CERT_FILE" : "SSL_CERT_DIR", path = kind === "file" ? ca : directory;
+      expect(obscuraProcessEnv({ [name]: path })[name]).toBe(path);
+      const searchPath = process.env.PATH;
+      vi.stubEnv("PATH", directory);
+      expect(() => obscuraProcessEnv({ [name]: path })).toThrow(/trusted host/);
+      vi.stubEnv("PATH", searchPath);
+      const powershell = join(process.env.SystemRoot || process.env.WINDIR || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+      const type = kind === "file" ? "File" : "Directory";
+      const command = [
+        "$ErrorActionPreference = 'Stop'",
+        "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User",
+        "$path = $env:OPENBOT_TEST_TLS_PATH",
+        `$acl = [System.IO.${type}]::GetAccessControl($path)`,
+        "$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))",
+        "if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $me.Value -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $me.Value -or $rules[0].AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow -or $rules[0].FileSystemRights -ne [System.Security.AccessControl.FileSystemRights]::FullControl) { throw 'Fixture ACL must allow only its owner full control.' }",
+        "$everyone = [System.Security.Principal.SecurityIdentifier]::new([System.Security.Principal.WellKnownSidType]::WorldSid, $null)",
+        "$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($everyone, [System.Security.AccessControl.FileSystemRights]::Read, [System.Security.AccessControl.AccessControlType]::Allow))",
+        `[System.IO.${type}]::SetAccessControl($path, $acl)`,
+      ].join("; ");
+      execFileSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", command], {
+        env: { ...process.env, OPENBOT_TEST_TLS_PATH: path }, windowsHide: true, timeout: 5_000, stdio: "pipe",
+      });
+      expect(() => obscuraProcessEnv({ [name]: path })).toThrow(/trusted host/);
+    } finally { vi.unstubAllEnvs(); await rm(directory, { recursive: true, force: true }); }
+  }, 15_000);
 });
 
 describe("native MCP adapter contract", () => {
@@ -149,8 +181,8 @@ describe("native MCP adapter contract", () => {
     } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
   });
   it("uses explicit and packaged resource locations without ambient PATH discovery", () => {
-    expect(obscuraBinaryCandidates({ OPENBOT_OBSCURA_BIN: " /qualified/obscura ", OPENBOT_RESOURCES_PATH: "/qualified/resources", OMB_RESOURCES_PATH: "/legacy" })).toEqual(["/qualified/obscura", "/qualified/resources/browser-engine/obscura", "/opt/openbot-browser/obscura-0.2.8/obscura"]);
-    expect(obscuraBinaryCandidates({ OMB_RESOURCES_PATH: "/legacy" })).toContain("/legacy/browser-engine/obscura");
+    expect(obscuraBinaryCandidates({ OPENBOT_OBSCURA_BIN: " /qualified/obscura ", OPENBOT_RESOURCES_PATH: "/qualified/resources", OMB_RESOURCES_PATH: "/legacy" })).toEqual(["/qualified/obscura", join(resolve("/qualified/resources"), "browser-engine", "obscura"), "/opt/openbot-browser/obscura-0.2.8/obscura"]);
+    expect(obscuraBinaryCandidates({ OMB_RESOURCES_PATH: "/legacy" })).toContain(join(resolve("/legacy"), "browser-engine", "obscura"));
     expect(obscuraBinaryCandidates({ PATH: "/untrusted" })).toEqual(["/opt/openbot-browser/obscura-0.2.8/obscura"]);
   });
   it("does not accept unverified or relative binaries", () => {

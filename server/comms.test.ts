@@ -391,8 +391,10 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
 
   afterAll(async () => {
     await waitForExit(child, { signal: "SIGTERM" });
-    compat.closeAllConnections();
-    await new Promise((resolve) => compat.close(resolve));
+    if (compat) {
+      compat.closeAllConnections();
+      await new Promise((resolve) => compat.close(resolve));
+    }
     await removeTempDir(home);
   });
 

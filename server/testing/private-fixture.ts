@@ -12,13 +12,13 @@ export function privateFixtureDirectory(directory: string): void {
   const script = [
     "$ErrorActionPreference = 'Stop'",
     "$path = $env:OPENBOT_TEST_PRIVATE_DIRECTORY",
-    "$acl = Get-Acl -LiteralPath $path",
+    "$acl = [System.IO.Directory]::GetAccessControl($path)",
     "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User",
     "$acl.SetAccessRuleProtection($true, $false)",
-    "@($acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier])) | ForEach-Object { $acl.RemoveAccessRuleSpecific($_) }",
+    "foreach ($rule in @($acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))) { $acl.RemoveAccessRuleSpecific($rule) }",
     "$acl.SetOwner($me)",
     "$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($me, [System.Security.AccessControl.FileSystemRights]::FullControl, [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit', [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow))",
-    "Set-Acl -LiteralPath $path -AclObject $acl",
+    "[System.IO.Directory]::SetAccessControl($path, $acl)",
   ].join("; ");
   execFileSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], {
     env: { ...process.env, OPENBOT_TEST_PRIVATE_DIRECTORY: directory },
