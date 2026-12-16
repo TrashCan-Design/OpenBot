@@ -1,0 +1,275 @@
+================================================================================
+OPENBOT — 4-ENTITY UNATTENDED CENTRAL SERVER & REMOTE VM SPECIFICATION (long.txt)
+================================================================================
+Repository : https://github.com/TrashCan-Design/OpenBot (/workspaces/OpenBot)
+Branch     : release/0.1.145
+Baseline   : 241b666d3 (plus pending swarm worktrees for the 24 verified fixes)
+Objective  : Always-on headless Central Server orchestrating a separate Linux
+             Browser/Desktop VM, storing all threads/messages centrally, and
+             serving both Mobile (Android) and Laptop (Electron) even while both
+             client devices are powered off.
+Rule       : Self-contained master prompt + grounded codebase analysis. Do not
+             modify final.txt unless explicitly requested.
+================================================================================
+
+
+================================================================================
+PART 1: MASTER EXECUTION PROMPT (COPY-PASTE TO ANY EXECUTING AGENT)
+================================================================================
+
+You are working in `/workspaces/OpenBot` on OpenBot (`TrashCan-Design/OpenBot`),
+branch `release/0.1.145`. Read ONLY `/workspaces/OpenBot/AGENTS.md` and this file
+(`/workspaces/OpenBot/long.txt`) before starting.
+
+Your mission is to complete and harden OpenBot's **4-Entity Unattended Setup**:
+1. **Entity 1 — Mobile Phone (`android/`)**: Paired Android app (and Web PWA)
+   that sleeps/powers off anytime, replays missed messages/notifications on
+   reconnect, optionally keeps `AlwaysOnConnectionService` live, receives push
+   alerts via outbound webhook (`ntfy`/Telegram/custom webhook) when offline, and
+   opens authenticated remote VM viewer/login sessions on demand.
+2. **Entity 2 — Laptop (`electron/`)**: Desktop client connected via
+   `desktopCompanionRemote` (`pairDesktopCompanion` / `--openbot-remote-client`)
+   to Entity 3 so closing or powering off the laptop never interrupts server
+   schedules, waits, or browser tasks.
+3. **Entity 3 — GUI-less Central Server (`server/` + `deploy/`)**: Always-on
+   headless Linux server (`npx openbot serve --tailscale|--tunnel|--domain`, or
+   Docker Compose + Caddy) storing messages/logs in SQLite (`messages.db`) and
+   schedules/waits atomically on disk, dispatching scheduled/event jobs reliably
+   even on 1–2 GB RAM hosts.
+4. **Entity 4 — Separate Linux Browser/Desktop VM (`server/vps-computer.ts` +
+   `server/host/native-browser.ts`)**: Remote Docker/Qutebrowser/Obscura/xfce-cua
+   host driven headless over SSH (`vps.sshAlias` + `vps.browserDataDir`) with
+   encrypted `auth-vault.ts` credentials and zero exposed VNC/CDP ports.
+
+Follow these **NON-NEGOTIABLE EXECUTION RULES**:
+1. **ONE AGENT AT A TIME / ZERO BLOAT**:
+   - Run **1 worker agent at a time** (do not burst parallel high-reasoning workers
+     to avoid `429` quota failures). Keep total edits minimal and tightly scoped.
+   - **FORBIDDEN**: Creating `docs/handoffs/*.md` spam, editing `final.txt` unless
+     asked, touching `scripts/codespace-recover*`, or changing unrelated subsystems.
+   - **FORBIDDEN**: Running full 900-file `pnpm test` during slice work. Run ONLY
+     targeted `vitest run` on touched suites + `npx oxlint --deny-warnings` +
+     `NODE_OPTIONS="--max-old-space-size=4096" pnpm typecheck` +
+     `scripts/testing/file-size-ratchet.test.ts` &
+     `scripts/testing/index-route-ratchet.test.ts`.
+2. **SINGLE HIGH-TIER ASTRA REVIEW GATE (NO INFINITE LOOPS)**:
+   - Implement the remaining slices cleanly, verify targeted tests pass, then run
+     **ONE comprehensive bug-hunting review pass** with the highest-tier model
+     available (e.g., `gpt-6.2-astra` or top reasoning reviewer) checking SSRF,
+     concurrency races, OOM caps, SSH/shell safety, audience isolation, and
+     ratchet limits.
+   - Fix valid findings once, re-run affected tests + verification, and stop.
+3. **BRANCH & UPSTREAM LOCKS**:
+   - Push ONLY to `release/0.1.145` when explicitly instructed and verified.
+   - **NEVER touch**: `main`, `codex/windows-installer`, `.github/workflows/package-win.yml`.
+   - **NEVER fetch/port** from `upstream/*` unless explicitly asked by the user.
+   - Preserve package version `0.1.144`, image layer `8`, `.gitattributes`, and
+     untracked `scripts/codespace-recover*` / `problem.md`.
+
+
+================================================================================
+PART 2: GROUNDED REPO STATE — WHAT ALREADY EXISTS (`release/0.1.145` @ `241b666d3`)
+================================================================================
+
+Most of the 4-entity architecture is **already implemented** in this codebase.
+Do NOT rebuild these subsystems from scratch:
+
+1. **Entity 3 — Headless Central Server & Durable Storage (`server/`, `deploy/`)**:
+   - **Headless server startup**: `npx openbot serve --tailscale` / `--tunnel` /
+     `--domain` (`docs/self-hosting.md:80-120`) or `deploy/install.sh` +
+     `deploy/docker-compose.yml` (`openbot` + Caddy TLS proxy, loopback-only
+     internal ports `8799`/`8800`).
+   - **SQLite message & notification persistence**: `server/message-db.ts:16`
+     stores transcripts, activity logs, and `NotificationLogEntry` records in
+     `DATA_DIR/messages.db` (WAL mode, `0600` permissions) so Mobile and Laptop
+     immediately hydrate missed results upon reconnecting.
+   - **Scheduler (`server/routines.ts`)**:
+     * Supports cron (`croner`), interval, `once`, `webhook`, and `limit_reset`
+       schedules (plus `limitBackup` failover via `server/index.ts:8881-8893`).
+     * Supports human-wait exclusion: `activeMs()` (`server/routine-waits.ts:60`)
+       subtracts time spent waiting on approvals/questions (`waitedMs`/`asked`)
+       from `timeoutMinutes` (`server/routines.ts:989-991`).
+     * Supports `CATCH_UP_MS = 12 * 60 * 60_000` (`server/routines.ts:276`).
+     * Persists routines, runs, and receipts atomically (`routines.json`).
+   - **Durable Wait Poller (`server/waits.ts`)**:
+     * Polls URL text, file existence/mtime, process state, and bot idle status
+       every `WAIT_TICK_MS = 5_000` / `URL_CHECK_MS = 60_000` with exponential
+       backoff up to `URL_BACKOFF_MAX_MS = 15 * 60_000` (`server/waits.ts:24`),
+       waking cloud checks every `WAIT_WAKE_MS = 30 * 60_000`, without holding an
+       active LLM turn open (`waits.json`).
+
+2. **Entity 4 — Separate Linux VM & Dual Browser Execution**:
+   - Configured via `cfg.vps.sshAlias` and `cfg.vps.browserDataDir`
+     (`server/config.ts:510`).
+   - Driven headless by Entity 3 over SSH + `docker exec -i socat` / SSH stdio in
+     `server/vps-computer.ts` and `server/host/native-browser.ts`
+     (`DualBrowserProvider`).
+   - Runs **Obscura `v0.2.8`** (headless read/extract via `browser_*` MCP) and
+     **Qutebrowser `3.7.0`** (`xfce-cua` container + encrypted `auth-vault.ts` for
+     persistent logins), without publishing VNC (`6901`) or CDP ports publicly.
+
+3. **Entity 1 — Mobile Phone (`android/`)**:
+   - Pairs directly with Entity 3 via `POST /api/pair` (`server/index.ts:12823`).
+   - Reads stored threads/results from `messages.db` when opened offline->online,
+     responds to approvals / `request_sign_in`, and launches remote VM viewers
+     via `DesktopViewerLauncher` + `CustomTabs`.
+   - `LocalNotificationPoster.kt:18` notes **No FCM**; live background alerts
+     rely on `AlwaysOnConnectionService` foreground WS (`LocalizedCopy.kt:337`).
+
+4. **Entity 2 — Laptop Client (`electron/`)**:
+   - Connects remotely to Entity 3 via `desktopCompanionRemote` /
+     `pairDesktopCompanion` (`electron/desktop-companion-client.mjs:118`,
+     `--openbot-remote-client`). Powering off the laptop leaves Entity 3 + 4
+     running untouched.
+
+
+================================================================================
+PART 3: REAL LIMITATIONS, BUGS & MISSING GAPS TO SOLVE
+================================================================================
+
+Grounded verification against the codebase exposed these exact constraints and
+missing pieces (correcting oversimplifications):
+
+1. **PREREQUISITE: Pending `release/0.1.145` Bug Backlog (24 Findings)**:
+   - On base `241b666d3`, critical bugs block reliable unattended VPS usage:
+     * **Astra #2 (`server/host/native-browser.ts:366`)**: drops `settings?.input`
+       (`managedImageDockerfile()`), breaking cold VPS `docker build -`.
+     * **Astra #3 (`server/routes/desktop-viewer.ts:78-80`)**: blocks loopback
+       host opening shared/pool local VMs with `409`.
+     * **Astra #4 (`server/host/browser-profile-desktop.ts`, `server/index.ts`)**:
+       uses `bot.cloudBackend === "vps"` without checking `effectiveSurface()`.
+     * **Astra #5 (`src/components/remote-desktop-panel.tsx`, `src/lib/remote-desktop.ts`)**:
+       blocks paired Electron from opening `place === "vm"` and wrong join URL.
+     * **Astra #6 (`server/routes/computers.ts:422-435`)**: queryless local
+       screenshot skips thread/audience surface validation.
+     * **Astra #14 & #15 (`native-browser.ts`, `local-vm-inventory.ts`, `desktop-updates.ts`, `server/index.ts`)**:
+       named-profile VMs bypass `localVmMaxInstances`, `localVmSeen`,
+       `localVmIdleFor`, and startup recovery.
+     * **Astra #1, #7-#13, #16-#24**: profile cleanup hangs, ACP shutdown retry,
+       config reload reconcile, Windows ACLs, model-refresh leaks, Chrome
+       `usedBrowserSessions` (`server/host/browser.ts`), StrictMode lease
+       release, stale system prompts (`server/system-prompt.ts`), banned branding.
+   - Note: Most of these are already coded across worktrees (`7c557a9`, `991d802`,
+     `0fedf8a`, and dirty `swarm-routes-ui-fixes-3d7cb97f`), waiting for
+     completion, cherry-picking, verification, and push to `release/0.1.145`.
+
+2. **GAP 1 — No Global Routine Concurrency Cap (1 GB Server OOM Risk)**:
+   - `server/routines.ts:1092-1095` currently prevents only overlapping runs of
+     the *same* routine or busy *target* (`sameRoutineWorking` / `targetState`),
+     NOT multiple distinct bots running concurrently (`deploy/fly/fly.toml:58`
+     targets `2gb` RAM).
+   - On a 1 GB Central Server (`e2-micro`), 2+ parallel routines can OOM-kill Node.
+   - Must add configurable global routine dispatch cap (e.g., `maxConcurrentRuns`
+     in config / `OPENBOT_MAX_CONCURRENT_ROUTINES`, defaulting safely when
+     configured/low-RAM) cleanly deferring extra runs in `RoutineManager` queue.
+
+3. **GAP 2 — No Built-In Outbound Push Webhook (`ntfy` / Telegram / HTTPS)**:
+   - `server/webhooks.ts` handles *inbound* HTTP triggers only; `server/notify.ts`
+     writes to SQLite and active WS sessions only.
+   - Without FCM (`LocalNotificationPoster.kt:18`), phones with Android app
+     closed rely on battery-draining `AlwaysOnConnectionService` unless Entity 3
+     sends an opt-in outbound notification HTTP POST (`done`, `approval`,
+     `sign-in`, `routine-failed`, `wait`, `turn-failed`).
+   - Must add SSRF-safe outbound notification dispatch (HTTPS-only unless
+     explicitly exempted in tests, block loopback/link-local/RFC1918 targets,
+     optional bearer/HMAC header, secret-redacted title/body, non-blocking
+     bounded timeout, strict per-notification error isolation).
+
+4. **GAP 3 — Unattended Entity 4 (VM) Container & Host Wake**:
+   - `vpsComputerAction("provision" | "start")` (`server/vps-computer.ts:981-1000`)
+     starts stopped Docker containers ONLY if Entity 4's OS and SSH+Docker daemon
+     are already running (`daemonUp === true`).
+   - Scheduled/webhook background turns need:
+     a) Clean pre-turn container wake/provision check (`ensureVpsReady` for
+        unattended runs when `effectiveSurface === "cloud" && cloudBackend === "vps"`),
+     b) Optional strictly validated VPS wake hook (SSRF-safe HTTPS endpoint to
+        power on a sleeping cloud VM + bounded poll until `daemonUp`), and
+     c) Clear error reporting saved to thread/notification when Entity 4 is
+        unreachable.
+
+5. **Known Operational Limits (Documented, Not "Bugs")**:
+   - **Per-turn AI round cap**: `MAX_CHAT_ROUNDS = 64` (`server/drivers/openai-chat.ts:162`);
+     multi-day autonomous work should checkpoint state to workspace files / SQLite
+     and chain via scheduled routines or `server/waits.ts`.
+   - **CAPTCHA / 2FA / Approval pauses**: Runs pause `activeMs` cleanly while
+     waiting for mobile human intervention (`request_sign_in` or tool approval),
+     but fresh anti-bot challenges still require human completion via phone/laptop
+     viewer (never bypass CAPTCHAs).
+   - **Downtime catch-up window**: `CATCH_UP_MS = 12h` (`server/routines.ts:276`);
+     server outages >12h skip stale interval catch-ups.
+
+
+================================================================================
+PART 4: SEQUENTIAL EXECUTION SLICES (1 AGENT AT A TIME)
+================================================================================
+
+- **Slice 0 — Land & Verify the 24 `release/0.1.145` Fixes**:
+  1. Complete `routes-ui-fixes` (`#14`/`#15` `vmLifecycle` & `recoverLocalVms`
+     wiring in `browser-profile-desktop.ts` & `server/index.ts`, verify tests/commit).
+  2. Complete `prompts-branding-tests` downstream fix (`server/vps-routing.test.ts:676`).
+  3. Audit `#16` `usedBrowserSessions` / `browserRunning` in `server/host/browser.ts`.
+  4. Integrate commits into `/workspaces/OpenBot`, run verification gate, push
+     `release/0.1.145`.
+
+- **Slice 1 — Low-RAM Global Routine Concurrency Cap**:
+  * Files: `server/routines.ts`, `server/config.ts`, `server/index.ts` (minimal
+    wiring—no new routes inflating `index-route-ratchet.test.ts`), `deploy/` docs.
+  * Add `maxConcurrentRuns` option to `RoutineManager` + config schema +
+    `OPENBOT_MAX_CONCURRENT_ROUTINES` env override (positive integer; `null`/unset
+    preserves unlimited default unless configured).
+  * In dispatch loop (`routines.ts`), count active `["running", "waiting"]` runs
+    excluding paused-on-human (`!run.asked` or explicit setting) vs cap and defer
+    cleanly with existing deferral notices. Add swap/RAM sizing guidance (`2 GB`
+    swap + `NODE_OPTIONS=--max-old-space-size=384` + `concurrency = 1`) for 1 GB
+    Linux Central Servers.
+
+- **Slice 2 — Outbound Push Notification Webhook (`server/outbound-notify.ts`)**:
+  * Files: `server/outbound-notify.ts` (new cohesive module), `server/config.ts`,
+    `server/index.ts` (`notify()` hook), focused `server/outbound-notify.test.ts`.
+  * Config schema: opt-in URL list / template (`ntfy` JSON/headers or generic
+    webhook), event kind filter (`["done", "approval", "sign-in", "routine-failed",
+    "turn-failed", "wait"]`), optional secret header/HMAC, strict HTTPS + private-IP
+    SSRF guard (`dns.lookup` + IP check, no redirects to private IPs), `5s` timeout,
+    secret redaction (`redactSecretsInText`), non-blocking fire-and-forget queue.
+
+- **Slice 3 — Unattended Entity 4 (VM) Auto-Wake Preflight**:
+  * Files: `server/vps-computer.ts`, `server/index.ts` (scheduled/webhook turn
+    dispatch preflight), focused `server/vps-computer.test.ts`.
+  * Before unattended routine/wait follow-up turns targeting a VPS bot:
+    inspect container status; if `daemonUp && container === "stopped"`, wake via
+    `vpsComputerAction("start" | "provision")` once under lifecycle lock. If
+    configured with an opt-in HTTPS `vps.wakeUrl` and `!daemonUp`, trigger wake
+    once and poll within bounded timeout before failing cleanly with an alert.
+
+- **Slice 4 — 4-Entity Verification + Single `gpt-6.2-astra` Review Gate**:
+  * Add isolated E2E/unit test verifying headless Central Server routine ->
+    concurrency queuing -> simulated Entity 4 VPS auto-start -> SQLite
+    `messages.db` persistence -> outbound webhook POST (mock loopback exempted ONLY
+    via injected test transport) -> notification replay equivalence.
+  * Run: targeted `vitest`, `npx oxlint --deny-warnings`,
+    `NODE_OPTIONS="--max-old-space-size=4096" pnpm typecheck`,
+    `scripts/testing/file-size-ratchet.test.ts`,
+    `scripts/testing/index-route-ratchet.test.ts`, `pnpm i18n:check`,
+    `pnpm check:electron`.
+  * Delegate **ONE** review pass to `gpt-6.2-astra` (`high` reasoning) -> fix any
+    valid bugs once -> re-verify -> push `release/0.1.145` when authorized.
+
+
+================================================================================
+PART 5: NON-NEGOTIABLE BANNED LIST & SECURITY INVARIANTS
+================================================================================
+
+- **NO** Boat VMs / `boat.dev` / `BOX_TOKEN` / `/api/team-computers` active routes,
+  MausBot Cloud, MausBot Relay, Hosted Admin Connector, Gmail/SMTP mandatory
+  gates, Ungoogled Chromium, `browser-use`, `Playwright MCP`, `xdotool`, or
+  `/dev/uinput`.
+- **NO** `shell: true`, interpolated SSH commands, argv secrets, public binding of
+  Central Server HTTP port (`8799`), published Docker VNC (`6901`) or CDP ports,
+  or disabling SSRF checks on outbound webhooks / `vps.wakeUrl`.
+- **NO** `com.openmausbot.app` (`electron-builder.yml:1`) or
+  `com.openmausbot.companion` (`android/app/build.gradle.kts:94`) package-ID
+  renames; keep `OPENBOT_*` primary with `OMB_*` read fallbacks elsewhere.
+- **NO** growing `server/index.ts` route count beyond ratchet limits or exceeding
+  `1000L` / `2000L` `file-size-ratchet` caps — place new logic in focused helper
+  modules under `server/`.
+================================================================================
