@@ -93,43 +93,59 @@ export function isWindowsAclPrivate(info: unknown, executable = false): boolean 
   return ownerAllowed;
 }
 
-const windowsAclScript = [
-  "$item = Get-Item -LiteralPath $p -Force",
-  "if ($item.LinkType -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { throw 'link' }",
-  "$acl = if ($item.PSIsContainer) { [System.IO.Directory]::GetAccessControl($p) } else { [System.IO.File]::GetAccessControl($p) }",
+const windowsAclInit = [
+  "$ErrorActionPreference = 'Stop'",
+  "[void][System.Reflection.Assembly]::Load('System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')",
+  "$json = [System.Web.Script.Serialization.JavaScriptSerializer]::new()",
   "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+].join("; ");
+const windowsAclScript = [
+  "$attr = [System.IO.File]::GetAttributes($p)",
+  "if ($attr -band [System.IO.FileAttributes]::ReparsePoint) { throw 'link' }",
+  "$acl = if ($attr -band [System.IO.FileAttributes]::Directory) { [System.IO.Directory]::GetAccessControl($p) } else { [System.IO.File]::GetAccessControl($p) }",
   "$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
-  "$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { @{ sid = $_.IdentityReference.Value; type = $_.AccessControlType.ToString(); rights = [int64]$_.FileSystemRights } })",
+  "$rules = [System.Collections.Generic.List[hashtable]]::new()",
+  "foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) { $rules.Add(@{ sid = $rule.IdentityReference.Value; type = $rule.AccessControlType.ToString(); rights = [int64]$rule.FileSystemRights }) }",
   "$info = @{ me = $me; owner = $owner; rules = $rules }",
 ].join("; ");
 const ACL_REQUEST_MS = 10_000;
 function windowsPowerShell(script: string) {
-  const root = process.env.SystemRoot || process.env.SYSTEMROOT || process.env.WINDIR || "C:\\Windows";
+  const env: NodeJS.ProcessEnv = {}, runtime: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (/^(path|systemroot|windir|psmodulepath|systemdrive|comspec|temp|tmp|programdata|allusersprofile|programfiles|commonprogramfiles|os|processor_architecture|pathext)$/i.test(key)) runtime[key.toUpperCase()] = value;
+    else env[key] = value;
+  }
+  const root = runtime.SYSTEMROOT || runtime.WINDIR || "C:\\Windows", drive = root.slice(0, 2);
   const system = join(root, "System32"), shell = join(system, "WindowsPowerShell", "v1.0");
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(path|systemroot|windir|psmodulepath|systemdrive|comspec|temp|tmp)$/i.test(key)));
+  const data = runtime.PROGRAMDATA || runtime.ALLUSERSPROFILE || `${drive}\\ProgramData`, programs = runtime.PROGRAMFILES || `${drive}\\Program Files`;
   return {
     file: join(shell, "powershell.exe"),
-    args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-InputFormat", "Text", "-Command", script],
+    args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-InputFormat", "Text", "-Command", `${windowsAclInit}; ${script}`],
     env: {
-      ...env, SystemRoot: root, WINDIR: root, SystemDrive: root.slice(0, 2), ComSpec: join(system, "cmd.exe"),
+      ...env, SystemRoot: root, WINDIR: root, SystemDrive: drive, ComSpec: join(system, "cmd.exe"),
       PATH: `${system};${shell}`, PSModulePath: join(shell, "Modules"),
-      TEMP: process.env.TEMP || tmpdir(), TMP: process.env.TMP || tmpdir(),
+      ProgramData: data, ALLUSERSPROFILE: runtime.ALLUSERSPROFILE || data,
+      ProgramFiles: programs, CommonProgramFiles: runtime.COMMONPROGRAMFILES || join(programs, "Common Files"),
+      OS: runtime.OS || "Windows_NT", PROCESSOR_ARCHITECTURE: runtime.PROCESSOR_ARCHITECTURE || (process.arch === "arm64" ? "ARM64" : "AMD64"),
+      PATHEXT: runtime.PATHEXT || ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC",
+      TEMP: runtime.TEMP || tmpdir(), TMP: runtime.TMP || tmpdir(),
     },
   };
 }
-function warnWindowsAclFailure(error: ExecFileException, stderr: string, timedOut = error.killed && error.signal === "SIGTERM") {
+function warnWindowsAclFailure(error: ExecFileException, stderr: string, partial: string, phase = "single", timedOut = error.killed && error.signal === "SIGTERM") {
   const status = error.code ?? error.signal ?? "unknown";
-  const line = redactSecretsInText(stderr.split(/[\r\n]/, 1)[0]).trim();
-  const detail = Buffer.from(line).subarray(0, 940).toString("utf8");
+  const preview = (value: string) => redactSecretsInText(value).split(/[\r\n{\\/]|\bS-1-/i, 1)[0].trim();
+  const progress = timedOut ? `${phase}, ${Buffer.byteLength(partial)} stdout bytes ${preview(partial).slice(0, 120)}` : "";
+  const detail = Buffer.from(`${progress} ${preview(stderr)}`.trim()).subarray(0, 920).toString("utf8");
   console.warn(`[antigravity] Windows ACL inspection ${timedOut ? "timed out" : "failed"} (exit ${status})${detail ? `: ${detail}` : ""}`);
 }
 function readWindowsAcl(path: string): Promise<WindowsAclInfo> {
-  const { file, args, env } = windowsPowerShell("$ErrorActionPreference = 'Stop'; $p = $env:OPENBOT_ACL_PATH; " + windowsAclScript + "; $info | ConvertTo-Json -Compress -Depth 4");
+  const { file, args, env } = windowsPowerShell("$p = $env:OPENBOT_ACL_PATH; " + windowsAclScript + "; [Console]::Out.WriteLine($json.Serialize($info))");
   return new Promise((resolveAcl, rejectAcl) => {
     execFile(file, args, {
       env: { ...env, OPENBOT_ACL_PATH: path }, windowsHide: true, timeout: 20_000, maxBuffer: 256 * 1024,
     }, (error, stdout, stderr) => {
-      if (error) { warnWindowsAclFailure(error, stderr); rejectAcl(error); return; }
+      if (error) { warnWindowsAclFailure(error, stderr, stdout); rejectAcl(error); return; }
       try { resolveAcl(JSON.parse(stdout) as WindowsAclInfo); }
       catch (parseError) { rejectAcl(parseError); }
     }).stdin?.end();
@@ -140,16 +156,14 @@ function readWindowsAcl(path: string): Promise<WindowsAclInfo> {
 export async function withAntigravityProfileAcl<T>(paths: readonly string[], operation: (inspectAcl: (path: string) => Promise<WindowsAclInfo>) => Promise<T>, inspectAcl?: (path: string) => Promise<WindowsAclInfo>): Promise<T> {
   if (process.platform !== "win32" || inspectAcl) return operation(inspectAcl ?? readWindowsAcl);
   const script = [
-    "$ErrorActionPreference = 'Stop'",
-    "$rawPaths = ConvertFrom-Json -InputObject $env:OPENBOT_ACL_PATHS",
-    "[string[]]$paths = @(foreach ($path in $rawPaths) { [string]$path })",
+    "$paths = $json.Deserialize($env:OPENBOT_ACL_PATHS, [string[]])",
     "while ($null -ne ($line = [Console]::ReadLine())) {",
     "if ($line -notmatch '^([0-9]+):([0-9]+)$') { throw 'path' }",
     "$request = [int]$Matches[1]; $index = [int]$Matches[2]",
     "if ($index -ge $paths.Count) { throw 'path' }",
     "$p = $paths[$index]",
     windowsAclScript,
-    "$response = @{ id = $request; info = $info } | ConvertTo-Json -Compress -Depth 6",
+    "$response = $json.Serialize(@{ id = $request; info = $info })",
     "[Console]::Out.WriteLine($response)",
     "[Console]::Out.Flush()",
     "}",
@@ -160,13 +174,13 @@ export async function withAntigravityProfileAcl<T>(paths: readonly string[], ope
   const exited = new Promise<Error | null>(resolve => { resolveExit = resolve; });
   const { file, args, env } = windowsPowerShell(script);
   let deadline: NodeJS.Timeout | undefined;
-  let cancelled = false, timedOut = false;
+  let cancelled = false, timedOut = false, phase = "startup";
   const child = execFile(file, args, {
     env: { ...env, OPENBOT_ACL_PATHS: JSON.stringify(paths) }, windowsHide: true, timeout: 20_000, maxBuffer: 256 * 1024,
   }, (error, _stdout, stderr) => {
     clearTimeout(deadline);
     closed = true;
-    if (error && !cancelled) warnWindowsAclFailure(error, stderr, failure ? timedOut : undefined);
+    if (error && !cancelled) warnWindowsAclFailure(error, stderr, remainder, phase, failure ? timedOut : undefined);
     if (remainder.length) failure ??= new Error("Invalid Antigravity ACL response.");
     pending?.reject(error ?? failure ?? new Error("Antigravity ACL inspection ended.")); pending = undefined;
     resolveExit(failure ?? error ?? null);
@@ -202,6 +216,7 @@ export async function withAntigravityProfileAcl<T>(paths: readonly string[], ope
     if (failure || closed || pending || index < 0) return Promise.reject(failure ?? new Error("Antigravity ACL inspection unavailable."));
     return new Promise((resolveAcl, reject) => {
       const id = nextId++;
+      phase = `request ${id}`;
       pending = { id, resolve: resolveAcl, reject };
       armDeadline();
       child.stdin!.write(`${id}:${index}\n`);
@@ -209,6 +224,7 @@ export async function withAntigravityProfileAcl<T>(paths: readonly string[], ope
   };
   try {
     const result = await operation(inspect);
+    phase = "EOF";
     if (!closed) armDeadline();
     child.stdin!.end();
     const error = await exited;
