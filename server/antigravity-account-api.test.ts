@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { verificationServerEnvironment } from "../scripts/control-omb.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { hostTimeout } from "./testing/host-timeout.ts";
 import { privateFixtureDirectory, privateFixtureFile } from "./testing/private-fixture.ts";
 import { freePortBlock } from "./testing/ports.ts";
 
@@ -18,7 +19,7 @@ const evidence: unknown[] = [];
 function tokenPath(id: string) { return join(home, "providers", "antigravity", createHash("sha256").update(id).digest("hex"), "antigravity-acp", "acp_token.json"); }
 async function api(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
   const response = await fetch(`${base}${path}`, { method, headers: { "content-type": "application/json", ...headers },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(15_000) });
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(hostTimeout(15_000)) });
   evidence.push({ method, path, status: response.status });
   return { status: response.status, body: await response.json() as Record<string, any> };
 }
@@ -32,7 +33,7 @@ async function launch(port: number) {
   await vi.waitFor(async () => {
     const health = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(1000) });
     expect((await health.json() as { pid: number }).pid).toBe(child!.pid);
-  }, { timeout: 20_000, interval: 100 });
+  }, { timeout: hostTimeout(20_000), interval: 100 });
 }
 beforeAll(async () => {
   home = realpathSync.native(mkdtempSync(join(tmpdir(), "omb-google-accounts-")));
@@ -57,7 +58,7 @@ await import(${JSON.stringify(pathToFileURL(join(ROOT, "server/testing/fake-acp-
     "google-original": { driver: "antigravityAgent", displayName: "Original Google", config: { cli, fullAuto: true }, environment: { GOOGLE_API_KEY: "synthetic-do-not-copy" } },
   } }));
   await launch(port);
-}, 30_000);
+}, hostTimeout(30_000));
 afterAll(async () => {
   await waitForExit(child, { signal: "SIGTERM" });
   if (logPath) {
@@ -115,10 +116,10 @@ it("adds independent accounts, switches a bot between their models, and preserve
   await vi.waitFor(async () => {
     const list = await api("GET", "/api/instances");
     for (const id of ids) expect(list.body.instances.find((row: any) => row.instanceId === id).snapshot.authenticated).toBe(true);
-  }, { timeout: 15_000, interval: 250 });
+  }, { timeout: hostTimeout(15_000), interval: 250 });
   const bots = await api("GET", "/api/bots");
   expect(bots.body.bots.find((bot: any) => bot.id === created.body.bot.id).modelSelection).toMatchObject({ instanceId: ids[1], model: "gemini-fixture" });
-}, 40_000);
+}, hostTimeout(40_000));
 
 it("removes an unused added account but never the original Antigravity account", async () => {
   const created = await api("POST", "/api/instances/antigravity-accounts", { displayName: "Remove me", sourceInstanceId: "google-original" });
