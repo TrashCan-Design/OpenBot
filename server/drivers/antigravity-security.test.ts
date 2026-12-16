@@ -157,7 +157,7 @@ rl.on('line', line => {
       expect(args.at(-1)).toContain("[System.IO.Directory]::GetAccessControl($p)");
       expect(args.at(-1)).toContain("[System.IO.FileAttributes]::ReparsePoint");
       expect(options).toMatchObject({ timeout: 20_000, maxBuffer: 256 * 1024 });
-      const once = `process.stdin.on("end", () => console.log(JSON.stringify(${JSON.stringify(privateAcl)}))).resume();`;
+      const once = `process.stdin.on("end", () => { ${change} console.log(JSON.stringify(${JSON.stringify(privateAcl)})); }).resume();`;
       const child = originalExecFile(process.execPath, ["-e", options.env?.OPENBOT_ACL_PATH ? once : source], { ...options, ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }) }, callback);
       inputs.push(vi.spyOn(child.stdin!, "write"));
       children.push(child); return child;
@@ -170,6 +170,9 @@ rl.on('line', line => {
     if (process.platform !== "win32") vi.stubEnv("Path", "sealed");
     vi.stubEnv("PATH", "sealed");
     vi.stubEnv("WINDIR", undefined);
+    for (const key of ["PSMODULEPATH", "COMSPEC", "SYSTEMDRIVE"]) vi.stubEnv(key, "sealed");
+    vi.stubEnv("TEMP", undefined);
+    vi.stubEnv("TMP", undefined);
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     await antigravityPrivateStat(profile.directory, true);
     await withAntigravityProfileAcl([profile.directory], inspect => inspect(profile.directory));
@@ -180,14 +183,34 @@ rl.on('line', line => {
       expect(file).toBe(join(shell, "powershell.exe"));
       expect(env!.WINDIR).toBe(env!.SystemRoot);
       expect(env!.PATH).toBe(`${system};${shell}`);
-      expect(Object.keys(env!).filter(key => /^path$/i.test(key))).toEqual(["PATH"]);
+      expect(env!.PSModulePath).toBe(join(shell, "Modules"));
+      expect(env!.SystemDrive).toBe(env!.SystemRoot!.slice(0, 2));
+      expect(env!.ComSpec).toBe(join(system, "cmd.exe"));
+      expect([env!.TEMP, env!.TMP]).toEqual([os.tmpdir(), os.tmpdir()]);
+      expect(Object.keys(env!).filter(key => /^(path|psmodulepath|systemdrive|comspec)$/i.test(key)).sort()).toEqual(["ComSpec", "PATH", "PSModulePath", "SystemDrive"]);
       expect(args).toEqual(expect.arrayContaining(["-InputFormat", "Text"]));
       expect(args!.at(-1)).not.toContain("OutputEncoding");
     }
     expect(process.env.PATH).toBe("sealed");
   });
 
+  it.each(["single", "worker"])("reports a %s ACL process failure once with bounded, redacted stderr", async kind => {
+    const f = await fixture(), profile = await f.profile(async () => privateAcl);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    aclWorker(profile, `process.stderr.write("module failure Bearer synthetic-private-token " + "x".repeat(${kind === "single" ? 0 : 2048}) + "\\r\\nsecond line", () => process.exit(23)); return;`);
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    if (kind === "single") await expect(antigravityPrivateStat(profile.directory, true)).rejects.toThrow(/Private/);
+    else expect(await antigravityProfileAuthenticated(profile)).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const message = warn.mock.calls[0].join(" ");
+    expect(message).toContain("exit 23");
+    expect(message).toContain("module failure");
+    expect(message).not.toMatch(/synthetic-private-token|second line|[\r\n]/);
+    expect(Buffer.byteLength(message)).toBeLessThanOrEqual(1024);
+  });
+
   it.each(["request", "EOF"])("retires an ACL worker stalled on %s before the process deadline", async stage => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const tokenPath = "synthetic-token", worker = aclWorker({ tokenPath }, stage === "request" ? "return;" : "rl.on('close', () => setInterval(() => {}, 1000));");
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -200,10 +223,12 @@ rl.on('line', line => {
       });
       await expect(operation).rejects.toThrow(/ACL inspection timed out/);
       expect(worker.children[0].killed).toBe(true);
+      expect(warn).toHaveBeenCalledTimes(1);
     } finally { vi.useRealTimers(); }
   });
 
   it.each([false, true])("kills an ACL worker that ignores EOF after an operation fails (pending request: %s)", async pendingRequest => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const tokenPath = "synthetic-token", failure = new Error("Synthetic operation failure");
     const worker = aclWorker({ tokenPath }, "rl.on('close', () => setInterval(() => {}, 1000)); if (tokenChecks > 1) return;");
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
@@ -216,6 +241,7 @@ rl.on('line', line => {
     await expect(operation).rejects.toBe(failure);
     if (pendingRequest) expect(await rejected).toBeInstanceOf(Error);
     expect(worker.children[0].signalCode).toBe("SIGTERM");
+    expect(warn).not.toHaveBeenCalled();
   }, 10_000);
 
   it.each(["cli", "acp"])("checks %s readiness with one bounded ACL process and fresh token ACLs before and after reading", async kind => {
@@ -469,6 +495,19 @@ async function nativeWindowsProfile(directory: string, protect: (path: string) =
 }
 
 describe.skipIf(process.platform !== "win32")("native Windows Antigravity ACL guards", () => {
+  it("authenticates an ACP profile in a minimal child server environment", () => withNativeWindowsAclFixture(async ({ directory, protect }) => {
+    const parent = join(directory, "antigravity-acp"), tokenPath = join(parent, "acp_token.json");
+    await mkdir(parent);
+    await protect(parent);
+    await writeFile(tokenPath, "{}");
+    await protect(tokenPath);
+    const original = process.env;
+    try {
+      process.env = { HOME: directory, USERPROFILE: directory, SystemRoot: original.SystemRoot };
+      expect(await antigravityProfileAuthenticated({ directory, tokenPath, environment: {} })).toBe(true);
+    } finally { process.env = original; }
+  }), 60_000);
+
   it.each([1, 3])("selects exact Unicode paths from a %s-path native ACL worker", count => withNativeWindowsAclFixture(async ({ directory, protect }) => {
     const paths = Array.from({ length: count }, (_, index) => join(directory, `synthetic-é-私-${index}`));
     for (const path of paths) { await writeFile(path, "synthetic"); await protect(path); }
