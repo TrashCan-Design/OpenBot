@@ -12,6 +12,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ENVELOPE_MARK } from "./runtime/envelope.ts";
 import { mentionedBots, normalizeGroupDefaultResponder, roomResponders } from "./store.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { hostTimeout } from "./testing/host-timeout.ts";
 import { privateFixtureDirectory, privateFixtureFile } from "./testing/private-fixture.ts";
 import { readHandoffs } from "./testing/handoff-rows.ts";
 
@@ -373,7 +374,7 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
     });
     child.stderr!.on("data", (c) => (stderr += c));
 
-    const deadline = Date.now() + 20_000;
+    const deadline = Date.now() + hostTimeout(20_000);
     for (;;) {
       try {
         const res = await request("/api/health");
@@ -388,7 +389,7 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
     const starter = (await api("GET", "/api/bots")).body.bots[0];
     expect(starter).toBeDefined();
     expect((await api("PATCH", `/api/bots/${starter.id}`, { name: "Comms fixture starter" })).status).toBe(200);
-  }, 30_000);
+  }, hostTimeout(30_000));
 
   afterEach(() => rmSync(holdFile, { force: true }));
 
@@ -510,7 +511,7 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
 
       expect(existsSync(join(home, ".gemini", "config", "mcp_config.json"))).toBe(false);
     },
-    60_000,
+    hostTimeout(60_000),
   );
 
   it(
