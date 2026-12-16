@@ -1,14 +1,16 @@
 import { createHash } from "node:crypto";
-import { execFile, type ChildProcess } from "node:child_process";
+import { execFile, type ChildProcess, type ExecFileException } from "node:child_process";
 import { constants } from "node:fs";
 import type { Stats } from "node:fs";
 import * as fs from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { augmentedPath } from "../env-path.ts";
 import { serverMayRunFrom, serverPath } from "../bot-box/program-trust.ts";
 import { under } from "../bot-box/plan.ts";
 import { DATA_DIR } from "../config.ts";
 import { killCliTree, linuxGroupOnlyExited, spawnCli } from "../procs.ts";
+import { redactSecretsInText } from "../redact.ts";
 
 export type AntigravityIdentity = { email: string; method: "login" };
 export interface AntigravityCliUsage {
@@ -104,20 +106,30 @@ const ACL_REQUEST_MS = 10_000;
 function windowsPowerShell(script: string) {
   const root = process.env.SystemRoot || process.env.SYSTEMROOT || process.env.WINDIR || "C:\\Windows";
   const system = join(root, "System32"), shell = join(system, "WindowsPowerShell", "v1.0");
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(path|systemroot|windir)$/i.test(key)));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(path|systemroot|windir|psmodulepath|systemdrive|comspec|temp|tmp)$/i.test(key)));
   return {
     file: join(shell, "powershell.exe"),
     args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-InputFormat", "Text", "-Command", script],
-    env: { ...env, SystemRoot: root, WINDIR: root, PATH: `${system};${shell}` },
+    env: {
+      ...env, SystemRoot: root, WINDIR: root, SystemDrive: root.slice(0, 2), ComSpec: join(system, "cmd.exe"),
+      PATH: `${system};${shell}`, PSModulePath: join(shell, "Modules"),
+      TEMP: process.env.TEMP || tmpdir(), TMP: process.env.TMP || tmpdir(),
+    },
   };
+}
+function warnWindowsAclFailure(error: ExecFileException, stderr: string, timedOut = error.killed && error.signal === "SIGTERM") {
+  const status = error.code ?? error.signal ?? "unknown";
+  const line = redactSecretsInText(stderr.split(/[\r\n]/, 1)[0]).trim();
+  const detail = Buffer.from(line).subarray(0, 940).toString("utf8");
+  console.warn(`[antigravity] Windows ACL inspection ${timedOut ? "timed out" : "failed"} (exit ${status})${detail ? `: ${detail}` : ""}`);
 }
 function readWindowsAcl(path: string): Promise<WindowsAclInfo> {
   const { file, args, env } = windowsPowerShell("$ErrorActionPreference = 'Stop'; $p = $env:OPENBOT_ACL_PATH; " + windowsAclScript + "; $info | ConvertTo-Json -Compress -Depth 4");
   return new Promise((resolveAcl, rejectAcl) => {
     execFile(file, args, {
       env: { ...env, OPENBOT_ACL_PATH: path }, windowsHide: true, timeout: 20_000, maxBuffer: 256 * 1024,
-    }, (error, stdout) => {
-      if (error) { rejectAcl(error); return; }
+    }, (error, stdout, stderr) => {
+      if (error) { warnWindowsAclFailure(error, stderr); rejectAcl(error); return; }
       try { resolveAcl(JSON.parse(stdout) as WindowsAclInfo); }
       catch (parseError) { rejectAcl(parseError); }
     }).stdin?.end();
@@ -148,11 +160,13 @@ export async function withAntigravityProfileAcl<T>(paths: readonly string[], ope
   const exited = new Promise<Error | null>(resolve => { resolveExit = resolve; });
   const { file, args, env } = windowsPowerShell(script);
   let deadline: NodeJS.Timeout | undefined;
+  let cancelled = false, timedOut = false;
   const child = execFile(file, args, {
     env: { ...env, OPENBOT_ACL_PATHS: JSON.stringify(paths) }, windowsHide: true, timeout: 20_000, maxBuffer: 256 * 1024,
-  }, error => {
+  }, (error, _stdout, stderr) => {
     clearTimeout(deadline);
     closed = true;
+    if (error && !cancelled) warnWindowsAclFailure(error, stderr, failure ? timedOut : undefined);
     if (remainder.length) failure ??= new Error("Invalid Antigravity ACL response.");
     pending?.reject(error ?? failure ?? new Error("Antigravity ACL inspection ended.")); pending = undefined;
     resolveExit(failure ?? error ?? null);
@@ -160,6 +174,7 @@ export async function withAntigravityProfileAcl<T>(paths: readonly string[], ope
   const armDeadline = () => {
     clearTimeout(deadline);
     deadline = setTimeout(() => {
+      timedOut = true;
       failure ??= new Error("Antigravity ACL inspection timed out.");
       pending?.reject(failure); pending = undefined;
       child.kill();
@@ -200,6 +215,7 @@ export async function withAntigravityProfileAcl<T>(paths: readonly string[], ope
     if (error) throw error;
     return result;
   } catch (error) {
+    cancelled = !failure;
     child.kill();
     throw error;
   } finally {
