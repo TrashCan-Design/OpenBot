@@ -1,11 +1,12 @@
-import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, rm, lstat, symlink } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { mkdtemp, mkdir, rm, lstat, symlink, writeFile, readFile, readdir, readlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { vpsBrowserProfileMount, vpsBrowserProfileSshArgs, prepareVpsBrowserProfileProgram, prepareLocalBrowserProfile, discoverGuestBrowserProfilesProgram, purgeGuestBrowserProfileProgram, retainedBrowserProfilesExist, retainedBrowserProfileProbeProgram, readNativeProfileBinding, saveNativeProfileBinding } from "./vps-browser-profile.ts";
+import { qutebrowserGuestPrograms } from "./host/native-browser-guest.ts";
 import { browserRecipientOwnerId, browserRecipientDataDir } from "./browser-profile-scope.ts";
 const run = promisify(execFile);
 
@@ -30,7 +31,7 @@ describe("remote native profile planning", () => {
   });
 });
 
-it("prepares the actual private filesystem and named guest ACL without widening other access", async () => {
+it.skipIf(process.platform !== "linux")("prepares the actual private filesystem and named guest ACL without widening other access", async () => {
   const base = await mkdtemp(join(tmpdir(), "openbot-vps-profile-"));
   try {
     const mount = vpsBrowserProfileMount({ vps: { browserDataDir: base } }, "fixture")!;
@@ -45,7 +46,7 @@ it("prepares the actual private filesystem and named guest ACL without widening 
   } finally { await rm(base, { recursive: true, force: true }); }
 });
 
-it("refuses symlinked or accessible remote roots before creating a profile", async () => {
+it.skipIf(process.platform !== "linux")("refuses symlinked or accessible remote roots before creating a profile", async () => {
   const directory = await mkdtemp(join(tmpdir(), "openbot-vps-unsafe-"));
   try {
     const actual = join(directory, "actual"), link = join(directory, "link"); await mkdir(actual); await symlink(actual, link);
@@ -56,7 +57,7 @@ it("refuses symlinked or accessible remote roots before creating a profile", asy
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-it("refuses local symlinks and foreign roots without changing their permissions", async () => {
+it.skipIf(process.platform !== "linux")("refuses local symlinks and foreign roots without changing their permissions", async () => {
   const directory = await mkdtemp(join(tmpdir(), "openbot-local-private-"));
   try {
     const foreign = join(directory, "foreign"), parent = join(directory, "qutebrowser-profiles"), source = join(parent, "a".repeat(64));
@@ -69,7 +70,7 @@ it("refuses local symlinks and foreign roots without changing their permissions"
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-it("keeps a safely owned public data root unchanged while local plaintext profile parents stay private", async () => {
+it.skipIf(process.platform !== "linux")("keeps a safely owned public data root unchanged while local plaintext profile parents stay private", async () => {
   const directory = await mkdtemp(join(tmpdir(), "openbot-local-data-root-"));
   try {
     const { chmod } = await import("node:fs/promises"); await chmod(directory, 0o755);
@@ -81,7 +82,7 @@ it("keeps a safely owned public data root unchanged while local plaintext profil
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-it("discovers retained recipient markers after a restart and purges only the matched profile inode", async () => {
+it.skipIf(process.platform !== "linux")("discovers retained recipient markers after a restart and purges only the matched profile inode", async () => {
   const root = await mkdtemp(join(tmpdir(), "openbot-retained-profiles-")), bot = createHash("sha256").update("fixture").digest("hex"), session = "bot-retained-fixture";
   const profile = join(root, createHash("sha256").update(session).digest("hex"));
   try {
@@ -102,7 +103,7 @@ it("discovers retained recipient markers after a restart and purges only the mat
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-it("proves a missing or empty native recipient before requiring a desktop runtime", async () => {
+it.skipIf(process.platform !== "linux")("proves a missing or empty native recipient before requiring a desktop runtime", async () => {
   const base = await mkdtemp(join(tmpdir(), "openbot-native-absence-"));
   const mount = vpsBrowserProfileMount({ vps: { browserDataDir: base } }, "legacy-vps")!;
   try {
@@ -118,7 +119,7 @@ it("proves a missing or empty native recipient before requiring a desktop runtim
   } finally { await rm(base, { recursive: true, force: true }); }
 });
 
-it("refuses inaccessible or replaced native paths instead of declaring absence", async () => {
+it.skipIf(process.platform !== "linux")("refuses inaccessible or replaced native paths instead of declaring absence", async () => {
   const base = await mkdtemp(join(tmpdir(), "openbot-native-unknown-"));
   const source = vpsBrowserProfileMount({ vps: { browserDataDir: base } }, "fixture")!.source;
   try {
@@ -131,7 +132,7 @@ it("refuses inaccessible or replaced native paths instead of declaring absence",
   } finally { await rm(base, { recursive: true, force: true }); }
 });
 
-it("discovers only the requested cold session while retaining even an invalid sibling marker", async () => {
+it.skipIf(process.platform !== "linux")("discovers only the requested cold session while retaining even an invalid sibling marker", async () => {
   const root = await mkdtemp(join(tmpdir(), "openbot-session-purge-")), bot = createHash("sha256").update("fixture").digest("hex"), session = "reset-session";
   const profile = join(root, createHash("sha256").update(session).digest("hex")), sibling = join(root, "b".repeat(64));
   try {
@@ -146,7 +147,7 @@ it("discovers only the requested cold session while retaining even an invalid si
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-it("normalizes inherited default access before private guest use instead of weakening retained cleanup", async () => {
+it.skipIf(process.platform !== "linux")("normalizes inherited default access before private guest use instead of weakening retained cleanup", async () => {
   const base = await mkdtemp(join(tmpdir(), "openbot-inherited-profile-acl-"));
   const source = vpsBrowserProfileMount({ vps: { browserDataDir: base } }, "fixture")!.source;
   try {
@@ -163,7 +164,7 @@ it("normalizes inherited default access before private guest use instead of weak
   } finally { await rm(base, { recursive: true, force: true }); }
 });
 
-it("persists a private profile-owned physical binding independently of creator and refuses a different daemon", async () => {
+it.skipIf(process.platform !== "linux")("persists a private profile-owned physical binding independently of creator and refuses a different daemon", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "openbot-profile-binding-")), profile = { profileId: "work", partitionId: "shared-work" };
   const scope = { botId: "creator", profile }, binding = { version: 1 as const, partitionId: profile.partitionId, ownerId: browserRecipientOwnerId(scope), computer: "vps" as const, alias: "fixture-vps", remoteBase: "/srv/openbot-private", daemonId: "fixture-daemon" };
   try {
@@ -178,7 +179,7 @@ it("persists a private profile-owned physical binding independently of creator a
   } finally { await rm(dataDir, { recursive: true, force: true }); }
 });
 
-it("refuses replaced or partial physical binding records without touching a foreign file", async () => {
+it.skipIf(process.platform !== "linux")("refuses replaced or partial physical binding records without touching a foreign file", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "openbot-profile-binding-refusal-")), profile = { profileId: "work", partitionId: "shared-work" };
   const binding = { version: 1 as const, partitionId: profile.partitionId, ownerId: browserRecipientOwnerId({ botId: "member", profile }), computer: "vm" as const, alias: null, remoteBase: null, daemonId: "fixture-daemon" };
   const { writeFile, readFile } = await import("node:fs/promises");
@@ -193,3 +194,91 @@ it("refuses replaced or partial physical binding records without touching a fore
     expect(await readFile(foreign, "utf8")).toBe("foreign recipient");
   } finally { await rm(dataDir, { recursive: true, force: true }); }
 });
+
+it.each(["win32", "darwin"] as const)("proves local native absence on %s without requiring Linux tools and preserves retained state", async (platform) => {
+  const base = await mkdtemp(join(tmpdir(), "openbot-native-portable-"));
+  const source = join(base, "qutebrowser-profiles", "a".repeat(64));
+  const { writeFile } = await import("node:fs/promises");
+  vi.stubGlobal("process", { ...process, platform });
+  try {
+    expect(await retainedBrowserProfilesExist(source)).toBe(false);
+    await mkdir(source, { recursive: true });
+    expect(await retainedBrowserProfilesExist(source)).toBe(false);
+    await writeFile(join(source, "retained-profile"), "native state");
+    await expect(retainedBrowserProfilesExist(source)).rejects.toThrow("verified Linux cleanup");
+    await rm(source, { recursive: true });
+    await writeFile(source, "foreign file");
+    await expect(retainedBrowserProfilesExist(source)).rejects.toThrow("verified Linux cleanup");
+    await rm(source);
+    await symlink(base, source, "junction");
+    await expect(retainedBrowserProfilesExist(source)).rejects.toThrow("verified Linux cleanup");
+  } finally { vi.unstubAllGlobals(); await rm(base, { recursive: true, force: true }); }
+});
+
+
+it.skipIf(process.platform !== "linux")("ignores a real unrelated non-dumpable daemon while refusing browser launchers and visible profile holders", async () => {
+  const root = await mkdtemp(join(tmpdir(), "openbot-proc-permissions-")), session = "inactive-session", bot = "a".repeat(64);
+  const profile = join(root, createHash("sha256").update(session).digest("hex")), owner = join(profile, ".openbot-owner");
+  const executable = join(root, "host-daemon"), source = join(root, "daemon.c");
+  const children: ReturnType<typeof spawn>[] = [];
+  const start = async (command: string, args: string[], argv0?: string) => {
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], ...(argv0 === undefined ? {} : { argv0 }) });
+    children.push(child);
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", code => reject(new Error(`Daemon exited before readiness: ${code}`)));
+      child.stdout!.once("data", () => resolve());
+    });
+    return child;
+  };
+  const stop = async (child: ReturnType<typeof spawn>) => {
+    const exited = new Promise<void>(resolve => child.once("exit", () => resolve()));
+    child.kill("SIGKILL"); await exited;
+  };
+  const discover = () => run("/usr/bin/python3", ["-I", "-c", discoverGuestBrowserProfilesProgram, root, bot, session]);
+  const reconcile = () => run("/usr/bin/python3", ["-I", "-c", qutebrowserGuestPrograms.owner, profile]);
+  const refuses = async () => {
+    await expect(discover()).rejects.toThrow();
+    await writeFile(owner, '{"pid":', { mode: 0o600 });
+    await expect(reconcile()).rejects.toThrow();
+    expect(await readFile(owner, "utf8")).toBe('{"pid":');
+    await rm(owner);
+  };
+  try {
+    await mkdir(profile, { mode: 0o700 });
+    await writeFile(join(profile, ".openbot-profile"), `openbot-qutebrowser-v1\n${bot}\n${session}\nteam\n`, { mode: 0o600 });
+    await writeFile(join(profile, "retained"), "authentication", { mode: 0o600 });
+    await writeFile(source, `#include <sys/prctl.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  if (argc > 2 && open(argv[2], O_RDONLY | O_DIRECTORY) < 0) return 1;
+  if (argv[1][0] == '0' && prctl(PR_SET_DUMPABLE, 0) != 0) return 2;
+  puts("ready"); fflush(stdout);
+  for (;;) pause();
+}
+`);
+    await run("cc", [source, "-o", executable]);
+    const unrelated = await start(executable, ["0"]);
+    expect((await lstat(`/proc/${unrelated.pid}`)).uid).toBe(process.getuid!());
+    await expect(readdir(`/proc/${unrelated.pid}/fd`)).rejects.toMatchObject({ code: "EACCES" });
+    await expect(readlink(`/proc/${unrelated.pid}/fd/0`)).rejects.toMatchObject({ code: "EACCES" });
+    expect((JSON.parse((await discover()).stdout) as { profile: string }[]).map(row => row.profile)).toEqual([profile]);
+    await writeFile(owner, '{"pid":', { mode: 0o600 }); await reconcile();
+    await expect(lstat(owner)).rejects.toMatchObject({ code: "ENOENT" });
+    await stop(unrelated);
+    const launcher = await start("/usr/bin/python3", ["-u", "-c", "import ctypes,time; assert ctypes.CDLL(None).prctl(4,0,0,0,0)==0; print('ready',flush=True); time.sleep(60)"]);
+    await expect(readdir(`/proc/${launcher.pid}/fd`)).rejects.toMatchObject({ code: "EACCES" });
+    await refuses(); await stop(launcher);
+    const unknown = await start(executable, ["0"], "");
+    await refuses(); await stop(unknown);
+    const holder = await start(executable, ["1", profile]);
+    expect(await readlink(`/proc/${holder.pid}/fd/3`)).toBe(profile);
+    await refuses(); await stop(holder);
+    expect(await readFile(join(profile, "retained"), "utf8")).toBe("authentication");
+  } finally {
+    await Promise.all(children.filter(child => child.exitCode === null && child.signalCode === null).map(stop));
+    await rm(root, { recursive: true, force: true });
+  }
+}, 20_000);

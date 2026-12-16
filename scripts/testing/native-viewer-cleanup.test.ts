@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, parse, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanupNativeViewerFixture, nativeFixtureDiagnostics, nativeFixtureGuestId, nativeViewerFixtureProgress } from "../verify-desktop-viewer.ts";
 import type { VerificationServer } from "../control-omb.ts";
@@ -52,6 +52,34 @@ describe("native viewer cleanup ownership", () => {
     expect(nativeFixtureGuestId(guest, target, "/tmp/isolated-data", imageId, guestId)).toBe(guestId);
     expect(() => nativeFixtureGuestId(guest, target, "/tmp/other-data", imageId)).toThrow(/disposable data/);
     expect(() => nativeFixtureGuestId(guest, target, "/tmp/isolated-data", imageId, "c".repeat(64))).toThrow(/identity changed/);
+  });
+
+  it.each(["workspace", "profile"])("rejects a %s mount at or outside the disposable data root", field => {
+    const dataDir = resolve("/tmp/isolated-data");
+    const outside = [dataDir, join(dataDir, ".."), join(dataDir, "..", "other-data", "workspace"), join(`${dataDir}-sibling`, "workspace"), join(dataDir, "workspace", "..", "..", "outside")];
+    for (const path of outside) {
+      const { target, guest } = ownedGuest(dataDir);
+      if (field === "workspace") target.workspaceDir = path;
+      else target.quteProfile!.source = path;
+      expect(() => nativeFixtureGuestId(guest, target, dataDir, imageId)).toThrow(/disposable data/);
+    }
+  });
+
+  it.skipIf(process.platform !== "win32")("rejects a mount on another Windows drive", () => {
+    const dataDir = resolve("/tmp/isolated-data"), drive = parse(dataDir).root[0].toUpperCase() === "C" ? "D" : "C";
+    for (const field of ["workspace", "profile"]) {
+      const { target, guest } = ownedGuest(dataDir), path = `${drive}:\\outside\\workspace`;
+      if (field === "workspace") target.workspaceDir = path;
+      else target.quteProfile!.source = path;
+      expect(() => nativeFixtureGuestId(guest, target, dataDir, imageId)).toThrow(/disposable data/);
+    }
+  });
+
+  it("accepts a contained mount whose directory starts with two dots", () => {
+    const dataDir = resolve("/tmp/isolated-data"), { target, guest } = ownedGuest(dataDir);
+    target.workspaceDir = join(dataDir, "..contained", "workspace");
+    guest.Mounts[0].Source = target.workspaceDir;
+    expect(nativeFixtureGuestId(guest, target, dataDir, imageId)).toBe(guestId);
   });
 
   it.each(["id", "name", "image", "image tag", "owner label", "managed label", "workspace label", "driver label", "base label", "layer label", "workspace source", "profile source", "mount destination", "extra mount"])("rejects a mismatched %s", field => {
@@ -105,7 +133,7 @@ describe("native viewer fixture diagnostic redaction", () => {
   });
 });
 
-describe("native viewer cleanup with a real disposable child and Docker command protocol fixtures", () => {
+describe.skipIf(process.platform === "win32")("native viewer cleanup with a real disposable child and Docker command protocol fixtures", () => {
   it("recovers a guest after startup failed before its ID was captured and removes it before mounted data", async () => {
     const f = await fixture(), calls: string[][] = []; let removed = false;
     const docker = async (...args: string[]) => {

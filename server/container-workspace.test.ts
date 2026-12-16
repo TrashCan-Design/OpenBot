@@ -8,7 +8,7 @@ import { workspacePreparationDockerfile } from "./container-workspace.ts";
 
 const run = promisify(execFile);
 
-it("preserves private browser roots while desktop apps remain durable across preparation", async () => {
+it.skipIf(process.platform !== "linux")("preserves private browser roots while desktop apps remain durable across preparation", async () => {
   const directory = await mkdtemp(join(tmpdir(), "openbot-private-workspace-")), home = join(directory, "home"), workspace = join(directory, "workspace");
   try {
     const profile = join(home, ".local/share/openbot-qute/bot/context"), app = join(home, ".local/share/example");

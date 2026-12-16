@@ -22,18 +22,26 @@ const GUEST_OWNER_CHECK = `def reconcile_owner(profile,root):
  for name in os.listdir('/proc'):
   if not name.isdecimal() or int(name)==os.getpid(): continue
   base='/proc/'+name
+  fields=None
   try:
    fields=open(base+'/stat').read().rsplit(')',1)[1].split()
    if fields[0] in ['Z','X'] or os.stat(base).st_uid!=os.getuid(): continue
+   inaccessible=False
    for number in os.listdir(base+'/fd'):
     try:
      target=os.readlink(base+'/fd/'+number).removesuffix(' (deleted)')
      if target==profile or target.startswith(profile+'/'): raise RuntimeError('the profile still has a live process')
     except FileNotFoundError: pass
+    except PermissionError: inaccessible=True
+   if inaccessible: raise PermissionError('native profile descriptors are inaccessible')
   except FileNotFoundError: pass
   except PermissionError:
    try:
-    if open(base+'/stat').read().rsplit(')',1)[1].split()[0] not in ['Z','X']: raise
+    command=open(base+'/cmdline','rb').read().split(bytes([0]))
+    current=open(base+'/stat').read().rsplit(')',1)[1].split()
+    if current[0] in ['Z','X']: continue
+    if fields is None or current[19]!=fields[19] or not command[0]: raise
+    if any(os.path.basename(arg).lower().startswith((b'qutebrowser',b'qtwebengine',b'python')) or arg==os.fsencode(profile) or arg.startswith(os.fsencode(profile) + b'/') for arg in command): raise
    except FileNotFoundError: pass
  if os.lstat(owner).st_ino!=before.st_ino: raise RuntimeError('profile owner changed during reconciliation')
  os.unlink(owner)`;

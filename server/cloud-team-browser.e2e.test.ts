@@ -15,6 +15,7 @@ import { audienceBrowserSuffix } from "./browser/audience.ts";
 import { TEAM_SESSION_MAX_MS } from "./cloud-team.ts";
 import { personKey } from "./person-key.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
+import { fixtureEngineInputs } from "./testing/cloud-engine-fixture.ts";
 
 const OWNER = { email: "olive@acme.test", role: "owner" as const };
 const ADMIN = { email: "ben@acme.test", role: "admin" as const };
@@ -27,24 +28,22 @@ process.env.FAKE_CLAUDE_TOOL_CALLS_FILE = process.env.FAKE_CLAUDE_FIXTURE_DIR + 
 const REAL_BROWSER = process.env.OMB_TEAM_BROWSER_E2E === "1" || (process.platform === "linux" && Boolean(resolveAgentBrowserBinary({ env: process.env })));
 if (!REAL_BROWSER) console.log("skipping the Team Cloud sign-in check: it needs agent-browser and its Chrome on Linux (or OMB_TEAM_BROWSER_E2E=1)");
 
-/** Without a real browser, an agent-browser stand-in that logs each command with the session it is for, so the browser
- * each turn and each view reaches is visible by name. */
 const stub = REAL_BROWSER ? null : (() => {
   const dir = mkdtempSync(join(tmpdir(), "omb-team-browser-stub-"));
-  const engine = join(dir, "agent-browser"), log = join(dir, "commands.log");
-  writeFileSync(engine, ["#!/bin/sh", `printf '%s %s\\n' "$AGENT_BROWSER_SESSION" "$1" >> '${log}'`,
-    `if [ "$1" = session ]; then printf '{"success":true,"data":{"sessions":[]}}\\n'; fi`, "exit 0"].join("\n"), { mode: 0o755 });
+  const engine = join(dir, "agent-browser.ts"), log = `${engine}.log`;
+  writeFileSync(engine, readFileSync(new URL("./testing/fake-browser-engine.ts", import.meta.url)), { mode: 0o755 });
   const lines = () => (existsSync(log) ? readFileSync(log, "utf8") : "").split("\n").filter(Boolean);
   return { dir, engine, lines, sessions: () => lines().map((line) => line.split(" ")[0]!).filter(Boolean) };
 })();
 
+const runtimeDirectory = mkdtempSync(join(tmpdir(), "ab-"));
 let fx: CloudSendFixture, team: CloudTeamFixture;
 let owner = "", admin = "", ada = "", cleo = "";
 let bot: { id: string; mainThreadId: string };
 let adaThread = "", cleoThread = "", roomId = "", roomThread = "";
 
 beforeAll(async () => {
-  fx = await launchCloudSendFixture({ onePasswordToken: `ops_fake-team-${randomBytes(8).toString("hex")}`, team: { id: "team-acme-1", name: "Acme", engine: ENGINE, ...(stub ? { env: { OMB_AGENT_BROWSER_PATH: stub.engine } } : {}) } });
+  fx = await launchCloudSendFixture({ onePasswordToken: `ops_fake-team-${randomBytes(8).toString("hex")}`, team: { id: "team-acme-1", name: "Acme", engine: ENGINE, env: { ...(!REAL_BROWSER ? { XDG_RUNTIME_DIR: runtimeDirectory } : {}), ...(stub ? { OMB_AGENT_BROWSER_PATH: stub.engine } : Object.fromEntries(["OMB_AGENT_BROWSER_PATH", "AGENT_BROWSER_EXECUTABLE_PATH", "OMB_RESOURCES_PATH"].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []))) } } });
   team = fx.team!;
   owner = (await team.pair(OWNER)).token!;
   admin = (await team.pair(ADMIN)).token!;
@@ -68,6 +67,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await fx?.close();
   if (stub) rmSync(stub.dir, { recursive: true, force: true });
+  rmSync(runtimeDirectory, { recursive: true, force: true });
 });
 
 /** The live view's first answer: a refusal names its reason; an open view (a real browser) is cut off after its headers. */
@@ -93,9 +93,7 @@ it("shows a member's live browser only from her own chat, to her alone: never to
   expect((await team.as(admin, "GET", `/api/browser-sites?bot=${bot.id}&threadId=${roomThread}`)).status).not.toBe(404);
 }, hostTimeout(60_000));
 
-// The agent-browser stand-in is a POSIX shell script, which Windows cannot run as a program, so no command reaches its
-// log there; a Team Cloud is a Linux machine. The other checks in this file still run on Windows.
-it.skipIf(!stub || process.platform === "win32")("drives each member's private chat, the group chat and the team's chat on browsers of their own, and opens a view on the conversation's", async () => {
+it.skipIf(!stub)("drives each member's private chat, the group chat and the team's chat on synthetic browsers of their own, and opens a view on the conversation's", async () => {
   const session = (audience: string) => `bot-${bot.id}${audience === "team" ? "" : audienceBrowserSuffix(audience as `member:${string}`)}`;
   const ADA = session(`member:${personKey({ id: "", email: MEMBER_A.email })}`), CLEO = session(`member:${personKey({ id: "", email: MEMBER_C.email })}`);
   const ROOM = session(`room:${roomId}`), TEAM = session("team");
@@ -117,6 +115,7 @@ it.skipIf(!stub || process.platform === "win32")("drives each member's private c
   const called = await browserTurn(ada, adaThread, "Which tabs are open?", [{ server: "browser", name: "agent_browser_tab_list", input: {} }]);
   expect(stub!.lines().slice(mark), "the tool call ran in Ada's own browser").toContain(`${ADA} mcp`);
   expect(called).toContain("agent_browser_tab_list");
+  expect(called).toContain(ADA);
 }, hostTimeout(240_000));
 
 it("pairs a member's phone with a code she made: her address and role, her chats, an end no later than her desktop's", async () => {
@@ -158,7 +157,7 @@ it("pairs a member's phone with a code she made: her address and role, her chats
 }, hostTimeout(60_000));
 
 const scriptToolCalls = (calls: unknown[] | null) => {
-  const file = join(team.home, "tool-calls.json");
+  const file = join(fixtureEngineInputs(team.home), "tool-calls.json");
   if (calls) writeFileSync(file, JSON.stringify(calls)); else rmSync(file, { force: true });
 };
 const COOKIE_SITE = "https://example.com/";
@@ -178,7 +177,11 @@ async function browserTurn(token: string, threadId: string, text: string, calls:
     const idle = ((await team.as(token, "GET", "/api/bots")).body.bots as Array<{ id: string; busy?: boolean; activity?: string }>).every((entry) => !entry.busy && entry.activity !== "working");
     return idle && after.length >= before + 2;
   }, { timeout: 120_000, interval: 250 }).toBe(true);
-  return JSON.stringify(after.slice(before));
+  const rows = after.slice(before) as Array<{ tool?: { name: string; ok?: boolean; output?: string } }>;
+  const performed = rows.filter(row => calls.some((call: any) => call.name === row.tool?.name));
+  expect(performed).toHaveLength(calls.length);
+  for (const row of performed) expect(row.tool?.ok, row.tool?.output).toBe(true);
+  return JSON.stringify(performed.map(row => row.tool?.output));
 }
 
 it.skipIf(!REAL_BROWSER)("keeps one member's sign-in out of another member's chat and the group chat, and back in her own", async () => {

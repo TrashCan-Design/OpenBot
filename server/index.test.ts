@@ -1,5 +1,4 @@
 // The config pins one deliberately unknown driver, so the suite is deterministic with or without agent CLIs installed.
-import { HIGHLEVEL_TOOLS } from "./highlevel/tools.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -146,6 +145,8 @@ let fakeDockerLog: string;
 let stderr = "";
 let connectorAccounts: Array<{ id: string; alias?: string; status: string; toolkit: { slug: string } }> = [];
 let connectorAccountsGate: DeferredGate | null = null;
+let providerValidationGate: DeferredGate | null = null;
+let connectorBrokerServices: string[] = [];
 // Project keys served by the stubbed marketplace catalog; empty means composio falls back to its curated list.
 let connectorCatalogToolkits: Array<{ slug: string; name: string }> = [];
 const connectorLinkRequests: Array<{ toolkit: string; alias?: string }> = [];
@@ -867,6 +868,12 @@ beforeAll(async () => {
       return res.end(JSON.stringify(id ? found ?? { error: { message: "Auth config not found" } } : { items: connectorAuthConfigs }));
     }
     if (req.url?.startsWith("/api/v3.1/tool_router/session")) {
+      if (providerValidationGate) {
+        const gate = providerValidationGate;
+        providerValidationGate = null;
+        gate.enter();
+        await gate.wait;
+      }
       if (req.headers["x-api-key"] !== "ak_good") {
         res.writeHead(401, { "content-type": "application/json" });
         return res.end(JSON.stringify({ error: { message: "invalid project key" } }));
@@ -890,6 +897,10 @@ beforeAll(async () => {
         mcp: { type: "http", url: "https://app.composio.dev/tool_router/v3/trs_config_test/mcp" },
         config: { user_id: body.user_id },
       }));
+    }
+    if (req.method === "GET" && req.url === "/broker/v1/connectors/connected") {
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ services: Object.fromEntries(connectorBrokerServices.map(slug => [slug, { connected: true, status: "ACTIVE" }])) }));
     }
     if (req.url?.startsWith("/broker/v1/mcp")) {
       let raw = "";
@@ -979,6 +990,12 @@ beforeAll(async () => {
     const base = ${JSON.stringify(home)};
     childProcess.spawn = function(command, args, options) {
       if (command !== process.env.OMB_AGENT_BROWSER_PATH) return spawn(command, args, options);
+      const result = path.join(base, "browser-mcp-result.txt");
+      if (args[0] === "mcp" && fs.existsSync(result)) {
+        return spawn(process.execPath, [${JSON.stringify(FAKE_MCP_SERVER)}], { ...options, env: {
+          ...options.env, FAKE_MCP_RESULT_FILE: result, FAKE_MCP_CALL_FILE: path.join(base, "browser-mcp-call.json"),
+        } });
+      }
       const program = 'const fs = require("node:fs"); const path = require("node:path"); '
         + 'const base = ' + JSON.stringify(base) + '; '
         + 'fs.appendFileSync(path.join(base, "browser-calls.jsonl"), JSON.stringify({args: process.argv.slice(1), session: process.env.AGENT_BROWSER_SESSION}) + "\\\\n"); '
@@ -1063,6 +1080,7 @@ afterAll(async () => {
 
 describe("harness HTTP API", () => {
   afterEach(async () => {
+    connectorBrokerServices = [];
     // One shared server and store: drain busy holds between tests so a leak fails in its own test, not the next one's 409.
     const deadline = Date.now() + 15_000;
     let stuck = { bots: [] as string[], groups: [] as string[], computers: [] as string[] };
@@ -2890,6 +2908,7 @@ describe("harness HTTP API", () => {
   });
 
   it("creates, patches, and deletes a bot", async () => {
+    connectorBrokerServices = ["gmail", "github"];
     const created = await api("POST", "/api/bots");
     expect(created.status).toBe(201);
     const bot = created.body.bot;
@@ -4655,8 +4674,7 @@ describe("harness HTTP API", () => {
     } finally {
       stream?.close();
       if (botId) await api("DELETE", `/api/bots/${botId}`);
-      // The token is write-only: leave the boat unconfigured rather than half-set for whatever runs next.
-      await api("PUT", "/api/config", { box: { token: "" } });
+
     }
   });
 
@@ -4782,7 +4800,7 @@ describe("harness HTTP API", () => {
       if (botId) await api("POST", `/api/bots/${botId}/interrupt`, {}).catch(() => undefined);
       stream?.close();
       if (botId) await api("DELETE", `/api/bots/${botId}`);
-      await api("PUT", "/api/config", { box: { token: "" } });
+
       rmSync(fakeClaudeDump, { force: true });
     }
   });
@@ -5105,7 +5123,7 @@ describe("harness HTTP API", () => {
       expect(fresh).toMatchObject({ status: 200, body: { dismissed: true } });
     } finally {
       if (botId) await api("DELETE", `/api/bots/${botId}`);
-      await api("PUT", "/api/config", { box: { token: "" } });
+
     }
   });
 
@@ -5154,7 +5172,7 @@ describe("harness HTTP API", () => {
       expect((await card(thirdCard.messageId))?.secret?.superseded).toBeUndefined();
     } finally {
       if (botId) await api("DELETE", `/api/bots/${botId}`);
-      await api("PUT", "/api/config", { box: { token: "" } });
+
     }
   });
 
@@ -5564,7 +5582,7 @@ describe("harness HTTP API", () => {
       stream?.close();
       if (routineId) await api("DELETE", `/api/routines/${routineId}`);
       if (botId) await api("DELETE", `/api/bots/${botId}`);
-      await api("PUT", "/api/config", { box: { token: "" } });
+
     }
   });
 
@@ -8167,6 +8185,67 @@ describe("harness HTTP API", () => {
     }
   });
 
+  it("claims browser ownership before the first navigation and rejects competing or stale turns", async () => {
+    const bots: Array<{ id: string; threadId: string }> = [];
+    const resultFile = join(home, "browser-mcp-result.txt");
+    const callFile = join(home, "browser-mcp-call.json");
+    const open = async (token: string) => {
+      const response = await fetch(`${BASE}/api/internal/browser/mcp`, {
+        method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ method: "tools/call", params: { name: "agent_browser_open", arguments: { url: "https://example.invalid/fixture" } } }),
+      });
+      return { status: response.status, body: await response.json() as any };
+    };
+    const start = async () => {
+      const bot = (await api("POST", "/api/bots")).body.bot;
+      bots.push(bot);
+      expect((await api("PATCH", `/api/bots/${bot.id}`, {
+        browserProfile: "navigation-authority", approvalMode: "auto",
+        modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
+      })).status).toBe(200);
+      rmSync(fakeClaudeDump, { force: true });
+      expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "Check the fixture page." })).status).toBe(202);
+      const dump = await readJsonFileWhenReady<{ mcpConfig: { mcpServers: { browser: { env: Record<string, string> } } } }>(fakeClaudeDump);
+      return { bot, token: dump.mcpConfig.mcpServers.browser.env.OMB_MCP_TOKEN_BROWSER! };
+    };
+    try {
+      writeFileSync(resultFile, "Fixture page opened through the browser MCP transport.");
+      expect((await api("PATCH", "/api/config", {
+        features: { browser: true }, browserEngine: { engine: "agent-browser" },
+        browserProfiles: [{ id: "navigation-authority", name: "Navigation authority" }],
+      })).status).toBe(200);
+      const first = await start();
+      const second = await start();
+      const opened = await open(first.token);
+      expect(opened.status, JSON.stringify(opened.body)).toBe(200);
+      expect(opened.body.result.isError).not.toBe(true);
+      expect(opened.body.result.content).toContainEqual({ type: "text", text: "Fixture page opened through the browser MCP transport." });
+      const lastCall = readFileSync(callFile, "utf8");
+      const lastWrite = statSync(callFile, { bigint: true }).mtimeNs;
+      expect(JSON.parse(lastCall)).toMatchObject({ name: "agent_browser_snapshot" });
+      const competing = await open(second.token);
+      expect(competing.status).toBe(409);
+      expect(competing.body.error).toContain("another thread is using this browser");
+      expect(readFileSync(callFile, "utf8")).toBe(lastCall);
+      expect(statSync(callFile, { bigint: true }).mtimeNs).toBe(lastWrite);
+      expect((await api("POST", `/api/bots/${first.bot.id}/interrupt`, {})).status).toBe(200);
+      await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots
+        .find((bot: { id: string }) => bot.id === first.bot.id)?.busy, { timeout: 5_000 }).toBe(false);
+      expect((await open(first.token)).status).toBe(401);
+      expect(readFileSync(callFile, "utf8")).toBe(lastCall);
+      expect(statSync(callFile, { bigint: true }).mtimeNs).toBe(lastWrite);
+      const handedOver = await open(second.token);
+      expect(handedOver.status, JSON.stringify(handedOver.body)).toBe(200);
+      expect(handedOver.body.result.isError).not.toBe(true);
+    } finally {
+      for (const bot of bots) await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
+      await api("PATCH", "/api/config", { features: { browser: false }, browserProfiles: [] }).catch(() => undefined);
+      for (const bot of bots) await api("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
+      rmSync(resultFile, { force: true });
+      rmSync(callFile, { force: true });
+    }
+  });
+
   it.skipIf(process.platform === "win32").each([
     { mode: "size", sizes: [100 * 1024 * 1024 + 1], message: "Uploads are limited to 100 MiB per file.", status: 200 },
     { mode: "batch", sizes: Array(5).fill(21 * 1024 * 1024) as number[], message: "Uploads are limited to 100 MiB per batch.", status: 200 },
@@ -8401,7 +8480,7 @@ describe("harness HTTP API", () => {
       if (room) await api("POST", `/api/groups/${room.id}/interrupt`, {}).catch(() => undefined);
       await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
       await api("PATCH", "/api/config", { localVm: { mode: "shared", maxInstances: 2 } }).catch(() => undefined);
-      await api("PUT", "/api/config", { box: { token: "" } }).catch(() => undefined);
+
       if (room) await api("DELETE", `/api/groups/${room.id}`).catch(() => undefined);
       await api("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
       rmSync(fakeClaudeDump, { force: true });
@@ -8539,7 +8618,7 @@ describe("harness HTTP API", () => {
     }
   });
 
-  it("refuses native profile and engine mutations while the exact physical control lease is held", async () => {
+  it.skipIf(process.platform !== "linux")("refuses native profile and engine mutations while the exact physical control lease is held", async () => {
     const configFile = join(home, ".openmausbot", "config.json"), before = JSON.parse(readFileSync(configFile, "utf8"));
     const profiles = before.browserProfiles ?? [], engine = before.browserEngine ?? { engine: "agent-browser" }, browserEnabled = before.features?.browser !== false;
     const bot = (await api("POST", "/api/bots")).body.bot, profile = { id: "native-control-guard", name: "Native control guard" };
@@ -8610,6 +8689,7 @@ describe("harness HTTP API", () => {
 
   it("rechecks profile use after awaited provider validation before deleting it", async () => {
     const bot = (await api("POST", "/api/bots")).body.bot;
+    const validation = deferredGate();
     try {
       expect((await api("PATCH", "/api/config", {
         browserProfiles: [{ id: "late-claim", name: "Late claim" }],
@@ -8620,17 +8700,19 @@ describe("harness HTTP API", () => {
         modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
       })).status).toBe(200);
 
+      providerValidationGate = validation;
       const removing = api("PATCH", "/api/config", {
-        tts: { key: "voice_slow" },
+        composio: { apiKey: "ak_good" },
         browserProfiles: [],
       });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await validation.entered;
       expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "start during validation" })).status).toBe(202);
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots")).body;
         return state.bots.find((candidate: { id: string }) => candidate.id === bot.id)?.busy;
       }, { timeout: 5_000 }).toBe(true);
 
+      validation.release();
       const blocked = await removing;
       expect(blocked.status).toBe(409);
       expect(blocked.body.error).toMatch(/stop .* turn/i);
@@ -8641,6 +8723,8 @@ describe("harness HTTP API", () => {
         name: "Late claim",
       });
     } finally {
+      validation.release();
+      providerValidationGate = null;
       await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots")).body;
@@ -8758,7 +8842,7 @@ describe("harness HTTP API", () => {
       const join = `/api/bots/${bot.id}/local-computer/join?controlLeaseId=${lease}`;
       for (const response of [await owner.call("POST", join, {}), await api("POST", join, {})]) {
         expect(response.status).toBe(409);
-        expect(response.body.error).toContain("per-bot Local VM");
+        expect(response.body.error).toBe("Phone control requires a dedicated desktop. Select per-bot mode in Settings → Computers.");
         expect(response.body.joinUrl).toBeUndefined();
         expect(response.body.socketPath).toBeUndefined();
         expect(response.body.password).toBeUndefined();
@@ -10400,6 +10484,7 @@ describe("harness HTTP API", () => {
   });
 
   it("enforces per-bot connector tool grants on relayed tool calls", async () => {
+    connectorBrokerServices = ["gmail", "slack"];
     // Clear any project key an earlier test left, so the relay uses the stubbed managed broker.
     expect((await api("PUT", "/api/config", { composio: { apiKey: "" } })).status).toBe(200);
     const bot = (await api("POST", "/api/bots")).body.bot;
@@ -10514,6 +10599,7 @@ describe("harness HTTP API", () => {
   });
 
   it("refuses MULTI_EXECUTE shapes it cannot read and writes connector-scope denial rows", async () => {
+    connectorBrokerServices = ["gmail"];
     expect((await api("PUT", "/api/config", { composio: { apiKey: "" } })).status).toBe(200);
     const bot = (await api("POST", "/api/bots")).body.bot;
     connectorRelayCalls.length = 0;
@@ -10592,6 +10678,7 @@ describe("harness HTTP API", () => {
         /missing from the connected-apps catalog: customcrm/,
       );
       expect((await api("PUT", "/api/config", { composio: { apiKey: "" } })).status).toBe(200);
+      connectorBrokerServices = ["linear"];
       expect((await patch({ linear: { tools: ["LINEAR_CREATE_TICKET"] } })).status).toBe(200);
     } finally {
       connectorAccounts = [];
@@ -10669,8 +10756,6 @@ describe("harness HTTP API", () => {
           { name: "GMAIL_SEND_EMAIL", description: "Send an email" },
         ],
         slack: [{ name: "SLACK_POST_MESSAGE", description: "a".repeat(240) }],
-        // HighLevel's tools are listed whenever its relay is configured, so grants can be set before connecting.
-        highlevel: HIGHLEVEL_TOOLS.map(({ name, description }) => ({ name, description })),
       },
     });
   });
@@ -12350,11 +12435,18 @@ describe("instance CLI override API", () => {
   });
 
   it("rejects overlapping provider configuration writes", async () => {
-    const slowConfigWrite = api("PUT", "/api/config", { tts: { key: "voice_slow" } });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    const overlapping = await api("PATCH", "/api/instances/ghost", { cli: "/tmp/ghost-overlap" });
-    expect(overlapping.status).toBe(409);
-    expect((await slowConfigWrite).status).toBe(200);
+    const validation = deferredGate();
+    providerValidationGate = validation;
+    const slowConfigWrite = api("PUT", "/api/config", { composio: { apiKey: "ak_good" } });
+    try {
+      await validation.entered;
+      const overlapping = await api("PATCH", "/api/instances/ghost", { cli: "/tmp/ghost-overlap" });
+      expect(overlapping.status).toBe(409);
+    } finally {
+      validation.release();
+      providerValidationGate = null;
+      expect((await slowConfigWrite).status).toBe(200);
+    }
   });
 });
 

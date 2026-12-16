@@ -1,4 +1,5 @@
-import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +7,8 @@ import { distrustHomePrograms } from "../bot-box/program-trust.ts";
 import * as procs from "../procs.ts";
 import { AntigravityAcpClient, AntigravityAuthController, antigravityProfileDirectory, removeAntigravityProfile } from "./antigravity-acp.ts";
 import { antigravityAccount, antigravityMetadata, invalidateAntigravityMetadata, isWindowsAclPrivate, parseAntigravityCliUsage, pauseAntigravityMetadata } from "./antigravity-account.ts";
+
+vi.mock("node:fs/promises", async importOriginal => ({ ...await importOriginal<typeof import("node:fs/promises")>() }));
 
 const folders: string[] = [], tokens: string[] = [];
 const reply = { status: "SUCCESS", num_turns: 0, command: { name: "usage", data: { groups: [{ name: "Gemini Models", buckets: [
@@ -73,6 +76,35 @@ describe.skipIf(process.platform === "win32")("private CLI metadata child", () =
     expect(first).toEqual({ account: { email: "fixture@example.test", method: "login" }, usage: parseAntigravityCliUsage(reply) });
     expect(second).toEqual(first); expect(await f.count()).toBe(1);
     await rm(f.cliToken); expect(await antigravityMetadata(f.cliToken, f.options)).toBeUndefined(); expect(await f.count()).toBe(1);
+  });
+
+  it.each([false, true])("shares metadata admission and revocation across non-link profile aliases (CLI: %s)", async cli => {
+    const f = await fixture(), alias = join(f.base, "PROFIL~1"), canonicalToken = cli ? f.cliToken : f.tokenPath;
+    const aliasToken = cli ? join(alias, ".gemini", "antigravity-cli", "antigravity-oauth-token") : join(alias, "antigravity-acp", "acp_token.json");
+    const originalLstat = fs.lstat, originalRealpath = fs.realpath;
+    vi.spyOn(fs, "lstat").mockImplementation(((path, options) => originalLstat(String(path) === alias ? f.home : path, options)) as typeof fs.lstat);
+    vi.spyOn(fs, "realpath").mockImplementation(((path) => originalRealpath(String(path) === alias ? f.home : path)) as typeof fs.realpath);
+    const token = await readFile(f.tokenPath, "utf8"), cliToken = await readFile(f.cliToken, "utf8");
+    const first = await antigravityMetadata(aliasToken, f.options);
+    expect(first?.account?.email).toBe("fixture@example.test");
+    expect(await antigravityMetadata(canonicalToken, f.options)).toEqual(first);
+    expect(await f.count()).toBe(1);
+    expect(JSON.parse(await readFile(join(f.home, "observed.json"), "utf8"))).toMatchObject({ home: f.home, profile: f.home });
+    const resume = await pauseAntigravityMetadata(aliasToken);
+    try { expect(await antigravityMetadata(canonicalToken, f.options)).toBeUndefined(); }
+    finally { resume(); }
+    expect(await antigravityMetadata(canonicalToken, f.options)).toEqual(first);
+    expect(await f.count()).toBe(2);
+    await invalidateAntigravityMetadata(aliasToken);
+    expect(await antigravityMetadata(canonicalToken, f.options)).toEqual(first);
+    expect(await f.count()).toBe(3);
+    expect(await readFile(f.tokenPath, "utf8")).toBe(token); expect(await readFile(f.cliToken, "utf8")).toBe(cliToken);
+    await invalidateAntigravityMetadata(aliasToken); await f.command({ wait: true });
+    const pending = antigravityMetadata(aliasToken, f.options); await f.entered();
+    const retired = join(f.base, "retired-profile"); await rename(f.home, retired); await symlink(retired, f.home, "dir");
+    expect(await antigravityMetadata(aliasToken, f.options)).toBeUndefined();
+    await invalidateAntigravityMetadata(aliasToken);
+    expect(await pending).toBeUndefined(); expect(await f.count()).toBe(4);
   });
 
   it("retires embedded CLI metadata before deleting its owning account profile", async () => {
@@ -184,6 +216,36 @@ describe.skipIf(process.platform === "win32")("private CLI metadata child", () =
       await rm(f.home, { recursive: true });
     } finally { resume(); }
   });
+  it.skipIf(process.platform !== "linux").each([false, true])("requires final Linux group death proof after a disappearing snapshot (remains unverified: %s)", async remainsUnverified => {
+    const f = await fixture(), kill = procs.killCliTree, signal = process.kill;
+    let retiredPid: number | undefined, probes = 0;
+    const retirement = vi.spyOn(procs, "killCliTree").mockImplementation(async (child, timeout) => {
+      const stopped = await kill(child, timeout);
+      if (stopped) retiredPid = child.pid;
+      return stopped;
+    });
+    const probe = vi.spyOn(process, "kill").mockImplementation((pid, value) => {
+      if (pid === -Number(retiredPid) && value === 0 && (remainsUnverified || probes++ === 0)) return true;
+      return signal(pid, value);
+    });
+    const snapshot = vi.spyOn(procs, "linuxGroupOnlyExited").mockReturnValue(false);
+    try {
+      const result = await antigravityMetadata(f.tokenPath, f.options);
+      expect(snapshot).toHaveBeenCalled();
+      if (remainsUnverified) {
+        expect(result).toBeUndefined();
+        await expect(pauseAntigravityMetadata(f.tokenPath)).rejects.toThrow("retirement could not be verified");
+        expect(await antigravityMetadata(f.tokenPath, f.options)).toBeUndefined();
+        expect(await f.count()).toBe(1);
+      } else {
+        expect(result?.usage).toBeDefined();
+        expect(probes).toBeGreaterThan(1);
+      }
+    } finally {
+      retirement.mockRestore(); probe.mockRestore(); snapshot.mockRestore();
+      await invalidateAntigravityMetadata(f.tokenPath);
+    }
+  });
   it.each(["retained", "evicted", "paused"])("quarantines an unverified %s tree without consuming another account's slot and allows explicit cleanup", async kind => {
     const f = await fixture(), other = await fixture(); let now = 1000, injected = false;
     await f.command({ resist: true });
@@ -292,6 +354,23 @@ process.stdin.on('end',()=>{fs.writeFileSync(file('auth-closing'),'');const time
     await expect(controller.start({ executablePath: f.home + "/invalid\0", harnessPath: f.executable, source: "managed", version: "1.1.1" }, { directory: f.home, tokenPath: f.tokenPath, environment: { PATH: process.env.PATH } })).rejects.toThrow();
     expect((await antigravityMetadata(f.tokenPath, f.options))?.account).toBeDefined(); expect(await f.count()).toBe(2);
   });
+  it.each([false, true])("revokes metadata before its profile canonicalization completes (alias: %s)", async aliasCaller => {
+    const f = await fixture(), alias = join(f.base, "PROFIL~1"), requestedHome = aliasCaller ? alias : f.home;
+    const requestedToken = join(requestedHome, "antigravity-acp", "acp_token.json"), originalLstat = fs.lstat, originalRealpath = fs.realpath;
+    let release!: () => void, entered!: () => void, held = false;
+    const gate = new Promise<void>(resolve => { release = resolve; }), started = new Promise<void>(resolve => { entered = resolve; });
+    vi.spyOn(fs, "lstat").mockImplementation(((path, options) => originalLstat(String(path) === alias ? f.home : path, options)) as typeof fs.lstat);
+    vi.spyOn(fs, "realpath").mockImplementation((async path => {
+      if (String(path) === requestedHome && !held) { held = true; entered(); await gate; }
+      return originalRealpath(String(path) === alias ? f.home : path);
+    }) as typeof fs.realpath);
+    const pending = antigravityMetadata(requestedToken, f.options);
+    try { await started; await invalidateAntigravityMetadata(f.tokenPath); }
+    finally { release(); }
+    expect(await pending).toBeUndefined(); expect(await f.count()).toBe(0);
+    expect((await antigravityMetadata(f.tokenPath, f.options))?.account).toBeDefined(); expect(await f.count()).toBe(1);
+  });
+
   it("limits actual CLI children to two and never forks a queued revoked profile", async () => {
     const first = await fixture(), second = await fixture(), queued = await fixture();
     await first.command({ wait: true }); await second.command({ wait: true });

@@ -154,6 +154,48 @@ class NsdResolveTest {
         assertEquals(1, attempts, "leaving the screen during the backoff cancels the retry")
     }
 
+    @Test
+    fun lateDiscoveryAndResolveCallbacksCannotStartWorkAfterCancellation() = runTest {
+        var listener: NsdManager.DiscoveryListener? = null
+        var complete: ((NsdServiceInfo?) -> Unit)? = null
+        var resolveCalls = 0
+        var stoppedResolves = 0
+        val states = mutableListOf<DiscoveryState>()
+        val collectJob = launch {
+            browseDiscoveryFlow(
+                serviceType = NsdDiscovery.SERVICE_TYPE,
+                acquireMulticastLock = { null },
+                startBrowse = { listener = it },
+                stopBrowse = { },
+                resolveService = { _, callback ->
+                    resolveCalls++
+                    complete = callback
+                },
+                stopResolves = { stoppedResolves++ },
+                hostAddress = { "192.168.1.42" },
+                failureMessage = { "terminal" },
+            ).collect { states += it }
+        }
+        runCurrent()
+        listener!!.onDiscoveryStarted(NsdDiscovery.SERVICE_TYPE)
+        listener!!.onServiceFound(service("pending"))
+        runCurrent()
+        assertEquals(1, resolveCalls)
+        collectJob.cancel()
+        advanceUntilIdle()
+        val last = states.last()
+
+        complete!!(null)
+        complete!!(service("late-result"))
+        listener!!.onServiceFound(service("late-discovery"))
+        advanceUntilIdle()
+
+        assertEquals(1, resolveCalls)
+        assertEquals(1, stoppedResolves)
+        assertEquals(last, states.last())
+        assertTrue(collectJob.isCompleted)
+    }
+
     /**
      * The registration side, driven directly. Each terminal outcome has to leave
      * nothing listening, because nothing else ever will: a leaked

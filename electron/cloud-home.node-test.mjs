@@ -194,45 +194,31 @@ test("signing out forgets the machine", async t => {
   assert.equal(f.client.homeTarget(), null);
 });
 
-test("main refuses hosted connection without an existing client and preserves explicit connection behavior", async () => {
+test("main refuses hosted Cloud connections without opening or changing a workspace", async () => {
   const source = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-  const start = source.indexOf("async function connectCloudHome("), end = source.indexOf("function activatePlace(", start);
-  const ensureStart = source.indexOf("function ensureCloudAccount("), ensureEnd = source.indexOf("\n}\n", ensureStart) + 3;
-  assert.ok(start > 0 && end > start);
-  assert.ok(ensureStart > 0 && ensureEnd > ensureStart);
-  const persisted = [], navigated = [], dialogs = [], probes = [];
-  const look = null;
-  const context = vm.createContext({
-    environmentsState: { environments: [], activeId: environments.LOCAL_ID },
-    persistEnvironments: next => { persisted.push(next); context.environmentsState = next; },
-    navigateMainWindow: url => navigated.push(url), withCloudHome, withActive: environments.withActive, cloudLook: { pending: () => look },
-    randomUUID: () => "cloud-home-id", slog: () => {}, Date: { now: () => NOW }, AbortSignal: { timeout: ms => ({ timeoutMs: ms }) },
-    session: { defaultSession: { fetch: async (url, init) => { probes.push([url, init.credentials, init.signal.timeoutMs]); return { ok: false, json: async () => ({}) }; } } },
-    dialog: { showMessageBox: async () => { dialogs.push(1); return { response: 1 }; } },
-    cloudAccount: null,
+  const functions = ["ensureCloudAccount", "connectCloudHome", "cloudOffersAllowed"].map(name => {
+    const match = source.match(new RegExp(`(?:async )?function ${name}\\([^]*?^}`, "m"));
+    assert.ok(match, `${name} exists`);
+    return match[0];
   });
-  vm.runInContext(`${source.slice(ensureStart, ensureEnd)}; ${source.slice(start, end)}; this.connectCloudHome = connectCloudHome; this.activateCloud = activateCloud;`, context);
-  context.homeWindow = { openCloud: async () => { assert.fail("hosted connection must refuse before opening a window"); } };
-  await assert.rejects(context.connectCloudHome(), /Hosted Cloud is unavailable in OpenBot/);
-  await assert.rejects(context.connectCloudHome("phone"), /Hosted Cloud is unavailable in OpenBot/);
-  assert.deepEqual([persisted, navigated, probes, dialogs], [[], [], [], []]);
-  assert.equal(context.environmentsState.activeId, environments.LOCAL_ID);
-  assert.deepEqual(context.environmentsState.environments, []);
-
-  const opened = [], state = { status: "connected" };
-  let done = 0, refuse = false;
-  context.cloudAccount = { state: () => state, checkoutDone: () => done++ };
-  context.homeWindow = { openCloud: async (open) => { opened.push(open); if (refuse) throw new Error("My Cloud is not ready to connect yet."); } };
-  assert.equal(await context.connectCloudHome(), state, "the renderer gets the sign-in's state back, as before");
-  await context.connectCloudHome("phone");
-  assert.deepEqual(opened, [null, "phone"]);
-  assert.deepEqual([navigated, probes, done], [[], [], 0], "main itself neither loads nor asks My Cloud");
-  context.activateCloud(origin);
-  assert.equal(done, 1, "opened: the purchase is over");
-  assert.equal(context.environmentsState.activeId, "cloud-home-id");
-  refuse = true;
-  await assert.rejects(context.connectCloudHome(), /not ready/);
-  assert.deepEqual(dialogs, []);
+  const opened = [];
+  const state = { environments: [], activeId: environments.LOCAL_ID };
+  const context = vm.createContext({
+    cloudAccount: null,
+    environmentsState: state,
+    homeWindow: { openCloud: async value => { opened.push(value); } },
+  });
+  vm.runInContext(functions.join("\n"), context);
+  assert.throws(() => context.ensureCloudAccount(), /Hosted Cloud is unavailable in OpenBot\./);
+  for (const open of [undefined, null, "phone"]) {
+    await assert.rejects(context.connectCloudHome(open), /Hosted Cloud is unavailable in OpenBot\./);
+  }
+  assert.equal(context.cloudOffersAllowed(), false);
+  assert.equal(context.cloudAccount, null);
+  assert.equal(context.environmentsState, state);
+  assert.deepEqual(state, { environments: [], activeId: environments.LOCAL_ID });
+  assert.deepEqual(opened, []);
+  assert.doesNotMatch(source, /\brememberCloudHome\b/);
 });
 
 test("why a ready Cloud can't be reached is read when the Admin sends it, and says so plainly; a malformed reason is dropped, never the machine", () => {

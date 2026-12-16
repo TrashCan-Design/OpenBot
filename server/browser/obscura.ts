@@ -24,14 +24,12 @@ function win32EntryIsPrivate(path: string): boolean {
     const command = [
       "$ErrorActionPreference = 'Stop'",
       "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-      "$acl = Get-Acl -LiteralPath $env:OPENBOT_TLS_PATH",
+      "$path = $env:OPENBOT_TLS_PATH",
+      "$acl = if ([System.IO.Directory]::Exists($path)) { [System.IO.Directory]::GetAccessControl($path) } else { [System.IO.File]::GetAccessControl($path) }",
       "$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
       "$allowed = @($me, 'S-1-5-18', 'S-1-5-32-544')",
-      "$bad = $acl.Access | Where-Object {",
-      "  $_.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and",
-      "  ($_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value -notin $allowed)",
-      "}",
-      "if ($owner -ne $me -or $bad) { exit 1 }",
+      "if ($owner -ne $me) { exit 1 }",
+      "foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) { if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and $rule.IdentityReference.Value -notin $allowed) { exit 1 } }",
     ].join("; ");
     execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], {
       env: { ...process.env, OPENBOT_TLS_PATH: path },

@@ -156,7 +156,10 @@ class DesktopViewerInstrumentationTest {
                     } catch (error: kotlinx.coroutines.CancellationException) { launch.set("cancelled"); throw error }
                 }
             }
-            val connected = device.wait(Condition<UiDevice, Boolean> { browser -> browser.hasObject(By.text("viewer-fixture-connected")) }, 15_000) == true
+            val connected = device.wait(Condition<UiDevice, Boolean> { browser ->
+                if (Build.VERSION.SDK_INT >= 34) instrumentation.uiAutomation.clearCache()
+                browser.hasObject(By.text("viewer-fixture-connected"))
+            }, 15_000) == true
             assertTrue(if (connected) "" else "launch=${launch.get()}, handleOpen=${handle.get()?.isOpen}, stages=${stages.take(24)}, firstRun=$firstRun, ui=${runCatching { safeUiSummary(device) }.getOrDefault("[unavailable]")}", connected)
             assertTrue(inputReceived.await(5, TimeUnit.SECONDS))
             assertTrue(app.getSystemService(NotificationManager::class.java).activeNotifications.any {

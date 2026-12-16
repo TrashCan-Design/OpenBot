@@ -313,6 +313,7 @@ try {
       proxyUrl: `socks5://127.0.0.1:${gate.port}`, aclTools: { setfacl: "/usr/bin/setfacl", getfacl: "/usr/bin/getfacl" },
       scope: { namespace: "obscura", dataDir, botId: "bundle-native", session: "bundle-native", threadId: "bundle-native", guestId: "bundle-native", connectionId: randomBytes(16).toString("hex"), assertCurrent: check } });
     const nativeUrl = `http://example.com:${server.address().port}/`;
+    await nativeClient.prepare(check);
     await nativeClient.hydrate(nativeUrl, check);
     await nativeClient.rpc("tools/call", { name: "agent_browser_open", arguments: { url: nativeUrl } }, 15_000, check);
     const call = (name) => nativeClient.rpc("tools/call", { name, arguments: {} }, 15_000, check);

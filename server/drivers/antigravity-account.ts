@@ -1,14 +1,16 @@
 import { createHash } from "node:crypto";
-import { execFile, type ChildProcess } from "node:child_process";
+import { execFile, type ChildProcess, type ExecFileException } from "node:child_process";
 import { constants } from "node:fs";
 import type { Stats } from "node:fs";
 import * as fs from "node:fs/promises";
-import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { augmentedPath } from "../env-path.ts";
 import { serverMayRunFrom, serverPath } from "../bot-box/program-trust.ts";
 import { under } from "../bot-box/plan.ts";
 import { DATA_DIR } from "../config.ts";
 import { killCliTree, linuxGroupOnlyExited, spawnCli } from "../procs.ts";
+import { redactSecretsInText } from "../redact.ts";
 
 export type AntigravityIdentity = { email: string; method: "login" };
 export interface AntigravityCliUsage {
@@ -22,9 +24,10 @@ export function antigravityTokenPath(home: string, cli = false): string {
 }
 interface Running { child: ChildProcess; stop(): Promise<void> }
 interface Entry { key: string; expires: number; result: Promise<AntigravityMetadata | undefined> }
-interface State { epoch: number; entry?: Entry; running: Set<Running>; unconfirmed?: boolean }
+interface State { epoch: number; entry?: Entry; running: Set<Running>; tokenPaths: Set<string>; unconfirmed?: boolean }
 const states = new Map<string, State>();
 const paused = new Map<string, number>();
+const pendingAdmissions = new Set<{ revoked: Set<string> }>();
 const retiring = new Map<string, Set<State>>();
 const MAX_BYTES = 64 * 1024;
 let activeChildren = 0;
@@ -90,28 +93,182 @@ export function isWindowsAclPrivate(info: unknown, executable = false): boolean 
   return ownerAllowed;
 }
 
+const windowsAclInit = [
+  "$ErrorActionPreference = 'Stop'",
+  "[void][System.Reflection.Assembly]::Load('System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')",
+  "$json = [System.Web.Script.Serialization.JavaScriptSerializer]::new()",
+  "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+].join("; ");
+const windowsAclScript = [
+  "$attr = [System.IO.File]::GetAttributes($p)",
+  "if ($attr -band [System.IO.FileAttributes]::ReparsePoint) { throw 'link' }",
+  "$acl = if ($attr -band [System.IO.FileAttributes]::Directory) { [System.IO.Directory]::GetAccessControl($p) } else { [System.IO.File]::GetAccessControl($p) }",
+  "$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
+  "$rules = [System.Collections.Generic.List[hashtable]]::new()",
+  "foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) { $rules.Add(@{ sid = $rule.IdentityReference.Value; type = $rule.AccessControlType.ToString(); rights = [int64]$rule.FileSystemRights }) }",
+  "$info = @{ me = $me; owner = $owner; rules = $rules }",
+].join("; ");
+const ACL_REQUEST_MS = 10_000;
+function windowsPowerShell(script: string) {
+  const env: NodeJS.ProcessEnv = {}, runtime: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (/^(path|systemroot|windir|psmodulepath|systemdrive|comspec|temp|tmp|programdata|allusersprofile|programfiles|commonprogramfiles|os|processor_architecture|pathext)$/i.test(key)) runtime[key.toUpperCase()] = value;
+    else env[key] = value;
+  }
+  const root = runtime.SYSTEMROOT || runtime.WINDIR || "C:\\Windows", drive = root.slice(0, 2);
+  const system = join(root, "System32"), shell = join(system, "WindowsPowerShell", "v1.0");
+  const data = runtime.PROGRAMDATA || runtime.ALLUSERSPROFILE || `${drive}\\ProgramData`, programs = runtime.PROGRAMFILES || `${drive}\\Program Files`;
+  return {
+    file: join(shell, "powershell.exe"),
+    args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-InputFormat", "Text", "-Command", `${windowsAclInit}; ${script}`],
+    env: {
+      ...env, SystemRoot: root, WINDIR: root, SystemDrive: drive, ComSpec: join(system, "cmd.exe"),
+      PATH: `${system};${shell}`, PSModulePath: join(shell, "Modules"),
+      ProgramData: data, ALLUSERSPROFILE: runtime.ALLUSERSPROFILE || data,
+      ProgramFiles: programs, CommonProgramFiles: runtime.COMMONPROGRAMFILES || join(programs, "Common Files"),
+      OS: runtime.OS || "Windows_NT", PROCESSOR_ARCHITECTURE: runtime.PROCESSOR_ARCHITECTURE || (process.arch === "arm64" ? "ARM64" : "AMD64"),
+      PATHEXT: runtime.PATHEXT || ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC",
+      TEMP: runtime.TEMP || tmpdir(), TMP: runtime.TMP || tmpdir(),
+    },
+  };
+}
+function warnWindowsAclFailure(error: ExecFileException, stderr: string, partial: string, phase = "single", timedOut = error.killed && error.signal === "SIGTERM") {
+  const status = error.code ?? error.signal ?? "unknown";
+  const preview = (value: string) => redactSecretsInText(value).split(/[\r\n{\\/]|\bS-1-/i, 1)[0].trim();
+  const progress = timedOut ? `${phase}, ${Buffer.byteLength(partial)} stdout bytes ${preview(partial).slice(0, 120)}` : "";
+  const detail = Buffer.from(`${progress} ${preview(stderr)}`.trim()).subarray(0, 920).toString("utf8");
+  console.warn(`[antigravity] Windows ACL inspection ${timedOut ? "timed out" : "failed"} (exit ${status})${detail ? `: ${detail}` : ""}`);
+}
 function readWindowsAcl(path: string): Promise<WindowsAclInfo> {
-  const ps = join(process.env.SystemRoot || process.env.WINDIR || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const script = [
-    "$ErrorActionPreference = 'Stop'",
-    "$p = $env:OPENBOT_ACL_PATH",
-    "$item = Get-Item -LiteralPath $p -Force",
-    "if ($item.LinkType) { throw 'link' }",
-    "$acl = Get-Acl -LiteralPath $p",
-    "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-    "$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
-    "$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { @{ sid = $_.IdentityReference.Value; type = $_.AccessControlType.ToString(); rights = [int64]$_.FileSystemRights } })",
-    "@{ me = $me; owner = $owner; rules = $rules } | ConvertTo-Json -Compress -Depth 4",
-  ].join("; ");
+  const { file, args, env } = windowsPowerShell("$p = $env:OPENBOT_ACL_PATH; " + windowsAclScript + "; [Console]::Out.WriteLine($json.Serialize($info))");
   return new Promise((resolveAcl, rejectAcl) => {
-    execFile(ps, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
-      env: { ...process.env, OPENBOT_ACL_PATH: path }, windowsHide: true, timeout: 5_000, maxBuffer: 256 * 1024,
-    }, (error, stdout) => {
-      if (error) { rejectAcl(error); return; }
+    execFile(file, args, {
+      env: { ...env, OPENBOT_ACL_PATH: path }, windowsHide: true, timeout: 20_000, maxBuffer: 256 * 1024,
+    }, (error, stdout, stderr) => {
+      if (error) { warnWindowsAclFailure(error, stderr, stdout); rejectAcl(error); return; }
       try { resolveAcl(JSON.parse(stdout) as WindowsAclInfo); }
       catch (parseError) { rejectAcl(parseError); }
-    });
+    }).stdin?.end();
   });
+}
+
+// Each request observes the current ACL, including the check after the credential read.
+export async function withAntigravityProfileAcl<T>(paths: readonly string[], operation: (inspectAcl: (path: string) => Promise<WindowsAclInfo>) => Promise<T>, inspectAcl?: (path: string) => Promise<WindowsAclInfo>): Promise<T> {
+  if (process.platform !== "win32" || inspectAcl) return operation(inspectAcl ?? readWindowsAcl);
+  const script = [
+    "$paths = $json.Deserialize($env:OPENBOT_ACL_PATHS, [string[]])",
+    "while ($null -ne ($line = [Console]::ReadLine())) {",
+    "if ($line -notmatch '^([0-9]+):([0-9]+)$') { throw 'path' }",
+    "$request = [int]$Matches[1]; $index = [int]$Matches[2]",
+    "if ($index -ge $paths.Count) { throw 'path' }",
+    "$p = $paths[$index]",
+    windowsAclScript,
+    "$response = $json.Serialize(@{ id = $request; info = $info })",
+    "[Console]::Out.WriteLine($response)",
+    "[Console]::Out.Flush()",
+    "}",
+  ].join("; ");
+  let pending: { id: number; resolve(info: WindowsAclInfo): void; reject(error: Error): void } | undefined;
+  let closed = false, remainder = "", nextId = 0, failure: Error | undefined;
+  let resolveExit!: (error: Error | null) => void;
+  const exited = new Promise<Error | null>(resolve => { resolveExit = resolve; });
+  const { file, args, env } = windowsPowerShell(script);
+  let deadline: NodeJS.Timeout | undefined;
+  let cancelled = false, timedOut = false, phase = "startup";
+  const child = execFile(file, args, {
+    env: { ...env, OPENBOT_ACL_PATHS: JSON.stringify(paths) }, windowsHide: true, timeout: 20_000, maxBuffer: 256 * 1024,
+  }, (error, _stdout, stderr) => {
+    clearTimeout(deadline);
+    closed = true;
+    if (error && !cancelled) warnWindowsAclFailure(error, stderr, remainder, phase, failure ? timedOut : undefined);
+    if (remainder.length) failure ??= new Error("Invalid Antigravity ACL response.");
+    pending?.reject(error ?? failure ?? new Error("Antigravity ACL inspection ended.")); pending = undefined;
+    resolveExit(failure ?? error ?? null);
+  });
+  const armDeadline = () => {
+    clearTimeout(deadline);
+    deadline = setTimeout(() => {
+      timedOut = true;
+      failure ??= new Error("Antigravity ACL inspection timed out.");
+      pending?.reject(failure); pending = undefined;
+      child.kill();
+    }, ACL_REQUEST_MS);
+  };
+  child.stdin!.on("error", error => { failure ??= error; child.kill(); });
+  child.stdout!.setEncoding("utf8").on("data", (chunk: string) => {
+    remainder += chunk;
+    const end = remainder.indexOf("\n");
+    if (end < 0) return;
+    clearTimeout(deadline);
+    const line = remainder.slice(0, end); remainder = remainder.slice(end + 1);
+    const request = pending; pending = undefined;
+    try {
+      const response = record(JSON.parse(line));
+      if (!request || remainder.length || response?.id !== request.id) throw new Error("Invalid Antigravity ACL response.");
+      request.resolve(response.info as WindowsAclInfo);
+    } catch {
+      failure ??= new Error("Invalid Antigravity ACL response.");
+      request?.reject(failure); child.kill();
+    }
+  });
+  const inspect = (path: string): Promise<WindowsAclInfo> => {
+    const index = paths.indexOf(path);
+    if (failure || closed || pending || index < 0) return Promise.reject(failure ?? new Error("Antigravity ACL inspection unavailable."));
+    return new Promise((resolveAcl, reject) => {
+      const id = nextId++;
+      phase = `request ${id}`;
+      pending = { id, resolve: resolveAcl, reject };
+      armDeadline();
+      child.stdin!.write(`${id}:${index}\n`);
+    });
+  };
+  try {
+    const result = await operation(inspect);
+    phase = "EOF";
+    if (!closed) armDeadline();
+    child.stdin!.end();
+    const error = await exited;
+    if (error) throw error;
+    return result;
+  } catch (error) {
+    cancelled = !failure;
+    child.kill();
+    throw error;
+  } finally {
+    child.stdin!.end();
+    await exited;
+  }
+}
+
+export async function canonicalAntigravityProfileDirectory(path: string, create = false): Promise<string> {
+  const directory = resolve(path), components = [directory], checked: [string, Stats][] = [];
+  while (dirname(components[0]) !== components[0]) components.unshift(dirname(components[0]));
+  for (const component of components) {
+    const stat = await fs.lstat(component).catch(error => { if (error?.code === "ENOENT") return undefined; throw error; });
+    if (!stat) break;
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("A canonical private Antigravity CLI profile is required.");
+    checked.push([component, stat]);
+  }
+  const [existing, before] = checked[checked.length - 1], canonical = await fs.realpath(existing);
+  for (const [component, expected] of [...checked, [canonical, before] as const]) {
+    const stat = await fs.lstat(component);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.dev !== expected.dev || stat.ino !== expected.ino) throw new Error("A canonical private Antigravity CLI profile is required.");
+  }
+  let target = canonical;
+  for (const component of components.slice(checked.length)) {
+    target = join(canonical, relative(existing, component));
+    if (create) {
+      await fs.mkdir(target, { mode: 0o700 }).catch(error => { if (error?.code !== "EEXIST") throw error; });
+      const stat = await fs.lstat(target);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("A canonical private Antigravity CLI profile is required.");
+    }
+  }
+  return target;
+}
+async function canonicalTokenPath(path: string): Promise<string> {
+  const token = resolve(path), cli = basename(token) === "antigravity-oauth-token" && basename(dirname(token)) === "antigravity-cli" && basename(dirname(dirname(token))) === ".gemini";
+  const home = cli ? dirname(dirname(dirname(token))) : dirname(dirname(token));
+  return join(await canonicalAntigravityProfileDirectory(home), relative(home, token));
 }
 
 export async function antigravityPrivateStat(path: string, directory: boolean, boundary = false, inspectAcl = readWindowsAcl) {
@@ -154,17 +311,22 @@ function cachedIdentity(value: unknown): AntigravityIdentity | undefined {
   if (extra !== undefined || !local || !domain || local.length > 64 || local.startsWith(".") || local.endsWith(".") || local.includes("..") || !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i.test(local) || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i.test(domain)) return;
   return { email: value, method: "login" };
 }
-async function credentials(tokenPath: string, inspectAcl = readWindowsAcl) {
+async function credentials(tokenPath: string, inspectAcl?: (path: string) => Promise<WindowsAclInfo>) {
   const cliProfile = basename(tokenPath) === "antigravity-oauth-token" && basename(dirname(tokenPath)) === "antigravity-cli" && basename(dirname(dirname(tokenPath))) === ".gemini";
   const home = cliProfile ? dirname(dirname(dirname(tokenPath))) : dirname(dirname(tokenPath));
-  await antigravityPrivateStat(home, true, true, inspectAcl);
-  for (const directory of [dirname(tokenPath), join(home, ".gemini"), join(home, ".gemini", "antigravity-cli")]) await antigravityPrivateStat(directory, true, false, inspectAcl);
-  const cli = await privateJson(antigravityTokenPath(home, true), inspectAcl);
-  const acp = cliProfile ? cli : await privateJson(tokenPath, inspectAcl);
-  const token = record(cli.value.token), refresh = cliProfile ? token?.refresh_token : acp.value.refresh_token;
-  if (!text(refresh) || !text(token?.refresh_token) || token.refresh_token !== refresh || cli.value.auth_method !== "consumer") throw new Error("Matching Antigravity CLI sign-in unavailable.");
-  const account = cachedIdentity(cli.value.id_token_email);
-  return { home, account, fingerprint: createHash("sha256").update(acp.raw).update("\0").update(cli.raw).digest("hex") };
+  const cliToken = antigravityTokenPath(home, true);
+  if (process.platform === "win32") await fs.lstat(cliToken);
+  const directories = [home, dirname(tokenPath), join(home, ".gemini"), join(home, ".gemini", "antigravity-cli")];
+  return withAntigravityProfileAcl([...directories, cliToken, tokenPath], async inspect => {
+    await antigravityPrivateStat(home, true, true, inspect);
+    for (const directory of directories.slice(1)) await antigravityPrivateStat(directory, true, false, inspect);
+    const cli = await privateJson(cliToken, inspect);
+    const acp = cliProfile ? cli : await privateJson(tokenPath, inspect);
+    const token = record(cli.value.token), refresh = cliProfile ? token?.refresh_token : acp.value.refresh_token;
+    if (!text(refresh) || !text(token?.refresh_token) || token.refresh_token !== refresh || cli.value.auth_method !== "consumer") throw new Error("Matching Antigravity CLI sign-in unavailable.");
+    const account = cachedIdentity(cli.value.id_token_email);
+    return { home, account, fingerprint: createHash("sha256").update(acp.raw).update("\0").update(cli.raw).digest("hex") };
+  }, inspectAcl);
 }
 async function executable(options: AntigravityMetadataOptions, home: string) {
   const roots = [home, resolve(DATA_DIR, "providers", "antigravity")];
@@ -217,11 +379,18 @@ function runCli(state: State, file: string, env: NodeJS.ProcessEnv, home: string
     const retire = (): Promise<void> => {
       if (retirement) return retirement;
       const pending = (async () => {
-      const treeStopped = await killCliTree(child, process.platform === "win32" ? 2_000 : 250).catch(() => false);
+      const treeStopped = await killCliTree(child, process.platform === "win32" ? 2_000 : process.platform === "linux" ? 1_000 : 250).catch(() => false);
       let drain: NodeJS.Timeout | undefined;
-      await Promise.race([pipesClosed, new Promise<void>(resolve => { drain = setTimeout(resolve, 250); })]);
+      await Promise.race([pipesClosed, new Promise<void>(resolve => { drain = setTimeout(resolve, process.platform === "linux" ? 500 : 250); })]);
       clearTimeout(drain); clearTimeout(timeout);
-      const safe = treeStopped && closed && processGroupStopped(child.pid);
+      let safe = treeStopped && closed && processGroupStopped(child.pid);
+      if (!safe && treeStopped && closed && process.platform === "linux") {
+        const deadline = Date.now() + 500;
+        do {
+          await new Promise(resolve => setTimeout(resolve, Math.min(25, Math.max(0, deadline - Date.now()))));
+          safe = processGroupStopped(child.pid);
+        } while (!safe && Date.now() < deadline);
+      }
       if (safe || closed) { child.stdout.destroy(); child.stderr.destroy(); }
       if (safe) { state.running.delete(running); if (!state.running.size) state.unconfirmed = false; release(); }
       else state.unconfirmed = true;
@@ -253,15 +422,26 @@ function retireState(path: string, state: State): Promise<void> {
   return stopState(state).then(() => { retained.delete(state); if (!retained.size && retiring.get(path) === retained) retiring.delete(path); });
 }
 
+async function retirementTokenPath(tokenPath: string): Promise<string> {
+  const path = resolve(tokenPath);
+  if (states.has(path) || retiring.has(path) || paused.has(path)) return path;
+  for (const [key, state] of states) if (state.tokenPaths.has(path)) return key;
+  for (const [key, held] of retiring) if ([...held].some(state => state.tokenPaths.has(path))) return key;
+  return canonicalTokenPath(path).catch(() => path);
+}
+
 /** Revokes metadata work before the owning profile's authentication files are removed or replaced. */
 export async function invalidateAntigravityMetadata(tokenPath: string): Promise<void> {
-  const path = resolve(tokenPath), state = states.get(path);
+  const admissions = [...pendingAdmissions], requested = resolve(tokenPath);
+  for (const admission of admissions) admission.revoked.add(requested);
+  const path = await retirementTokenPath(requested), state = states.get(path);
+  for (const admission of admissions) admission.revoked.add(path);
   const owned = new Set([...(state ? [state] : []), ...retiring.get(path) ?? []]);
   await Promise.all([...owned].map(held => retireState(path, held)));
 }
 
 export async function pauseAntigravityMetadata(tokenPath: string): Promise<() => void> {
-  const path = resolve(tokenPath); paused.set(path, (paused.get(path) ?? 0) + 1);
+  const path = await retirementTokenPath(tokenPath); paused.set(path, (paused.get(path) ?? 0) + 1);
   let released = false;
   const resume = () => { if (released) return; released = true; const count = (paused.get(path) ?? 1) - 1; if (count) paused.set(path, count); else paused.delete(path); };
   try { await invalidateAntigravityMetadata(path); }
@@ -270,15 +450,20 @@ export async function pauseAntigravityMetadata(tokenPath: string): Promise<() =>
 }
 
 export async function antigravityMetadata(tokenPath: string, options: AntigravityMetadataOptions = {}): Promise<AntigravityMetadata | undefined> {
-  const path = resolve(tokenPath), now = options.now ?? Date.now;
+  const requested = resolve(tokenPath), admission = { revoked: new Set<string>() };
+  pendingAdmissions.add(admission);
+  const path = await canonicalTokenPath(requested).catch(() => undefined), now = options.now ?? Date.now;
+  pendingAdmissions.delete(admission);
+  if (!path || admission.revoked.has(requested) || admission.revoked.has(path)) return;
   if (paused.has(path) || retiring.has(path) || options.current?.() === false) return;
   let state = states.get(path), retirement: Promise<void> | undefined;
   if (!state) {
     const oldest = states.size >= 128 ? states.keys().next().value : undefined, evicted = oldest ? states.get(oldest) : undefined;
     if (oldest && evicted) retirement = retireState(oldest, evicted);
     if (oldest) states.delete(oldest);
-    state = { epoch: 0, running: new Set() }; states.set(path, state);
+    state = { epoch: 0, running: new Set(), tokenPaths: new Set() }; states.set(path, state);
   }
+  state.tokenPaths.add(resolve(tokenPath));
   const held = state, epoch = held.epoch;
   const deliver = async (entry: Entry) => {
     const result = await entry.result;

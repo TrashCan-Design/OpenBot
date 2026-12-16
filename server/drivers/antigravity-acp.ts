@@ -1,4 +1,4 @@
-import { antigravityPrivateRead, antigravityPrivateStat, antigravityTokenPath, invalidateAntigravityMetadata, pauseAntigravityMetadata, type WindowsAclInfo } from "./antigravity-account.ts";
+import { canonicalAntigravityProfileDirectory, antigravityPrivateRead, antigravityPrivateStat, antigravityTokenPath, invalidateAntigravityMetadata, pauseAntigravityMetadata, withAntigravityProfileAcl, type WindowsAclInfo } from "./antigravity-account.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
@@ -145,17 +145,20 @@ export async function prepareAntigravityProfile(input: {
   platform?: NodeJS.Platform;
   inspectWindowsAcl?: (path: string) => Promise<WindowsAclInfo>;
 }): Promise<AntigravityProfile> {
-  const directory = resolve(input.profileDirectory ?? antigravityProfileDirectory(input.instanceId, input.baseDir));
+  const directory = await canonicalAntigravityProfileDirectory(input.profileDirectory ?? antigravityProfileDirectory(input.instanceId, input.baseDir), true);
   if (input.runtime.kind === "cli") {
-    for (const path of [directory, join(directory, ".gemini"), join(directory, ".gemini", "antigravity-cli")]) {
-      await mkdir(path, { recursive: true, mode: 0o700 });
-      const info = await lstat(path);
-      if (!info.isDirectory() || info.isSymbolicLink() || await realpath(path) !== path || process.platform !== "win32" && (!process.getuid || info.uid !== process.getuid())) throw new Error("A canonical private Antigravity CLI profile is required.");
-      if (process.platform !== "win32") await chmod(path, 0o700);
-      await antigravityPrivateStat(path, true, true, input.inspectWindowsAcl);
-    }
-    const token = antigravityTokenPath(directory, true), info = await lstat(token).catch(error => { if (error?.code === "ENOENT") return undefined; throw error; });
-    if (info) await antigravityPrivateStat(token, false, false, input.inspectWindowsAcl).catch(() => { throw new Error("Private Antigravity CLI credentials are required."); });
+    const paths = [directory, join(directory, ".gemini"), join(directory, ".gemini", "antigravity-cli")], token = antigravityTokenPath(directory, true);
+    await withAntigravityProfileAcl([...paths, token], async inspectAcl => {
+      for (const path of paths) {
+        await mkdir(path, { recursive: true, mode: 0o700 });
+        const info = await lstat(path);
+        if (!info.isDirectory() || info.isSymbolicLink() || await realpath(path) !== path || process.platform !== "win32" && (!process.getuid || info.uid !== process.getuid())) throw new Error("A canonical private Antigravity CLI profile is required.");
+        if (process.platform !== "win32") await chmod(path, 0o700);
+        await antigravityPrivateStat(path, true, true, inspectAcl);
+      }
+      const info = await lstat(token).catch(error => { if (error?.code === "ENOENT") return undefined; throw error; });
+      if (info) await antigravityPrivateStat(token, false, false, inspectAcl).catch(() => { throw new Error("Private Antigravity CLI credentials are required."); });
+    }, input.inspectWindowsAcl);
   }
   const acpDirectory = join(directory, "antigravity-acp");
   await mkdir(acpDirectory, { recursive: true, mode: 0o700 });
@@ -226,12 +229,13 @@ export async function prepareAntigravityProfile(input: {
 
 export async function antigravityProfileAuthenticated(profile: AntigravityProfile, inspectWindowsAcl?: (path: string) => Promise<WindowsAclInfo>): Promise<boolean> {
   try {
-    await antigravityPrivateStat(profile.directory, true, true, inspectWindowsAcl);
     const parent = dirname(profile.tokenPath);
     if (parent !== join(profile.directory, "antigravity-acp") && parent !== join(profile.directory, ".gemini", "antigravity-cli")) return false;
-    if (parent !== join(profile.directory, "antigravity-acp")) await antigravityPrivateStat(join(profile.directory, ".gemini"), true, false, inspectWindowsAcl);
-    await antigravityPrivateStat(parent, true, false, inspectWindowsAcl);
-    return (await antigravityPrivateRead(profile.tokenPath, inspectWindowsAcl)).length > 0;
+    const directories = [profile.directory, ...(parent === join(profile.directory, "antigravity-acp") ? [] : [join(profile.directory, ".gemini")]), parent];
+    return await withAntigravityProfileAcl([...directories, profile.tokenPath], async inspectAcl => {
+      for (const directory of directories) await antigravityPrivateStat(directory, true, directory === profile.directory, inspectAcl);
+      return (await antigravityPrivateRead(profile.tokenPath, inspectAcl)).length > 0;
+    }, inspectWindowsAcl);
   } catch {
     return false;
   }

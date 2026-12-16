@@ -83,7 +83,7 @@ beforeAll(async () => {
   });
   await new Promise<void>(resolve => boatServer.listen(0, "127.0.0.1", resolve));
   const boatPort = (boatServer.address() as { port: number }).port;
-  writeFileSync(join(data, "config.json"), JSON.stringify({ instances: { claude: {
+  writeFileSync(join(data, "config.json"), JSON.stringify({ box: { token: "box_legacy_fixture" }, instances: { claude: {
     driver: "claudeAgent", config: { cli: join(ROOT, "server/testing/fake-claude-cli.ts") },
     environment: { FAKE_CLAUDE_MODE: "slow", FAKE_CLAUDE_DUMP: dumpFile, FAKE_CLAUDE_SLOW_FINISH_GATE: finishFile, FAKE_CLAUDE_USES_CLOUD_COMPUTER: "1" },
   } } }));
@@ -442,7 +442,8 @@ describe("Group Local VM ownership on the real isolated server", () => {
         bots.push(bot);
       }
       await api("POST", `/api/bots/${bots[0].id}/messages`, { text: "Hold the shared computer" });
-      await dump();
+      const holder = computer(await dump());
+      expect((await gate(holder)).status).toBe(200);
       await api("POST", `/api/bots/${bots[1].id}/messages`, { text: "Wait for the shared computer" });
       const transcript = () => api("GET", `/api/threads/${bots[1].threadId}/messages?limit=50`);
       await until(transcript, value => JSON.stringify(value).includes("Waiting for"));
@@ -489,7 +490,7 @@ describe("Group Local VM ownership on the real isolated server", () => {
       expect(before.systemPrompt).not.toContain(cloudHomePrompt(true));
       expect(before.systemPrompt).not.toContain("You run on the user's OMB Cloud");
       expect(available.options).toContainEqual(expect.objectContaining({ surface: "vm", available: true }));
-      expect(available.options).toContainEqual(expect.objectContaining({ surface: "cloud", available: false, ready: false, canCreate: false }));
+      expect(available.options).toContainEqual(expect.objectContaining({ surface: "cloud", available: false, ready: false, canStart: false, canCreate: false }));
       expect(await (await call("POST", { surface: "auto" })).json()).toMatchObject({ status: "pending", surface: "vm" });
       expect((await call("POST", { surface: "cloud" })).status).toBe(409);
       rmSync(dumpFile, { force: true });
@@ -511,6 +512,7 @@ describe("Group Local VM ownership on the real isolated server", () => {
       expect(swept.tasks.find((task: any) => task.threadId === bot.threadId).surface).toBeUndefined();
       expect(saved.messages.filter((message: any) => message.role === "user" && message.kind === "text")).toHaveLength(1);
       expect((await call("GET")).status).toBe(401);
+      expect(boatCalls).toEqual([]);
     } finally {
       writeFileSync(finishFile, "finish");
       await api("POST", `/api/bots/${bot.id}/interrupt`, {}); await idle(bot.id);

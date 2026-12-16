@@ -139,7 +139,7 @@ type PrivateGuestInspection = {
 };
 const run = promisify(execFile);
 async function inspectPrivateGuest(target: LocalVmTarget, status: ContainerComputerStatus): Promise<{ id: string; password: string }> {
-  if (!target.quteProfile || !["docker", "podman"].includes(status.runtime ?? "") || !status.managed || !status.imageMatches || status.container !== "running" || status.security !== "hardened" || status.persistence !== "durable" || status.network !== "loopback" || !status.image_id) throw new Error("Private desktop guest is unavailable.");
+  if (!target.quteProfile || !["docker", "podman"].includes(status.runtime ?? "") || !status.managed || !status.imageMatches || status.container !== "running" || status.security !== "hardened" || status.persistence !== "durable" || status.network !== "loopback" || !status.image_id) throw Object.assign(new Error("Private desktop guest is unavailable."), { status: 409 });
   const command = resolveCliSpawn(status.runtime!, ["inspect", target.containerName]);
   const { stdout } = await run(command.command, command.args, { timeout: 5000, maxBuffer: 1024 * 1024, env: { PATH: augmentedPath() }, windowsHide: true });
   const inventory: unknown = JSON.parse(stdout);
