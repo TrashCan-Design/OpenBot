@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
 import { createRequire } from "node:module";
 
 // Node tests run without Electron: satisfy preload's require("electron") from the require cache; the real preload still runs.
@@ -175,4 +177,68 @@ test("a Cloud link arriving before React subscriptions is delivered exactly once
   await Promise.resolve();
   assert.deepEqual(calls, ["cloud"], "later subscriptions must not reopen Settings");
   late();
+});
+
+const preloadSource = readFileSync(new URL("./preload.cjs", import.meta.url), "utf8");
+const localFixtureOrigin = "http://127.0.0.1:8799";
+
+function preloadFixture(argv, origin = localFixtureOrigin) {
+  let bridge;
+  const channels = new Set();
+  vm.runInNewContext(preloadSource, {
+    process: { platform: "linux", argv }, location: { origin },
+    require: () => ({ contextBridge: { exposeInMainWorld: (_name, value) => { bridge = value; } },
+      ipcRenderer: { on: channel => channels.add(channel), removeListener() {}, send() {}, sendSync: () => false, invoke: async () => {} },
+      webUtils: {} }),
+  });
+  return { bridge, channels };
+}
+
+test("primary and legacy local-origin flags restrict the private bridge to their exact origin", () => {
+  for (const prefix of ["--openbot-local-origin=", "--omb-local-origin="]) {
+    const argv = [`${prefix}${localFixtureOrigin}`];
+    const local = preloadFixture(argv).bridge;
+    assert.equal(local.app.ownPage, true);
+    assert.equal(typeof local.remoteClient.pair, "function");
+    const remote = preloadFixture(argv, "https://remote.example.test").bridge;
+    assert.equal(remote.app.ownPage, false);
+    assert.equal("remoteClient" in remote, false);
+    assert.equal("companion" in remote, false);
+    assert.equal("copyText" in remote, false);
+  }
+});
+
+test("the primary origin wins over a legacy origin in either argument order", () => {
+  const primary = `--openbot-local-origin=${localFixtureOrigin}`;
+  const legacy = "--omb-local-origin=https://remote.example.test";
+  for (const argv of [[primary, legacy], [legacy, primary]]) {
+    assert.equal(preloadFixture(argv).bridge.app.ownPage, true);
+    const remote = preloadFixture(argv, "https://remote.example.test").bridge;
+    assert.equal(remote.app.ownPage, false);
+    assert.equal("companion" in remote, false);
+  }
+});
+
+test("an explicitly empty local origin grants no private bridge and does not fall back to legacy", () => {
+  for (const argv of [["--omb-local-origin="], ["--openbot-local-origin="],
+    ["--omb-local-origin=" + localFixtureOrigin, "--openbot-local-origin="]]) {
+    const { bridge } = preloadFixture(argv);
+    assert.equal(bridge.app.ownPage, false);
+    assert.equal("remoteClient" in bridge, false);
+    assert.equal("companion" in bridge, false);
+  }
+});
+
+test("either remote-client marker reports remote mode and disables local backup collection", () => {
+  const origin = `--openbot-local-origin=${localFixtureOrigin}`;
+  const company = "--omb-company-desktop=1";
+  for (const markers of [["--openbot-remote-client"], ["--openmausbot-remote-client"],
+    ["--openbot-remote-client", "--openmausbot-remote-client"]]) {
+    const { bridge, channels } = preloadFixture([origin, company, ...markers]);
+    assert.equal(bridge.remoteClient.active, true);
+    assert.equal(channels.has("company-backups:collect-client-state"), false);
+  }
+  const { bridge, channels } = preloadFixture([origin, company]);
+  assert.equal(bridge.remoteClient.active, false);
+  assert.equal(channels.has("company-backups:collect-client-state"), true);
 });

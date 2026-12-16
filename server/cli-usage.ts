@@ -16,7 +16,7 @@ export const HEADLESS_USAGE = `Drive a running workspace (scripts, CI, other age
   openbot token create NAME --out FILE [--expires 90d]    a token for CI that ends on its date (token list, token revoke ID)
   openbot new-bot | new-channel | set-model | edit | mcp
 
-  Server: --url URL (or OPENBOT_URL or OPENMAUSBOT_URL), --port N (or OMB_PORT), else this computer's.
+  Server: --url URL (or OPENBOT_URL or OPENMAUSBOT_URL), --port N (or OPENBOT_PORT; OMB_PORT is also accepted), else this computer's.
   Token: OPENBOT_TOKEN or OPENMAUSBOT_TOKEN or --token-file FILE. --json prints one JSON document;
   progress goes to stderr (--quiet drops it). openbot help VERB for the details.`;
 

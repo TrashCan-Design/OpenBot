@@ -1111,6 +1111,7 @@ describe("ACP turns (fake CLI)", () => {
     await recorder.until((e) => e.type === "turn.completed");
 
     const seen = JSON.parse(readFileSync(dump, "utf8"));
+    expect(JSON.parse(readFileSync(`${dump}.initialize.json`, "utf8"))).toMatchObject({ clientInfo: { name: "openbot", version: "0.0.0" } });
     expect(seen.argv).toContain("agent");
     expect(seen.argv).toContain("stdio");
     expect(seen.argv).toContain("--permission-mode");

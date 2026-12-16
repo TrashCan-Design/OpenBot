@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { createComputerFrames } from "../computer-frames.ts";
 import { createComputerFramesRoutes, frameForCaller, mapComputers, parseHave } from "./computer-frames.ts";
 import { PASS } from "./table.ts";
 
@@ -42,31 +41,20 @@ describe("map computers", () => {
 describe("GET /api/computers/frames", () => {
   const request = async (handler: ReturnType<typeof createComputerFramesRoutes>, path = "/api/computers/frames", have = "") => {
     let body: any;
+    let status: number | undefined;
     const res = { setHeader: () => {} } as any;
     const out = await handler({
       res, url: new URL(`http://127.0.0.1${path}?have=${encodeURIComponent(have)}`), path, method: "GET",
-      json: ((_res: unknown, _status: number, value: unknown) => { body = value; }) as any,
+      json: ((_res: unknown, code: number, value: unknown) => { status = code; body = value; }) as any,
     } as any);
-    return { out, body };
+    return { out, body, status };
   };
 
-  it("lists computers without asking the provider when no Boat account is connected", async () => {
-    let lists = 0;
-    const frames = createComputerFrames({
-      listMachines: async () => { lists += 1; return []; },
-      capture: async () => ({ data: "", mime: "image/jpeg" }), turnFrame: () => undefined,
-      working: () => false, held: () => false, tickMs: 1e9,
-    });
-    const handler = createComputerFramesRoutes({
-      cfg: {} as any, store: { bots } as any, teamComputers: { list: () => teamComputers as any },
-      computerControl: { snapshot: () => ({ held: false }) } as any, computerProviderConfigTransitions: new Set(),
-      managedBoatOwners: () => [], botHasActiveTurn: () => false, teamComputerInUse: () => false,
-    }, frames);
+  it("returns Gone without starting a provider frame watcher", async () => {
+    const handler = createComputerFramesRoutes();
     expect((await request(handler, "/api/other")).out).toBe(PASS);
-    const { body } = await request(handler);
-    expect(body.configured).toBe(false);
-    expect(body.computers.map((computer: { id: string }) => computer.id)).toEqual(["ada", "computer_11111111-1111-4111-8111-111111111111"]);
-    expect(lists).toBe(0);
-    expect(frames.watching()).toBe(false);
+    const { body, status } = await request(handler);
+    expect(status).toBe(410);
+    expect(body).toEqual({ error: "Boat is unavailable in OpenBot" });
   });
 });

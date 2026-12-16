@@ -80,6 +80,8 @@ const PENDING_WORDS: readonly Word[] = [
 ];
 
 const ALLOWED: Record<string, string> = {
+  "place.view.ccRetired.line": "names the supported computer choices in Settings",
+  "routines.runsOn.currentSetupHint": "names the self-hosted VPS computer choice",
   "settings.section.desktopWorkspaces": "the Servers page shares its name with the app menu's Server menu; both change with the one-workspace switcher",
   "sidebar.servers": "the switcher's own Servers list, renamed with the one-workspace switcher",
   "sidebar.switchServer": "the switcher's own Servers list, renamed with the one-workspace switcher",

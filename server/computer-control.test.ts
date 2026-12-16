@@ -293,3 +293,14 @@ describe("computer control", () => {
     expect(changes.map((change) => change.botId).sort()).toEqual(["a", "desk"]);
   });
 });
+
+
+it("keeps any captured lease through an unleased release while preserving explicit manual release", () => {
+  const control = new ComputerControl();
+  control.take("legacy"); expect(control.releaseUnleased("legacy").held).toBe(false);
+  for (const key of ["ordinary-bot", "computer:vm:profile", "computer:vps:fixture:profile"]) {
+    control.acquireLease(key, "new-viewer", { armed: true });
+    expect(control.releaseUnleased(key).held).toBe(true); expect(control.ownsLease(key, "new-viewer")).toBe(true);
+    expect(control.release(key).held).toBe(false);
+  }
+});

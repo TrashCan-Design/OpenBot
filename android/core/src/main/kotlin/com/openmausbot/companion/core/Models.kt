@@ -374,6 +374,7 @@ data class BotTask(
      * still checks the clock, because a live stream never refreshes one.
      */
     val snoozedUntil: Double? = null,
+    val surface: String? = null,
 )
 
 /** The time the thread list sorts and stamps by. */
@@ -466,6 +467,7 @@ fun Bot.forTask(requestedThreadId: String): Bot? {
     val selected = threadId == requestedThreadId
     return copy(
         threadId = requestedThreadId,
+        computer = if (computer == "off") "off" else task.surface ?: computer,
         modelSelection = task.modelSelection ?: modelSelection,
         busy = task.busy ?: if (selected) busy else false,
         activity = task.activity ?: if (selected) activity else null,
@@ -479,6 +481,15 @@ fun Bot.forTask(requestedThreadId: String): Bot? {
         hasMore = if (selected) hasMore else null,
     )
 }
+
+enum class DesktopViewerTarget { LOCAL_VM, VPS }
+
+val Bot.desktopViewerTarget: DesktopViewerTarget?
+    get() = when {
+        computer == "vm" -> DesktopViewerTarget.LOCAL_VM
+        computer == "cloud" && cloudBackend == "vps" -> DesktopViewerTarget.VPS
+        else -> null
+    }
 
 @Serializable(with = AvatarCropSerializer::class)
 enum class AvatarCrop { MASCOT, CIRCLE, ROUNDED, SQUARE }

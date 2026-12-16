@@ -21,7 +21,7 @@ function world(levels: Record<string, ApprovalMode>, nodes: Record<string, Hop>,
   } as unknown as DelegatedLevelDeps["store"];
   const level = (botId: string, threadId: string) => levels[`${botId}:${threadId}`] ?? levels[botId] ?? "ask";
   const delegated = createDelegatedLevel({
-    store, node: id => nodes[id], sourceLevel: level, turnLevel: (bot, _peer, threadId) => level(bot.id, threadId),
+    store, node: id => nodes[id], sourceLevel: level, turnLevel: (bot, _peer, threadId) => bot.approvalMode ?? level(bot.id, threadId),
     driverKind: bot => bot.modelSelection?.instanceId ?? "claudeAgent", guestDriven: threadId => guest.has(threadId),
   });
   return { ...delegated, patched, lines, bot: (id: string) => bots[id] as BotRecord };
@@ -56,6 +56,7 @@ describe("a Chief's level, every hop down", () => {
       modelSelection: { instanceId: "codex", model: "gpt-5.5" },
     });
     w.apply(w.bot("clive"), "clive-chat", "root", w.bot("ada"), "ada-codex");
+    w.apply(w.bot("clive"), "clive-chat", "root", w.bot("ada"), "ada-codex-new", true);
     expect(w.patched).toEqual([]);
     expect(w.lines).toEqual([]);
     const auto = world({ "clive:clive-chat": "auto" }, chain, new Set(), new Set(), {}, {
@@ -63,6 +64,14 @@ describe("a Chief's level, every hop down", () => {
     });
     auto.apply(auto.bot("clive"), "clive-chat", "root", auto.bot("ada"), "ada-codex");
     expect(auto.patched).toMatchObject([{ approvalMode: "auto" }]);
+  });
+
+  it("measures a newly opened conversation against the recipient bot's approval settings", () => {
+    const w = world({ "clive:clive-chat": "auto" }, chain, new Set(), new Set(), { "ada-new": "auto" }, {
+      approvalMode: "full", modelSelection: { instanceId: "codex", model: "gpt-5.5" },
+    });
+    w.apply(w.bot("clive"), "clive-chat", "root", w.bot("ada"), "ada-new", true);
+    expect(w.patched).toMatchObject([{ approvalMode: "auto" }]);
   });
 
   it("runs a room turn at the level its hand-off's chain brings down, and a guest's room at Ask", () => {

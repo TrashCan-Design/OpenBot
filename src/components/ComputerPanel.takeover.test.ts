@@ -5,9 +5,12 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Action, AppState, Bot, InstanceInfo } from "@/state/store";
+import { answerSignIn } from "@/lib/sign-in";
+import { closeAllNativeDesktopViewers, closeNativeDesktopViewerForBot, nativeDesktopViewerForBot, openNativeDesktopViewer } from "@/lib/remote-desktop";
 
 const fixture = vi.hoisted(() => ({
   held: false,
+  answerReply: null as Promise<void> | null,
   /** Whether a take with a lease gets it: false plays a hold someone else already has. */
   owned: true,
   sharedStatus: false,
@@ -51,6 +54,7 @@ vi.mock("@/state/store", async (importOriginal) => ({
   api: async (path: string, init?: RequestInit) => {
     const route = path.split("?")[0]!;
     if (init?.method === "POST") fixture.posts.push(route);
+    if (route.includes("/sign-in/")) { await fixture.answerReply; return {}; }
     if (route === "/api/bots/scout/computer/control") {
       if (init?.method !== "POST") return { held: fixture.held, helpReason: null };
       const body = JSON.parse(String(init.body));
@@ -60,6 +64,7 @@ vi.mock("@/state/store", async (importOriginal) => ({
         fixture.held = true;
         return { held: true, helpReason: null, ...(body.controlLeaseId ? { owned: owned && fixture.owned, acquired: owned } : {}) };
       }
+      if (body.action === "renew" || body.action === "check") return { held: fixture.held, owned: fixture.held && fixture.owned };
       fixture.held = false;
       return { held: false, helpReason: null };
     }
@@ -77,7 +82,8 @@ vi.mock("@/state/store", async (importOriginal) => ({
         ...(fixture.sharedStatus ? { sharedDesktop: { mode: "shared", controller: "bot", activeBot: { id: "alpha", name: "Alpha" }, waitingQueue: [{ id: "beta", name: "Beta" }] } } : {}) };
     }
     if (route === "/api/bots/scout/computer/screenshot") return { png: "FRAME", format: "png" };
-    if (route === "/api/bots/scout/computer/join") return { joinUrl: "https://desktop.invalid/scout" };
+    if (route === "/api/bots/scout/computer/join") return { joinUrl: `/vps-viewer/viewer${fixture.posts.filter(path => path === route).length}${"x".repeat(24)}/vnc.html` };
+    if (route === "/api/bots/scout/computer/viewer-close") return { closed: true };
     return {};
   },
 }));
@@ -93,7 +99,7 @@ const engine = {
 } as InstanceInfo;
 const makeBot = (patch: Partial<Bot> = {}): Bot => ({
   id: "scout", threadId: "thread", name: "Scout", title: "", description: "", color: "green",
-  notifications: true, unread: false, busy: true, messages: [],
+  notifications: true, unread: false, busy: true, cloudBackend: "vps", messages: [],
   modelSelection: { instanceId: "claude", model: "m" },
   tasks: [{ threadId: "thread", title: "Thread", createdAt: 1, approvalMode: "ask" }],
   ...patch,
@@ -134,6 +140,11 @@ const open = async (bot: Bot) => {
   draw();
   await settle();
 };
+const launchCapturedNative = async () => {
+  const capture = await openNativeDesktopViewer({ botId: "scout", threadId: "thread", title: "Scout's live desktop", viewer: window.ogb!.desktopViewer!, request: (await import("@/state/store")).api, current: () => true });
+  await settle();
+  return capture;
+};
 const button = (label: string) => [...document.querySelectorAll("button")].find((candidate) => candidate.textContent?.trim() === label);
 const press = async (label: string) => {
   const target = button(label);
@@ -148,7 +159,7 @@ const heldElsewhere = (held: boolean) => {
   state = { ...state, computerControl: { ...state.computerControl, scout: { held, helpReason: null } } };
   if (root) draw();
 };
-const releases = () => fixture.beacons.filter((beacon) => beacon.url === "/api/bots/scout/computer/control" && beacon.body.action === "release");
+const releases = () => fixture.beacons.filter((beacon) => beacon.url.split("?")[0] === "/api/bots/scout/computer/control" && beacon.body.action === "release");
 
 beforeEach(() => {
   // The panel remembers each conversation's tab (computer-panel-view.ts), so one test's tab must not open the next test on it.
@@ -159,6 +170,7 @@ beforeEach(() => {
     removeItem: (key: string) => void saved.delete(key),
   });
   fixture.held = false;
+  fixture.answerReply = null;
   fixture.owned = true;
   fixture.sharedStatus = false;
   fixture.advanced = false;
@@ -176,14 +188,15 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body ?? "{}"));
     fixture.beacons.push({ url, body, keepalive: init?.keepalive === true });
-    if (url === "/api/bots/scout/computer/control" && body.action === "release") {
+    if (url.split("?")[0] === "/api/bots/scout/computer/control" && body.action === "release") {
       fixture.held = false;
       setTimeout(() => heldElsewhere(false), 0);
     }
     return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
   }));
 });
-afterEach(() => {
+afterEach(async () => {
+  await closeAllNativeDesktopViewers();
   root?.unmount();
   root = null;
   document.body.innerHTML = "";
@@ -208,7 +221,7 @@ describe("taking control of a Local VM", () => {
     await open(makeBot({ computer: "vm" }));
     await press("Take control");
     await press("Hand control back");
-    expect(fixture.controls.at(-1)).toEqual({ action: "release" });
+    expect(fixture.controls.at(-1)).toEqual({ action: "release", controlLeaseId: fixture.controls[0]!.controlLeaseId });
     expect(liveDesktop()).toBeNull();
     expect(button("Take control")).toBeDefined();
   });
@@ -228,7 +241,7 @@ describe("taking control of a Local VM", () => {
     root!.unmount();
     root = null;
     expect(releases(), "closing the panel left the bot waiting").toEqual([
-      { url: "/api/bots/scout/computer/control", body: { action: "release", controlLeaseId: lease }, keepalive: true },
+      { url: "/api/bots/scout/computer/control?threadId=thread", body: { action: "release", controlLeaseId: lease }, keepalive: true },
     ]);
 
     fixture.beacons = [];
@@ -252,10 +265,11 @@ describe("taking control of a Local VM", () => {
     heldElsewhere(true);
     await open(makeBot({ computer: "vm" }));
     await press("Full screen");
-    await shownLive();
+    await settle();
+    expect(liveDesktop()).toBeNull();
     root!.unmount();
     root = null;
-    expect(releases()).toEqual([]);
+    expect(releases()).toEqual([{ url: "/api/bots/scout/computer/control?threadId=thread", body: { action: "release", controlLeaseId: fixture.controls[0]!.controlLeaseId }, keepalive: true }]);
   });
 
   it("a hand-back from elsewhere ends the live view once it lasts, and a flicker does not", async () => {
@@ -321,11 +335,98 @@ describe("taking control of other computers", () => {
     expect(fixture.beacons.some((beacon) => beacon.url.startsWith("/api/bots/scout/computer/viewer-close"))).toBe(true);
   });
 
-  it("a cloud computer's provider-hosted desktop still opens in the app's own viewer window", async () => {
+  it("keeps the current native viewer recognized after an older window's delayed close event", async () => {
+    let onState: ((state: { open: boolean; contextId: string | null }) => void) | undefined;
+    window.ogb!.desktopViewer!.onState = listener => { onState = listener; return () => { onState = undefined; }; };
+    await open(makeBot({ computer: "cloud" })); await launchCapturedNative();
+    const nativeOpen = vi.mocked(window.ogb!.desktopViewer!.open), first = nativeOpen.mock.calls[0]![2];
+    flushSync(() => onState!({ open: true, contextId: first })); await settle();
+    await launchCapturedNative();
+    const second = nativeOpen.mock.calls[1]![2]; expect(second).not.toBe(first);
+    flushSync(() => onState!({ open: true, contextId: second })); await settle();
+    const screenshots = () => fixture.posts.filter(path => path === "/api/bots/scout/computer/screenshot").length;
+    const before = screenshots();
+    flushSync(() => onState!({ open: false, contextId: first })); await settle(); expect(screenshots()).toBe(before);
+    flushSync(() => onState!({ open: false, contextId: second })); await settle(); expect(screenshots()).toBeGreaterThan(before);
+  });
+
+  it("opens a self-hosted desktop through the captured native viewer API", async () => {
     await open(makeBot({ computer: "cloud" }));
-    await press("Take control");
+    await launchCapturedNative();
     expect(liveDesktop()).toBeNull();
     expect(fixture.posts).toContain("/api/bots/scout/computer/join");
-    expect(window.ogb!.desktopViewer!.open).toHaveBeenCalledWith("https://desktop.invalid/scout", "Scout's live desktop", "scout");
+    expect(window.ogb!.desktopViewer!.open).toHaveBeenCalledWith(expect.stringContaining("/vps-viewer/"), "Scout's live desktop", expect.stringMatching(/^desktop-[a-f0-9]{36}$/));
   });
+
+  it("closes the captured contextId by active generation on hand-back and sign-in Done/Cancel, never by botId", async () => {
+    let onState: ((state: { open: boolean; contextId: string | null }) => void) | undefined;
+    window.ogb!.desktopViewer!.onState = listener => { onState = listener; return () => { onState = undefined; }; };
+    await open(makeBot({ computer: "cloud" }));
+    await launchCapturedNative();
+    const nativeOpen = vi.mocked(window.ogb!.desktopViewer!.open);
+    const nativeClose = vi.mocked(window.ogb!.desktopViewer!.close);
+    const firstContext = nativeOpen.mock.calls[0]![2];
+    flushSync(() => onState!({ open: true, contextId: firstContext }));
+    await settle();
+    await launchCapturedNative();
+    const secondContext = nativeOpen.mock.calls[1]![2];
+    expect(secondContext).not.toBe(firstContext);
+    flushSync(() => onState!({ open: true, contextId: secondContext }));
+    await settle();
+    expect(await closeNativeDesktopViewerForBot("scout", "thread", 0)).toBeUndefined();
+    expect(nativeDesktopViewerForBot(secondContext, "scout", "thread")).toBe(true);
+    heldElsewhere(true);
+    nativeClose.mockClear();
+    await press("Hand control back");
+    expect(nativeClose).toHaveBeenCalledWith(secondContext);
+    expect(nativeClose).not.toHaveBeenCalledWith("scout");
+
+    heldElsewhere(false);
+    await launchCapturedNative();
+    const thirdContext = nativeOpen.mock.calls[2]![2];
+    flushSync(() => onState!({ open: true, contextId: thirdContext }));
+    await settle();
+    nativeClose.mockClear();
+    await answerSignIn({ botId: "scout", threadId: "thread", messageId: "msg-1", place: "cloud" }, "done");
+    await settle();
+    expect(nativeClose).toHaveBeenCalledWith(thirdContext);
+    expect(nativeClose).not.toHaveBeenCalledWith("scout");
+  });
+});
+
+
+it.each(["done", "cancel"] as const)("keeps a replacement viewer open when an older sign-in %s response arrives", async answer => {
+  await open(makeBot({ computer: "cloud" }));
+  await launchCapturedNative();
+  let finish!: () => void;
+  fixture.answerReply = new Promise<void>(resolve => { finish = resolve; });
+  const pending = answerSignIn({ botId: "scout", threadId: "thread", messageId: "old-card", place: "cloud" }, answer);
+  const next = await openNativeDesktopViewer({ botId: "scout", threadId: "thread", title: "replacement", viewer: window.ogb!.desktopViewer!, request: (await import("@/state/store")).api, current: () => true });
+  vi.mocked(window.ogb!.desktopViewer!.close).mockClear();
+  finish(); await pending;
+  expect(nativeDesktopViewerForBot(next.contextId, "scout", "thread")).toBe(true);
+  expect(window.ogb!.desktopViewer!.close).not.toHaveBeenCalledWith(next.contextId);
+  expect(fixture.held).toBe(true);
+});
+
+it("surfaces a native hand-back failure and retries the same captured viewer", async () => {
+  await open(makeBot({ computer: "cloud" })); await launchCapturedNative();
+  const close = vi.mocked(window.ogb!.desktopViewer!.close), context = vi.mocked(window.ogb!.desktopViewer!.open).mock.calls[0]![2];
+  close.mockRejectedValueOnce(new Error("fixture native close failed"));
+  const card = { botId: "scout", threadId: "thread", messageId: "card", place: "cloud" as const };
+  await expect(answerSignIn(card, "done")).rejects.toThrow("hand-back is incomplete");
+  await answerSignIn(card, "done");
+  expect(close.mock.calls.filter(([id]) => id === context)).toHaveLength(2);
+  expect(nativeDesktopViewerForBot(context, "scout", "thread")).toBe(false);
+});
+
+
+it("waits for captured native close before answering the sign-in card", async () => {
+  await open(makeBot({ computer: "cloud" })); await launchCapturedNative();
+  let complete!: (closed: boolean) => void;
+  vi.mocked(window.ogb!.desktopViewer!.close).mockImplementationOnce(() => new Promise<boolean>(resolve => { complete = resolve; }));
+  const pending = answerSignIn({ botId: "scout", threadId: "thread", messageId: "card", place: "cloud" }, "done");
+  await settle(); expect(fixture.posts.filter(path => path.includes("/sign-in-cards/"))).toEqual([]);
+  complete(true); await pending;
+  expect(fixture.posts.filter(path => path.includes("/sign-in-cards/"))).toEqual(["/api/bots/scout/sign-in-cards/card/done"]);
 });

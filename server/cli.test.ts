@@ -40,6 +40,7 @@ describe("openmausbot command line", () => {
     expect(parseArgs(["fleet", "users", "acme"], {})).toMatchObject({ error: expect.stringContaining("add|remove") });
     expect(parseArgs(["fleet", "create", "acme", "--cap", "-5"], {})).toMatchObject({ error: expect.stringContaining("--cap") });
     expect(parseArgs([], { OMB_PORT: "8123" })).toMatchObject({ command: "start", port: 8123 });
+    expect(parseArgs([], { OPENBOT_PORT: "8124", OMB_PORT: "8123", OPENBOT_DATA_DIR: "/primary", OMB_DATA_DIR: "/legacy" })).toMatchObject({ port: 8124, dataDir: "/primary" });
     expect(parseArgs(["--port", "8125", "--no-open", "--local"], {})).toMatchObject({ command: "start", port: 8125, open: false, local: true });
     expect(parseArgs(["--help"], {})).toMatchObject({ command: "help" });
     expect(parseArgs(["-h"], {})).toMatchObject({ command: "help" });
@@ -98,7 +99,7 @@ describe("openmausbot command line", () => {
     const guided = browserSignInLines(local, "ABCD-EFGH-JKLM", Date.now() + 60_000);
     expect(guided).toContain(local);
     expect(guided).toContain("ABCD-EFGH-JKLM");
-    expect(guided).toContain("openmausbot pair");
+    expect(guided).toContain("openbot pair");
   });
 
   describe("the two links one pairing window has", () => {
@@ -128,7 +129,7 @@ describe("openmausbot command line", () => {
       const out = block({ phone: "android", inviteUrl: null });
       expect(out).toContain(qrToString(url));
       expect(out).toContain("The Android app needs the phone-app link");
-      expect(out).toContain("OMB_PUBLIC_URL");
+      expect(out).toContain("OPENBOT_PUBLIC_URL");
       expect(out).not.toContain("Scan that in the OpenBot app");
     });
   });
@@ -208,7 +209,7 @@ describe("terminal onboarding commands", () => {
   });
   const command = (name: "setup" | "start") => parseArgs([name, "--data-dir", join(process.env.HOME!, "onboarding"), "--port", "18451"], {}) as CliOptions;
   const io = () => ({ log: vi.fn(), error: vi.fn(), ask: vi.fn() });
-  const preserveEnv = () => vi.stubEnv("OMB_DATA_DIR", process.env.OMB_DATA_DIR);
+  const preserveEnv = () => { vi.stubEnv("OMB_DATA_DIR", process.env.OMB_DATA_DIR); vi.stubEnv("OPENBOT_DATA_DIR", process.env.OPENBOT_DATA_DIR); };
   const phoneSetup = vi.fn<NonNullable<NonNullable<Parameters<typeof runOnboardingCommand>[3]>["phoneSetup"]>>();
   const running = vi.fn().mockResolvedValue(false);
   const open = vi.fn().mockResolvedValue(true);
@@ -226,14 +227,14 @@ describe("terminal onboarding commands", () => {
     const output = io();
     const serve = vi.fn();
     setup.runSetup.mockImplementation(async () => {
-      expect(process.env.OMB_DATA_DIR).toBe(options.dataDir);
+      expect(process.env.OPENBOT_DATA_DIR).toBe(options.dataDir);
       return true;
     });
     expect(await runOnboardingCommand(options, output, serve, flow)).toBe(0);
     expect(setup.runSetup).toHaveBeenCalledWith({ dataDir: options.dataDir, port: options.port });
     expect(setup.isSetupComplete).not.toHaveBeenCalled();
     expect(serve).not.toHaveBeenCalled();
-    expect(output.log).toHaveBeenCalledWith(expect.stringContaining("Start with: openmausbot"));
+    expect(output.log).toHaveBeenCalledWith(expect.stringContaining("Start with: openbot"));
     expect(phoneSetup).toHaveBeenCalledOnce();
     expect(setup.saveCliStartup).toHaveBeenCalledWith(options.dataDir, { access: "local" });
   });
@@ -384,6 +385,24 @@ describe("phone endpoint identity", () => {
     expect(await verifyPhoneEndpoint(18451, "https://maus.example.com")).toBe(true);
     expect(fetcher.mock.calls[1]![1]).toMatchObject({ redirect: "error" });
     expect(fetcher.mock.calls[1]![1]).not.toHaveProperty("headers");
+    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(["http://127.0.0.1:18451/.well-known/openbot/environment", "https://maus.example.com/.well-known/openbot/environment"]);
+  });
+  it("falls back to legacy descriptors only on 404 and never sends credentials to the public origin", async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(Response.json({}, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ environmentId: "fixture" }))
+      .mockResolvedValueOnce(Response.json({}, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ environmentId: "fixture" }));
+    vi.stubGlobal("fetch", fetcher);
+    expect(await verifyPhoneEndpoint(18451, "https://fixture.example")).toBe(true);
+    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([
+      "http://127.0.0.1:18451/.well-known/openbot/environment", "http://127.0.0.1:18451/.well-known/openmausbot/environment",
+      "https://fixture.example/.well-known/openbot/environment", "https://fixture.example/.well-known/openmausbot/environment",
+    ]);
+    for (const [, options] of fetcher.mock.calls.slice(2)) expect(options).toMatchObject({ redirect: "error" });
+    for (const [, options] of fetcher.mock.calls.slice(2)) expect(options).not.toHaveProperty("headers");
+    fetcher.mockReset().mockResolvedValueOnce(Response.json({ environmentId: "fixture" })).mockResolvedValueOnce(Response.json({}, { status: 403 }));
+    expect(await verifyPhoneEndpoint(18451, "https://fixture.example")).toBe(false);
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
   it("refuses another server or unreachable origin", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ environmentId: "ours" }))
@@ -413,7 +432,7 @@ describe.skipIf(process.platform === "win32")("serve --tunnel", () => {
     child.stderr?.on("data", (chunk) => (err += String(chunk)));
     try {
       expect(await exited(child)).toBe(1);
-      expect(err).toContain("run `openmausbot login` first");
+      expect(err).toContain("run `openbot login` first");
       let dead = false;
       try {
         await fetch(`http://127.0.0.1:${port}/api/health`);
@@ -536,7 +555,7 @@ describe.skipIf(process.platform === "win32")("serve --tunnel", () => {
       const stranger = await fetch(`${gateway}/api/bots`);
       expect(stranger.status).toBe(403);
       expect(((await stranger.json()) as { error: string }).error).toMatch(/through a proxy/);
-      expect(await (await fetch(`${gateway}/api/health`)).json()).toEqual({ app: "openmausbot" });
+      expect(await (await fetch(`${gateway}/api/health`)).json()).toEqual({ app: "openbot" });
       expect(typeof ((await (await fetch(`http://127.0.0.1:${port}/api/health`)).json()) as { pid: unknown }).pid).toBe("number");
       const match = /pairing code:  ([A-Z2-9-]+)/.exec(out);
       expect(match).toBeTruthy();

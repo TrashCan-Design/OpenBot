@@ -365,6 +365,7 @@ describe("deleting one browser session's saved logins", () => {
 describe("a browser daemon that will not close (#2603)", () => {
   it.each([
     [{ AGENT_BROWSER_SOCKET_DIR: "/s", XDG_RUNTIME_DIR: "/x", AGENT_BROWSER_NAMESPACE: "ns" }, "/s/namespaces/ns/run/work.pid"],
+    [{ AGENT_BROWSER_SOCKET_DIR: "/s" }, "/s/work.pid"],
     [{ XDG_RUNTIME_DIR: "/x" }, "/x/agent-browser/work.pid"],
     [{ XDG_RUNTIME_DIR: "/x", AGENT_BROWSER_NAMESPACE: "ns" }, "/x/agent-browser/namespaces/ns/run/work.pid"],
     [{ AGENT_BROWSER_NAMESPACE: "ns" }, "/h/.agent-browser/namespaces/ns/run/work.pid"],
@@ -1187,5 +1188,18 @@ describe("what a bot gets", () => {
     expect(fresh).toMatch(/^[0-9a-f]{64}$/u);
     expect(fresh).not.toBe(key);
     mkdirSync(join(dataDir, "unused"));
+  });
+});
+
+
+describe("dual backend profile namespace", () => {
+  it("isolates profiles while preserving the legacy hash and refusing invalid names", () => {
+    const root = "/tmp/synthetic-openbot-profile";
+    const legacy = browserProfileDirectory("bot-safe", root);
+    expect(browserProfileDirectory("bot-safe", root, undefined)).toBe(legacy);
+    expect(browserProfileDirectory("bot-safe", root, "obscura")).not.toBe(legacy);
+    expect(browserProfileDirectory("bot-safe", root, "obscura")).not.toBe(browserProfileDirectory("bot-safe", root, "qutebrowser"));
+    for (const namespace of ["", "../escape", "UPPER", "a:b"]) expect(() => browserProfileDirectory("bot-safe", root, namespace)).toThrow(/namespace/);
+    expect(() => browserProfileDirectory("bot-safe:obscura", root, "obscura")).toThrow(/session/);
   });
 });

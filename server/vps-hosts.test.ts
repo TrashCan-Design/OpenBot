@@ -22,6 +22,17 @@ describe("which VPS host a bot uses", () => {
     expect(vpsAliasesInPlay({}, [{}])).toEqual([]);
   });
 
+  it("retains native provisioning settings across a bot's remote alias boundary", () => {
+    const cfg = { vps: { sshAlias: "primary", browserDataDir: "/srv/openbot" }, browserEngine: { engine: "dual" as const, attachCdpUrl: "http://127.0.0.1:9000" } };
+    expect(vpsConfigForBot(cfg, { vpsAlias: "secondary" })).toEqual({
+      vps: { sshAlias: "secondary", browserDataDir: "/srv/openbot" }, browserEngine: { engine: "dual" },
+    });
+    expect(vpsConfigForBot(cfg, { vpsAlias: "secondary", vpsDesktopMode: "shared" })).toEqual({
+      vps: { sshAlias: "primary", browserDataDir: "/srv/openbot" }, browserEngine: { engine: "dual" },
+    });
+    expect(vpsConfigForBot({ browserEngine: { engine: "dual" } }, {})).toEqual({});
+  });
+
   it("keeps every shared bot on the configured default VPS regardless of a per-bot override", () => {
     const cfg = { vps: { sshAlias: "gcp-vm" } };
     const bot = { vpsAlias: "old-per-bot", vpsDesktopMode: "shared" as const };

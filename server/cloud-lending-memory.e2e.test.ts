@@ -153,7 +153,7 @@ const reads = async (call: Awaited<ReturnType<typeof toolsFor>>) => {
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "omb-cloud-lending-memory-"));
   const dataDir = join(home, ".openmausbot");
-  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const fake = pathToFileURL(join(SERVER_DIR, "testing", "fake-claude-cli.ts")).href;
   // `held`: every turn stays open, so the test can use the bot's tools mid-turn.
   const held = join(dataDir, "held-claude.mjs");

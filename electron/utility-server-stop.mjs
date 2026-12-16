@@ -1,53 +1,31 @@
 import { execFile } from "node:child_process";
-import path from "node:path";
+import { join } from "node:path";
+import { promisify } from "node:util";
 
-export async function stopUtilityServerChild(proc, exited, {
-  timeoutMs,
-  platform = process.platform,
-  systemRoot = process.env.SystemRoot || "C:\\Windows",
-  run = execFile,
-}) {
-  if (!proc) return true;
-  if (!exited) return false;
-  const controller = new AbortController();
-  const deadline = Date.now() + timeoutMs;
-  const kill = () => {
-    try { proc.kill(); } catch {}
+const run = promisify(execFile);
+
+async function killWindowsTree(pid) {
+  const args = ["/PID", String(pid), "/T", "/F"];
+  const options = { windowsHide: true, timeout: 2_000, stdio: "ignore" };
+  try { await run(join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe"), args, options); }
+  catch { await run("taskkill", args, options); }
+}
+
+export async function stopUtilityServerProcess(proc, exited, {
+  timeoutMs = 9_500, platform = process.platform, killTree = killWindowsTree, killWaitMs = 1_000,
+} = {}) {
+  let stopped = false;
+  const completion = exited.then(() => { stopped = true; return true; });
+  const wait = async (ms) => {
+    let timer;
+    try { return await Promise.race([completion, new Promise((resolve) => { timer = setTimeout(() => resolve(false), Math.max(0, ms)); })]); }
+    finally { clearTimeout(timer); }
   };
-  let timer;
-  const stopped = (async () => {
-    if (platform === "win32" && proc.pid) {
-      for (const command of [path.win32.join(systemRoot, "System32", "taskkill.exe"), "taskkill"]) {
-        if (controller.signal.aborted) break;
-        try {
-          await new Promise((resolve, reject) => {
-            run(command, ["/PID", String(proc.pid), "/T", "/F"], {
-              windowsHide: true,
-              stdio: "ignore",
-              timeout: Math.max(1, deadline - Date.now()),
-              signal: controller.signal,
-            }, (error) => error ? reject(error) : resolve());
-          });
-          break;
-        } catch {}
-      }
-    }
-    kill();
-    await exited;
-    return true;
-  })();
-  return Promise.race([
-    stopped,
-    new Promise((resolve) => {
-      timer = setTimeout(() => {
-        controller.abort();
-        kill();
-        resolve(false);
-      }, timeoutMs);
-      timer.unref?.();
-    }),
-  ]).finally(() => {
-    clearTimeout(timer);
-    controller.abort();
-  });
+  try { proc.postMessage({ type: "openbot:graceful-shutdown" }); } catch {}
+  if (await wait(timeoutMs)) return true;
+  if (!stopped && platform === "win32" && Number.isSafeInteger(proc.pid) && proc.pid > 0) {
+    try { await killTree(proc.pid); } catch {}
+  }
+  if (!stopped) { try { proc.kill(); } catch {} }
+  return wait(killWaitMs);
 }

@@ -1,35 +1,13 @@
 package com.openmausbot.companion.ui
 
 import com.openmausbot.companion.core.Bot
+import com.openmausbot.companion.core.forTask
+import com.openmausbot.companion.core.desktopViewerTarget
 
-/**
- * A bot's computer, watch-only — the rules behind `ios/App/ComputerView.swift`.
- *
- * The harness screenshots a working bot every few seconds and pushes the frame to
- * any client that asked for it. This is that and nothing more: no clicking, no
- * typing, no control. Watching is the useful half on a phone — you want to know
- * what it is doing, not to do it yourself on a screen the size of a playing card.
- */
 object ComputerPolicy {
     const val IDLE_EXPLANATION = "This bot's computer is only captured while it is working."
-    const val CONFIRM_TITLE = "Open live cloud desktop?"
-    const val CONFIRM_MESSAGE =
-        "This gives this phone full control of the cloud computer, including anything " +
-            "signed in inside it."
-    const val VNC_NOTE =
-        "Interactive VNC session. Access must be enabled for this phone in the computer's " +
-            "Phone settings."
-    const val OPEN_DESKTOP = "Open live cloud desktop"
-
-    /**
-     * A VPS-backed bot is `"cloud"` too, but the server refuses to mint an
-     * interactive desktop for it — no button beats a dead one. An older harness
-     * never sends `cloudBackend`, so null keeps the button.
-     *
-     * Local VM and "this Mac" show the preview and no join button at all (§10).
-     */
-    fun showsCloudDesktop(bot: Bot): Boolean =
-        bot.computer == "cloud" && bot.cloudBackend != "vps"
+    fun supportsDesktop(bot: Bot): Boolean =
+        bot.forTask(bot.threadId)?.desktopViewerTarget != null
 
     /**
      * Busy is the difference between "the picture is a moment old" and "the

@@ -20,6 +20,7 @@ import kotlinx.serialization.encodeToString
 import okhttp3.Call
 import okhttp3.Dns
 import okhttp3.EventListener
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import kotlin.test.Test
@@ -601,6 +602,55 @@ class ConnectionTest {
             assertFailsWith<SerializationException> {
                 CompanionJson.decodeFromString<CloudDesktopSession>("""{"joinUrl":"$value"}""")
             }
+        }
+    }
+
+    @Test
+    fun relayDesktopUrlsUseOnlyTheAuthenticatedHttpsEndpoint() {
+        val path = "/vps-viewer/${"aB0_-".repeat(6)}ab/vnc.html"
+        val fragment = "#autoconnect=true&password=a%2Bb%26c&path=vps-viewer%2Fsession%2Fwebsockify"
+        for (base in listOf("https://companion.example:9443/", "https://[2001:db8::1]:9443/")) {
+            val normalized = cloudDesktopJoinUrl(path + fragment, base.toHttpUrl())
+            assertEquals(base.removeSuffix("/") + path + fragment, normalized)
+            assertEquals(fragment.substring(1), URI(normalized).rawFragment)
+            assertEquals(9443, URI(normalized).port)
+            assertEquals(
+                URI(normalized),
+                CompanionJson.decodeFromString<CloudDesktopSession>(
+                    """{"joinUrl":"$normalized"}""",
+                ).url,
+            )
+        }
+        assertEquals(
+            "https://companion.example$path",
+            cloudDesktopJoinUrl(path, "https://companion.example/prefix/".toHttpUrl()),
+        )
+        val absolute = "https://desktop.example:9444/session/fresh#password=viewer%2Bsecret"
+        assertEquals(absolute, cloudDesktopJoinUrl(absolute, "http://192.168.1.2:8810/".toHttpUrl()))
+    }
+
+    @Test
+    fun relayDesktopUrlsRejectAuthorityConfusionAndMalformedSessionPaths() {
+        val id = "a".repeat(32)
+        val valid = "/vps-viewer/$id/vnc.html"
+        val base = "https://companion.example:9443/".toHttpUrl()
+        val invalid = listOf(
+            "//$id.example/vnc.html", "///vps-viewer/$id/vnc.html",
+            "https://user:secret@desktop.example/vnc.html", "https://desktop.example:/vnc.html",
+            "https://desktop.example:0/vnc.html", "https://desktop.example:65536/vnc.html",
+            "http://desktop.example/vnc.html", "javascript:alert(1)", "https:///vnc.html",
+            "https://desktop.example\\@evil.example/vnc.html", "$valid\\evil", " $valid", "$valid\n",
+            "vps-viewer/$id/vnc.html", "/other/$id/vnc.html", "/vps-viewer/${id.drop(1)}/vnc.html",
+            "/vps-viewer/${id}a/vnc.html", "/vps-viewer/${id.drop(1)}%61/vnc.html",
+            "/vps-viewer/$id/../vnc.html", "/vps-viewer/$id/%2e%2e/vnc.html",
+            "/vps-viewer/$id/vnc.html/", "/vps-viewer/$id/websockify", "$valid?password=secret",
+            "$valid#bad%", "#fragment", "", "https://[broken/vnc.html",
+        )
+        invalid.forEach { raw ->
+            assertFailsWith<SerializationException>(raw) { cloudDesktopJoinUrl(raw, base) }
+        }
+        assertFailsWith<SerializationException> {
+            cloudDesktopJoinUrl(valid, "http://192.168.1.2:8810/".toHttpUrl())
         }
     }
 

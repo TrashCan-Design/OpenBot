@@ -28,10 +28,7 @@ let finishFile = "";
 let cuaDescriptor = "";
 let stderr = "";
 let boatServer: Server;
-let boatRow: { id: string; name: string; state: string } | null = null;
-let allowBoatCreation = false;
 const boatCalls: Array<{ method: string; path: string }> = [];
-const boatPrompts: Array<Record<string, unknown>> = [];
 const vmState = (state: Record<string, unknown> = {}) => writeFileAtomic(stateFile, JSON.stringify(state));
 const api = async (method: string, path: string, body?: unknown) => {
   const r = await fetch(base + path, { method, headers: { "content-type": "application/json" },
@@ -76,35 +73,13 @@ beforeAll(async () => {
   vmState();
   const data = join(fixtureHome, "data");
   const ui = join(fixtureHome, "static");
-  mkdirSync(data); mkdirSync(join(ui, "assets"), { recursive: true });
+  mkdirSync(data, { mode: 0o700 }); mkdirSync(join(ui, "assets"), { recursive: true });
   writeFileSync(join(ui, "index.html"), "<title>Isolated VM routing</title>");
   writeFileSync(join(ui, "assets", "test.css"), "body{}");
-  boatServer = createServer(async (req, res) => {
-    const path = new URL(req.url ?? "/", "http://box.fixture").pathname;
-    boatCalls.push({ method: req.method ?? "GET", path });
-    res.setHeader("content-type", "application/json");
-    let raw = ""; for await (const chunk of req) raw += chunk;
-    const body = raw ? JSON.parse(raw) : {};
-    if (path === "/sandboxes" && req.method === "POST") {
-      if (!allowBoatCreation) { res.statusCode = 409; return res.end(JSON.stringify({ error: "Unexpected Boat creation in routing fixture" })); }
-      boatRow = { id: "bx_23456789", name: body.name ?? "fixture-new-box", state: "idle" };
-      return res.end(JSON.stringify({ sandbox: boatRow }));
-    }
-    if (path === "/sandboxes") return res.end(JSON.stringify({ sandboxes: boatRow ? [boatRow] : [] }));
-    if (/^\/sandboxes\/bx_[^/]+$/.test(path)) {
-      if (req.method === "DELETE") { boatRow = null; return res.end("{}"); }
-      if (!boatRow) res.statusCode = 404;
-      else if (req.method === "PATCH" && body.name) boatRow.name = body.name;
-      return res.end(JSON.stringify(boatRow ? { sandbox: boatRow } : { error: "missing" }));
-    }
-    if (path.endsWith("/desktop")) return res.end(JSON.stringify({ desktopUrl: "https://desktop.fixture.invalid/" }));
-    if (path.endsWith("/resume") && boatRow) { boatRow.state = "idle"; return res.end("{}"); }
-    // Boat's own agent: no turn may ever be handed to it.
-    if (path.endsWith("/prompt") && req.method === "POST") {
-      boatPrompts.push(body);
-      return res.end(JSON.stringify({ promptRun: { id: "fixture-prompt" } }));
-    }
-    return res.end("{}");
+  boatServer = createServer((req, res) => {
+    boatCalls.push({ method: req.method ?? "GET", path: req.url ?? "/" });
+    res.writeHead(410, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "Retired provider fixture" }));
   });
   await new Promise<void>(resolve => boatServer.listen(0, "127.0.0.1", resolve));
   const boatPort = (boatServer.address() as { port: number }).port;
@@ -458,9 +433,9 @@ describe("Group Local VM ownership on the real isolated server", () => {
     const section = `Watchdog fixture ${randomUUID()}`;
     const bots: any[] = [];
     try {
-      vmState({ containers: ["shared"] }); rmSync(dumpFile, { force: true }); rmSync(finishFile, { force: true });
-      await api("PATCH", "/api/config", { localVm: { mode: "shared" } });
-      boatCalls.length = 0; boatPrompts.length = 0;
+      vmState(); rmSync(dumpFile, { force: true }); rmSync(finishFile, { force: true });
+      vmState({ containers: ["shared"] });
+      boatCalls.length = 0;
       for (const name of ["Computer holder", "Computer waiter"]) {
         const { bot } = await api("POST", "/api/bots", { name, section });
         await api("PATCH", `/api/bots/${bot.id}`, { computer: "vm", browser: false });
@@ -482,8 +457,6 @@ describe("Group Local VM ownership on the real isolated server", () => {
       writeFileSync(finishFile, "finish");
       await idle(bots[0].id);
       await idle(bots[1].id);
-      expect((await gate(holder)).status).toBe(401);
-      expect(boatPrompts).toEqual([]);
       expect(boatCalls).toEqual([]);
       const settled = await transcript();
       expect(JSON.stringify(settled)).not.toContain("the turn was stopped");
@@ -496,67 +469,13 @@ describe("Group Local VM ownership on the real isolated server", () => {
         await idle(bot.id);
         await api("DELETE", `/api/bots/${bot.id}`);
       }
-      boatRow = null;
     }
   });
-
-  it.each(["wake", "removed", "missing-auto"])("refuses a legacy cloud selection (%s) and continues on the selected Local VM", async state => {
-    vmState(); rmSync(dumpFile, { force: true }); rmSync(finishFile, { force: true });
-    const { bot } = await api("POST", "/api/bots", { name: "Chat cloud selection" });
-    try {
-      const configFile = join(fixtureHome, "data", "config.json");
-      const configBefore = readFileSync(configFile, "utf8");
-      const configure = await fetch(base + "/api/config", { method: "PUT", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ box: { token: "box_fixture" } }) });
-      expect(configure.status).toBe(410);
-      expect(await configure.json()).toEqual({ error: "Boat is unavailable in OpenBot" });
-      expect(readFileSync(configFile, "utf8")).toBe(configBefore);
-      await api("PATCH", `/api/bots/${bot.id}`, { computer: "browser", browser: false });
-      boatRow = state === "missing-auto" ? null : { id: "bx_23456789", name: "legacy-cloud-selection", state: "archived" };
-      boatCalls.length = 0; boatPrompts.length = 0;
-      await api("POST", `/api/bots/${bot.id}/messages`, { text: "Open Chrome on the available VM" });
-      const before: any = await dump();
-      expect(computer(before)).toBeUndefined();
-      const token = before.mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN;
-      const select = (method: string, surface?: string) => fetch(base + "/api/internal/computer/select", { method,
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        ...(surface ? { body: JSON.stringify({ surface }) } : {}) });
-      const options = await (await select("GET")).json() as any;
-      expect(options.options.find((option: any) => option.surface === "cloud")).toMatchObject({ available: false,
-        ready: false, canStart: false, canCreate: false });
-      if (state === "removed") boatRow = null;
-      expect((await select("POST", "cloud")).status).toBe(409);
-      expect(existsSync(dumpFile)).toBe(true);
-      expect(boatCalls).toEqual([]);
-      expect(await (await select("POST", state === "missing-auto" ? "auto" : "vm")).json()).toMatchObject({ status: "pending", surface: "vm" });
-      rmSync(dumpFile, { force: true });
-      writeFileSync(finishFile, "finish");
-      const continued: any = await dump();
-      expect(computer(continued).args.some((arg: string) => arg.includes("container-mcp"))).toBe(true);
-      expect(continued.argv[continued.argv.indexOf("--model") + 1]).toBe(before.argv[before.argv.indexOf("--model") + 1]);
-      await idle(bot.id);
-      expect((await select("GET")).status).toBe(401);
-      rmSync(dumpFile, { force: true });
-      await api("POST", `/api/bots/${bot.id}/messages`, { text: "Inspect the current page on the same Local VM" });
-      const next: any = await dump();
-      expect(computer(next).args.some((arg: string) => arg.includes("container-mcp"))).toBe(true);
-      expect(next.argv[next.argv.indexOf("--model") + 1]).toBe(before.argv[before.argv.indexOf("--model") + 1]);
-      await idle(bot.id);
-      expect(boatPrompts).toEqual([]);
-      expect(boatCalls).toEqual([]);
-    } finally {
-      writeFileSync(finishFile, "finish");
-      await api("POST", `/api/bots/${bot.id}/interrupt`, {}); await idle(bot.id);
-      boatRow = null;
-      await api("DELETE", `/api/bots/${bot.id}`);
-    }
-  }, 45_000);
 
   it("lets a chat tool select Auto, replaces tools after completion, and continues the same user message once", async () => {
     vmState(); rmSync(dumpFile, { force: true }); rmSync(finishFile, { force: true });
     const { bot } = await api("POST", "/api/bots", { name: "Chat selects computer" });
     try {
-      boatCalls.length = 0; boatPrompts.length = 0;
       await api("PATCH", `/api/bots/${bot.id}`, { computer: "browser", browser: false });
       await api("POST", `/api/bots/${bot.id}/messages`, { text: "Open Chrome on an available VM and inspect its page title" });
       const before: any = await dump();
@@ -594,7 +513,6 @@ describe("Group Local VM ownership on the real isolated server", () => {
       expect(saved.messages.filter((message: any) => message.role === "user" && message.kind === "text")).toHaveLength(1);
       expect((await call("GET")).status).toBe(401);
       expect(boatCalls).toEqual([]);
-      expect(boatPrompts).toEqual([]);
     } finally {
       writeFileSync(finishFile, "finish");
       await api("POST", `/api/bots/${bot.id}/interrupt`, {}); await idle(bot.id);
@@ -802,34 +720,21 @@ describe("Group Local VM ownership on the real isolated server", () => {
     }
   });
 
-  it("refuses a channel speaker's retired Cloud destination and runs its own Local VM on its own engine", async () => {
+  it("refuses a channel speaker's retired cloud destination without contacting Boat", async () => {
     const { bots, group } = await room();
-    await api("PATCH", `/api/bots/${bots[0].id}`, { computer: "cloud" });
-    boatCalls.length = 0; boatPrompts.length = 0;
-    await send(group.id);
-    await until(() => api("GET", `/api/threads/${group.threadId}/messages?limit=50`), value =>
-      value.messages.some((message: any) => message.tool?.place?.state === "cc-unavailable"));
-    await idle(bots[0].id);
-    expect(existsSync(dumpFile)).toBe(false);
-    expect(boatCalls).toEqual([]);
-    expect(boatPrompts).toEqual([]);
-    await api("PATCH", `/api/bots/${bots[0].id}`, { computer: "vm" });
-    for (let turn = 0; turn < 2; turn++) {
-      rmSync(dumpFile, { force: true }); rmSync(finishFile, { force: true });
+    try {
+      await api("PATCH", `/api/bots/${bots[0].id}`, { computer: "cloud" });
+      boatCalls.length = 0;
       await send(group.id);
-      const sent: any = await dump();
-      const mounted = computer(sent);
-      expect(mounted.args.some((arg: string) => arg.includes("container-mcp"))).toBe(true);
-      expect(sent.mcpConfig.mcpServers.agents.env).toMatchObject({ OMB_BOT_ID: bots[0].id, OMB_THREAD_ID: group.threadId });
-      expect(sent.argv[sent.argv.indexOf("--model") + 1]).toBe(bots[0].modelSelection.model);
-      expect((await gate(mounted)).status).toBe(200);
-      writeFileSync(finishFile, "finish");
       await idle(bots[0].id);
-      expect((await gate(mounted)).status).toBe(401);
+      expect(existsSync(dumpFile)).toBe(false);
       expect(boatCalls).toEqual([]);
-      expect(boatPrompts).toEqual([]);
+      expect(JSON.stringify(await api("GET", `/api/threads/${group.threadId}/messages`))).toContain("Managed cloud computers are unavailable");
+    } finally {
+      await stop(group.id); await idle(bots[0].id);
+      await api("PATCH", `/api/bots/${bots[0].id}`, { computer: "vm" });
     }
-  }, 45_000);
+  });
 
   it("releases a failed readiness claim so the bot and room can run again", async () => {
     const { bots, group } = await room();

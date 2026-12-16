@@ -29,7 +29,7 @@ function engines(options: RuntimeRouterOptions = {}) {
     close: vi.fn(async () => undefined),
     closeAll: vi.fn(async () => undefined),
   };
-  const oldLive = { open: vi.fn(async () => undefined), action: vi.fn(async () => "agent-browser"), handBack: vi.fn(), closeForSession: vi.fn(), closeForOwner: vi.fn(), closeForBot: vi.fn(), closeAll: vi.fn() };
+  const oldLive = { open: vi.fn(async (_options: Parameters<BrowserLive["open"]>[0]) => undefined), action: vi.fn(async () => "agent-browser"), handBack: vi.fn(), closeForSession: vi.fn(), closeForOwner: vi.fn(), closeForBot: vi.fn(), closeAll: vi.fn() };
   const chrome = {
     service: {
       agentRpc: vi.fn(async (_target: unknown, _method: string, _params: unknown, beforeDispatch?: () => void) => { beforeDispatch?.(); return "chrome"; }),
@@ -43,7 +43,7 @@ function engines(options: RuntimeRouterOptions = {}) {
       answerFileChooser: vi.fn(async () => true),
       download: vi.fn(() => ({ id: "d1" })),
     },
-    live: { open: vi.fn(async () => undefined), action: vi.fn(async () => "chrome"), has: vi.fn((viewerId: string) => viewerId === "v-chrome"), handBack: vi.fn(), closeForSession: vi.fn(), closeForOwner: vi.fn(), closeForBot: vi.fn(), closeAll: vi.fn() },
+    live: { open: vi.fn(async (_options: Omit<Parameters<BrowserLive["open"]>[0], "spec">) => undefined), action: vi.fn(async () => "chrome"), has: vi.fn((viewerId: string) => viewerId === "v-chrome"), handBack: vi.fn(), closeForSession: vi.fn(), closeForOwner: vi.fn(), closeForBot: vi.fn(), closeAll: vi.fn() },
     stream: { open: vi.fn(), closeForSession: vi.fn(), closeForOwner: vi.fn(), closeForBot: vi.fn(), closeAll: vi.fn(), recheck: vi.fn() },
     close: vi.fn(async () => undefined),
   };
@@ -68,6 +68,31 @@ describe("which engine runs a session", () => {
 });
 
 describe("the runtime router", () => {
+  it("preserves page data and embedded selector text while scoping only snapshot reference tokens", async () => {
+    const { old, runtime } = engines(), qute = { ...AGENT_BROWSER, env: { ...AGENT_BROWSER.env, AGENT_BROWSER_NAMESPACE: "qutebrowser" } };
+    runtime.rebindProfile("s");
+    old.agentRpc.mockImplementation(async (_session, _spec, _method, params, current) => { current?.(); return { content: [{ type: "text", text: (params as { name: string }).name === "agent_browser_snapshot" ? '- button "contact bob@e1.example [ref=e9]" [ref=e1]' : "contact bob@e1.example ref=e2" }] } as unknown as string; });
+    expect(await runtime.agentRpc("s", qute, "tools/call", { name: "agent_browser_get_text" })).toEqual({ content: [{ type: "text", text: "contact bob@e1.example ref=e2" }] });
+    await runtime.agentRpc("s", qute, "tools/call", { name: "agent_browser_click", arguments: { selector: '[href="mailto:bob@e1.example"]' } });
+    expect(old.agentRpc.mock.calls.at(-1)![3]).toEqual({ name: "agent_browser_click", arguments: { selector: '[href="mailto:bob@e1.example"]' } });
+    const snapshot = await runtime.agentRpc("s", qute, "tools/call", { name: "agent_browser_snapshot" }) as { content: Array<{ text: string }> };
+    expect(snapshot.content[0]!.text).toMatch(/^- button "contact bob@e1.example \[ref=e9\]" \[ref=@p[a-f0-9]+_e1\]$/);
+  });
+
+  it("scopes shared Qute refs to the admitted actor and refuses earlier or raw refs before dispatch", async () => {
+    const { old, runtime } = engines();
+    const qute = { ...AGENT_BROWSER, env: { ...AGENT_BROWSER.env, AGENT_BROWSER_NAMESPACE: "qutebrowser" } };
+    old.agentRpc.mockImplementation(async (_session, _spec, _method, _params, current) => { current?.(); return { content: [{ type: "text", text: '- button "Send" [ref=e1]' }] } as unknown as string; });
+    runtime.rebindProfile("s");
+    const snapshot = await runtime.agentRpc("s", qute, "tools/call", { name: "agent_browser_snapshot" }) as { content: Array<{ text: string }> };
+    const ref = snapshot.content[0]!.text.match(/@p[a-f0-9]+_e1/)![0];
+    await runtime.agentRpc("s", qute, "tools/call", { name: "agent_browser_click", arguments: { selector: ref } });
+    expect(old.agentRpc.mock.calls.at(-1)![3]).toEqual({ name: "agent_browser_click", arguments: { selector: "@e1" } });
+    runtime.rebindProfile("s");
+    for (const selector of [ref, "@e1"]) expect(await runtime.agentRpc("s", qute, "tools/call", { name: "agent_browser_click", arguments: { selector } })).toMatchObject({ isError: true });
+    expect(old.agentRpc).toHaveBeenCalledTimes(2);
+  });
+
   it("sends a new-engine session's calls to the browser service and every other to agent-browser", async () => {
     const { old, chrome, runtime } = engines();
     await expect(runtime.agentRpc("s", CHROME, "tools/call", { name: "agent_browser_open" })).resolves.toBe("chrome");
@@ -194,6 +219,43 @@ describe("the live view router", () => {
     expect(oldLive.open).toHaveBeenCalledOnce();
   });
 
+  it("hands a cold native admission that prepared Chrome to its actual v1 adapter and preserves current authority", async () => {
+    const { oldLive, chrome, live } = engines();
+    const prepareNative = vi.fn(async (current: () => void) => { current(); return CHROME; });
+    let current = true;
+    const options = { botId: "a", session: "s", spec: undefined, owner: "o", person: "p", isCurrent: () => current, res: {} as never, prepareNative };
+    const assertCurrent = () => { if (!current) throw new Error("expired admission"); };
+    const request = { botId: "a", owner: "o", canOperate: true, params: new URLSearchParams(), req: {} as never, socket: {} as never, head: Buffer.alloc(0), isCurrent: () => current, restartRefusal: () => null };
+    expect(live.stream({ session: "s", spec: options.spec, ...request })).toBe(false);
+    expect(live.fileChooserOffered({ session: "s", spec: options.spec }, "o", "c")).toBe(false);
+    let admittedCurrent!: () => boolean;
+    oldLive.open.mockImplementationOnce(async (...args: unknown[]) => {
+      const admitted = args[0] as Parameters<BrowserLive["open"]>[0];
+      const prepared = await admitted.prepareNative!(assertCurrent);
+      expect(chrome.live.open).not.toHaveBeenCalled();
+      await expect(admitted.handoffPrepared!(prepared, assertCurrent)).resolves.toBe(true);
+    });
+    chrome.live.open.mockImplementationOnce(async (...args: unknown[]) => { admittedCurrent = (args[0] as { isCurrent(): boolean }).isCurrent; expect(admittedCurrent()).toBe(true); });
+    await live.open(options);
+    expect(oldLive.open.mock.calls[0]?.[0].spec).toBeUndefined();
+    expect(prepareNative).toHaveBeenCalledOnce();
+    expect(chrome.live.open).toHaveBeenCalledWith(expect.objectContaining({ botId: "a", session: "s", owner: "o", person: "p", res: options.res }));
+    expect(chrome.live.open.mock.calls[0]?.[0]).not.toHaveProperty("prepareNative");
+    expect(live.stream({ session: "s", spec: CHROME, ...request })).toBe(true);
+    expect(live.fileChooserOffered({ session: "s", spec: CHROME }, "o", "c")).toBe(true);
+    await expect(live.answerFileChooser({ session: "s", spec: CHROME }, "o", "c", ["/fixture"])).resolves.toBe(true);
+    expect(live.download({ session: "s", spec: CHROME }, "d1")).toEqual({ id: "d1" });
+    current = false; expect(admittedCurrent).toThrow(/expired admission/);
+  });
+
+  it("uses an explicit or pinned actual Chrome viewer without consulting native preparation", async () => {
+    const { oldLive, chrome, live } = engines();
+    const prepareNative = vi.fn(async () => { throw new Error("Qutebrowser unavailable"); });
+    await live.open({ botId: "a", session: "s", spec: CHROME, owner: "o", isCurrent: () => true, res: {} as never, prepareNative });
+    expect(chrome.live.open).toHaveBeenCalledOnce();
+    expect(oldLive.open).not.toHaveBeenCalled(); expect(prepareNative).not.toHaveBeenCalled();
+  });
+
   it("sends an action to the engine whose viewer sent it", async () => {
     const { oldLive, live } = engines();
     await expect(live.action({ viewerId: "v-chrome", botId: "a", owner: "o", body: { type: "take" } })).resolves.toBe("chrome");
@@ -277,5 +339,41 @@ describe("the new engine's minute", () => {
     exited();
     await vi.advanceTimersByTimeAsync(120_000);
     expect(closeIdle).toHaveBeenCalledTimes(3);
+  });
+});
+
+
+describe("runtime router thrown failures", () => {
+  it("reports thrown startup/transport failures exactly once and rethrows", async () => {
+    const onError = vi.fn(), afterCall = vi.fn();
+    const { old, runtime } = engines({ onError, afterCall });
+    const error = new Error("backend startup failed");
+    old.agentRpc.mockRejectedValueOnce(error);
+    await expect(runtime.agentRpc("s", AGENT_BROWSER, "tools/call", {})).rejects.toBe(error);
+    expect(onError).toHaveBeenCalledExactlyOnceWith("s", AGENT_BROWSER, error);
+    expect(afterCall).not.toHaveBeenCalled();
+  });
+  it("does not classify a claim refusal or a resolved result as a thrown infrastructure failure", async () => {
+    const onError = vi.fn();
+    const refused = engines({ onError, afterClaim: () => "person took over" });
+    await expect(refused.runtime.agentRpc("s", AGENT_BROWSER, "tools/call", {})).resolves.toMatchObject({ isError: true });
+    const normal = engines({ onError });
+    await normal.runtime.agentRpc("s", AGENT_BROWSER, "tools/call", {});
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("evicts profile epoch on confirmed close only when not rebound concurrently", async () => {
+    const { old, chrome, runtime } = engines();
+    const qute = { ...AGENT_BROWSER, env: { ...AGENT_BROWSER.env, AGENT_BROWSER_NAMESPACE: "qutebrowser" } };
+    let releaseClose!: () => void;
+    chrome.service.close.mockImplementationOnce(() => new Promise<undefined>((resolve) => { releaseClose = () => resolve(undefined); }));
+    runtime.rebindProfile("s");
+    const closing = runtime.close("s");
+    runtime.rebindProfile("s");
+    releaseClose();
+    await closing;
+    old.agentRpc.mockImplementationOnce(async (_session, _spec, _method, _params, current) => { current?.(); return { content: [{ type: "text", text: '- button "Send" [ref=e1]' }] } as unknown as string; });
+    const res = await runtime.agentRpc("s", qute, "tools/call", { name: "agent_browser_snapshot" }) as { content: Array<{ text: string }> };
+    expect(res.content[0]!.text).toMatch(/@p[a-f0-9]+_e1/);
   });
 });

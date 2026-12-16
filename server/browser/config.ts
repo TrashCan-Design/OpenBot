@@ -16,7 +16,7 @@ export function isValidCdpTarget(value: unknown): value is string {
   return CDP_URL.test(value);
 }
 
-export type BrowserEngineKind = "agent-browser" | "chrome";
+export type BrowserEngineKind = "agent-browser" | "chrome" | "dual";
 
 /** `attachCdpUrl`: a running Chrome that My Chrome profiles attach to. Config only, never env: the ambient environment must not redirect a bot's browser. */
 export const browserEngineConfigSchema = z.object({
@@ -25,7 +25,8 @@ export const browserEngineConfigSchema = z.object({
   idleTimeoutMinutes: z.number().int().min(1).max(60).optional(), // an unused browser closes after this; 10 when unset, 3 on OpenBot Cloud
   egress: browserEgressConfigSchema.optional(),
   /** "chrome" runs the bots' browsers on OpenBot's own Chrome driver, an early test; agent-browser is the default. */
-  engine: z.enum(["agent-browser", "chrome"]).optional(),
+  engine: z.enum(["agent-browser", "chrome", "dual"]).optional(),
+  dual: z.object({ idleTtlMs: z.number().int().min(10_000).max(3_600_000).optional() }).strict().optional(),
 });
 
 export interface BrowserEngineConfig {
@@ -33,8 +34,9 @@ export interface BrowserEngineConfig {
   idleTimeoutMinutes?: number;
   egress?: BrowserEgressConfig;
   engine?: BrowserEngineKind;
+  dual?: { idleTtlMs?: number };
 }
 
 export function browserEngineKind(cfg: { browserEngine?: BrowserEngineConfig }): BrowserEngineKind {
-  return cfg.browserEngine?.engine === "chrome" ? "chrome" : "agent-browser";
+  return cfg.browserEngine?.engine === "chrome" || cfg.browserEngine?.engine === "dual" ? cfg.browserEngine.engine : "agent-browser";
 }

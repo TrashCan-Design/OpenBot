@@ -231,7 +231,7 @@ describe("routine drawer", () => {
   });
 
   it("describes the Boat runner in plain words", () => {
-    expect(details(routineItem({ ...routine, runOn: "cloud" })).html).toContain("Cloud desktop");
+    expect(details(routineItem({ ...routine, runOn: "cloud" })).html).toContain("Unavailable destination");
   });
 
   it("Run now and Pause send the same requests as before", () => {
@@ -270,7 +270,24 @@ describe("routine editor", () => {
     seed: { kind: "routine", at: Date.now() + 3_600_000, durationMinutes: 30, botIds: [bot.id], routine: routineToEdit },
     bots: [bot], onClose: vi.fn(), onSavedCall: vi.fn(),
   }));
-  const hidden = ['<select aria-label="Repeat"', "Routine safety limit", "Runs the whole job on the bot&#x27;s cloud desktop", "Add attachment", "Post results to", "Routine type"];
+  const hidden = ['<select aria-label="Repeat"', "Routine safety limit", "Bot’s current setup", "Add attachment", "Post results to", "Routine type"];
+
+  it("requires replacing a retired destination before saving and preserves the bot's configured VPS setup", () => {
+    fixture.advanced = true;
+    const props = { seed: { kind: "routine" as const, at: Date.now() + 3_600_000, durationMinutes: 30, botIds: [bot.id], routine: { ...routine, runOn: "cloud" as const } }, bots: [{ ...bot, computer: "cloud" as const, cloudBackend: "vps" as const }], onClose: vi.fn(), onSavedCall: vi.fn() };
+    let tree = capture(() => EventEditor(props));
+    expect(textOf(tree)).toContain("Managed cloud computers are unavailable");
+    expect([...buttons(tree).keys()]).not.toContain("Cloud desktop");
+    click(buttons(tree).get("Save"));
+    expect(fixture.api).not.toHaveBeenCalled();
+    const setup = [...buttons(tree)].find(([label]) => label.startsWith("Bot’s current setup"));
+    expect(setup).toBeDefined();
+    click(setup![1]);
+    tree = capture(() => EventEditor(props));
+    click(buttons(tree).get("Save"));
+    const [, init] = fixture.api.mock.calls.at(-1) as unknown as [string, { body: string }];
+    expect(JSON.parse(init.body)).toMatchObject({ runOn: "maus", botId: bot.id });
+  });
 
   it("keeps Simple mode to the basics with everything else behind More options", () => {
     const html = editor();
@@ -377,10 +394,10 @@ describe("routine editor", () => {
     expect(destination(editor(routine))).toContain('<option value="brief-thread" selected="">Morning briefs</option>');
   });
 
-  it("leaves the Advanced editor as it was", () => {
+  it("preserves advanced scheduling and supported setup controls", () => {
     fixture.advanced = true;
     const html = editor();
-    for (const text of ['placeholder="Add title"', '<select aria-label="Repeat"', "Assign a bot", "Runs the whole job on the bot&#x27;s cloud desktop", "Post results to", "Routine type", "New event"]) {
+    for (const text of ['placeholder="Add title"', '<select aria-label="Repeat"', "Assign a bot", "Bot’s current setup", "Post results to", "Routine type", "New event"]) {
       expect(html, text).toContain(text);
     }
     expect(html).not.toContain("More options");

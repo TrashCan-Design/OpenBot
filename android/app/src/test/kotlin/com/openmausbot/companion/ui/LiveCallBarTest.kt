@@ -222,13 +222,17 @@ class LiveCallBarTest {
             LiveCallRules.LAST_CALL_ENDING,
             LiveCallRules.FOCUS_LOST_MESSAGE,
             LiveCallRules.SIGNED_OUT_MESSAGE,
-        ) + busy + endings
+        ) + busy + endings + "Call ended: OpenMausBot restarted."
         var reason by mutableStateOf(reasons.first())
         mountInChat(fontScale = 1.3f) { ended(reason) }
         reasons.forEach { text ->
             compose.runOnIdle { reason = text }
-            assertFalse(layoutOf(text).multiParagraph.didExceedMaxLines, "cut off at 130 %: $text")
-            val shown = compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot
+            val expected = when (text) {
+                "Call ended: OpenMausBot restarted." -> "Call ended: OpenBot restarted."
+                else -> text
+            }
+            assertFalse(layoutOf(expected).multiParagraph.didExceedMaxLines, "cut off at 130 %: $text")
+            val shown = compose.onNodeWithText(expected).fetchSemanticsNode().boundsInRoot
             listOf(compose.onNodeWithText("Try again"), compose.onNodeWithContentDescription("Dismiss")).forEach { button ->
                 val bounds = button.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
                 assertFalse(bounds.overlaps(shown), "a button covers \"$text\"")

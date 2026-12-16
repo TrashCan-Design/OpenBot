@@ -321,6 +321,32 @@ desktop routing, cancellation, and computer authority cleanup.
 
 ## Evidence
 
+The [Android pairing and viewer URL core record](android-pairing-viewer-core-2026-12-04.md) records exhaustive credential handling, route-bound pairing, complete875-case core execution and remaining app/device/noVNC work.
+
+The [named-profile Vault and private transport record](named-profile-vault-transport-2026-12-04.md) records exact context export, independent correction cycles, real byte-channel/native checks and remaining provider gates.
+
+The [4 December executor and native component record](codespaces-recovery-2026-12-04.md) records verified publication, real native failures/successes, restored resources, current test-run limits and remaining activation gates.
+
+The [German credential-card record](german-credential-cards-2026-12-03.md) records the missing-resource correction, duplicate-dispatch review cycle and focused verification with publication limits.
+
+The [portable engine-install fixture record](portable-install-fixtures-2026-12-03.md) records real subprocess and canonical-path corrections, complete focused executions and remaining full-suite gates.
+
+The [upload and prompt-preview contract record](upload-contract-2026-12-03.md) records exact upload boundaries, assertion-preserving fixture corrections and the second restart's complete-suite limitations.
+
+The [executor recovery record](codespaces-recovery-2026-12-03.md) distinguishes restored facilities, fresh checks, preserved work and the new immutable complete test run from lost temporary evidence.
+
+The [driver fixture contract record](driver-fixtures-2026-12-03.md) records canonical permission identities, bounded retries and text-only capability tests with exact execution limits.
+
+The [browser view admission record](browser-view-admission-2026-12-03.md) records the lifecycle correction, independent review cycles, executed checks and remaining native verification.
+
+The [index failure triage](index-failure-triage-2026-12-03.md) separates removed-provider fixture conflicts from individually unresolved failures in the ongoing full run.
+
+The [native prerequisite record](native-prerequisites-2026-12-03.md) records measured archive identities and independently reviewed compatibility blockers without native activation.
+
+The [dual-browser foundation record](dual-browser-foundation-2026-12-03.md) preserves the earlier guarded implementation evidence and open native gates.
+
+The [Codespaces continuation record](codespaces-resume-2026-12-03.md) records fixture corrections, executor capabilities and remaining qualification gates.
+
 The [persistence responsiveness benchmark](persistence-performance.md) measures
 synthetic message/log bursts and history scans, with isolated chat, visibility
 and packaged-worker checks. It is not a production capacity qualification.

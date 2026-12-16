@@ -5,9 +5,24 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
 
-import { verificationServerEnvironment } from "./control-omb.ts";
+import { verificationServerEnvironment, verificationBrowserEnvironment } from "./control-omb.ts";
 
 const childEnv = (parentEnv: NodeJS.ProcessEnv) => verificationServerEnvironment(parentEnv, join(tmpdir(), "omb-fixture-env"), 9100);
+
+describe("explicit native fixture components", () => {
+  it("grants only caller-selected native paths without importing ambient credentials or browser flags", () => {
+    const parent = { OPENBOT_OBSCURA_BIN: "/unsafe/ambient", OPENBOT_RESOURCES_PATH: "/unsafe/resources", GITHUB_TOKEN: "secret", NO_PROXY: "*" };
+    const isolated = childEnv(parent);
+    for (const name of Object.keys(parent)) expect(isolated).not.toHaveProperty(name);
+    const explicit = verificationBrowserEnvironment({ binaryPath: "/verified/agent-browser", executablePath: "/verified/chrome", native: { obscuraBinaryPath: "/verified/obscura", resourcesPath: "/verified/Resources", runtimeBinaryPath: "/usr/bin/docker" } });
+    expect(explicit).toEqual({ OMB_AGENT_BROWSER_PATH: "/verified/agent-browser", AGENT_BROWSER_EXECUTABLE_PATH: "/verified/chrome", OPENBOT_AGENT_BROWSER_PATH: "/verified/agent-browser", OPENBOT_OBSCURA_BIN: "/verified/obscura", OPENBOT_RESOURCES_PATH: "/verified/Resources", OMB_EXTRA_PATH: "/usr/bin" });
+  });
+  it("rejects ambiguous native paths and leaves legacy callers unchanged", () => {
+    const options = { binaryPath: "/verified/agent-browser", executablePath: "/verified/chrome" };
+    expect(verificationBrowserEnvironment(options)).toEqual({ OMB_AGENT_BROWSER_PATH: options.binaryPath, AGENT_BROWSER_EXECUTABLE_PATH: options.executablePath });
+    expect(() => verificationBrowserEnvironment({ ...options, native: { obscuraBinaryPath: "obscura", resourcesPath: "/verified", runtimeBinaryPath: "/usr/bin/docker" } })).toThrow(/absolute/);
+  });
+});
 
 describe("a fixture driven from a real browser", () => {
   it("trusts this machine's browsers as `pnpm dev` does, unless the caller tests the sign-in", () => {

@@ -64,6 +64,26 @@ class BrowserLiveTransportTest {
     }
 
     @Test
+    fun selectedTaskIsBoundToBothTheFrameStreamAndEveryAction() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "event: ready\ndata: {\"viewerId\":\"task-viewer\"}\n\n",
+            ))
+            server.enqueue(MockResponse().setBody("{}"))
+            server.start()
+            val client = CompanionClient(Connection(name = "Fixture", host = "127.0.0.1", port = server.port), "task-token")
+            val live = assertNotNull(client.browserLive("selected-task"))
+            assertEquals(listOf(BrowserLiveMessage.Ready("task-viewer")), live.live("bot").toList())
+            live.action("bot", "task-viewer", buildJsonObject { put("type", "release") })
+            repeat(2) {
+                val request = assertNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+                assertEquals("selected-task", request.requestUrl!!.queryParameter("threadId"))
+                assertEquals("Bearer task-token", request.getHeader("Authorization"))
+            }
+        }
+    }
+
+    @Test
     fun cancellationClosesAnActionInsteadOfLeavingTheRequestRunning() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))

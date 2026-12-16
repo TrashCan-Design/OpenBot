@@ -10,7 +10,10 @@ export function vpsSshAliasForBot(cfg: AppConfig, bot: { vpsAlias?: string; vpsD
 /** A config scoped to one bot's VPS alias, shaped for the vps-computer calls. */
 export function vpsConfigForBot(cfg: AppConfig, bot: { vpsAlias?: string; vpsDesktopMode?: "per-bot" | "shared" } | null | undefined): AppConfig {
   const sshAlias = vpsSshAliasForBot(cfg, bot);
-  return sshAlias ? { vps: { sshAlias } } : {};
+  return sshAlias ? {
+    vps: { sshAlias, ...(cfg.vps?.browserDataDir ? { browserDataDir: cfg.vps.browserDataDir } : {}) },
+    ...(cfg.browserEngine?.engine ? { browserEngine: { engine: cfg.browserEngine.engine } } : {}),
+  } : {};
 }
 
 /** Every alias this installation can hold VPS computers on: the default first, then each bot's own. */

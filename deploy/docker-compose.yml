@@ -23,10 +23,12 @@ services:
     shm_size: 512m
     volumes:
       - data:/data
+      - ./browser:/opt/openbot-browser:ro
     ports:
       - "80:80"
       - "443:443"
     environment:
+      OPENBOT_OBSCURA_BIN: /opt/openbot-browser/obscura-0.2.8/obscura
       OPENBOT_PORT: "8799"
       OPENBOT_WEBHOOK_PORT: "8800"
       # what the app prints as hook URLs — Caddy passes /hooks/* straight through

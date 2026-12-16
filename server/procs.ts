@@ -127,12 +127,14 @@ export function linuxGroupOnlyExited(group: number, list: () => string[] = () =>
     let fields: string[];
     try {
       const text = stat(Number(entry));
-      fields = text.slice(text.lastIndexOf(")") + 2).split(" ");
+      const end = text.lastIndexOf(") ");
+      if (!text.startsWith(`${entry} (`) || end < entry.length + 2) return false;
+      fields = text.slice(end + 2).split(" ");
     } catch (error) {
       if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
       return false;
     }
-    if (!fields[0] || !Number.isInteger(Number(fields[2]))) return false;
+    if (!/^[RSDZTtXxKWPI]$/.test(fields[0] ?? "") || !/^\d+$/.test(fields[1] ?? "") || !/^\d+$/.test(fields[2] ?? "")) return false;
     if (Number(fields[2]) !== group) continue;
     if (fields[0] !== "Z" && fields[0] !== "X") return false;
     members += 1;

@@ -9,9 +9,11 @@ import { useCaptionChrome, useDesktopCapabilities } from "./DesktopCapabilities"
 type Connection = "connecting" | "connected" | "disconnected";
 
 /** The computer the person took control of, live and drivable where they were watching it. */
-export function LiveDesktop({ target, threadId, name, poster, expanded, onExpandedChange, onHandBack, handingBack, onUnreachable }: {
+export function LiveDesktop({ target, threadId, botId, controlLeaseId, name, poster, expanded, onExpandedChange, onHandBack, handingBack, onUnreachable }: {
   target: string;
   threadId: string;
+  botId: string;
+  controlLeaseId: string;
   name: string;
   /** The last watched frame, shown until the first live one arrives. */
   poster: string | null;
@@ -45,6 +47,7 @@ export function LiveDesktop({ target, threadId, name, poster, expanded, onExpand
     setConnection("connecting");
     void connectDesktop(screen.current!, target, {
       threadId,
+      botId, controlLeaseId,
       signal: controller.signal,
       events: {
         connected: () => {
@@ -64,7 +67,7 @@ export function LiveDesktop({ target, threadId, name, poster, expanded, onExpand
       client?.disconnect();
       if (rfb.current === client) rfb.current = null;
     };
-  }, [target, threadId, attempt]);
+  }, [target, threadId, botId, controlLeaseId, attempt]);
 
   useEffect(() => {
     if (connection === "connected") rfb.current?.focus({ preventScroll: true });

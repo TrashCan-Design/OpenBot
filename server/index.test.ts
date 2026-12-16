@@ -111,6 +111,7 @@ let child: ChildProcess;
 let boatStub: Server;
 let boatStubPort = 0;
 const boatRouteCalls: Array<{ method: string; path: string }> = [];
+const boatPromptBodies: Array<Record<string, unknown>> = [];
 type DeferredGate = {
   wait: Promise<void>;
   release: () => void;
@@ -145,6 +146,7 @@ let stderr = "";
 let connectorAccounts: Array<{ id: string; alias?: string; status: string; toolkit: { slug: string } }> = [];
 let connectorAccountsGate: DeferredGate | null = null;
 let providerValidationGate: DeferredGate | null = null;
+let connectorBrokerServices: string[] = [];
 // Project keys served by the stubbed marketplace catalog; empty means composio falls back to its curated list.
 let connectorCatalogToolkits: Array<{ slug: string; name: string }> = [];
 const connectorLinkRequests: Array<{ toolkit: string; alias?: string }> = [];
@@ -191,7 +193,7 @@ const waitForIsolatedServer = async (
       if (response.status === 200) {
         const health = await response.json() as { app?: unknown; pid?: unknown; static?: unknown };
         lastObservedHealth = JSON.stringify(health);
-        if (health.app === "openmausbot" && health.pid === serverChild.pid && health.static === true) return;
+        if (health.app === "openbot" && health.pid === serverChild.pid && health.static === true) return;
       }
     } catch {
     }
@@ -415,7 +417,7 @@ beforeAll(async () => {
     chmodSync(join(fakeDockerDir, "docker"), 0o755);
   }
   // a fleet of exactly one unknown driver: no CLI probes, no network
-  mkdirSync(join(home, ".openmausbot"), { recursive: true });
+  mkdirSync(join(home, ".openmausbot"), { recursive: true, mode: 0o700 });
   mkdirSync(join(staticDir, "assets"), { recursive: true });
   writeFileSync(join(staticDir, "index.html"), "<!doctype html><title>Packaged OpenBot</title>");
   writeFileSync(join(staticDir, "manifest.webmanifest"), '{"name":"Fixture web app","display":"standalone","start_url":"/"}');
@@ -896,6 +898,10 @@ beforeAll(async () => {
         config: { user_id: body.user_id },
       }));
     }
+    if (req.method === "GET" && req.url === "/broker/v1/connectors/connected") {
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ services: Object.fromEntries(connectorBrokerServices.map(slug => [slug, { connected: true, status: "ACTIVE" }])) }));
+    }
     if (req.url?.startsWith("/broker/v1/mcp")) {
       let raw = "";
       for await (const chunk of req) raw += chunk;
@@ -962,9 +968,14 @@ beforeAll(async () => {
         result: { content: [{ type: "text", text: "relay-ok" }] },
       }));
     }
+    if (req.headers["xi-api-key"] === "voice_slow" && req.url === "/v1/voices") {
+      await new Promise(resolve => setTimeout(resolve, 150));
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ voices: [] }));
+    }
     boatRouteCalls.push({ method: req.method ?? "GET", path: req.url ?? "/" });
     res.writeHead(410, { "content-type": "application/json" });
-    res.end(JSON.stringify({ error: "Boat is unavailable in OpenBot" }));
+    res.end(JSON.stringify({ error: "retired provider fixture" }));
   });
   await new Promise<void>((r) => boatStub.listen(0, "127.0.0.1", r));
   boatStubPort = (boatStub.address() as { port: number }).port;
@@ -979,6 +990,12 @@ beforeAll(async () => {
     const base = ${JSON.stringify(home)};
     childProcess.spawn = function(command, args, options) {
       if (command !== process.env.OMB_AGENT_BROWSER_PATH) return spawn(command, args, options);
+      const result = path.join(base, "browser-mcp-result.txt");
+      if (args[0] === "mcp" && fs.existsSync(result)) {
+        return spawn(process.execPath, [${JSON.stringify(FAKE_MCP_SERVER)}], { ...options, env: {
+          ...options.env, FAKE_MCP_RESULT_FILE: result, FAKE_MCP_CALL_FILE: path.join(base, "browser-mcp-call.json"),
+        } });
+      }
       const program = 'const fs = require("node:fs"); const path = require("node:path"); '
         + 'const base = ' + JSON.stringify(base) + '; '
         + 'fs.appendFileSync(path.join(base, "browser-calls.jsonl"), JSON.stringify({args: process.argv.slice(1), session: process.env.AGENT_BROWSER_SESSION}) + "\\\\n"); '
@@ -1014,6 +1031,7 @@ beforeAll(async () => {
       OMB_WEBHOOK_PORT: String(WEBHOOK_PORT),
       OMB_EXTRA_PATH: fakeDockerDir,
       OMB_BOAT_API: `http://127.0.0.1:${boatStubPort}`,
+      OMB_ELEVENLABS_API: `http://127.0.0.1:${boatStubPort}/v1`,
       OMB_COMPOSIO_API: `http://127.0.0.1:${boatStubPort}/api/v3.1`,
       OMB_COMPOSIO_TOOLKITS_API: `http://127.0.0.1:${boatStubPort}/api/v3`,
       // A managed connected-apps broker on the stub, so relayed MCP frames are observable without any network.
@@ -1062,6 +1080,7 @@ afterAll(async () => {
 
 describe("harness HTTP API", () => {
   afterEach(async () => {
+    connectorBrokerServices = [];
     // One shared server and store: drain busy holds between tests so a leak fails in its own test, not the next one's 409.
     const deadline = Date.now() + 15_000;
     let stuck = { bots: [] as string[], groups: [] as string[], computers: [] as string[] };
@@ -1432,7 +1451,7 @@ describe("harness HTTP API", () => {
       req.end();
     });
     expect(probe.status).toBe(200);
-    expect(probe.body).toEqual({ app: "openmausbot" });
+    expect(probe.body).toEqual({ app: "openbot" });
     const brand = await new Promise<{ status: number; body: unknown }>((resolve, reject) => {
       const req = request({ hostname: "127.0.0.1", port: PORT, path: "/api/brand", headers: { host: "example.com" } }, (res) => {
         let raw = "";
@@ -1461,7 +1480,7 @@ describe("harness HTTP API", () => {
   it("identifies itself on /api/health", async () => {
     const { status, body } = await api("GET", "/api/health");
     expect(status).toBe(200);
-    expect(body.app).toBe("openmausbot");
+    expect(body.app).toBe("openbot");
     expect(typeof body.pid).toBe("number");
     expect(body.static).toBe(true);
   });
@@ -2889,6 +2908,7 @@ describe("harness HTTP API", () => {
   });
 
   it("creates, patches, and deletes a bot", async () => {
+    connectorBrokerServices = ["gmail", "github"];
     const created = await api("POST", "/api/bots");
     expect(created.status).toBe(201);
     const bot = created.body.bot;
@@ -3039,24 +3059,21 @@ describe("harness HTTP API", () => {
     if (target === "profile") expect((await api("DELETE", `/api/bots/${bot.id}`)).status).toBe(200);
   });
 
-  it("clears an explicit computer to Auto and rejects retired Boat configuration without provider calls", async () => {
+  it("clears an explicit computer to Auto and refuses passive Auto Boat provisioning", async () => {
     const bot = (await api("POST", "/api/bots")).body.bot;
     try {
-      expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "vm" })).body.bot.computer).toBe("vm");
+      expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "cloud" })).body.bot.computer).toBe("cloud");
       const auto = await api("PATCH", `/api/bots/${bot.id}`, { computer: null });
-      expect(auto.status).toBe(200);
-      expect(auto.body.bot).not.toHaveProperty("computer");
+      expect(auto.status).toBe(200); expect(auto.body.bot).not.toHaveProperty("computer");
       const malformed = await api("PATCH", `/api/bots/${bot.id}`, { computer: ["cloud"] });
-      expect(malformed.status).toBe(400);
-      expect(malformed.body.error).toMatch(/computer must be null/);
+      expect(malformed.status).toBe(400); expect(malformed.body.error).toMatch(/computer must be null/);
       boatRouteCalls.length = 0;
-      expect((await api("PUT", "/api/config", { box: { token: "box_route" } })).status).toBe(410);
-      expect((await api("GET", "/api/config")).body.box).toEqual({ configured: false });
+      expect((await api("GET", `/api/bots/${bot.id}/computer`)).status).toBe(410);
+      for (const action of ["provision", "join", "sleep", "exec", "screenshot", "remove"]) {
+        expect((await api("POST", `/api/bots/${bot.id}/computer/${action}`, {})).status).toBe(410);
+      }
       expect(boatRouteCalls).toEqual([]);
-    } finally {
-      await api("DELETE", `/api/bots/${bot.id}`);
-      boatRouteCalls.length = 0;
-    }
+    } finally { await api("DELETE", `/api/bots/${bot.id}`); }
   });
 
   it("refuses a room Works-on Local VM turn for an engine without computer tools", async () => {
@@ -3085,6 +3102,34 @@ describe("harness HTTP API", () => {
       if (botId) await api("DELETE", `/api/bots/${botId}`).catch(() => undefined);
     }
   });
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
   it("elects one Chief of Staff per section and preserves other section Chiefs", async () => {
     const workA = (await api("POST", "/api/bots")).body.bot;
@@ -4603,6 +4648,7 @@ describe("harness HTTP API", () => {
     let botId: string | undefined;
     let stream: Awaited<ReturnType<typeof openSse>> | undefined;
     try {
+      expect((await api("PUT", "/api/config", { box: { token: "" } })).status).toBe(410);
       const bot = (await api("POST", "/api/bots")).body.bot;
       botId = bot.id;
       expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "cloud" })).status).toBe(200);
@@ -4636,6 +4682,7 @@ describe("harness HTTP API", () => {
     let botId: string | undefined;
     let stream: Awaited<ReturnType<typeof openSse>> | undefined;
     try {
+      expect((await api("PUT", "/api/config", { box: { token: "" } })).status).toBe(410);
       const bot = (await api("POST", "/api/bots")).body.bot;
       botId = bot.id;
       expect((await api("PATCH", `/api/bots/${bot.id}`, {
@@ -5035,6 +5082,7 @@ describe("harness HTTP API", () => {
   it("supersedes an earlier pending credential card when the same key is asked for again", async () => {
     let botId: string | undefined;
     try {
+      expect((await api("PUT", "/api/config", { box: { token: "" } })).status).toBe(410);
       const bot = (await api("POST", "/api/bots")).body.bot;
       botId = bot.id;
       const token = await mintTestCapability(BASE, bot.id, bot.threadId);
@@ -5082,6 +5130,7 @@ describe("harness HTTP API", () => {
   it("leaves the earlier pending credential card actionable when the fresh card append fails", async () => {
     let botId: string | undefined;
     try {
+      expect((await api("PUT", "/api/config", { box: { token: "" } })).status).toBe(410);
       const bot = (await api("POST", "/api/bots")).body.bot;
       botId = bot.id;
       const token = await mintTestCapability(BASE, bot.id, bot.threadId);
@@ -5497,6 +5546,7 @@ describe("harness HTTP API", () => {
     let routineId: string | undefined;
     let stream: Awaited<ReturnType<typeof openSse>> | undefined;
     try {
+      expect((await api("PUT", "/api/config", { box: { token: "" } })).status).toBe(410);
       const bot = (await api("POST", "/api/bots")).body.bot;
       botId = bot.id;
       expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "cloud" })).status).toBe(200);
@@ -6480,35 +6530,32 @@ describe("harness HTTP API", () => {
     expect(missing.status).toBe(404);
   });
 
-  it("answers the daily snapshot's computer counts without querying the retired provider", async () => {
-    const teams = (await api("GET", "/api/team-computers")).body.computers.length;
+  it("retires Boat inventories without listing a provider", async () => {
     boatRouteCalls.length = 0;
-    const counted = await fetch(`${BASE}/api/computers/usage`);
-    expect(counted.status).toBe(200);
-    expect(counted.headers.get("cache-control")).toBe("private, no-store");
-    expect(await counted.json()).toEqual({ cloudComputers: 0, teamComputers: teams });
+    for (const path of ["/api/computers/usage", "/api/computers/frames", "/api/computers/boxes", "/api/team-computers"]) {
+      const response = await fetch(BASE + path); expect(response.status, path).toBe(410);
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(await response.json()).toEqual({ error: "Boat is unavailable in OpenBot" });
+    }
     expect(boatRouteCalls).toEqual([]);
   });
 
-  it("saves config keys write-only and reports booleans", async () => {
-    try {
-      const before = await api("GET", "/api/config");
-      expect(before.body.openai).toEqual({ configured: false });
-
-      const put = await api("PUT", "/api/config", { openai: { key: "sk-openai-fixture" } });
-      expect(put.status).toBe(200);
-      expect(put.body.openai).toEqual({ configured: true, last4: "ture" });
-      expect(JSON.stringify(put.body)).not.toContain("sk-openai-fixture");
-
-      const after = await api("GET", "/api/config");
-      expect(after.body.openai).toEqual({ configured: true, last4: "ture" });
-      expect(JSON.stringify(after.body)).not.toContain("sk-openai-fixture");
-
-      const nothing = await api("PUT", "/api/config", {});
-      expect(nothing.status).toBe(400);
-    } finally {
-      await api("PUT", "/api/config", { openai: { key: "" } });
+  it("refuses every retired Boat token without provider validation", async () => {
+    boatRouteCalls.length = 0;
+    for (const token of ["box_wrong", "box_good", "box_unavailable", ""]) {
+      expect(await api("PUT", "/api/config", { box: { token } })).toEqual({ status: 410, body: { error: "Boat is unavailable in OpenBot" } });
     }
+    expect((await api("GET", "/api/config")).body.box).toEqual({ configured: false });
+    expect(boatRouteCalls).toEqual([]);
+  });
+
+  it("keeps retired Boat credentials unavailable and never exposes them", async () => {
+    expect((await api("GET", "/api/config")).body.box).toEqual({ configured: false });
+    const put = await api("PUT", "/api/config", { box: { token: "box_good" } });
+    expect(put.status).toBe(410);
+    const after = await api("GET", "/api/config");
+    expect(after.body.box).toEqual({ configured: false }); expect(JSON.stringify(after.body)).not.toContain("box_good");
+    expect((await api("PUT", "/api/config", {})).status).toBe(400);
   });
 
   it.each(["fish", "xai"])("clears incompatible default and per-agent voices when switching to %s", async (provider) => {
@@ -6596,6 +6643,12 @@ describe("harness HTTP API", () => {
     }
   });
 
+
+
+
+
+
+
   it("pins where a conversation works from the composer, validates the place, and lets it follow the bot again", async () => {
     const created = await api("POST", "/api/bots", {
       modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
@@ -6617,6 +6670,65 @@ describe("harness HTTP API", () => {
     expect(cleared.status).toBe(200);
     expect(cleared.body.task.surface).toBeUndefined();
   });
+
+  it("dispatches the conversation's pinned computer on the bot's own engine, and previews that same surface", async () => {
+    const bot = (await api("POST", "/api/bots", {
+      name: "Surface routing fixture", modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
+    })).body.bot;
+    const idle = () => expect.poll(async () =>
+      (await api("GET", "/api/bots?messages=0")).body.bots.find((b: { id: string }) => b.id === bot.id)?.busy,
+    { timeout: 10_000 }).toBe(false);
+    try {
+      await api("PATCH", `/api/bots/${bot.id}`, { browser: false, computer: null, cloudBackend: "box" });
+      boatRouteCalls.length = 0;
+      boatPromptBodies.length = 0;
+      rmSync(fakeClaudeDump, { force: true });
+      expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "Describe your available computer tools" })).status).toBe(202);
+      type Dump = { argv: string[]; mcpConfig: { mcpServers: Record<string, { args?: string[] }> }; systemPrompt: string };
+      const local = await readJsonFileWhenReady<Dump>(fakeClaudeDump);
+      expect(local.mcpConfig.mcpServers.computer).toBeUndefined();
+      expect(boatPromptBodies).toHaveLength(0);
+      expect(boatRouteCalls).toEqual([]);
+      await api("POST", `/api/bots/${bot.id}/interrupt`, {}); await idle();
+
+      // The fixture has no ready Local VM: fail there, never click the host or Box.
+      await api("PATCH", `/api/bots/${bot.id}`, { computer: "cloud" });
+      await api("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { surface: "vm" });
+      rmSync(fakeClaudeDump, { force: true });
+      expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "Open Chrome on the Local VM" })).status).toBe(202);
+      await idle();
+      expect(existsSync(fakeClaudeDump)).toBe(false);
+      expect(boatPromptBodies).toHaveLength(0);
+      const saved = (await api("GET", "/api/bots?messages=0")).body.bots.find((b: { id: string }) => b.id === bot.id);
+      expect(saved.tasks.find((task: { threadId: string }) => task.threadId === bot.threadId).surface).toBe("vm");
+      expect((await api("GET", `/api/bots/${bot.id}/computer?threadId=${bot.threadId}`)).body.surface).toBe("vm");
+      expect((await api("POST", `/api/bots/${bot.id}/computer/join?threadId=${bot.threadId}`, {})).status).toBe(409);
+
+      await api("PATCH", `/api/bots/${bot.id}`, { computer: "vm" });
+      await api("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { surface: "cloud" });
+      rmSync(fakeClaudeDump, { force: true });
+      expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "Open Chrome on the cloud VM" })).status).toBe(202);
+      await idle();
+      expect(existsSync(fakeClaudeDump)).toBe(false);
+      expect((await api("GET", `/api/bots/${bot.id}/computer?threadId=${bot.threadId}`)).status).toBe(410);
+      expect((await api("POST", `/api/bots/${bot.id}/computer/join?threadId=${bot.threadId}`, {})).status).toBe(410);
+      const before = boatRouteCalls.length;
+      expect((await api("POST", `/api/bots/${bot.id}/computer/provision?threadId=${bot.threadId}`, {})).status).toBe(410);
+      expect((await api("GET", `/api/bots/${bot.id}/computer?threadId=not-owned`)).status).toBe(404);
+      expect(boatRouteCalls).toHaveLength(before);
+    } finally {
+      await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => {});
+      await idle();
+      await api("DELETE", `/api/bots/${bot.id}`).catch(() => {});
+      await api("PUT", "/api/config", { box: { token: "" } }).catch(() => {});
+      rmSync(fakeClaudeDump, { force: true });
+      boatPromptBodies.length = 0;
+    }
+  }, 45_000);
+
+
+
+
 
   it("manages and probes custom MCP servers without returning secret values", async () => {
     const secret = "mcp-secret-that-must-never-render";
@@ -8073,8 +8185,69 @@ describe("harness HTTP API", () => {
     }
   });
 
+  it("claims browser ownership before the first navigation and rejects competing or stale turns", async () => {
+    const bots: Array<{ id: string; threadId: string }> = [];
+    const resultFile = join(home, "browser-mcp-result.txt");
+    const callFile = join(home, "browser-mcp-call.json");
+    const open = async (token: string) => {
+      const response = await fetch(`${BASE}/api/internal/browser/mcp`, {
+        method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ method: "tools/call", params: { name: "agent_browser_open", arguments: { url: "https://example.invalid/fixture" } } }),
+      });
+      return { status: response.status, body: await response.json() as any };
+    };
+    const start = async () => {
+      const bot = (await api("POST", "/api/bots")).body.bot;
+      bots.push(bot);
+      expect((await api("PATCH", `/api/bots/${bot.id}`, {
+        browserProfile: "navigation-authority", approvalMode: "auto",
+        modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
+      })).status).toBe(200);
+      rmSync(fakeClaudeDump, { force: true });
+      expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "Check the fixture page." })).status).toBe(202);
+      const dump = await readJsonFileWhenReady<{ mcpConfig: { mcpServers: { browser: { env: Record<string, string> } } } }>(fakeClaudeDump);
+      return { bot, token: dump.mcpConfig.mcpServers.browser.env.OMB_MCP_TOKEN_BROWSER! };
+    };
+    try {
+      writeFileSync(resultFile, "Fixture page opened through the browser MCP transport.");
+      expect((await api("PATCH", "/api/config", {
+        features: { browser: true }, browserEngine: { engine: "agent-browser" },
+        browserProfiles: [{ id: "navigation-authority", name: "Navigation authority" }],
+      })).status).toBe(200);
+      const first = await start();
+      const second = await start();
+      const opened = await open(first.token);
+      expect(opened.status, JSON.stringify(opened.body)).toBe(200);
+      expect(opened.body.result.isError).not.toBe(true);
+      expect(opened.body.result.content).toContainEqual({ type: "text", text: "Fixture page opened through the browser MCP transport." });
+      const lastCall = readFileSync(callFile, "utf8");
+      const lastWrite = statSync(callFile, { bigint: true }).mtimeNs;
+      expect(JSON.parse(lastCall)).toMatchObject({ name: "agent_browser_snapshot" });
+      const competing = await open(second.token);
+      expect(competing.status).toBe(409);
+      expect(competing.body.error).toContain("another thread is using this browser");
+      expect(readFileSync(callFile, "utf8")).toBe(lastCall);
+      expect(statSync(callFile, { bigint: true }).mtimeNs).toBe(lastWrite);
+      expect((await api("POST", `/api/bots/${first.bot.id}/interrupt`, {})).status).toBe(200);
+      await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots
+        .find((bot: { id: string }) => bot.id === first.bot.id)?.busy, { timeout: 5_000 }).toBe(false);
+      expect((await open(first.token)).status).toBe(401);
+      expect(readFileSync(callFile, "utf8")).toBe(lastCall);
+      expect(statSync(callFile, { bigint: true }).mtimeNs).toBe(lastWrite);
+      const handedOver = await open(second.token);
+      expect(handedOver.status, JSON.stringify(handedOver.body)).toBe(200);
+      expect(handedOver.body.result.isError).not.toBe(true);
+    } finally {
+      for (const bot of bots) await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
+      await api("PATCH", "/api/config", { features: { browser: false }, browserProfiles: [] }).catch(() => undefined);
+      for (const bot of bots) await api("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
+      rmSync(resultFile, { force: true });
+      rmSync(callFile, { force: true });
+    }
+  });
+
   it.skipIf(process.platform === "win32").each([
-    { mode: "size", sizes: [25 * 1024 * 1024 + 1], message: "Uploads are limited to 25 MiB per file.", status: 200 },
+    { mode: "size", sizes: [100 * 1024 * 1024 + 1], message: "Uploads are limited to 100 MiB per file.", status: 200 },
     { mode: "batch", sizes: Array(5).fill(21 * 1024 * 1024) as number[], message: "Uploads are limited to 100 MiB per batch.", status: 200 },
     { mode: "changed", sizes: [1024], message: expect.stringContaining("changed while staging"), status: 200 },
     { mode: "stop", sizes: [1024], message: "the internal turn capability has expired", status: 401 },
@@ -8303,11 +8476,9 @@ describe("harness HTTP API", () => {
       expect((await api("PATCH", "/api/config", { localVm: { mode: "shared", maxInstances: 2 } })).status).toBe(200);
       expect((await computerSection(bot.id)).text).toBe(computerPrompt("vm-shared"));
 
-
     } finally {
       if (room) await api("POST", `/api/groups/${room.id}/interrupt`, {}).catch(() => undefined);
       await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
-
       await api("PATCH", "/api/config", { localVm: { mode: "shared", maxInstances: 2 } }).catch(() => undefined);
 
       if (room) await api("DELETE", `/api/groups/${room.id}`).catch(() => undefined);
@@ -8444,6 +8615,40 @@ describe("harness HTTP API", () => {
     } finally {
       await api("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
       await api("PATCH", "/api/config", { browserProfiles: [] }).catch(() => undefined);
+    }
+  });
+
+  it.skipIf(process.platform !== "linux")("refuses native profile and engine mutations while the exact physical control lease is held", async () => {
+    const configFile = join(home, ".openmausbot", "config.json"), before = JSON.parse(readFileSync(configFile, "utf8"));
+    const profiles = before.browserProfiles ?? [], engine = before.browserEngine ?? { engine: "agent-browser" }, browserEnabled = before.features?.browser !== false;
+    const bot = (await api("POST", "/api/bots")).body.bot, profile = { id: "native-control-guard", name: "Native control guard" };
+    const control = `/api/bots/${bot.id}/computer/control`, lease = "native-profile-control-guard";
+    const dataMode = statSync(dirname(configFile)).mode & 0o7777;
+    try {
+      chmodSync(dirname(configFile), 0o700);
+      expect((await api("PATCH", "/api/config", { features: { browser: true }, browserEngine: { engine: "dual" }, browserProfiles: [...profiles, profile] })).status).toBe(200);
+      expect((await api("PATCH", `/api/bots/${bot.id}`, { browserProfile: profile.id, browser: true })).status).toBe(200);
+      expect((await api("POST", control, { action: "take", controlLeaseId: lease })).body).toMatchObject({ held: true, owned: true, acquired: true });
+      const saved = JSON.parse(readFileSync(configFile, "utf8"));
+      for (const patch of [{ browserProfiles: profiles }, { browserProfiles: [...profiles, { ...profile, browser: "chrome" }] }, { browserEngine: { engine: "chrome" } }]) {
+        const blocked = await api("PATCH", "/api/config", patch);
+        expect(blocked.status).toBe(409); expect(blocked.body.error).toMatch(/named browser desktop.*release its control/i);
+        const retained = JSON.parse(readFileSync(configFile, "utf8"));
+        expect(retained.browserEngine).toEqual(saved.browserEngine); expect(retained.browserProfiles).toEqual(saved.browserProfiles);
+        expect((await api("POST", control, { action: "check", controlLeaseId: lease })).body).toMatchObject({ held: true, owned: true });
+      }
+      expect((await api("POST", control, { action: "release", controlLeaseId: lease })).body).toMatchObject({ held: false, released: true });
+      const deleted = await api("PATCH", "/api/config", { browserProfiles: profiles });
+      const cleanup = stderr.split("\n").filter(line => /cleanup|native|shared browser|ENOENT|canonical/i.test(line)).slice(-12).join("\n")
+        .replace(/https?:\/\/\S+/g, "<url>").replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, "<email>").replace(/[A-Za-z0-9_-]{40,}/g, "<opaque>");
+      const scopeModes = [dirname(configFile), join(dirname(configFile), "browser-profiles")].filter(existsSync).map(path => ({ path: path === dirname(configFile) ? "data" : "recipients", mode: (statSync(path).mode & 0o7777).toString(8), uid: statSync(path).uid }));
+      expect(deleted.status, `${JSON.stringify(deleted.body)}; cleanup: ${cleanup}; modes: ${JSON.stringify(scopeModes)}`).toBe(200);
+      expect((await api("GET", "/api/bots?messages=0")).body.bots.find((candidate: { id: string }) => candidate.id === bot.id)).not.toHaveProperty("browserProfile");
+    } finally {
+      await api("POST", control, { action: "release", controlLeaseId: lease }).catch(() => undefined);
+      await api("PATCH", "/api/config", { features: { browser: browserEnabled }, browserProfiles: profiles, browserEngine: engine }).catch(() => undefined);
+      await api("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
+      chmodSync(dirname(configFile), dataMode);
     }
   });
 
@@ -8637,7 +8842,7 @@ describe("harness HTTP API", () => {
       const join = `/api/bots/${bot.id}/local-computer/join?controlLeaseId=${lease}`;
       for (const response of [await owner.call("POST", join, {}), await api("POST", join, {})]) {
         expect(response.status).toBe(409);
-        expect(response.body.error).toContain("per-bot Local VM");
+        expect(response.body.error).toBe("Phone control requires a dedicated desktop. Select per-bot mode in Settings → Computers.");
         expect(response.body.joinUrl).toBeUndefined();
         expect(response.body.socketPath).toBeUndefined();
         expect(response.body.password).toBeUndefined();
@@ -9076,6 +9281,7 @@ describe("harness HTTP API", () => {
     let routineId = "";
     let orphanRoutineId = "";
     let legacyRoutineId = "";
+    let incidentChiefId = "";
     try {
       const selected = await api("PATCH", `/api/bots/${bot.id}`, {
         approvalMode: "ask",
@@ -9125,7 +9331,7 @@ describe("harness HTTP API", () => {
       });
       expect(unavailableCloud.status).toBe(409);
       expect(await unavailableCloud.json()).toMatchObject({
-        error: expect.stringContaining("Cloud desktops can't start right now"),
+        error: expect.stringContaining("Boat is unavailable in OpenBot"),
       });
 
       const proposed = await fetch(`${BASE}/api/internal/trigger-requests`, {
@@ -9239,6 +9445,11 @@ describe("harness HTTP API", () => {
         modelSelection: { instanceId: "ghost", model: "unavailable-fixture" },
       })).status).toBe(200);
       expect((await api("POST", `/api/bots/${teammate.id}/read`, { threadId: teammate.threadId })).status).toBe(200);
+      const incidentChief = crossState.bots.find((candidate: { chiefOfStaff?: boolean }) => candidate.chiefOfStaff);
+      if (incidentChief) {
+        incidentChiefId = incidentChief.id;
+        expect((await api("PATCH", `/api/bots/${incidentChiefId}`, { chiefOfStaff: false })).status).toBe(200);
+      }
       const crossEvents = await openSse(`${BASE}/api/events`);
       let crossRun;
       try {
@@ -9267,7 +9478,18 @@ describe("harness HTTP API", () => {
       expect(crossStateAfterRun.bots.find((candidate: { id: string }) => candidate.id === teammate.id)
         ?.tasks.find((task: { threadId: string }) => task.threadId === teammate.threadId)?.unread).toBe(true);
 
-      expect((await api("PATCH", `/api/bots/${teammate.id}`, { section: "Private routine work" })).status).toBe(200);
+      expect((await api("POST", `/api/bots/${bot.id}/interrupt`)).status).toBe(200);
+      await expect.poll(async () => {
+        const runs = (await api("GET", "/api/routines")).body.runs;
+        const bots = (await api("GET", "/api/bots?messages=0")).body.bots;
+        return {
+          status: runs.find((run: { id: string }) => run.id === crossRun.body.run.id)?.status,
+          busy: bots.filter((candidate: { busy?: boolean }) => candidate.busy === true)
+            .map((candidate: { id: string; name: string }) => ({ id: candidate.id, name: candidate.name })),
+        };
+      }, { timeout: 5_000 }).toEqual({ status: "failed", busy: [] });
+      const moved = await api("PATCH", `/api/bots/${teammate.id}`, { section: "Private routine work" });
+      expect(moved.status, JSON.stringify(moved.body)).toBe(200);
       const movedRun = await api("POST", `/api/routines/${crossRoutine.id}/run`);
       expect(movedRun.status).toBe(201);
       await expect.poll(async () => {
@@ -9474,6 +9696,7 @@ describe("harness HTTP API", () => {
       if (routineId) await api("DELETE", `/api/routines/${routineId}`);
       await api("POST", `/api/bots/${bot.id}/interrupt`);
       await api("DELETE", `/api/bots/${bot.id}`);
+      if (incidentChiefId) expect((await api("PATCH", `/api/bots/${incidentChiefId}`, { chiefOfStaff: true })).status).toBe(200);
     }
   });
 
@@ -9938,17 +10161,15 @@ describe("harness HTTP API", () => {
     }
   });
 
-  it("rejects oversized Boat console commands instead of executing a truncated prefix", async () => {
+  it("rejects retired Boat console commands without executing them", async () => {
     const bot = (await api("GET", "/api/bots?messages=0")).body.bots[0];
-    const response = await api("POST", `/api/bots/${bot.id}/computer/exec`, {
-      command: "x".repeat(4001),
-    });
-
-    expect(response.status).toBe(400);
-    expect(response.body.error).toContain("maximum 4000 characters");
+    boatRouteCalls.length = 0;
+    const response = await api("POST", `/api/bots/${bot.id}/computer/exec`, { command: "x".repeat(4001) });
+    expect(response.status).toBe(410); expect(response.body.error).toBe("Boat is unavailable in OpenBot");
+    expect(boatRouteCalls).toEqual([]);
   });
 
-  it("validates the non-secret VPS alias and keeps old bots on Boat by default", async () => {
+  it("validates the non-secret VPS alias and keeps the legacy backend unset", async () => {
     const before = await api("GET", "/api/bots");
     const bot = before.body.bots[0];
     expect(bot.cloudBackend).toBeUndefined();
@@ -10263,6 +10484,7 @@ describe("harness HTTP API", () => {
   });
 
   it("enforces per-bot connector tool grants on relayed tool calls", async () => {
+    connectorBrokerServices = ["gmail", "slack"];
     // Clear any project key an earlier test left, so the relay uses the stubbed managed broker.
     expect((await api("PUT", "/api/config", { composio: { apiKey: "" } })).status).toBe(200);
     const bot = (await api("POST", "/api/bots")).body.bot;
@@ -10377,6 +10599,7 @@ describe("harness HTTP API", () => {
   });
 
   it("refuses MULTI_EXECUTE shapes it cannot read and writes connector-scope denial rows", async () => {
+    connectorBrokerServices = ["gmail"];
     expect((await api("PUT", "/api/config", { composio: { apiKey: "" } })).status).toBe(200);
     const bot = (await api("POST", "/api/bots")).body.bot;
     connectorRelayCalls.length = 0;
@@ -10455,6 +10678,7 @@ describe("harness HTTP API", () => {
         /missing from the connected-apps catalog: customcrm/,
       );
       expect((await api("PUT", "/api/config", { composio: { apiKey: "" } })).status).toBe(200);
+      connectorBrokerServices = ["linear"];
       expect((await patch({ linear: { tools: ["LINEAR_CREATE_TICKET"] } })).status).toBe(200);
     } finally {
       connectorAccounts = [];
@@ -11560,11 +11784,12 @@ describe("bot memory API", () => {
     try {
       const before = await api("GET", `/api/bots/${bot.id}/system-prompt`);
       expect(before.status).toBe(200);
+      const persona = "You are Kiwi, a personal bot in OpenBot. Role: Tracker. About: Files bugs.";
       expect(before.body.sections[0]).toEqual({
         id: "persona",
         label: "Identity",
-        text: "You are Kiwi, a personal bot in OpenBot. Role: Tracker. About: Files bugs.",
-        bytes: Buffer.byteLength("You are Kiwi, a personal bot in OpenBot. Role: Tracker. About: Files bugs."),
+        text: persona,
+        bytes: Buffer.byteLength(persona, "utf8"),
       });
       expect(before.body.sections.map((s: { id: string }) => s.id)).not.toContain("soul");
       expect(before.body.sections.map((s: { id: string }) => s.id)).toContain("memory");

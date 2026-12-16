@@ -63,6 +63,28 @@ class BrowserLiveDecoderTest {
     }
 
     @Test
+    fun readyPreservesBackendAndReadOnlyCapabilities() {
+        for (backend in listOf("chrome", "qutebrowser", "obscura", "future")) {
+            for (readOnly in listOf(false, true)) {
+                val ready = assertIs<BrowserLiveMessage.Ready>(BrowserLiveDecoder.message(
+                    "ready", """{"viewerId":"v-1","backend":"$backend","readOnly":$readOnly}""",
+                ))
+                assertEquals(backend, ready.backend)
+                assertEquals(readOnly, ready.readOnly)
+                assertEquals(!readOnly && backend in setOf("chrome", "qutebrowser"), ready.canControl)
+            }
+        }
+        assertTrue(assertIs<BrowserLiveMessage.Ready>(BrowserLiveDecoder.message(
+            "ready", """{"viewerId":"legacy"}""",
+        )).canControl)
+        assertTrue(!assertIs<BrowserLiveMessage.Ready>(BrowserLiveDecoder.message(
+            "ready", """{"viewerId":"native","backend":"obscura"}""",
+        )).canControl)
+        assertNull(BrowserLiveDecoder.message("ready", """{"viewerId":"bad","readOnly":"false"}"""))
+        assertNull(BrowserLiveDecoder.message("ready", """{"viewerId":"bad","backend":[]}"""))
+    }
+
+    @Test
     fun decodesUrlAndTabs() {
         assertEquals(
             "https://example.test/",

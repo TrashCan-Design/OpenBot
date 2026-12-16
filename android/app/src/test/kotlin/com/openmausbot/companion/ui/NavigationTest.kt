@@ -125,6 +125,8 @@ class NavigationTest {
             Destination.ConnectedApps,
             Destination.Thread("thread:with:colons"),
             Destination.Computer("bot:with:colons"),
+            Destination.Computer("bot:with:colons", "selected:task"),
+            Destination.Browser("bot:with:colons", "selected:task"),
             Destination.Overview("bot:with:colons"),
             Destination.Chat(ChatTarget.Bot("bot:1:x", "thread:1:y")),
             Destination.Chat(ChatTarget.Room("room::9", "")),

@@ -21,6 +21,7 @@ import { MinimaxDriver } from "./minimax.ts";
 import { OpenAICompatDriver } from "./openai-compat.ts";
 
 interface ChatRequest {
+  model: string;
   messages: Array<{
     role: string;
     content: string | Array<{ type: string; text?: string; image_url?: { url: string } }> | null;
@@ -451,44 +452,36 @@ describe("optional built-in question compatibility", () => {
     });
     await f.start({ integrations: undefined });
     expect(await f.completed()).toMatchObject({ ok: false });
-    expect(f.requests).toHaveLength(1);
-    expect(f.requests[0].tools?.map(tool => tool.function.name)).toEqual(["ask_user"]);
-    expect(f.recorder.events.filter((event) => event.type === "turn.retrying")).toEqual([]);
-  });
-
-  it.each([
-    { scenario: "HTTP 429", status: 429, reason: "rate_limited" },
-    { scenario: "HTTP 500", status: 500, reason: "server_error" },
-    { scenario: "a network reset", status: null, reason: "connection_reset" },
-  ] as const)("keeps optional questions through bounded transient retries after $scenario", async ({ status, reason }) => {
-    const f = await fixture((_body, response) => {
-      if (status === null) return response.destroy(new Error("tools are not supported"));
-      response.writeHead(status, { "content-type": "application/json" });
-      response.end(JSON.stringify(unsupported));
-    });
-    await f.start({ integrations: undefined });
-    expect(await f.completed()).toMatchObject({ ok: false, stopReason: "error" });
-    expect(f.requests).toHaveLength(3);
-    expect(f.requests[0].tools?.map(tool => tool.function.name)).toEqual(["ask_user"]);
-    expect(f.requests[1]).toEqual(f.requests[0]);
-    expect(f.requests[2]).toEqual(f.requests[0]);
-    expect(f.recorder.events.filter((event) => event.type === "turn.retrying")).toEqual([1, 2].map((attempt) =>
-      expect.objectContaining({ attempt, reason })));
-    expect(f.recorder.events.filter((event) => event.type === "turn.completed")).toHaveLength(1);
+    const attempts = status === 429 || status === 500 ? 3 : 1;
+    expect(f.requests).toHaveLength(attempts);
+    for (const request of f.requests) {
+      expect(request.tools?.map(tool => tool.function.name)).toEqual(["ask_user"]);
+      expect(request).toEqual(f.requests[0]);
+    }
+    expect(f.recorder.events.filter(event => event.type === "turn.retrying")).toHaveLength(attempts - 1);
+    expect(f.recorder.events.some(event => event.type === "request.opened")).toBe(false);
     expect(f.effects()).toEqual([]);
   });
 
-  it("does not strip tools mounted by the person", async () => {
-    const f = await fixture((_body, response) => {
-      response.writeHead(400, { "content-type": "application/json" });
-      response.end(JSON.stringify(unsupported));
-    });
-    await f.start();
-    expect(await f.completed()).toMatchObject({ ok: false });
-    expect(f.requests).toHaveLength(1);
-    expect(f.requests[0].tools?.some(tool => tool.function.name === "audit_write")).toBe(true);
-    expect(f.recorder.events.filter((event) => event.type === "turn.retrying")).toEqual([]);
-    expect(f.effects()).toEqual([]);
+  it("bounds network retries without stripping tools and never downgrades tools mounted by the person", async () => {
+    for (const [network, mounted] of [[false, true], [true, false], [true, true]] as const) {
+      const f = await fixture((_body, response) => {
+        if (network) return response.destroy(new Error("tools are not supported"));
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(JSON.stringify(unsupported));
+      });
+      await f.start(mounted ? {} : { integrations: undefined });
+      expect(await f.completed()).toMatchObject({ ok: false });
+      expect(f.requests).toHaveLength(network ? 3 : 1);
+      for (const request of f.requests) {
+        expect(request).toEqual(f.requests[0]);
+        expect(request.tools?.map(tool => tool.function.name)).toEqual(mounted
+          ? ["audit_write", "audit_wait", "audit_fail", "ask_user"] : ["ask_user"]);
+      }
+      expect(f.recorder.events.filter(event => event.type === "turn.retrying")).toHaveLength(network ? 2 : 0);
+      expect(f.recorder.events.some(event => event.type === "request.opened")).toBe(false);
+      expect(f.effects()).toEqual([]);
+    }
   });
 
   it("does not repeat an unsupported-tools rejection after its one plain retry", async () => {
@@ -556,6 +549,80 @@ describe("OpenAI-compatible computer images", () => {
       { type: "image_url", image_url: { url: `data:image/png;base64,${png}` } },
     ] });
     expect(f.instance.adapter.capabilities).toMatchObject({ computerMcp: true, localComputerMcp: true, browserMcp: true, nativeImageInput: true });
+  });
+
+  it.each(["gpt-oss-120b", "qwen-3.8-27b"])("Cerebras %s refuses unadvertised browser and computer calls without sending input images", async (model) => {
+    const f = await fixture((_body, response, round) => {
+      if (round === 1) sse(response, [chunk({ tool_calls: [
+        toolCall("browser_write", undefined, "browser_call"),
+        { ...toolCall("computer_write", undefined, "computer_call"), index: 1 },
+      ] }, "tool_calls")]);
+      else answer(response, "The requested computer tools are unavailable.");
+    }, "cerebras");
+    writeFileSync(join(f.directory, "mcp.mjs"), MCP_SCRIPT.replace(
+      'text: "Stored " + args.name + "=" + args.value',
+      `text: "Screenshot captured" }, { type: "image", mimeType: "image/png", data: ${JSON.stringify(png)}`,
+    ));
+    const imagePath = join(f.directory, "input.png");
+    writeFileSync(imagePath, Buffer.from(png, "base64"));
+    const computer = f.integrations!.custom!.audit as NonNullable<SendTurnInput["integrations"]>["browser"];
+    await f.start({ model, integrations: { browser: computer, localComputer: computer }, images: [{ path: imagePath, mime: "image/png", bytes: Buffer.from(png, "base64").length }] });
+    expect(await f.completed()).toMatchObject({ ok: false });
+    expect(f.requests).toHaveLength(2);
+    expect(f.effects()).toEqual([]);
+    expect(existsSync(join(f.directory, "pid"))).toBe(false);
+    expect(f.recorder.events.some(event => event.type === "request.opened")).toBe(false);
+    for (const capability of ["browserMcp", "computerMcp", "localComputerMcp", "nativeImageInput", "images"]) {
+      expect(f.instance.adapter.capabilities).not.toHaveProperty(capability);
+    }
+    for (const request of f.requests) {
+      expect(request.model).toBe(model);
+      expect(request.tools?.map(tool => tool.function.name)).toEqual(["ask_user"]);
+      const sent = JSON.stringify(request);
+      expect(sent).not.toContain("image_url");
+      expect(sent).not.toContain(png);
+      expect(sent).not.toContain(imagePath);
+    }
+    expect(f.requests[0].messages.at(-1)).toEqual({ role: "user", content: "Store the synthetic receipt." });
+    expect(f.requests[1].messages.filter(message => message.role === "tool")).toEqual([
+      { role: "tool", tool_call_id: "browser_call", content: JSON.stringify({ ok: false, result: "The requested tool was not advertised for this turn" }) },
+      { role: "tool", tool_call_id: "computer_call", content: JSON.stringify({ ok: false, result: "The requested tool was not advertised for this turn" }) },
+    ]);
+    for (const itemId of ["browser_call", "computer_call"]) {
+      expect(f.recorder.events).toContainEqual(expect.objectContaining({ type: "item.completed", itemType: "tool", itemId, ok: false }));
+    }
+    expect(f.recorder.events).toContainEqual(expect.objectContaining({ type: "item.completed", itemType: "assistant_text", text: "The requested computer tools are unavailable." }));
+  });
+
+  it.each(["gpt-oss-120b", "qwen-3.8-27b"])("Cerebras %s omits screenshot content returned by a permitted custom MCP tool", async (model) => {
+    const f = await fixture((_body, response, round) => {
+      if (round === 1) sse(response, [chunk({ tool_calls: [toolCall()] }, "tool_calls")]);
+      else answer(response, "The receipt was stored; the image result is unavailable.");
+    }, "cerebras");
+    writeFileSync(join(f.directory, "mcp.mjs"), MCP_SCRIPT.replace(
+      'text: "Stored " + args.name + "=" + args.value',
+      `text: "Stored receipt=done" }, { type: "image", mimeType: "image/png", data: ${JSON.stringify(png)}`,
+    ));
+    await f.start({ model, approvalMode: "full" });
+    expect(await f.completed()).toMatchObject({ ok: false });
+    expect(f.requests).toHaveLength(2);
+    expect(f.effects()).toEqual([{ name: "receipt", value: "done" }]);
+    expect(f.recorder.events.some(event => event.type === "request.opened")).toBe(false);
+    for (const request of f.requests) {
+      expect(request.model).toBe(model);
+      expect(request.tools?.map(tool => tool.function.name)).toEqual(["audit_write", "audit_wait", "audit_fail", "ask_user"]);
+      expect(JSON.stringify(request)).not.toContain("image_url");
+      expect(JSON.stringify(request)).not.toContain(png);
+    }
+    const result = f.requests[1].messages.find(message => message.role === "tool");
+    expect(result).toMatchObject({ role: "tool", tool_call_id: "call_write" });
+    expect(JSON.parse(result!.content as string)).toEqual({
+      ok: false,
+      result: "[1 unsupported MCP content item(s) omitted. The operation may have taken effect, but its full result cannot be represented; inspect its state before retrying.]\nStored receipt=done",
+    });
+    expect(f.requests[1].messages.at(-1)).toBe(result);
+    expect(f.recorder.events).toContainEqual(expect.objectContaining({ type: "item.completed", itemType: "tool", itemId: "call_write", ok: false }));
+    expect(f.recorder.events).toContainEqual(expect.objectContaining({ type: "item.completed", itemType: "assistant_text", text: "The receipt was stored; the image result is unavailable." }));
   });
 
   describe.each(["gpt-oss-120b", "qwen-3.8-27b"])("Cerebras %s", (model) => {

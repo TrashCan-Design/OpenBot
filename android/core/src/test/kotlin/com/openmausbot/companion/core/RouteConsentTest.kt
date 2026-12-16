@@ -316,7 +316,7 @@ class RouteConsentTest {
     }
 
     @Test
-    fun protectedRedemptionPreservesTheInvitedTailnetWithoutConsentingToLocalRoutes() {
+    fun protectedRedemptionDropsTheInvitedTailnetAndLocalRoutes() {
         val invite = Connection(
             name = "Mac",
             host = tailnet.host,
@@ -330,16 +330,17 @@ class RouteConsentTest {
                 advertisedEndpoints = listOf(tailnet, hosted, local, otherLocal),
             )
 
-        assertEquals(setOf(CompanionEndpointKind.TAILNET, CompanionEndpointKind.HOSTED), paired.allowedRouteKinds)
+        assertEquals(setOf(CompanionEndpointKind.HOSTED), paired.allowedRouteKinds)
         assertEquals(emptySet(), paired.allowedLocalRouteURLs)
-        assertEquals(listOf(tailnet, hosted), paired.endpoints)
-        assertEquals(listOf(tailnet.host), paired.hosts)
+        assertEquals(listOf(hosted), paired.endpoints)
+        assertEquals(emptyList(), paired.hosts)
+        assertEquals(paired, paired.dialing(tailnet))
         assertEquals(paired, paired.dialing(local))
         assertEquals(paired, paired.dialing(otherLocal))
     }
 
     @Test
-    fun protectedRedemptionOfALocalInvitePreservesOnlyItsSelectedLocalOrigin() {
+    fun protectedRedemptionOfALocalInviteExcludesItsSelectedLocalOrigin() {
         val invite = Connection(
             name = "Mac",
             host = local.host,
@@ -353,11 +354,11 @@ class RouteConsentTest {
                 advertisedEndpoints = listOf(local, hosted, otherLocal, tailnet),
             )
 
-        assertEquals(setOf(CompanionEndpointKind.LAN, CompanionEndpointKind.HOSTED), paired.allowedRouteKinds)
-        assertEquals(setOf(local.url), paired.allowedLocalRouteURLs)
-        assertEquals(listOf(local, hosted), paired.endpoints)
-        assertEquals(emptyList(), paired.hosts, "a legacy host at the HTTPS port is not the consented local origin")
-        assertEquals(local, paired.dialing(local).activeEndpoint)
+        assertEquals(setOf(CompanionEndpointKind.HOSTED), paired.allowedRouteKinds)
+        assertEquals(emptySet(), paired.allowedLocalRouteURLs)
+        assertEquals(listOf(hosted), paired.endpoints)
+        assertEquals(emptyList(), paired.hosts)
+        assertEquals(paired, paired.dialing(local))
         assertEquals(paired, paired.dialing(otherLocal))
         assertEquals(paired, paired.dialing(tailnet))
     }

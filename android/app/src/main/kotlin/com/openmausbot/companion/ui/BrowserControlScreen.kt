@@ -73,6 +73,7 @@ import com.openmausbot.companion.core.RemotePoint
 import com.openmausbot.companion.core.ViewTransform
 import com.openmausbot.companion.core.ViewportMapping
 import com.openmausbot.companion.core.bytes
+import com.openmausbot.companion.core.forTask
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -81,13 +82,13 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 @Composable
-fun BrowserControlScreen(botId: String, onBack: () -> Unit) {
+fun BrowserControlScreen(botId: String, onBack: () -> Unit, threadId: String? = null) {
     val environment = LocalCompanion.current
     val session = environment.session
     val scope = rememberCoroutineScope()
     val state by session.state.collectAsState()
 
-    val bot = remember(state, botId) { state.bot(botId) }
+    val bot = remember(state, botId, threadId) { state.bot(botId)?.let { it.forTask(threadId ?: it.threadId) } }
     if (bot == null) {
         LaunchedEffect(botId) { onBack() }
         return
@@ -103,6 +104,7 @@ fun BrowserControlScreen(botId: String, onBack: () -> Unit) {
 
     var mode by remember { mutableStateOf(GestureMode.DIRECT) }
     var driving by remember { mutableStateOf(false) }
+    var canControl by remember { mutableStateOf(false) }
     var frame by remember { mutableStateOf<BrowserFrame?>(null) }
     var transform by remember { mutableStateOf(ViewTransform.IDENTITY) }
     var cursor by remember { mutableStateOf(RemotePoint(0.5, 0.5)) }
@@ -130,7 +132,7 @@ fun BrowserControlScreen(botId: String, onBack: () -> Unit) {
     // Bumped by Try again. The stream never restarts on its own, so without
     // this a failure left the screen dead until the person backed out.
     var attempt by remember { mutableStateOf(0) }
-    val transport = remember(botId, attempt, foreground) { session.browserLive() }
+    val transport = remember(botId, threadId, attempt, foreground) { session.browserLive(threadId) }
     var streamEnded by remember { mutableStateOf(false) }
 
     // One stream for as long as the screen is up. Reconnection is not handled
@@ -150,6 +152,7 @@ fun BrowserControlScreen(botId: String, onBack: () -> Unit) {
         viewerId = null
         queue = null
         driving = false
+        canControl = false
         frame = null
         sink = BrowserLiveSink()
         core.flush()
@@ -178,11 +181,13 @@ fun BrowserControlScreen(botId: String, onBack: () -> Unit) {
                     is BrowserLiveMessage.Ready -> {
                         viewerId = message.viewerId
                         ownedId = message.viewerId
-                        queue = BrowserInputQueue(
+                        canControl = message.canControl
+                        if (!canControl) driving = false
+                        queue = if (canControl) BrowserInputQueue(
                             scope = this,
                             send = { body -> live.send(botId, message.viewerId, body) },
                             onError = { if (current == generation) failure = it.message },
-                        )
+                        ) else null
                         pending = queue
                         acknowledgements = BrowserFrameAcks(this) { sequence ->
                             live.action(botId, message.viewerId, buildJsonObject {
@@ -194,7 +199,7 @@ fun BrowserControlScreen(botId: String, onBack: () -> Unit) {
                     // The server is the authority on who is driving: a peer
                     // taking control must end ours rather than leave two
                     // surfaces both believing they hold it.
-                    is BrowserLiveMessage.Control -> driving = message.owned && message.controlling
+                    is BrowserLiveMessage.Control -> driving = canControl && message.owned && message.controlling
                     is BrowserLiveMessage.Error -> failure = message.message
                     is BrowserLiveMessage.Heartbeat -> Unit
                     is BrowserLiveMessage.Tabs -> Unit
@@ -210,6 +215,7 @@ fun BrowserControlScreen(botId: String, onBack: () -> Unit) {
                 core.flush()
                 streamEnded = true
                 driving = false
+                canControl = false
                 viewerId = null
                 queue = null
             }
@@ -443,6 +449,7 @@ fun BrowserControlScreen(botId: String, onBack: () -> Unit) {
             } else {
                 Button(
                     onClick = {
+                        if (!canControl || !foreground) return@Button
                         val id = viewerId ?: return@Button
                         val live = transport ?: return@Button
                         val current = generation
@@ -460,7 +467,7 @@ fun BrowserControlScreen(botId: String, onBack: () -> Unit) {
                             if (current == generation) changingControl = false
                         }
                     },
-                    enabled = status.connected && viewerId != null && !changingControl && foreground,
+                    enabled = canControl && status.connected && viewerId != null && !changingControl && foreground,
                     modifier = Modifier.weight(1f),
                 ) { Text(localizedMobileCopy("Take control")) }
             }

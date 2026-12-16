@@ -8,7 +8,7 @@ import { isIP } from "node:net";
 import path from "node:path";
 
 export const DESKTOP_COMPANION_FIELD = "desktopCompanionRemote";
-const DEVICE_TOKEN = /^omb_[A-Za-z0-9_-]{43}$/;
+const DEVICE_TOKEN = /^(?:openbot|omb)_[A-Za-z0-9_-]{43}$/;
 const DEVICE_ID = /^[0-9a-f-]{36}$/i;
 const PAIRING_CODE = /^\d{6}$/;
 const MAX_ERROR_BYTES = 64 * 1024;
@@ -16,8 +16,9 @@ const MAX_ERROR_BYTES = 64 * 1024;
 /** Losing either argument makes the renderer unsafe or makes a live relay look local. */
 export function desktopCompanionRendererArguments(localOrigin, remoteAccess) {
   return [
+    `--openbot-local-origin=${localOrigin}`,
     `--omb-local-origin=${localOrigin}`,
-    ...(remoteAccess ? ["--openmausbot-remote-client"] : []),
+    ...(remoteAccess ? ["--openbot-remote-client", "--openmausbot-remote-client"] : []),
   ];
 }
 
@@ -224,6 +225,14 @@ export function desktopCompanionProxyTarget(endpoint, requestUrl) {
   return target;
 }
 
+export function desktopCompanionApiTimeoutMs(url, method = "POST", fallback = 30_000) {
+  if (method !== "POST") return fallback;
+  if (/^\/api\/bots\/[\w-]+\/(?:computer\/(?:join|provision)|local-computer\/(?:join|run|start))(?:\?|$)/.test(url)) return 205_000;
+  if (/^\/api\/bots\/[\w-]+\/computer\/(?:control|viewer-close)(?:\?|$)/.test(url)) return 125_000;
+  if (/^\/api\/bots\/[\w-]+\/computer\/screenshot(?:\?|$)/.test(url)) return 95_000;
+  return fallback;
+}
+
 export function proxyDesktopCompanionApi(req, res, access) {
   const target = desktopCompanionProxyTarget(access.endpoint, req.url);
   const request = target.protocol === "https:" ? httpsRequest : httpRequest;
@@ -246,7 +255,7 @@ export function proxyDesktopCompanionApi(req, res, access) {
     remote.pipe(res);
     remote.on("error", () => res.destroy());
   });
-  upstream.setTimeout(30_000, () => upstream.destroy(new Error("The remote computer did not answer")));
+  upstream.setTimeout(desktopCompanionApiTimeoutMs(req.url ?? "", req.method), () => upstream.destroy(new Error("The remote computer did not answer")));
   upstream.on("error", (error) => {
     if (res.headersSent) return res.destroy();
     json(res, 502, { error: error.message || "Could not reach the remote computer" });

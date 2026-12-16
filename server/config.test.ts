@@ -472,6 +472,10 @@ describe("configuration boundaries", () => {
     });
     expect(vpsSshAlias({ vps: { sshAlias: "production-vps" } })).toBe("production-vps");
     expect(vpsSshAlias({ vps: { sshAlias: "-bad" } })).toBeNull();
+    expect(parseConfigPatch({ vps: { browserDataDir: "/home/owner/.openbot" } })).toEqual({ vps: { browserDataDir: "/home/owner/.openbot" } });
+    for (const browserDataDir of ["/", "relative", "/home/../root", "/home/./owner", "/home//owner", "/home/owner/", "/home/owner;id", "/home/owner\n"]) {
+      expect(() => parseConfigPatch({ vps: { browserDataDir } })).toThrow("vps.browserDataDir");
+    }
   });
 
   it("validates browserEngine.attachCdpUrl as a bare CDP port or an http(s)/ws(s) URL, and forwards it only when configured", () => {
@@ -1091,7 +1095,7 @@ describe("Instance CLI override", () => {
   });
 
   it("never persists the credential env instanceConfigs injects", () => {
-    const cfg: AppConfig = {
+    const cfg = parseStoredConfig({
       xai: { key: "SECRET-XAI" },
       box: { token: "SECRET-BOAT" },
       opencodeGo: { apiKey: "SECRET-OCG" },
@@ -1100,7 +1104,8 @@ describe("Instance CLI override", () => {
         grokApi: { driver: "grok" },
         opencode: { driver: "opencodeGo" },
       },
-    };
+    });
+    expect(cfg).not.toHaveProperty("box");
     const set = withInstanceCli(cfg, "claude", "/opt/claude");
     expect(set.ok).toBe(true);
     for (const entry of Object.values(set.config.instances!)) {
@@ -1266,7 +1271,7 @@ describe("saving OpenCode provider keys", () => {
 
 describe("credential env narrowing", () => {
   it("injects each credential only into the driver that consumes it", () => {
-    const cfg: AppConfig = {
+    const cfg = parseStoredConfig({
       xai: { key: "SECRET-XAI" },
       box: { token: "SECRET-BOAT" },
       opencodeGo: { apiKey: "SECRET-OCG" },
@@ -1276,7 +1281,8 @@ describe("credential env narrowing", () => {
         claude: { driver: "claudeAgent" },
         codex: { driver: "codex" },
       },
-    };
+    });
+    expect(cfg).not.toHaveProperty("box");
     const instances = instanceConfigs(cfg);
     expect(instances.grokApi.environment).toEqual({ XAI_API_KEY: "SECRET-XAI" });
     expect(instances.opencode.environment).toEqual({ OPENCODE_API_KEY: "SECRET-OCG" });
@@ -1286,7 +1292,8 @@ describe("credential env narrowing", () => {
   });
 
   it("hands no credential to any default-fleet CLI engine, and the Boat key to none at all", () => {
-    const cfg: AppConfig = { xai: { key: "SECRET-XAI" }, box: { token: "SECRET-BOAT" } };
+    const cfg = parseStoredConfig({ xai: { key: "SECRET-XAI" }, box: { token: "SECRET-BOAT" } });
+    expect(cfg).not.toHaveProperty("box");
     const instances = instanceConfigs(cfg);
     for (const [id, entry] of Object.entries(instances)) {
       if (id === "xaiApi") expect(entry.environment).toEqual({ XAI_API_KEY: "SECRET-XAI" });
@@ -1458,7 +1465,7 @@ describe("credential env preference", () => {
     process.env.OMB_OPENAI_IMAGE_KEY = "env-image";
     const cfg = loadConfig();
     expect(cfg.xai).toEqual({ key: "env-xai", url: "https://api.example.test/v1" });
-    expect(cfg.box).toEqual({ token: "env-box" });
+    expect(cfg).not.toHaveProperty("box");
     expect(cfg.opencodeGo).toEqual({ apiKey: "env-ocg" });
     expect(cfg.tts).toEqual({ key: "env-tts", fishKey: "env-fish", voice: "narrator" });
     expect(cfg.imageGen).toEqual({ key: "env-image" });
@@ -1487,13 +1494,13 @@ describe("credential env preference", () => {
     for (const [name, value] of Object.entries(included)) vi.stubEnv(name, value);
     try {
       const cfg = loadConfig();
-      expect(cfg.box?.token).toBeUndefined();
+      expect(cfg).not.toHaveProperty("box");
       expect(cfg.tts?.key).toBeUndefined();
       expect(cfg.decider?.key).toBeUndefined();
       for (const entry of Object.values(instanceConfigs(cfg))) {
         for (const value of Object.values(entry.environment ?? {})) expect(Object.values(included)).not.toContain(value);
       }
-      saveConfig({ tts: { voice: "chosen" }, box: { token: "" }, decider: { enabled: true, jobs: { roomRouting: true } } });
+      saveConfig({ tts: { voice: "chosen" }, decider: { enabled: true, jobs: { roomRouting: true } } });
       const disk = readFileSync(join(DATA_DIR, "config.json"), "utf8");
       const runtime = JSON.stringify([loadConfig(), instanceConfigs(loadConfig()), persistableInstanceConfigs(loadConfig())]);
       for (const token of [included.OMB_CLOUD_BOAT_TOKEN, included.OMB_CLOUD_VOICE_TOKEN, included.OMB_CLOUD_DECIDER_TOKEN]) {
@@ -1502,7 +1509,8 @@ describe("credential env preference", () => {
       }
       process.env.BOX_TOKEN = "box_own";
       process.env.OMB_TTS_KEY = "sk-own";
-      expect(loadConfig()).toMatchObject({ box: { token: "box_own" }, tts: { key: "sk-own" } });
+      expect(loadConfig()).toMatchObject({ tts: { key: "sk-own" } });
+      expect(loadConfig()).not.toHaveProperty("box");
       expect(JSON.stringify(instanceConfigs(loadConfig()))).not.toContain("box_own");
     } finally {
       vi.unstubAllEnvs();
@@ -1757,7 +1765,6 @@ describe("credential env preference", () => {
     syncCredentialEnv({
       xai: { key: "just-saved" },
       composio: { apiKey: "ak_just_saved" },
-      box: { token: "" },
       profile: { name: "Ada" },
     });
     expect(process.env.XAI_API_KEY).toBe("just-saved");

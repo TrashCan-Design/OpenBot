@@ -117,7 +117,7 @@ class AndroidThreadNavigationTest {
         val hidden = teammate.copy(id = "ghost", name = "Ghost", hidden = true)
         val destination = Destination.Chat(Chat.BotChat(busy).target)
         mount(bot = busy, bots = listOf(busy, teammate, hidden)) {
-            ChatScreen(destination, onResolved = {}, onBack = {}, onOpenComputer = {}, onOpenOverview = {})
+            ChatScreen(destination, onResolved = {}, onBack = {}, onOpenComputer = { _, _ -> }, onOpenOverview = {})
         }
 
         compose.onNode(hasSetTextAction()).performTextInput("ask @")
@@ -153,7 +153,7 @@ class AndroidThreadNavigationTest {
                     destination = destination,
                     onResolved = { navigator.selectTask(destination, it) },
                     onBack = navigator::pop,
-                    onOpenComputer = {},
+                    onOpenComputer = { _, _ -> },
                     onOpenOverview = {},
                     retainsDraft = navigator::retainsChatDraft,
                 )
@@ -213,7 +213,7 @@ class AndroidThreadNavigationTest {
     private fun headerKeepsClearOfTheFace(labelled: Boolean) {
         val destination = Destination.Chat(Chat.BotChat(fixture).target)
         mount {
-            ChatScreen(destination, onResolved = {}, onBack = {}, onOpenComputer = {}, onOpenOverview = {})
+            ChatScreen(destination, onResolved = {}, onBack = {}, onOpenComputer = { _, _ -> }, onOpenOverview = {})
         }
         val face = compose.onNodeWithContentDescription("Open ${fixture.name} settings").getBoundsInRoot()
         val chip = compose.onNodeWithTag(THREADS_CHIP_TAG)
@@ -243,7 +243,7 @@ class AndroidThreadNavigationTest {
             when (val destination = navigator.current) {
                 is Destination.Conversation -> ChatScreen(
                     destination, onResolved = { navigator.selectTask(destination, it) },
-                    onBack = navigator::pop, onOpenComputer = {}, onOpenOverview = {},
+                    onBack = navigator::pop, onOpenComputer = { _, _ -> }, onOpenOverview = {},
                 )
                 else -> RosterScreen(navigator)
             }
@@ -268,7 +268,7 @@ class AndroidThreadNavigationTest {
         }
         val destination = Destination.Chat(ChatTarget.Bot(fixture.id, "second"))
         mount {
-            ChatScreen(destination, onResolved = {}, onBack = {}, onOpenComputer = {}, onOpenOverview = {})
+            ChatScreen(destination, onResolved = {}, onBack = {}, onOpenComputer = { _, _ -> }, onOpenOverview = {})
         }
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText("Before reconnect").fetchSemanticsNodes().isNotEmpty()

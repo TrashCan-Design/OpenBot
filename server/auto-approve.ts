@@ -67,7 +67,7 @@ const ASKS_A_PERSON = new Set(["askuserquestion", "ask_user"]);
 const WEB_SEARCH = new Set(["websearch", "web_search", "web-search", "search_web"]);
 
 function bareToolName(tool: string): string {
-  return tool.replace(/^mcp__[^_]+__/, "").toLowerCase();
+  return tool.replace(/^mcp__[\w.-]+?__/, "").toLowerCase();
 }
 
 /** The decision log's "which rule": `full-access` and `command-allowlist` are user grants, `web-search` Approve for me's own,

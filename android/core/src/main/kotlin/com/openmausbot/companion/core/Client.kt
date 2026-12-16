@@ -13,11 +13,17 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -26,8 +32,11 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
+import okhttp3.CookieJar
 import okhttp3.Callback
 import okhttp3.Dns
 import okhttp3.Headers
@@ -40,6 +49,55 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 
 internal data class ConnectionEndpoint(val baseUrl: HttpUrl, val dns: Dns)
+
+internal fun cloudDesktopJoinUrl(raw: String, base: HttpUrl): String {
+    fun invalid(): Nothing = throw SerializationException("Cloud desktop URL must be HTTPS with a host")
+    if (raw.any { it == '\\' || it <= ' ' || it == '\u007f' }) invalid()
+    val parsed = runCatching { URI(raw) }.getOrNull() ?: invalid()
+    if (parsed.rawUserInfo != null || parsed.port == 0 || parsed.port > 65_535) invalid()
+    if (parsed.isAbsolute) {
+        if (!parsed.scheme.equals("https", ignoreCase = true) || parsed.host.isNullOrEmpty() ||
+            parsed.rawAuthority.orEmpty().endsWith(':')
+        ) invalid()
+        return raw
+    }
+    if (!raw.startsWith("/vps-viewer/") || base.scheme != "https" ||
+        parsed.rawAuthority != null || parsed.rawQuery != null ||
+        !Regex("/vps-viewer/[A-Za-z0-9_-]{32}/vnc\\.html").matches(parsed.rawPath.orEmpty())
+    ) invalid()
+    return base.toUri().resolve(parsed).toASCIIString()
+}
+
+/** A saved device token that may replace pairing only on that connection's authorized routes. */
+class PairingReplacement private constructor(
+    private val token: String,
+    private val routes: Set<Route>,
+) {
+    internal fun tokenFor(connection: Connection): String? {
+        val route = connection.activeEndpoint
+            ?: CompanionEndpoint.direct(connection.host, connection.port, priority = 0)
+            ?: return null
+        return token.takeIf { connection.allowsEndpoint(route) && Route.from(route) in routes }
+    }
+
+    override fun toString(): String = "PairingReplacement(<redacted>)"
+
+    private data class Route(val scheme: String, val host: String, val port: Int) {
+        companion object {
+            fun from(endpoint: CompanionEndpoint): Route = Route(
+                endpoint.baseUrl.scheme.lowercase(), endpoint.host.lowercase(), endpoint.port,
+            )
+        }
+    }
+
+    companion object {
+        internal fun sameRoute(first: CompanionEndpoint, second: CompanionEndpoint): Boolean =
+            Route.from(first) == Route.from(second)
+
+        fun fromSavedConnection(connection: Connection, token: String): PairingReplacement =
+            PairingReplacement(token, connection.orderedEndpoints.map(Route::from).toSet())
+    }
+}
 
 /** The durable pairing result together with the route that actually redeemed it. */
 data class PairingOutcome(
@@ -80,7 +138,7 @@ private fun pairingRouteMessage(
     val advice = when {
         causes.isNotEmpty() -> "Couldn't reach $computer. ${causes.joinToString(" ")}"
         routes.any { it.startsWith("https://", ignoreCase = true) } ->
-            "Couldn't reach $computer. Make sure the computer is awake with OpenMausBot open, then try again."
+            "Couldn't reach $computer. Make sure the computer is awake with OpenBot open, then try again."
         hosts.isNotEmpty() && hosts.all { it.lowercase().trimEnd('.').endsWith(".ts.net") } ->
             "Your phone couldn't reach $computer over Tailscale. Turn on Tailscale on this phone, " +
                 "signed in to the same tailnet as the computer, then try again."
@@ -90,7 +148,7 @@ private fun pairingRouteMessage(
         else ->
             "Your phone couldn't reach $computer on this network. Put the phone on the same Wi-Fi " +
                 "as the computer. If it already is, the computer's firewall may be blocking " +
-                "OpenMausBot: on a Windows PC, set its network to Private. Or open Settings → " +
+                "OpenBot: on a Windows PC, set its network to Private. Or open Settings → " +
                 "Remote access on the computer and sign in so the phone can connect from anywhere."
     }
     return if (routes.isEmpty()) advice else "$advice\nTried: ${routes.joinToString()}"
@@ -103,7 +161,7 @@ class ServerPairingRetryError(cause: IOException) : IOException(
 )
 
 /**
- * The server's public descriptor did not answer as an OpenMausBot server, so the pairing code
+ * The server's public descriptor did not answer as an OpenBot server, so the pairing code
  * never left the phone: the same code and attempt id stay usable once the address, the network
  * or the phone is fixed. The message names the address, since that is what the person can check.
  */
@@ -116,7 +174,7 @@ class ServerAddressError private constructor(
     companion object {
         /** Nothing at the descriptor: something answers at [address], and it is not a server. */
         fun notAServer(address: String, cause: IOException) = ServerAddressError(
-            "$address isn't an OpenMausBot server. Check the address and try again.",
+            "$address isn't an OpenBot server. Check the address and try again.",
             cause,
             notAServer = true,
         )
@@ -217,9 +275,9 @@ class CompanionClient(
      * scoped-IPv6 DNS and the streaming timeouts that took real work to get
      * right — a second copy of that setup would drift.
      */
-    fun browserLive(): BrowserLiveTransport? {
+    fun browserLive(threadId: String? = null): BrowserLiveTransport? {
         val base = endpoint?.baseUrl ?: return null
-        return BrowserLiveTransport(base, token, streamingClient, actionClient, ::ensureServerIdentity)
+        return BrowserLiveTransport(base, token, streamingClient, actionClient, ::ensureServerIdentity, threadId)
     }
 
     /**
@@ -670,7 +728,7 @@ class CompanionClient(
             if (error.serverMessage?.contains(ALREADY_DRAINED, ignoreCase = true) == true) return false
             throw APIError.Status(
                 404,
-                "This computer is too old to take back a queued message. Update OpenMausBot on it.",
+                "This computer is too old to take back a queued message. Update OpenBot on it.",
             )
         }
     }
@@ -878,9 +936,89 @@ class CompanionClient(
         sendUnit(makeRequest("POST", "/api/groups/${segment(groupId)}/interrupt", body = jsonBody("threadId" to threadId)))
     }
 
-    suspend fun cloudDesktop(botId: String): CloudDesktopSession = send(
-        makeRequest("POST", "/api/bots/${segment(botId)}/computer/join"),
-    )
+    suspend fun cloudDesktop(botId: String): CloudDesktopSession {
+        val joinClient = actionClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        val body = send<JsonObject>(makeRequest("POST", "/api/bots/${segment(botId)}/computer/join"), joinClient)
+        return try {
+            val raw = body["joinUrl"] as? JsonPrimitive
+            if (raw == null || !raw.isString) throw SerializationException("Missing cloud desktop URL")
+            val base = endpoint?.baseUrl ?: throw APIError.BadUrl
+            CompanionJson.decodeFromJsonElement<CloudDesktopSession>(JsonObject(body + (
+                "joinUrl" to JsonPrimitive(cloudDesktopJoinUrl(raw.content, base))
+            )))
+        } catch (error: SerializationException) {
+            throw APIError.Transport("The computer sent something this app couldn't read.", error)
+        }
+    }
+
+    internal suspend fun desktopViewer(
+        botId: String,
+        threadId: String,
+        localVm: Boolean,
+        current: () -> Boolean,
+    ): ViewerHandle {
+        val lease = UUID.randomUUID().toString()
+        val query = listOf("threadId" to threadId)
+        val desktopClient = actionClient.newBuilder().followRedirects(false).followSslRedirects(false).cookieJar(CookieJar.NO_COOKIES).build()
+        var viewerId: String? = null
+        var leaseRequested = false
+        suspend fun control(action: String): JsonObject = send(makeRequest("POST", "/api/bots/${segment(botId)}/computer/control", query,
+            body = jsonBody("action" to action, "controlLeaseId" to lease)), desktopClient)
+        suspend fun cleanup() {
+            try {
+                viewerId?.let { id ->
+                    send<JsonObject>(makeRequest("POST", "/api/bots/${segment(botId)}/computer/viewer-close",
+                        query + ("viewerId" to id), body = jsonBody()), desktopClient)
+                }
+            } finally { control("release") }
+        }
+        fun requireCurrent() {
+            if (!current()) throw APIError.Transport("The computer changed while the desktop was opening.")
+        }
+        try {
+            currentCoroutineContext().ensureActive()
+            requireCurrent()
+            leaseRequested = true
+            val owned = control("take")["owned"]?.jsonPrimitive?.takeUnless { it.isString }?.booleanOrNull == true
+            if (!owned) throw APIError.Status(409, "Another viewer holds this computer.")
+            currentCoroutineContext().ensureActive()
+            requireCurrent()
+            val renewed = control("renew")["owned"]?.jsonPrimitive?.takeUnless { it.isString }?.booleanOrNull == true
+            if (!renewed) throw APIError.Status(409, "The desktop control lease expired before joining.")
+            currentCoroutineContext().ensureActive()
+            requireCurrent()
+            val surface = if (localVm) "local-computer" else "computer"
+            val body = send<JsonObject>(makeRequest("POST", "/api/bots/${segment(botId)}/$surface/join",
+                query + ("controlLeaseId" to lease), body = jsonBody()), desktopClient)
+            viewerId = runCatching { body["viewer"]?.jsonObject?.get("id")?.jsonPrimitive?.content }.getOrNull()
+                ?.takeIf { Regex("[A-Za-z0-9_-]{32}").matches(it) }
+            val destination = try { ViewerHandle.destination(body) }
+                catch (error: Exception) { throw APIError.Transport("The computer sent an invalid desktop viewer.", error) }
+            if (destination is ViewerHandle.Destination.Relay && endpoint?.baseUrl?.scheme != "https") {
+                throw APIError.Transport("Authenticated desktop viewing requires HTTPS on the paired computer.")
+            }
+            currentCoroutineContext().ensureActive()
+            requireCurrent()
+            return ViewerHandle(botId, threadId, connection.id, lease, destination, current,
+                request = { path ->
+                    runBlocking { ensureServerIdentity() }
+                    requireCurrent()
+                    desktopClient.newCall(makeRequest("GET", path))
+                },
+                connect = { path, listener ->
+                    runBlocking { ensureServerIdentity() }
+                    requireCurrent()
+                    desktopClient.newWebSocket(makeRequest("GET", path), listener)
+                },
+                cleanup = { cleanup() }, leaseHolds = {
+                    ensureServerIdentity()
+                    current() && control("renew")["owned"]?.jsonPrimitive?.takeUnless { it.isString }?.booleanOrNull == true
+                })
+        } catch (error: Throwable) {
+            if (leaseRequested) withContext(NonCancellable) { runCatching { cleanup() } }
+            throw error
+        }
+    }
 
     // ── Live calls ──
     // The phone holds its own WebRTC audio to OpenAI; the Mac creates the
@@ -1288,9 +1426,17 @@ class CompanionClient(
             connection: Connection,
             credential: String,
             deviceName: String,
+            pairRequestId: String?,
+            httpClient: OkHttpClient,
+        ): PairResponse = pair(connection, credential, deviceName, pairRequestId, client = httpClient)
+
+        suspend fun pair(
+            connection: Connection,
+            credential: String,
+            deviceName: String,
             pairRequestId: String? = null,
+            replacesToken: PairingReplacement? = null,
             client: OkHttpClient = OkHttpClient(),
-            replacesToken: String? = null,
         ): PairResponse {
             val field = if (credential.length == 6 && credential.all { it in '0'..'9' }) {
                 "code"
@@ -1302,10 +1448,12 @@ class CompanionClient(
                 add(field to credential)
                 add("deviceName" to deviceName)
                 pairRequestId?.let { add("pairRequestId" to it) }
-                replacesToken?.let { add("replacesToken" to it) }
+                replacesToken?.tokenFor(connection)?.let { add("replacesToken" to it) }
             }
             val pairClient = client.newBuilder()
                 .dns(companion.endpoint?.dns ?: client.dns)
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .callTimeout(PAIR_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .connectTimeout(PAIR_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .readTimeout(PAIR_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -1342,15 +1490,24 @@ class CompanionClient(
          * Identify every route the invite permits ([Connection.pairingEndpoints]) before
          * presenting the one-time credential. Probes run together, but the advertised order wins
          * rather than response speed, and only the first route that identifies itself as
-         * OpenMausBot receives the credential.
+         * OpenBot receives the credential.
          */
         suspend fun pairFirstReachable(
             connection: Connection,
             credential: String,
             deviceName: String,
+            pairRequestId: String,
+            httpClient: OkHttpClient,
+        ): PairingOutcome = pairFirstReachable(connection, credential, deviceName, pairRequestId, client = httpClient)
+
+        suspend fun pairFirstReachable(
+            connection: Connection,
+            credential: String,
+            deviceName: String,
             pairRequestId: String = UUID.randomUUID().toString(),
+            replacesToken: PairingReplacement? = null,
             client: OkHttpClient = OkHttpClient(),
-            replacesToken: String? = null,
+            replacementForRoute: suspend (Connection) -> PairingReplacement? = { replacesToken },
         ): PairingOutcome {
             val endpoints = connection.pairingEndpoints
             val attemptedRoutes = endpoints.map(CompanionEndpoint::url)
@@ -1363,13 +1520,15 @@ class CompanionClient(
                 val winnerIndex = firstHealthy(remaining, client, failures)
                     ?: throw unreachable()
                 val (route, winner) = remaining.removeAt(winnerIndex)
+                val replacement = replacementForRoute(winner)
+                currentCoroutineContext().ensureActive()
                 try {
                     val response = pair(
                         connection = winner,
                         credential = credential,
                         deviceName = deviceName,
                         pairRequestId = pairRequestId,
-                        replacesToken = replacesToken,
+                        replacesToken = replacement,
                         client = client,
                     )
                     return PairingOutcome(response, winner)
@@ -1415,11 +1574,13 @@ class CompanionClient(
             }
         }
 
-        /** Null when [connection] identified itself as OpenMausBot; otherwise why it did not. */
+        /** Null when [connection] identified itself as OpenBot; otherwise why it did not. */
         private suspend fun probeFailure(connection: Connection, client: OkHttpClient): Throwable? {
             val companion = CompanionClient(connection, token = null, baseClient = client)
             val probeClient = client.newBuilder()
                 .dns(companion.endpoint?.dns ?: client.dns)
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .callTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .connectTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .readTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -1433,7 +1594,7 @@ class CompanionClient(
                 if (identity.app == "openbot" || identity.app == "openmausbot") {
                     null
                 } else {
-                    APIError.Transport("Something other than OpenMausBot answers at ${connection.displayAddress}.")
+                    APIError.Transport("Something other than OpenBot answers at ${connection.displayAddress}.")
                 }
             } catch (error: CancellationException) {
                 throw error

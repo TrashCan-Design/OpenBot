@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { ExternalLink, KeyRound, Loader2, LockKeyhole, RefreshCw, X } from "lucide-react";
 
-import { CUSTOM_SECRET_TARGET, credentialResumeOutcome, credentialSaveRequest, desktopCredentialSlot, isConfigCredentialTarget } from "../../shared/credential-request";
+import { CUSTOM_SECRET_TARGET, credentialResumeOutcome, credentialSaveRequest, desktopCredentialSlot, isConfigCredentialTarget, isCredentialTargetId } from "../../shared/credential-request";
 import { credentialProvider } from "@/lib/analytics-allowlist";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
@@ -146,6 +146,16 @@ export function SecretRequestCard({
       body: JSON.stringify({ threadId }),
     }).catch(() => {});
   };
+
+  if (!custom && !isCredentialTargetId(secret.target)) {
+    return (
+      <AskSettledLine icon={<X size={13} />} ariaLabel={secret.label} action={!secret.dismissed && !secret.provided
+        ? <button type="button" onClick={dismiss} className={ASK_QUIET_BUTTON}>{t("notice.dismiss")}</button>
+        : undefined}>
+        <span>{secret.label} · {t("model.simple.unavailable")}</span>
+      </AskSettledLine>
+    );
+  }
 
   if (superseded) {
     return (

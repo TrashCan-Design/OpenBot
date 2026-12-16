@@ -215,6 +215,12 @@
           linger window above does not attempt.
         -->
         <service
+            android:name=".browser.DesktopViewerService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice"
+            android:stopWithTask="false" />
+
+        <service
             android:name=".lifecycle.AlwaysOnConnectionService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice"

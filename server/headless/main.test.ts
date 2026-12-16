@@ -17,6 +17,26 @@ function capture() {
 }
 
 describe("the headless command line", () => {
+  it("checks the primary descriptor and only falls back when that endpoint is absent", async () => {
+    for (const status of [200, 404, 403]) {
+      const { io, out } = capture();
+      const paths: string[] = [];
+      const request = vi.fn(async (path: string) => {
+        paths.push(path);
+        if (path === "/.well-known/openbot/environment" && status !== 200) throw Object.assign(new Error("descriptor refused"), { status });
+        if (path.includes("/.well-known/")) return { version: "0.1.144", capabilities: { jobs: true } };
+        return {};
+      });
+      const callTool = vi.fn(async (name: string) => name === "get_system_health"
+        ? { app: "openbot" }
+        : { instances: [{ instanceId: "fixture", snapshot: { state: "available" } }] });
+      expect(await runHeadless(["doctor", "--json"], { io, env: { OPENBOT_URL: "http://127.0.0.1:19999" }, request: request as any, callTool: callTool as any })).toBe(0);
+      expect(paths).toContain("/.well-known/openbot/environment");
+      expect(paths.includes("/.well-known/openmausbot/environment")).toBe(status === 404);
+      expect(JSON.parse(out[0]!).server !== null).toBe(status !== 403);
+    }
+  });
+
   it("prints exactly one JSON document with --json, a failure included", async () => {
     const { io, out, err } = capture();
     const code = await runHeadless(["send", "--bot", "b1", "--json"], { io, env: {} });

@@ -5,7 +5,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
-import { createServer, type Server } from "node:net";
 
 const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }));
 vi.mock("node:child_process", async () => ({
@@ -80,6 +79,7 @@ function fixture({
   mounts = false,
   publicPorts = false,
   publishAllPorts = false,
+  actualPorts,
   deviceRequests = false,
   networkMode = "default",
   containerImageId = IMAGE_ID,
@@ -110,6 +110,7 @@ function fixture({
   mounts?: boolean;
   publicPorts?: boolean;
   publishAllPorts?: boolean;
+  actualPorts?: Record<string, unknown[] | null>;
   deviceRequests?: boolean;
   networkMode?: string;
   containerImageId?: string;
@@ -210,6 +211,7 @@ function fixture({
             ...hostConfig,
           },
           NetworkSettings: {
+            Ports: actualPorts,
             Networks: { [networkMode === "default" ? "bridge" : networkMode]: { IPAddress: "172.17.0.5" } },
           },
           Mounts: mounts ? [{ Source: "/host", Destination: "/container" }] : [],
@@ -406,6 +408,11 @@ describe("VPS computer", () => {
     const publicPorts = await vpsComputerStatus(CONFIG, BOT_ID, fixture({ publicPorts: true }).runner);
     expect(publicPorts.ready).toBe(false);
     expect(publicPorts.network).toBe("unsafe");
+
+    const actualPublished = await vpsComputerStatus(CONFIG, BOT_ID, fixture({ actualPorts: { "6901/tcp": [{ HostIp: "127.0.0.1", HostPort: "45000" }] } }).runner);
+    expect(actualPublished.ready).toBe(false); expect(actualPublished.network).toBe("unsafe");
+    const exposedOnly = await vpsComputerStatus(CONFIG, BOT_ID, fixture({ actualPorts: { "6901/tcp": null } }).runner);
+    expect(exposedOnly.network).toBe("private");
 
     const publishedAll = await vpsComputerStatus(CONFIG, BOT_ID, fixture({ publishAllPorts: true }).runner);
     expect(publishedAll.ready).toBe(false);
@@ -699,9 +706,9 @@ describe("VPS computer", () => {
     const transfer = fake.calls.find(({ args }) => args.includes("openbot-preview"))!.args;
     expect(transfer.slice(2)).toEqual([
       "exec", "-u", "cua", "-e", "HOME=/home/cua", CONTAINER_ID,
-      "sh", "-c", expect.stringContaining('quality=70'), "openbot-preview", "/tmp/openbot-vps-preview.png",
+      "sh", "-c", expect.stringContaining('quality=75'), "openbot-preview", "/tmp/openbot-vps-preview.png",
     ]);
-    expect(transfer[transfer.indexOf("-c") + 1]).toContain("image.thumbnail((1280, 1280))");
+    expect(transfer[transfer.indexOf("-c") + 1]).toContain("image.thumbnail((1280, 720))");
     expect(fake.calls.some(({ args }) => args.includes("rm") && args.includes("-f"))).toBe(true);
 
     await expect(vpsComputerScreenshot(CONFIG, BOT_ID, fixture({ screenshotValid: false }).runner)).rejects.toThrow(/incomplete/);
@@ -711,7 +718,20 @@ describe("VPS computer", () => {
     expect(failedCapture.calls.some(({ args }) => args.includes("rm") && args.includes("-f"))).toBe(true);
   });
 
-  it.skipIf(!hasPillow)("transfers real JPEG previews at quality 70, within 1280px without upscaling", async () => {
+  it("strips the JPEG transfer prefix before validating or returning frame bytes", async () => {
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.alloc(600), Buffer.from([0xff, 0xd9])]);
+    const fake = fixture();
+    const capture = (image: Buffer): VpsCommandRunner => async (args, options) => args.includes("openbot-preview")
+      ? { stdout: `jpeg:${image.toString("base64")}`, stderr: "" }
+      : fake.runner(args, options);
+    const frame = await vpsComputerScreenshot(CONFIG, BOT_ID, capture(jpeg));
+    expect(frame).toEqual({ png: jpeg.toString("base64"), format: "jpeg" });
+    expect(Buffer.from(frame.png, "base64").equals(jpeg)).toBe(true);
+    await expect(vpsComputerScreenshot(CONFIG, BOT_ID, capture(jpeg.subarray(0, -2)))).rejects.toMatchObject({ status: 502 });
+    expect(fake.calls.filter(({ args }) => args.includes("rm") && args.includes("-f"))).toHaveLength(2);
+  });
+
+  it.skipIf(!hasPillow)("transfers real prefixed JPEG previews at quality 75, within 1280x720 without upscaling", async () => {
     const fake = fixture();
     await vpsComputerScreenshot(CONFIG, BOT_ID, fake.runner);
     const transfer = fake.calls.find(({ args }) => args.includes("openbot-preview"))!.args;
@@ -719,28 +739,29 @@ describe("VPS computer", () => {
     const script = transfer[transfer.indexOf("-c") + 1].replace("/opt/venv/bin/python", "python3");
     const scratch = mkdtempSync(join(tmpdir(), "omb-vps-preview-image-"));
     try {
-      for (const [width, height, expected] of [[2560, 1600, [1280, 800]], [1600, 2560, [800, 1280]], [320, 200, [320, 200]]] as const) {
+      for (const [width, height, expected] of [[2560, 1600, [1152, 720]], [1600, 2560, [450, 720]], [320, 200, [320, 200]]] as const) {
         const original = execFileSync("python3", ["-I", "-c", `from PIL import Image; import sys; Image.effect_noise((${width}, ${height}), 64).convert("RGBA").save(sys.stdout.buffer, format="PNG")`], { maxBuffer: 32 * 1024 * 1024 });
         const path = join(scratch, "preview.png");
         writeFileSync(path, original);
         const encoded = execFileSync("sh", ["-c", script, "openbot-preview", path], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
-        const jpeg = Buffer.from(encoded, "base64");
+        expect(encoded.startsWith("jpeg:")).toBe(true);
+        const jpeg = Buffer.from(encoded.slice(5), "base64");
         const decoded = execFileSync("python3", ["-I", "-c", [
           "from PIL import Image",
           "import io, json, sys",
           "image = Image.open(io.BytesIO(sys.stdin.buffer.read()))",
           "image.load()",
           "reference = io.BytesIO()",
-          "Image.new('RGB', (1, 1)).save(reference, format='JPEG', quality=70)",
-          "print(json.dumps(dict(format=image.format, size=image.size, mode=image.mode, quality70=image.quantization == Image.open(reference).quantization)))",
+          "Image.new('RGB', (1, 1)).save(reference, format='JPEG', quality=75)",
+          "print(json.dumps(dict(format=image.format, size=image.size, mode=image.mode, quality75=image.quantization == Image.open(reference).quantization)))",
         ].join("\n")], { input: jpeg, encoding: "utf8" });
-        expect(JSON.parse(decoded)).toEqual({ format: "JPEG", size: expected, mode: "RGB", quality70: true });
+        expect(JSON.parse(decoded)).toEqual({ format: "JPEG", size: expected, mode: "RGB", quality75: true });
         expect(jpeg.length).toBeLessThan(original.length / 2);
         expect(readFileSync(path).equals(original)).toBe(true);
         const frame = await vpsComputerScreenshot(CONFIG, BOT_ID, async (args, options) => args.includes("openbot-preview")
           ? { stdout: encoded, stderr: "" }
           : fake.runner(args, options));
-        expect(frame).toEqual({ png: encoded, format: "jpeg" });
+        expect(frame).toEqual({ png: encoded.slice(5), format: "jpeg" });
       }
     } finally { rmSync(scratch, { recursive: true, force: true }); }
   });
@@ -1228,114 +1249,75 @@ describe("VPS computer", () => {
   });
 });
 
-// A real loopback listener stands in for SSH; no host or remote daemon is used.
-describe("remote desktop tunnel ownership", () => {
-  async function openFixture() {
-    let server: Server | undefined;
-    const child = Object.assign(new EventEmitter(), {
-      exitCode: null as number | null, killed: false, stderr: new PassThrough(),
-      kill: vi.fn(() => { child.killed = true; server?.close(); child.emit("close", 0); return true; }),
-    });
-    spawnMock.mockImplementation((_binary, args: string[]) => {
-      const port = Number(args[args.indexOf("-L") + 1].split(":")[1]);
-      server = createServer(socket => socket.end()).listen(port, "127.0.0.1");
-      return child;
-    });
-    const runner = fixture().runner;
+describe("private VPS desktop bridge ownership", () => {
+  it("retains multiple tabs and reclaims only the unused endpoint after reconnect grace", async () => {
+    await vpsComputerJoin(CONFIG, BOT_ID, fixture().runner, true);
+    const connection = (await vpsDesktopConnection(BOT_ID))!; expect(connection.password).toBeTruthy();
     try {
-      await vpsComputerJoin(CONFIG, BOT_ID, runner, true);
-      return { child, runner };
-    } catch (error) { child.kill(); throw error; }
-  }
-
-  it("retains multiple tabs, survives reconnect, then reclaims the idle tunnel", async () => {
-    const { child } = await openFixture();
-    try {
-      const connection = vpsDesktopConnection(BOT_ID)!;
-      expect(connection.password).toBeTruthy();
-      const first = connection.retain();
-      const second = connection.retain();
+      const secondConnection = (await vpsDesktopConnection(BOT_ID))!;
+      const first = connection.retain(), second = secondConnection.retain();
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      first(); first();
-      await vi.advanceTimersByTimeAsync(30_001);
-      expect(child.killed).toBe(false);
-      second();
-      await vi.advanceTimersByTimeAsync(15_000);
-      const reconnected = connection.retain();
-      await vi.advanceTimersByTimeAsync(30_001);
-      expect(connection.live()).toBe(true);
-      reconnected();
-      await vi.advanceTimersByTimeAsync(30_001);
-      expect(child.kill).toHaveBeenCalledTimes(1);
-      expect(connection.live()).toBe(false);
-      expect(vpsDesktopConnection(BOT_ID)).toBeUndefined();
-    } finally { closeAllVpsDesktopTunnels(); vi.useRealTimers(); }
+      first(); first(); await vi.advanceTimersByTimeAsync(30_001); expect(connection.live()).toBe(false); expect(secondConnection.live()).toBe(true);
+      second(); await vi.advanceTimersByTimeAsync(15_000); const fresh = (await vpsDesktopConnection(BOT_ID))!, reconnected = fresh.retain();
+      await vi.advanceTimersByTimeAsync(30_001); expect(fresh.live()).toBe(true);
+      reconnected(); await vi.advanceTimersByTimeAsync(30_001); expect(fresh.live()).toBe(false);
+      expect(await vpsDesktopConnection(BOT_ID)).toBeUndefined();
+    } finally { vi.useRealTimers(); await closeAllVpsDesktopTunnels(); }
   });
 
-  it("does not close a native owner's tunnel when a remote tab leaves", async () => {
-    const { child, runner } = await openFixture();
+  it("keeps remote tabs when the native owner closes and native use when a remote tab leaves", async () => {
+    const runner = fixture().runner; await vpsComputerJoin(CONFIG, BOT_ID, runner, true);
+    const connection = (await vpsDesktopConnection(BOT_ID))!, release = connection.retain();
     try {
-      const release = vpsDesktopConnection(BOT_ID)!.retain();
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const native = await vpsComputerJoin(CONFIG, BOT_ID, runner);
-      expect(native.joinUrl).toMatch(/^http:\/\/127\.0\.0\.1:/);
-      release();
-      await vi.advanceTimersByTimeAsync(30_001);
-      expect(child.killed).toBe(false);
-      closeAllVpsDesktopTunnels();
-      expect(child.kill).toHaveBeenCalledTimes(1);
-    } finally { closeAllVpsDesktopTunnels(); vi.useRealTimers(); }
-  });
-  it("keeps remote tabs connected when the native viewer closes", async () => {
-    const { child, runner } = await openFixture();
-    try {
-      const release = vpsDesktopConnection(BOT_ID)!.retain();
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      await vpsComputerJoin(CONFIG, BOT_ID, runner);
-      expect(closeVpsDesktopTunnel(BOT_ID)).toEqual({ closed: false });
-      expect(child.killed).toBe(false);
-      release();
-      await vi.advanceTimersByTimeAsync(30_001);
-      expect(child.kill).toHaveBeenCalledTimes(1);
-    } finally { closeAllVpsDesktopTunnels(); vi.useRealTimers(); }
+      await vpsComputerJoin(CONFIG, BOT_ID, runner); release();
+      await vi.advanceTimersByTimeAsync(30_001); const fresh = (await vpsDesktopConnection(BOT_ID))!; expect(fresh.live()).toBe(true);
+      const remote = fresh.retain(); expect(closeVpsDesktopTunnel(BOT_ID)).toEqual({ closed: false });
+      expect(fresh.live()).toBe(true); remote(); await vi.advanceTimersByTimeAsync(30_001); expect(fresh.live()).toBe(false);
+    } finally { vi.useRealTimers(); await closeAllVpsDesktopTunnels(); }
   });
 
-  it("reuses the winning live tunnel and kills the redundant ssh child on concurrent joins", async () => {
-    const children: Array<EventEmitter & { exitCode: number | null; killed: boolean; stderr: PassThrough; kill: ReturnType<typeof vi.fn> }> = [];
-    const servers: Server[] = [];
-    spawnMock.mockImplementation((_binary, args: string[]) => {
-      const port = Number(args[args.indexOf("-L") + 1].split(":")[1]);
-      const child = Object.assign(new EventEmitter(), {
-        exitCode: null as number | null, killed: false, stderr: new PassThrough(),
-        kill: vi.fn(() => { child.killed = true; server.close(); child.emit("close", 0); return true; }),
-      });
-      const server = createServer(socket => socket.end()).listen(port, "127.0.0.1");
-      children.push(child);
-      servers.push(server);
-      return child;
-    });
-    const fake = fixture();
-    let releaseFirst!: () => void;
-    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
-    let inspections = 0;
-    const racingRunner: VpsCommandRunner = async (args, options) => {
-      if (args[2] === "inspect" && ++inspections === 1) await firstGate;
-      return fake.runner(args, options);
-    };
+  it("reinspects before reuse and revokes an endpoint when alias, immutable guest or caller authority changes", async () => {
+    const cfg = { vps: { sshAlias: "first-vps" } }, first = fixture(); let authorized = true;
+    const current = () => { if (!authorized) throw new Error("viewer revoked"); };
     try {
-      const a = vpsComputerJoin(CONFIG, BOT_ID, racingRunner, true);
-      const b = vpsComputerJoin(CONFIG, BOT_ID, racingRunner, false);
-      const winner = await b;
-      releaseFirst();
-      const loser = await a;
-      expect(loser).toEqual(winner);
-      expect(children).toHaveLength(2);
-      expect(children[0]!.killed).toBe(false);
-      expect(children[1]!.killed).toBe(true);
-    } finally {
-      closeAllVpsDesktopTunnels();
-      for (const server of servers) server.close();
-      spawnMock.mockReset();
-    }
+      await vpsComputerJoin(cfg, BOT_ID, first.runner, true, current); const old = (await vpsDesktopConnection(BOT_ID, current))!;
+      const inspected = first.calls.filter(call => call.args[2] === "inspect").length;
+      await vpsComputerJoin(cfg, BOT_ID, first.runner, true, current);
+      expect(first.calls.filter(call => call.args[2] === "inspect").length).toBeGreaterThan(inspected);
+      cfg.vps.sshAlias = "second-vps"; expect(old.live()).toBe(false);
+      await vpsComputerJoin(cfg, BOT_ID, first.runner, true, current); const next = (await vpsDesktopConnection(BOT_ID, current))!;
+      expect(old.live()).toBe(false); expect(next.live()).toBe(true);
+      await vpsComputerJoin(cfg, BOT_ID, fixture({ containerId: "f".repeat(64) }).runner, true, current);
+      expect(next.live()).toBe(false); const latest = (await vpsDesktopConnection(BOT_ID, current))!;
+      authorized = false; expect(latest.live()).toBe(false); expect(() => latest.retain()).toThrow("revoked");
+    } finally { await closeAllVpsDesktopTunnels(); }
   });
+
+  it("concurrent joins retain one inspected immutable endpoint", async () => {
+    const fake = fixture(); let release!: () => void, inspections = 0;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const runner: VpsCommandRunner = async (args, options) => { if (args[2] === "inspect" && ++inspections === 1) await gate; return fake.runner(args, options); };
+    try {
+      const first = vpsComputerJoin(CONFIG, BOT_ID, runner, true), second = vpsComputerJoin(CONFIG, BOT_ID, runner, false);
+      const winner = await second; release(); expect(await first).toEqual(winner);
+      expect((await vpsDesktopConnection(BOT_ID))?.live()).toBe(true);
+    } finally { release(); await closeAllVpsDesktopTunnels(); }
+  });
+});
+
+it("ends join publication independently from each later viewer lease", async () => {
+  let publishing = true, firstLease = true, secondLease = true;
+  const publish = () => { if (!publishing) throw new Error("HTTP response ended"); };
+  const firstCurrent = () => { if (!firstLease) throw new Error("first lease ended"); };
+  const secondCurrent = () => { if (!secondLease) throw new Error("second lease ended"); };
+  try {
+    await vpsComputerJoin(CONFIG, BOT_ID, fixture().runner, true, publish, () => {}); publishing = false;
+    const first = (await vpsDesktopConnection(BOT_ID, firstCurrent))!, releaseFirst = first.retain();
+    expect(first.live()).toBe(true);
+    firstLease = false;
+    const second = (await vpsDesktopConnection(BOT_ID, secondCurrent))!, releaseSecond = second.retain();
+    expect(first.live()).toBe(false); expect(second.live()).toBe(true);
+    releaseFirst(); expect(second.live()).toBe(true); secondLease = false; expect(second.live()).toBe(false); releaseSecond();
+  } finally { await closeAllVpsDesktopTunnels(); }
 });

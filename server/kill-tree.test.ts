@@ -96,6 +96,7 @@ describe("killCliTree", () => {
     let helper = 0;
     try {
       helper = await reportedPid(parent.stdout);
+      expect(alive(helper)).toBe(true);
       captureCliTree(parent);
       if (exitFirst) {
         const closed = once(parent, "close");
@@ -103,12 +104,7 @@ describe("killCliTree", () => {
         await closed;
       }
       await expect(killCliTree(parent, 80)).resolves.toBe(true);
-      let running = false;
-      try {
-        const stat = readFileSync(`/proc/${helper}/stat`, "utf8");
-        running = !["Z", "X"].includes(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0]!);
-      } catch {}
-      expect(running).toBe(false);
+      expect(alive(helper)).toBe(false);
     } finally {
       await killCliTree(parent, 0);
       if (helper && alive(helper)) {

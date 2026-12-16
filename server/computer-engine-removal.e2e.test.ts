@@ -268,7 +268,7 @@ describe("removing the Computer engine", () => {
     expect(await server.send(starter.id, main, "Take a screenshot of the cloud computer.")).toBe(202);
     const cloudTurn = await server.control(["wait", "--bot", starter.id, "--task", main, "--timeout", "30"]);
     expect(cloudTurn.status, JSON.stringify(cloudTurn)).toBe("failed");
-    expect(await server.lines(main)).toContain("error: Cloud desktops can't start right now. It isn't anything you did. Try again.");
+    expect(await server.lines(main)).toContain("error: Managed cloud computers are unavailable. Choose VPS, Local VM, or this computer. Open Settings → Computers to choose a supported computer.");
     expect(existsSync(server.dumpFile)).toBe(false);
     expect(boxesCreated).toBe(0);
     expect(boatCalls).toBe(0);

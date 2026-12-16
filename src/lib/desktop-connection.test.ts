@@ -53,6 +53,27 @@ afterEach(() => {
 });
 
 describe("connecting to a desktop", () => {
+  it("renews a standalone viewer's captured lease and disconnects when it expires without taking control", async () => {
+    vi.useFakeTimers(); const on = events(), lease = "owned-lease-0123456789";
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => new Response(JSON.stringify(init?.method === "POST" && url.includes("/computer/control") ? { owned: false } : { password: "fixture" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    await connectDesktop(document.createElement("div"), "local/shared", { botId: "scout", threadId: "actual-thread", controlLeaseId: lease, renewLease: true, signal: new AbortController().signal, events: on });
+    clients[0]!.emit("connect");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(fetch).toHaveBeenLastCalledWith("/api/bots/scout/computer/control?threadId=actual-thread", expect.objectContaining({ body: JSON.stringify({ action: "renew", controlLeaseId: lease }) }));
+    expect(clients[0]!.disconnected).toBe(1); expect(on.disconnected).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("binds metadata, tunnel join and the RFB socket to the captured control lease", async () => {
+    const lease = "captured-lease-0123456789";
+    await connectDesktop(document.createElement("div"), "vps/scout", { botId: "scout", controlLeaseId: lease, threadId: "thread", signal: new AbortController().signal, events: events() });
+    const query = `botId=scout&controlLeaseId=${lease}&threadId=thread`;
+    expect(asked).toEqual([`POST /api/bots/scout/computer/join?threadId=thread&controlLeaseId=${lease}`, `GET /api/desktop-viewer/vps/scout?${query}`]);
+    expect(clients[0]!.url).toBe(`ws://${location.host}/api/desktop-viewer/vps/scout/websockify?${query}`);
+  });
+
   it("speaks RFB through the app's own proxy, never the VM's page", async () => {
     const on = events();
     await connectDesktop(document.createElement("div"), `local/bot-${"a".repeat(64)}`, { signal: new AbortController().signal, events: on });

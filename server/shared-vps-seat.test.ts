@@ -344,3 +344,37 @@ describe("shared VPS desktop ownership", () => {
     seat.close();
   });
 });
+
+it("observing a shared lease does not extend it, while explicit renewal never retakes or releases another owner", async () => {
+  vi.useFakeTimers(); const resources = new TurnResources(), seat = new SharedVpsSeat(resources, new ComputerControl());
+  const signal = new AbortController().signal;
+  try {
+    await seat.take(alias, person, undefined, "one");
+    vi.advanceTimersByTime(9 * 60_000);
+    expect((await seat.respond(alias, "check", person, "one", false, () => false, signal, () => true, true))?.body.owned).toBe(true);
+    vi.advanceTimersByTime(60_001); expect(seat.owns(alias, person, "one")).toBe(false);
+    expect((await seat.respond(alias, "renew", person, "one", false, () => false, signal))?.body.owned).toBe(false);
+    expect(resources.holder(resource)).toBeUndefined();
+    await seat.take(alias, "new-lease", undefined, "two");
+    expect((await seat.respond(alias, "renew", person, "one", false, () => false, signal))?.body.owned).toBe(false);
+    expect((await seat.respond(alias, "release", undefined, "two", false, () => false, signal))?.status).toBe(400);
+    expect((await seat.respond(alias, "release", person, "one", false, () => false, signal))?.body.released).toBe(false);
+    expect(seat.owns(alias, "new-lease", "two")).toBe(true);
+    expect((await seat.respond(alias, "release", "new-lease", "two", false, () => false, signal))?.body.released).toBe(true);
+  } finally { seat.close(); vi.useRealTimers(); }
+});
+
+it("bounds explicit shared renewals to sixty seconds while legacy checks still touch their ten-minute lease", async () => {
+  vi.useFakeTimers(); const resources = new TurnResources(), seat = new SharedVpsSeat(resources, new ComputerControl());
+  const signal = new AbortController().signal;
+  try {
+    await seat.take(alias, person, undefined, "one"); vi.advanceTimersByTime(9 * 60_000);
+    expect((await seat.respond(alias, "check", person, "one", false, () => false, signal))?.body.owned).toBe(true);
+    vi.advanceTimersByTime(9 * 60_000); expect(seat.owns(alias, person, "one")).toBe(true);
+    expect((await seat.respond(alias, "renew", person, "one", false, () => false, signal))?.body.owned).toBe(true);
+    vi.advanceTimersByTime(30_000); seat.touchCurrent(alias);
+    vi.advanceTimersByTime(29_000); expect(seat.owns(alias, person, "one")).toBe(true);
+    expect((await seat.respond(alias, "check", person, "one", false, () => false, signal, () => true, true))?.body.owned).toBe(true);
+    vi.advanceTimersByTime(1001); expect(seat.owns(alias, person, "one")).toBe(false); expect(resources.holder(resource)).toBeUndefined();
+  } finally { seat.close(); vi.useRealTimers(); }
+});

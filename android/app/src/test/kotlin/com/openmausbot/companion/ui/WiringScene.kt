@@ -148,7 +148,7 @@ internal class WiringScene(
         requestPermissions = {},
         openAppSettings = {},
         shareTranscript = { _, _ -> null },
-        openCloudDesktop = { null },
+        openDesktop = { null },
         shareInbox = ShareInbox(),
         alwaysOnEnabled = MutableStateFlow(false),
         onToggleAlwaysOn = {},

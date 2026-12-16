@@ -2,7 +2,7 @@
 // config.ts so the lists can grow (one name per engine) without that file growing with them.
 
 /** Workspace credential env names; spawned engine CLIs must never inherit them. */
-export const WORKSPACE_CREDENTIAL_ENV = [
+const LEGACY_WORKSPACE_CREDENTIAL_ENV = [
   "XAI_API_KEY",
   "MISTRAL_API_KEY",
   "CEREBRAS_API_KEY",
@@ -39,20 +39,33 @@ export const WORKSPACE_CREDENTIAL_ENV = [
   "OMB_BROWSER_CONNECTION", "OMB_USER_DATA", "OMB_BOAT_API",
 ] as const;
 
+export const WORKSPACE_CREDENTIAL_ENV = [
+  ...LEGACY_WORKSPACE_CREDENTIAL_ENV,
+  ...LEGACY_WORKSPACE_CREDENTIAL_ENV.filter((name) => name.startsWith("OMB_")).map((name) => `OPENBOT_${name.slice(4)}`),
+  "OPENBOT_TOKEN", "OPENBOT_URL", "OPENBOT_CUA_SDK_LIBRARY",
+  "OPENMAUSBOT_TOKEN", "OPENMAUSBOT_URL", "OPENMAUSBOT_CUA_SDK_LIBRARY", "OPENMAUSBOT_INTERNAL_DATA_DIR_LEASE",
+] as const;
+const WORKSPACE_CREDENTIAL_NAMES: ReadonlySet<string> = new Set(WORKSPACE_CREDENTIAL_ENV);
+
 /** Operator secrets only this process reads, plus every `OMB_CLOUD_` var (the underscore leaves out OMB_CLOUDFLARED_PATH). */
-export const CONTROL_PLANE_ENV = ["OMB_LICENSE_KEY", "OMB_INSTALLATION_CREDENTIAL"] as const;
+export const CONTROL_PLANE_ENV = [
+  "OMB_LICENSE_KEY", "OMB_INSTALLATION_CREDENTIAL",
+  "OPENBOT_LICENSE_KEY", "OPENBOT_INSTALLATION_CREDENTIAL", "OPENBOT_CONTROL_TOKEN", "OPENBOT_AUTH_VAULT_KEY",
+  "OPENBOT_DATA_DIR", "OPENBOT_PUBLIC_URL",
+] as const;
 export const CONTROL_PLANE_ENV_PREFIX = "OMB_CLOUD_";
+export const CONTROL_PLANE_ENV_PREFIXES = [CONTROL_PLANE_ENV_PREFIX, "OPENBOT_CLOUD_"] as const;
 
 /** Names compare case-insensitively because Windows environments do. */
 export function stripControlPlaneEnv(env: Record<string, string | undefined>): void {
   for (const key of Object.keys(env)) {
     const name = key.toUpperCase();
-    if (name.startsWith(CONTROL_PLANE_ENV_PREFIX) || (CONTROL_PLANE_ENV as readonly string[]).includes(name)) delete env[key];
+    if (CONTROL_PLANE_ENV_PREFIXES.some((prefix) => name.startsWith(prefix)) || (CONTROL_PLANE_ENV as readonly string[]).includes(name)) delete env[key];
   }
 }
 
 export function stripWorkspaceCredentialEnv(env: Record<string, string | undefined>): void {
-  for (const key of WORKSPACE_CREDENTIAL_ENV) delete env[key];
+  for (const key of Object.keys(env)) if (WORKSPACE_CREDENTIAL_NAMES.has(key.toUpperCase())) delete env[key];
   stripControlPlaneEnv(env);
 }
 

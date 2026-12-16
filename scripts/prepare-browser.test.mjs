@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserBundlePaths, browserBundleSpec, CHROME_VERSION, SUPPORTED_BROWSER_TARGETS } from "../server/browser-bundle-release.ts";
 import { resolveAgentBrowserReleaseAsset } from "../server/browser-engine-release.ts";
-import { BROWSER_LICENSE_FILES, browserExtractionCommand, bundleInventory, parsePrepareBrowserArgs, releaseBytes, stageBrowserTarget, targetsForPreparation, verifyAssetBytes, verifyBrowserBundle, verifyBundleInventory } from "./prepare-browser.mjs";
+import { BROWSER_LICENSE_FILES, OBSCURA_LICENSE_FILES, browserExtractionCommand, bundleInventory, parsePrepareBrowserArgs, releaseBytes, stageBrowserTarget, targetsForPreparation, verifyAssetBytes, verifyBrowserBundle, verifyBundleInventory } from "./prepare-browser.mjs";
 
 const fixtures = [];
 function fixture() { const root = mkdtempSync(join(tmpdir(), "omb-browser-prepare-test-")); fixtures.push(root); return root; }
@@ -30,6 +30,20 @@ describe("pinned desktop browser preparation", () => {
       const engine = resolveAgentBrowserReleaseAsset(platform, arch);
       expect(spec.engine).toMatchObject({ bytes: engine.bytes, sha256: engine.sha256, asset: engine.asset });
       expect(spec.chrome.license).toMatch(/LICENSE\.headless_shell$/);
+    }
+  });
+
+  it("stages native Obscura only on the qualified Linux x64 target", () => {
+    const spec = browserBundleSpec("linux-x64");
+    expect(spec.obscura).toMatchObject({ version: "0.2.8", bytes: 72326697, sha256: "f651a7f478affbc386d2b1a64b8583893b7d81760fb00de7b1ce75a7f8c244ec", executableBytes: 81284184, workerBytes: 76254288 });
+    expect(OBSCURA_LICENSE_FILES).toEqual(["OBSCURA-LICENSE", "OBSCURA-THIRD-PARTY-NOTICES"]);
+    for (const notice of OBSCURA_LICENSE_FILES) expect(BROWSER_LICENSE_FILES.filter((file) => file === notice)).toHaveLength(1);
+    const paths = browserBundlePaths("bundle", "linux-x64");
+    expect(paths.obscura).toBe(join("bundle", "obscura"));
+    expect(paths.obscuraWorker).toBe(join("bundle", "obscura-worker"));
+    for (const target of SUPPORTED_BROWSER_TARGETS.filter((target) => target !== "linux-x64")) {
+      expect(browserBundleSpec(target).obscura).toBeUndefined();
+      expect(browserBundlePaths("bundle", target).obscura).toBeUndefined();
     }
   });
 

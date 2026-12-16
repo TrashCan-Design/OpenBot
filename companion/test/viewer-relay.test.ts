@@ -3,11 +3,64 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import { createConnection, type Socket } from "node:net";
 import { Duplex } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import WebSocket, { WebSocketServer } from "ws";
 
-import { CompanionViewerRelay, type ControlCheck } from "../src/viewer-relay.ts";
+import { CompanionViewerRelay, viewerWebSocketGuard, type ControlCheck } from "../src/viewer-relay.ts";
 
 const servers: Server[] = [];
 const sockets: Duplex[] = [];
+function viewerFrame(text: string, masked = false): Buffer {
+  const payload = Buffer.from(text), frame = Buffer.alloc(2 + (masked ? 4 : 0) + payload.length);
+  frame[0] = 130; frame[1] = payload.length | (masked ? 128 : 0); payload.copy(frame, masked ? 6 : 2); return frame;
+}
+const ready = (socket: Duplex) => { socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"); socket.write(viewerFrame("viewer-ready")); };
+
+async function guardedChannel() {
+  let connected!: (peer: WebSocket) => void;
+  const accepted = new Promise<WebSocket>(resolve => { connected = resolve; });
+  const endpoint = createServer(), wss = new WebSocketServer({ noServer: true }); servers.push(endpoint);
+  endpoint.on("upgrade", (req, socket, head) => { sockets.push(socket); wss.handleUpgrade(req, socket, head, connected); });
+  const relay = new CompanionViewerRelay(), upstreamPort = await listen(endpoint);
+  const joined = relay.rewriteJoinResponse("/api/bots/bot-1/computer/join", { joinUrl: `http://127.0.0.1:${upstreamPort}/vnc.html` }, "device-1") as { joinUrl: string };
+  const sidecar = createServer(); servers.push(sidecar);
+  sidecar.on("upgrade", (req, socket, head) => relay.handleUpgrade(req, socket, head, { id: "device-1", cloudDesktopAccess: true }));
+  const client = new WebSocket(`ws://127.0.0.1:${await listen(sidecar)}${joined.joinUrl.split("#")[0]!.replace(/vnc.html$/, "websockify")}`); client.on("error", () => {});
+  await once(client, "open"); const peer = await accepted; peer.on("error", () => {});
+  return { client, peer, close: async () => { client.terminate(); peer.terminate(); await relay.closeAll(); wss.close(); } };
+}
+
+describe("bounded viewer WebSocket transport", () => {
+  it("streams exact 4 MiB messages and fragments with interleaved control frames over actual sockets", async () => {
+    const channel = await guardedChannel();
+    try {
+      const first = once(channel.client, "message"); channel.peer.send(Buffer.alloc(4 * 1024 * 1024, 90));
+      const body = (await first)[0] as Buffer; expect(body.length).toBe(4 * 1024 * 1024); expect(body[0]).toBe(90); expect(body.at(-1)).toBe(90);
+      const next = once(channel.client, "message");
+      channel.peer.send(Buffer.alloc(2 * 1024 * 1024, 65), { fin: false }); channel.peer.ping("live"); channel.peer.send(Buffer.alloc(2 * 1024 * 1024, 66), { fin: true });
+      const combined = (await next)[0] as Buffer; expect(combined.length).toBe(4 * 1024 * 1024); expect(combined[0]).toBe(65); expect(combined.at(-1)).toBe(66);
+    } finally { await channel.close(); }
+  });
+
+  it.each(["oversized", "fragment-total", "reserved", "continuation", "masked", "compressed", "fragmented-control"])("closes %s guest frames before an oversized message reaches the client", async kind => {
+    const channel = await guardedChannel(), messages: unknown[] = []; channel.client.on("message", data => messages.push(data));
+    try {
+      const closed = once(channel.client, "close");
+      if (kind === "fragment-total") channel.peer.send(Buffer.alloc(4 * 1024 * 1024), { fin: false });
+      let frame: Buffer;
+      if (kind === "oversized") { frame = Buffer.alloc(10); frame[0] = 130; frame[1] = 127; frame.writeBigUInt64BE(4n * 1024n * 1024n + 1n, 2); }
+      else frame = Buffer.from(kind === "fragment-total" ? [128, 1] : kind === "reserved" ? [132, 0] : kind === "continuation" ? [128, 0] : kind === "masked" ? [130, 128, 0, 0, 0, 0] : kind === "compressed" ? [194, 0] : [9, 0]);
+      (channel.peer as unknown as { _socket: Duplex })._socket.write(frame);
+      await closed; expect(messages).toEqual([]);
+    } finally { await channel.close(); }
+  });
+
+  it("forwards an accepted payload incrementally without waiting for its complete frame", async () => {
+    const guard = viewerWebSocketGuard(false), chunks: Buffer[] = []; guard.on("data", chunk => chunks.push(chunk));
+    const header = Buffer.alloc(10); header[0] = 130; header[1] = 127; header.writeBigUInt64BE(4n * 1024n * 1024n, 2);
+    guard.write(header); guard.write(Buffer.from([42]));
+    expect(Buffer.concat(chunks)).toEqual(Buffer.concat([header, Buffer.from([42])])); guard.destroy();
+  });
+});
 
 const listen = (server: Server): Promise<number> =>
   new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve((server.address() as { port: number }).port)));
@@ -29,9 +82,7 @@ const viewerFixture = async () => {
   viewer.on("upgrade", (_req, socket) => {
     sockets.push(socket);
     socket.on("error", () => {});
-    socket.write(
-      "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nviewer-ready",
-    );
+    ready(socket);
     resolveUpstream(socket);
   });
   servers.push(viewer);
@@ -75,6 +126,93 @@ const openViewer = (port: number, path: string, until?: string) =>
   });
 
 describe("VPS companion viewer relay", () => {
+  it("prunes a settled failed cleanup on an expired exact close without restoring its viewer", async () => {
+    vi.useFakeTimers();
+    const releaseControl = vi.fn(async () => false), lease = "expired-cleanup-0123456789";
+    const relay = new CompanionViewerRelay({ checkControl: async () => true, releaseControl, harness: { port: 43210, headers: () => ({}) } });
+    try {
+      const joined = relay.rewriteJoinResponse("/api/bots/bot-1/computer/join", { socketPath: `/api/desktop-viewer/vps/bot-1/websockify?botId=bot-1&controlLeaseId=${lease}&threadId=task` }, "device-1", lease) as { viewer: { id: string } };
+      await expect(relay.closeHandle("device-1", "bot-1", joined.viewer.id)).rejects.toThrow("not confirmed");
+      await vi.advanceTimersByTimeAsync(60_001);
+      await expect(relay.closeHandle("device-1", "bot-1", joined.viewer.id)).resolves.toBe(false);
+      expect(releaseControl).toHaveBeenCalledOnce();
+    } finally { await relay.closeAll(); vi.useRealTimers(); }
+  });
+
+  it("expires abandoned private handles and releases only the last handle's captured lease, including shutdown", async () => {
+    vi.useFakeTimers();
+    const releaseControl = vi.fn(async () => true), lease = "captured-lease-0123456789";
+    const relay = new CompanionViewerRelay({ checkControl: async () => true, releaseControl, harness: { port: 43210, headers: () => ({}) } });
+    const open = (id = lease) => relay.rewriteJoinResponse("/api/bots/bot-1/computer/join", { socketPath: `/api/desktop-viewer/vps/bot-1/websockify?botId=bot-1&controlLeaseId=${id}&threadId=thread-default` }, "device-1", id) as { viewer: { id: string } };
+    try {
+      const first = open();
+      await vi.advanceTimersByTimeAsync(15_000);
+      const next = open();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await relay.closeHandle("device-1", "bot-1", first.viewer.id)).toBe(false);
+      expect(releaseControl).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await relay.closeHandle("device-1", "bot-1", next.viewer.id)).toBe(true);
+      expect(releaseControl).toHaveBeenCalledExactlyOnceWith("device-1", "bot-1", lease, "thread-default");
+      open("newer-lease-0123456789");
+      await relay.closeAll();
+      expect(releaseControl).toHaveBeenLastCalledWith("device-1", "bot-1", "newer-lease-0123456789", "thread-default");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { await relay.closeAll(); vi.useRealTimers(); }
+  });
+
+  it("serves trusted private viewer assets and proxies only its lease-bound metadata and RFB socket", async () => {
+    const lease = "owned-fixture-lease-0123456789", target = "/api/desktop-viewer/vps/bot-1";
+    let owned = true, allowed = true;
+    const received: string[] = [];
+    const harness = createServer((req, res) => {
+      expect(req.headers.authorization).toBeUndefined(); expect(req.headers["x-fixture-device"]).toBe("device-1");
+      expect(req.url).toBe(`${target}?botId=bot-1&controlLeaseId=${lease}&threadId=thread-1`);
+      res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ password: "private-secret" }));
+    }); servers.push(harness);
+    const wss = new WebSocketServer({ noServer: true });
+    harness.on("upgrade", (req, socket, head) => {
+      sockets.push(socket);
+      expect(req.url).toBe(`${target}/websockify?botId=bot-1&controlLeaseId=${lease}&threadId=thread-1`);
+      expect(req.headers["x-fixture-device"]).toBe("device-1"); expect(req.headers.authorization).toBeUndefined();
+      wss.handleUpgrade(req, socket, head, ws => { ws.send("RFB fixture ready"); ws.on("message", data => { received.push(data.toString()); ws.send(data); }); });
+    });
+    const relay = new CompanionViewerRelay({ checkIntervalMs: 25, checkControl: async () => owned, harness: { port: await listen(harness), headers: id => ({ "x-fixture-device": id }) } });
+    const join = () => relay.rewriteJoinResponse("/api/bots/bot-1/computer/join", { socketPath: `${target}/websockify?botId=bot-1&controlLeaseId=${lease}&threadId=thread-1`, password: "must-not-cross-join" }, "device-1", lease, "thread-1", () => allowed) as { viewer: { id: string; basePath: string; metadataPath: string; socketPath: string }; joinUrl: string; password?: string };
+    const first = join(), second = join();
+    expect(first.password).toBeUndefined(); expect(first.viewer.id).not.toBe(second.viewer.id);
+    const device = { id: "device-1", cloudDesktopAccess: true };
+    const sidecar = createServer((req, res) => relay.handleHttp(req, res, device));
+    sidecar.on("upgrade", (req, socket, head) => relay.handleUpgrade(req, socket, head, device)); servers.push(sidecar);
+    const port = await listen(sidecar), origin = `http://127.0.0.1:${port}`;
+    try {
+      expect(await (await fetch(`${origin}${first.joinUrl}`)).text()).toContain("import RFB from './core/rfb.js'");
+      const asset = await fetch(`${origin}${first.viewer.basePath}core/rfb.js`);
+      expect(asset.status).toBe(200); expect(await asset.text()).toContain("class RFB");
+      expect(await (await fetch(`${origin}${first.viewer.metadataPath}`)).json()).toEqual({ password: "private-secret" });
+      expect((await fetch(`${origin}${first.viewer.basePath}core/package.json`)).status).toBe(404);
+      const ws = new WebSocket(`ws://127.0.0.1:${port}${first.viewer.socketPath}`), ws2 = new WebSocket(`ws://127.0.0.1:${port}${second.viewer.socketPath}`);
+      ws.on("error", () => {}); ws2.on("error", () => {});
+      await Promise.all([once(ws, "open"), once(ws2, "open")]);
+      const echoed = new Promise<string>(resolve => ws2.on("message", data => { if (data.toString() === "known keyboard bytes") resolve(data.toString()); })); ws2.send("known keyboard bytes");
+      expect(await echoed).toBe("known keyboard bytes"); expect(received).toContain("known keyboard bytes");
+      const oldClosed = once(ws, "close"); expect(await relay.closeHandle("device-1", "bot-1", first.viewer.id)).toBe(true); await oldClosed;
+      expect(ws2.readyState).toBe(WebSocket.OPEN);
+      expect(await relay.closeHandle("other-device", "bot-1", second.viewer.id)).toBe(false);
+      const abandoned = join(), ws3 = new WebSocket(`ws://127.0.0.1:${port}${abandoned.viewer.socketPath}`); ws3.on("error", () => {}); await once(ws3, "open");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const dropped = once(ws3, "close"); ws3.close(); await dropped;
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect((await fetch(`${origin}${abandoned.viewer.metadataPath}`)).status).toBe(404);
+        expect(ws2.readyState).toBe(WebSocket.OPEN);
+      } finally { vi.useRealTimers(); }
+      const newClosed = once(ws2, "close"); owned = false; await newClosed;
+      expect((await fetch(`${origin}${second.viewer.metadataPath}`)).status).toBe(404);
+      allowed = false; expect(() => join()).toThrow("control lease");
+    } finally { relay.closeAll(); wss.close(); }
+  });
+
   it("rewrites only a generated loopback noVNC URL and keeps its password in the fragment", () => {
     const relay = new CompanionViewerRelay();
     const rewritten = relay.rewriteJoinResponse(
@@ -105,7 +243,7 @@ describe("VPS companion viewer relay", () => {
     viewer.on("upgrade", (_req, socket) => {
       sockets.push(socket);
       socket.on("error", () => {});
-      socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nviewer-ready");
+      ready(socket);
     });
     servers.push(viewer);
     const vmJoin = { joinUrl: `http://127.0.0.1:${await listen(viewer)}/vnc.html#password=vm-secret` };
@@ -168,6 +306,7 @@ describe("VPS companion viewer relay", () => {
   const localVmViewer = async (checkControl: ControlCheck, { held = false } = {}) => {
     const upgrades: Duplex[] = [];
     let received = "";
+    let pending = Buffer.alloc(0);
     let answer = () => {};
     const viewer = createServer();
     viewer.on("upgrade", (_req, socket) => {
@@ -175,8 +314,8 @@ describe("VPS companion viewer relay", () => {
       sockets.push(socket);
       socket.on("error", () => {});
       socket.on("end", () => socket.end());
-      socket.on("data", (chunk) => { received += chunk; });
-      answer = () => socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nviewer-ready");
+      socket.on("data", (chunk: Buffer) => { pending = Buffer.concat([pending, chunk]); while (pending.length >= 6 && pending.length >= 6 + (pending[1]! & 127)) { const length = pending[1]! & 127; received += pending.subarray(6, 6 + length).toString(); pending = pending.subarray(6 + length); } });
+      answer = () => ready(socket);
       if (!held) answer();
     });
     servers.push(viewer);
@@ -320,17 +459,17 @@ describe("VPS companion viewer relay", () => {
     let response = "";
     client.setEncoding("utf8");
     client.on("data", (chunk) => { response += chunk; });
-    client.write(`${upgradeRequest(vm.path)}one,`);
+    client.write(Buffer.concat([Buffer.from(upgradeRequest(vm.path)), viewerFrame("one,", true)]));
     await vi.waitFor(() => expect(answers).toHaveLength(1));
-    client.write("two,");
+    client.write(viewerFrame("two,", true));
     await new Promise((resolve) => setTimeout(resolve, 50));
     answers[0]!(true);
     await vi.waitFor(() => expect(vm.upgrades).toHaveLength(1));
-    client.write("three,");
+    client.write(viewerFrame("three,", true));
     await new Promise((resolve) => setTimeout(resolve, 50));
     vm.answer();
     await vi.waitFor(() => expect(response).toContain("viewer-ready"));
-    client.write("four");
+    client.write(viewerFrame("four", true));
     await vi.waitFor(() => expect(vm.received()).toBe("one,two,three,four"));
   });
 
@@ -343,13 +482,11 @@ describe("VPS companion viewer relay", () => {
     viewer.on("upgrade", (req, socket) => {
       sockets.push(socket);
       upgradedPath = req.url ?? "";
-      socket.write(
+      socket.write(Buffer.concat([Buffer.from(
         "HTTP/1.1 101 Switching Protocols\r\n"
           + "Upgrade: websocket\r\n"
           + "Connection: Upgrade\r\n"
-          + "Sec-WebSocket-Accept: test\r\n\r\n"
-          + "viewer-ready",
-      );
+          + "Sec-WebSocket-Accept: test\r\n\r\n"), viewerFrame("viewer-ready")]));
     });
     servers.push(viewer);
     const viewerPort = await listen(viewer);

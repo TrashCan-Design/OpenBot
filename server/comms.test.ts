@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,9 +9,12 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 
+import { redactSecretsInText } from "../shared/redact.ts";
 import { ENVELOPE_MARK } from "./runtime/envelope.ts";
 import { mentionedBots, normalizeGroupDefaultResponder, roomResponders } from "./store.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { hostTimeout } from "./testing/host-timeout.ts";
+import { privateFixtureDirectory, privateFixtureFile } from "./testing/private-fixture.ts";
 import { readHandoffs } from "./testing/handoff-rows.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -190,7 +193,8 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
 
   beforeAll(async () => {
     chmodSync(FAKE_CLI, 0o755);
-    home = mkdtempSync(join(tmpdir(), "omb-comms-test-"));
+    home = realpathSync.native(mkdtempSync(join(tmpdir(), "omb-comms-test-")));
+    privateFixtureDirectory(home);
     gateFile = join(home, "helper-gate");
     holdFile = join(home, "helper-hold");
     const antigravityDirectory = join(home, "fake-antigravity");
@@ -214,8 +218,11 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
       createHash("sha256").update("geminiAsker").digest("hex"),
       "antigravity-acp",
     );
-    mkdirSync(antigravityProfile, { recursive: true });
-    writeFileSync(join(antigravityProfile, "acp_token.json"), "{}\n");
+    privateFixtureDirectory(dirname(antigravityProfile));
+    privateFixtureDirectory(antigravityProfile);
+    const antigravityToken = join(antigravityProfile, "acp_token.json");
+    writeFileSync(antigravityToken, "{}\n", { mode: 0o600 });
+    privateFixtureFile(antigravityToken);
     compat = createServer(async (req, res) => {
       for await (const _ of req) {}
       if (req.url?.endsWith("/models")) {
@@ -366,31 +373,39 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
       env,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    let stdout = "";
+    const captureStdout = (chunk: string) => { stdout += chunk; };
+    child.stdout!.setEncoding("utf8").on("data", captureStdout);
     child.stderr!.on("data", (c) => (stderr += c));
+    const bootFailure = (reason: string) => new Error(redactSecretsInText(`${reason}. stdout:\n${stdout}\nstderr:\n${stderr}`));
 
-    const deadline = Date.now() + 20_000;
+    const deadline = Date.now() + hostTimeout(20_000);
     for (;;) {
       try {
         const res = await request("/api/health");
         if (res.ok) break;
       } catch {
       }
-      if (Date.now() > deadline) throw new Error(`server never came up. stderr:\n${stderr}`);
-      if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}. stderr:\n${stderr}`);
+      const exit = child.exitCode ?? child.signalCode;
+      if (exit !== null) throw bootFailure(`server exited ${exit}`);
+      if (Date.now() > deadline) throw bootFailure("server never came up");
       await new Promise((r) => setTimeout(r, 150));
     }
+    child.stdout!.off("data", captureStdout);
     // The random starter can be Pixel, the name create-peer proposes, so pin this fixture's identity first.
     const starter = (await api("GET", "/api/bots")).body.bots[0];
     expect(starter).toBeDefined();
     expect((await api("PATCH", `/api/bots/${starter.id}`, { name: "Comms fixture starter" })).status).toBe(200);
-  }, 30_000);
+  }, hostTimeout(30_000));
 
   afterEach(() => rmSync(holdFile, { force: true }));
 
   afterAll(async () => {
     await waitForExit(child, { signal: "SIGTERM" });
-    compat.closeAllConnections();
-    await new Promise((resolve) => compat.close(resolve));
+    if (compat) {
+      compat.closeAllConnections();
+      await new Promise((resolve) => compat.close(resolve));
+    }
     await removeTempDir(home);
   });
 
@@ -503,7 +518,7 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
 
       expect(existsSync(join(home, ".gemini", "config", "mcp_config.json"))).toBe(false);
     },
-    60_000,
+    hostTimeout(60_000),
   );
 
   it(

@@ -1,6 +1,10 @@
 // A stub harness, so a test can get exactly the pathological body it needs.
-import { createServer, type Server, type ServerResponse } from "node:http";
+import { createServer, type Server, type ServerResponse, type IncomingMessage } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { once } from "node:events";
+import { WebSocket, WebSocketServer } from "ws";
+import { createDesktopViewer } from "../../server/routes/desktop-viewer.ts";
+import { readBody } from "../../server/harness/http.ts";
 
 import { createProxyHandler, proxyHeadersTimeoutMs } from "../src/proxy.ts";
 import type { CompanionEndpoint } from "../src/endpoints.ts";
@@ -18,13 +22,15 @@ const deeplyNested = (() => {
 
 let harness: Server;
 let sidecar: Server;
+let proxy: ReturnType<typeof createProxyHandler>;
 let sidecarPort = 0;
 let cloudDesktopAccess = true;
 let companionMarker = "";
 let companionDevice = "";
 let companionRange = "";
+let companionPath = "";
 let endpointCandidates: CompanionEndpoint[] = [];
-let respond: (res: ServerResponse) => void = (res) => res.end();
+let respond: (res: ServerResponse, req: IncomingMessage) => void = (res) => res.end();
 
 const listen = (server: Server): Promise<number> =>
   new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve((server.address() as { port: number }).port)));
@@ -53,32 +59,218 @@ beforeAll(async () => {
     companionMarker = String(req.headers["x-openmausbot-companion"] ?? "");
     companionDevice = String(req.headers["x-openmausbot-companion-device"] ?? "");
     companionRange = String(req.headers.range ?? "");
-    respond(res);
+    companionPath = req.url ?? "";
+    respond(res, req);
   });
   const harnessPort = await listen(harness);
 
-  sidecar = createServer(
-    createProxyHandler({
+  proxy = createProxyHandler({
       harnessPort,
       authenticate: (t) => (t === TOKEN ? { id: "phone-1", cloudDesktopAccess, browserControlAccess: false } : null),
       redeem: () => ({ error: "not used here" }),
       serverName: () => "Test computer",
       endpoints: () => endpointCandidates,
-    }),
-  );
+    });
+  sidecar = createServer(proxy); sidecar.on("upgrade", proxy.upgrade);
   sidecarPort = await listen(sidecar);
 });
 
 afterAll(async () => {
+  await proxy.closeViewers();
   await close(sidecar);
   await close(harness);
 });
 
 describe("preparing a harness response for a device", () => {
-  it("gives only transactional phone credential saves the longer deadline", () => {
+  it("qualifies a private desktop handle through paired authentication, trusted assets and scoped metadata", async () => {
+    const lease = "private-lease-0123456789", query = `botId=b1&controlLeaseId=${lease}&threadId=thread-1`;
+    respond = res => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(companionPath.includes("/computer/control") ? { owned: true, released: true } : companionPath.includes("/api/desktop-viewer/") ? { password: "fixture-only-secret" } : { socketPath: `/api/desktop-viewer/vps/b1/websockify?${query}` }));
+    };
+    const joined = await device(`/api/bots/b1/computer/join?threadId=thread-1&controlLeaseId=${lease}`, "POST");
+    expect(joined.status).toBe(200);
+    const viewer = JSON.parse(joined.text).viewer as { id: string; basePath: string; metadataPath: string };
+    expect(viewer.id).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    const html = await device(`${viewer.basePath}vnc.html`);
+    expect(html.status).toBe(200); expect(html.text).toContain("./core/rfb.js");
+    expect((await fetch(`http://127.0.0.1:${sidecarPort}${viewer.metadataPath}`)).status).toBe(401);
+    const metadata = await device(viewer.metadataPath);
+    expect(metadata.status).toBe(200); expect(JSON.parse(metadata.text)).toEqual({ password: "fixture-only-secret" });
+    expect(companionPath).toBe("/api/bots/b1/computer/control?threadId=thread-1");
+    expect(companionDevice).toBe("phone-1");
+    const forbidden = await fetch(`http://127.0.0.1:${sidecarPort}${viewer.metadataPath}`, { headers: { authorization: `Bearer ${TOKEN}`, origin: "http://evil.invalid" } });
+    expect(forbidden.status).toBe(403);
+    cloudDesktopAccess = false;
+    try { expect((await device(viewer.metadataPath)).status).toBe(403); }
+    finally { cloudDesktopAccess = true; }
+    expect(JSON.parse((await device(`/api/bots/b1/computer/viewer-close?viewerId=${viewer.id}`, "POST", "{}")).text)).toEqual({ closed: true });
+  });
+
+  it("awaits the captured lease release before acknowledging a scoped handle close", async () => {
+    const lease = "pending-release-0123456789", query = `botId=b1&controlLeaseId=${lease}&threadId=default-thread`;
+    respond = res => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ socketPath: `/api/desktop-viewer/vps/b1/websockify?${query}` })); };
+    const joined = await device(`/api/bots/b1/computer/join?controlLeaseId=${lease}`, "POST");
+    const viewer = JSON.parse(joined.text).viewer as { id: string };
+    let pending: ServerResponse | undefined, received!: () => void, answered = false, duplicateAnswered = false, releases = 0;
+    const requested = new Promise<void>(resolve => { received = resolve; });
+    respond = res => { releases++; pending = res; received(); };
+    const closing = device(`/api/bots/b1/computer/viewer-close?viewerId=${viewer.id}`, "POST", "{}").then(value => { answered = true; return value; });
+    const duplicate = device(`/api/bots/b1/computer/viewer-close?viewerId=${viewer.id}`, "POST", "{}").then(value => { duplicateAnswered = true; return value; });
+    try {
+      await requested; await Promise.resolve();
+      expect(answered).toBe(false);
+      expect(duplicateAnswered).toBe(false);
+      pending!.writeHead(200, { "content-type": "application/json" }); pending!.end(JSON.stringify({ released: true }));
+      expect(JSON.parse((await closing).text)).toEqual({ closed: true });
+      expect(JSON.parse((await duplicate).text)).toEqual({ closed: true });
+      expect(releases).toBe(1);
+      expect(companionPath).toBe("/api/bots/b1/computer/control?threadId=default-thread");
+    } finally { pending?.end(); }
+  });
+
+  it.each(["refused", "disconnected", "still-owned"])("reports and retries an unconfirmed %s handback using only its captured scope", async mode => {
+    const lease = `failed-${mode}-0123456789`;
+    respond = res => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ socketPath: `/api/desktop-viewer/vps/b1/websockify?botId=b1&controlLeaseId=${lease}&threadId=default-thread` })); };
+    const joined = await device(`/api/bots/b1/computer/join?controlLeaseId=${lease}`, "POST");
+    const id = JSON.parse(joined.text).viewer.id;
+    let releases = 0;
+    respond = (res, req) => { let body = ""; req.on("data", chunk => { body += chunk; }); req.on("end", () => { const action = JSON.parse(body).action; if (action === "release") releases++; if (mode === "disconnected") res.destroy(); else { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(mode === "still-owned" && action === "check" ? { owned: true } : { released: false })); } }); };
+    for (let count = 0; count < 2; count++) expect((await device(`/api/bots/b1/computer/viewer-close?viewerId=${id}`, "POST", "{}")).status).toBe(502);
+    expect(releases).toBe(2);
+  });
+
+  it("retries a failed exact close after host recovery without restoring the old viewer capability", async () => {
+    let recovered = false, releases = 0, held: string | undefined = "recoverable-lease-0123456789";
+    respond = (res, req) => {
+      const path = new URL(req.url!, "http://fixture"), json = (value: unknown) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(value)); };
+      if (path.pathname.endsWith("/computer/join")) return json({ socketPath: `/api/desktop-viewer/vps/b1/websockify?botId=b1&controlLeaseId=${path.searchParams.get("controlLeaseId")}&threadId=default-thread` });
+      if (!path.pathname.endsWith("/computer/control")) return json({ password: null });
+      let body = ""; req.on("data", chunk => { body += chunk; }); req.on("end", () => {
+        const input = JSON.parse(body), owned = input.controlLeaseId === held;
+        if (input.action === "release") { releases++; if (!recovered) { res.writeHead(503).end(); return; } if (owned) held = undefined; json({ released: owned }); } else json({ owned });
+      });
+    };
+    const open = async (lease: string) => JSON.parse((await device(`/api/bots/b1/computer/join?controlLeaseId=${lease}`, "POST")).text).viewer as { id: string; metadataPath: string };
+    const first = await open(held!);
+    expect((await device(`/api/bots/b1/computer/viewer-close?viewerId=${first.id}`, "POST", "{}")).status).toBe(502);
+    expect((await device(first.metadataPath)).status).toBe(404);
+    recovered = true;
+    expect((await device(`/api/bots/b1/computer/viewer-close?viewerId=${first.id}`, "POST", "{}")).status).toBe(200);
+    expect(releases).toBe(2); expect(held).toBeUndefined();
+    expect((await device(first.metadataPath)).status).toBe(404);
+    held = "next-lease-0123456789"; const next = await open(held);
+    expect((await device(next.metadataPath)).status).toBe(200);
+    expect((await device(`/api/bots/b1/computer/viewer-close?viewerId=${next.id}`, "POST", "{}")).status).toBe(200);
+  });
+
+  it("blocks a same-lease join during release and preserves its new live viewer after a failed old close", async () => {
+    const lease = "rejoined-lease-0123456789", threadId = "captured-thread";
+    let held = true, releases = 0, pending: ServerResponse | undefined, started!: () => void;
+    const releasing = new Promise<void>(resolve => { started = resolve; });
+    respond = (res, req) => {
+      const path = new URL(req.url!, "http://fixture"), json = (value: unknown) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(value)); };
+      if (path.pathname.endsWith("/computer/join")) return json({ socketPath: `/api/desktop-viewer/vps/b1/websockify?botId=b1&controlLeaseId=${lease}&threadId=${threadId}` });
+      if (!path.pathname.endsWith("/computer/control")) return json({ password: null });
+      let body = ""; req.on("data", chunk => { body += chunk; }); req.on("end", () => {
+        const input = JSON.parse(body), owned = held && input.controlLeaseId === lease;
+        if (input.action !== "release") return json({ owned });
+        releases++;
+        if (releases === 1) { pending = res; started(); return; }
+        if (owned) held = false; json({ released: owned });
+      });
+    };
+    const wss = new WebSocketServer({ noServer: true }), upgrade = (req: IncomingMessage, socket: import("node:stream").Duplex, head: Buffer) => wss.handleUpgrade(req, socket, head, peer => peer.on("message", (bytes, binary) => peer.send(bytes, { binary })));
+    harness.on("upgrade", upgrade);
+    const join = () => device(`/api/bots/b1/computer/join?controlLeaseId=${lease}`, "POST");
+    const closeHandle = (id: string) => device(`/api/bots/b1/computer/viewer-close?viewerId=${id}`, "POST", "{}");
+    const first = JSON.parse((await join()).text).viewer as { id: string; metadataPath: string };
+    const closing = closeHandle(first.id); let next: { id: string; metadataPath: string; socketPath: string } | undefined, ws: WebSocket | undefined;
+    try {
+      await releasing;
+      expect((await join()).status).toBe(502);
+      expect(releases).toBe(1); expect(held).toBe(true);
+      pending!.writeHead(503).end(); pending = undefined;
+      expect((await closing).status).toBe(502); expect((await device(first.metadataPath)).status).toBe(404);
+      const joined = await join(); expect(joined.status).toBe(200); next = JSON.parse(joined.text).viewer;
+      ws = new WebSocket(`ws://127.0.0.1:${sidecarPort}${next!.socketPath}`, { headers: { authorization: `Bearer ${TOKEN}` } }); await once(ws, "open");
+      expect((await closeHandle(first.id)).status).toBe(200);
+      expect(releases).toBe(1); expect(held).toBe(true); expect((await device(next!.metadataPath)).status).toBe(200);
+      const echo = once(ws, "message"); ws.send(Buffer.from([17, 0, 255])); expect(Buffer.from((await echo)[0])).toEqual(Buffer.from([17, 0, 255]));
+      expect((await closeHandle(next!.id)).status).toBe(200); expect(releases).toBe(2); expect(held).toBe(false);
+    } finally {
+      pending?.writeHead(503).end(); await closing.catch(() => {}); ws?.terminate(); harness.off("upgrade", upgrade); for (const peer of wss.clients) peer.terminate(); wss.close();
+      if (next) await closeHandle(next.id);
+    }
+  });
+
+  it("keeps an ordinary leased host socket alive after delayed unscoped and stale legacy closes", async () => {
+    const oldLease = "old-viewer-lease-0123456789", newLease = "new-viewer-lease-0123456789", threadId = "captured-thread";
+    let held: string | undefined = oldLease, releaseCalls = 0, pending: (() => void) | undefined, received: (() => void) | undefined;
+    const backend = createServer((_req, res) => res.writeHead(404).end()), backendPort = await listen(backend), wss = new WebSocketServer({ server: backend });
+    wss.on("connection", peer => peer.on("message", (bytes, binary) => peer.send(bytes, { binary })));
+    const hostViewer = createDesktopViewer({ live: () => true, target: id => id === "vps/b1" ? { key: "ordinary-bot-desktop", resolve: async () => ({ port: backendPort, password: null }) } : undefined,
+      lease: (_id, botId, lease, thread) => botId === "b1" && lease === held && thread === threadId ? Object.assign(() => held === lease, { threadId }) : undefined });
+    hostViewer.attach(harness, async (req, res) => { respond(res, req); });
+    respond = (res, req) => {
+      const path = new URL(req.url!, "http://fixture");
+      const json = (value: unknown) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(value)); };
+      if (path.pathname.endsWith("/computer/join")) return json({ socketPath: `/api/desktop-viewer/vps/b1/websockify?botId=b1&controlLeaseId=${path.searchParams.get("controlLeaseId")}&threadId=${threadId}` });
+      if (path.pathname.endsWith("/computer/viewer-close")) {
+        pending = () => { const lease = path.searchParams.get("controlLeaseId"), thread = path.searchParams.get("threadId") ?? threadId;
+          json({ closed: (lease ? hostViewer.closeForLease("loopback", "b1", lease, thread) : hostViewer.closeForOwner("loopback", "b1", true)) > 0 }); };
+        received?.(); return;
+      }
+      if (path.pathname.startsWith("/api/desktop-viewer/")) {
+        void hostViewer.route({ req, res, url: path, path: path.pathname, method: req.method!, auth: { kind: "loopback", scopes: ["admin"] }, readBody, json: (_res, status, value) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(value)); } }); return;
+      }
+      if (path.pathname.endsWith("/computer/control")) {
+        let body = ""; req.on("data", chunk => { body += chunk; }); req.on("end", () => {
+          const input = JSON.parse(body), owned = input.controlLeaseId === held;
+          if (input.action === "release") { releaseCalls++; if (owned) held = undefined; json({ released: owned }); } else json({ owned });
+        }); return;
+      }
+      json({ password: null });
+    };
+    const open = async (lease: string) => JSON.parse((await device(`/api/bots/b1/computer/join?controlLeaseId=${lease}`, "POST")).text).viewer as { id: string; metadataPath: string; socketPath: string };
+    const first = await open(oldLease); held = newLease; const next = await open(newLease);
+    const ws = new WebSocket(`ws://127.0.0.1:${sidecarPort}${next.socketPath}`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    try {
+      await once(ws, "open");
+      expect(hostViewer.hasViewerForOwner("loopback", "b1")).toBe(true);
+      expect(hostViewer.hasViewerForOwner("loopback", "b1", true)).toBe(false);
+      for (const query of ["", `?controlLeaseId=${oldLease}&threadId=${threadId}`, `?controlLeaseId=${newLease}&threadId=other-thread`]) {
+        const requested = new Promise<void>(resolve => { received = resolve; });
+        const closing = device(`/api/bots/b1/computer/viewer-close${query}`, "POST", "{}");
+        await requested;
+        expect((await device(next.metadataPath)).status).toBe(200); expect(held).toBe(newLease); expect(releaseCalls).toBe(0);
+        const echo = once(ws, "message"); ws.send(Buffer.from([0, 255, 17])); expect(Buffer.from((await echo)[0])).toEqual(Buffer.from([0, 255, 17]));
+        const finish = pending!; pending = undefined; finish();
+        const result = await closing; expect(result.status).toBe(200); expect(JSON.parse(result.text)).toEqual({ closed: false });
+        expect(hostViewer.hasViewerForLease("loopback", "b1", newLease, threadId)).toBe(true); expect((await device(next.metadataPath)).status).toBe(200);
+        const after = once(ws, "message"); ws.send(Buffer.from([3, 128, 42])); expect(Buffer.from((await after)[0])).toEqual(Buffer.from([3, 128, 42]));
+      }
+      expect((await device(`/api/bots/b1/computer/viewer-close?viewerId=${first.id}`, "POST", "{}")).status).toBe(200);
+      expect(held).toBe(newLease); expect((await device(next.metadataPath)).status).toBe(200);
+    } finally {
+      pending?.(); ws.terminate(); hostViewer.closeAll(); for (const peer of wss.clients) peer.terminate(); wss.close(); await close(backend);
+      await device(`/api/bots/b1/computer/viewer-close?viewerId=${first.id}`, "POST", "{}");
+      await device(`/api/bots/b1/computer/viewer-close?viewerId=${next.id}`, "POST", "{}");
+    }
+  });
+
+  it("gives only bounded desktop operations and phone credential saves their transport budgets", () => {
     expect(proxyHeadersTimeoutMs("/api/bots/b1/secret-cards/m1/provide")).toBe(105_000);
     expect(proxyHeadersTimeoutMs("/api/bots/b1/messages")).toBe(30_000);
     expect(proxyHeadersTimeoutMs("/api/bots/b1/secret-cards/m1/provide", 17)).toBe(17);
+    for (const path of ["computer/join", "computer/provision", "local-computer/join", "local-computer/run", "local-computer/start"]) {
+      expect(proxyHeadersTimeoutMs(`/api/bots/b1/${path}?threadId=task`)).toBe(205_000);
+      expect(proxyHeadersTimeoutMs(`/api/bots/b1/${path}`, undefined, "GET")).toBe(30_000);
+      expect(proxyHeadersTimeoutMs(`/api/bots/b1/${path}`, 17)).toBe(17);
+    }
+    for (const path of ["control", "viewer-close"]) expect(proxyHeadersTimeoutMs(`/api/bots/b1/computer/${path}`)).toBe(125_000);
+    expect(proxyHeadersTimeoutMs("/api/bots/b1/computer/screenshot")).toBe(95_000);
+    expect(proxyHeadersTimeoutMs("/api/bots/b1/computer/join-unrelated")).toBe(30_000);
   });
 
   it("drops an endpoint whose runtime URL is not a string", async () => {

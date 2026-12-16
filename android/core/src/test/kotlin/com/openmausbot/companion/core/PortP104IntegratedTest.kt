@@ -305,14 +305,20 @@ class PortP104IntegratedTest {
             assertEquals(1, pairs.map { ledger.getValue(it.jsonField("pairRequestId")) }.distinct().size)
 
             val tailnetEvents = sidecar.requests(TAILNET, "/api/events").size
+            val hostedEvents = sidecar.requests(HOSTED, "/api/events").size
             val restored = session(sidecar, stores)
             try {
                 restored.session.awaitRestored()
                 restored.session.connect()
                 eventually {
-                    sidecar.requests(TAILNET, "/api/events").size > tailnetEvents &&
+                    sidecar.requests(HOSTED, "/api/events").size > hostedEvents &&
                         restored.session.status.value == Session.Status.Live
                 }
+                assertEquals(tailnetEvents, sidecar.requests(TAILNET, "/api/events").size)
+                val restoredConnection = assertNotNull(restored.session.connection.value)
+                assertEquals(hosted, restoredConnection.activeEndpoint)
+                assertEquals(setOf(CompanionEndpointKind.HOSTED), restoredConnection.allowedRouteKinds)
+                assertFalse(restoredConnection.allowsEndpoint(tailnet))
             } finally {
                 restored.close()
             }

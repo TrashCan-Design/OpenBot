@@ -110,27 +110,21 @@ inference, and do not establish vision/tool support for every provider model.
 
 ### Disabled Boat cloud computer
 
+Boat cloud computers are unavailable in OpenBot. The internal computer MCP
+route returns HTTP 410; a saved Boat selection does not enable provider access.
+
 ```sh
-pnpm exec vitest run server/cloud-computer-tools.test.ts server/harness-mcp-proxy.test.ts server/hosted-desktop.e2e.test.ts server/computer-take-control.e2e.test.ts
+pnpm exec vitest run server/index.test.ts -t 'retires Boat inventories|refuses every retired Boat token|keeps retired Boat credentials'
+pnpm exec vitest run server/harness-mcp-proxy.test.ts server/computer-selection.test.ts server/room-turn-end.test.ts
 ```
 
-These checks use loopback stand-ins to prove the disabled provider receives no
-requests. Cloud tool calls reject with `Boat is unavailable in OpenBot`;
-invalid arguments, human control holds and expired turn capabilities are
-refused before execution. The proxy tests cover scoped harness RPC routing,
-without a provider account or real desktop.
-
-The isolated hosted-desktop fixture keeps the bot's selected engine unchanged.
-A saved cloud selection fails the turn with `cc-unavailable`; selecting no
-computer lets that engine answer without Boat tools or provider calls. The
-control fixture refuses bot and team provisioning with HTTP 410 and preserves
-the saved configuration.
-
-`pnpm exec vitest run server/computer-selection.test.ts server/room-turn-end.test.ts`
-covers selection and room-result helpers with synthetic computer states:
-keeping an eligible current computer, choosing a ready alternative, and
-retaining a computer failure's cause. These helper tests do not prove Boat
-provisioning, lazy startup, readiness polling or screenshot delivery.
+The isolated HTTP cases check retired inventories and credentials: HTTP 410,
+no provider requests, and no retained credential exposed through configuration.
+The proxy tests cover scoped harness RPC routing against a loopback stand-in.
+The selection and room-result helpers use synthetic computer states to check
+eligible current computers, ready alternatives and retained failure causes.
+These checks do not prove Boat provisioning, lazy startup, readiness polling,
+provider dispatch or screenshot delivery.
 
 ## Text-only model connections
 

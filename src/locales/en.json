@@ -3264,6 +3264,7 @@
   "browser.passkey.lendPc": "Or open {app} on your PC: it shares its apps and screen with the Cloud by itself, so {name} can use the browser on that PC, where your passkey works.",
   "browser.passkey.learnMore": "Learn more",
   "browser.passkey.dismiss": "Dismiss",
+  "browser.control.readOnly": "Read-only",
   "browser.control.yours": "You’re using the browser",
   "browser.control.yoursHint": "{name}’s browser tools are paused while you use it. Control goes back to {name} after a few seconds without input.",
   "browser.control.waiting": "Waiting for {name} to finish…",
@@ -5892,7 +5893,7 @@
   "place.pinnedNoteSimple": "This chat is pinned to “{place}”.",
   "place.unpinSimple": "Use {place}",
   "place.view.auto.short": "Chooses for you",
-  "place.view.auto.lineMyCloud": "Uses the built-in browser. In a chat, it starts its cloud desktop by itself when a task needs desktop apps.",
+  "place.view.auto.lineMyCloud": "Uses the built-in browser and configured private desktops when a task needs desktop apps.",
   "place.view.auto.lineDesktop": "Uses the built-in browser, a private desktop on this computer, or this computer's screen, whichever the task needs.",
   "place.view.auto.lineLinux": "Uses the built-in browser, or a running private desktop when a task needs one.",
   "place.view.autoTeam.short": "Shared",
@@ -5962,7 +5963,7 @@
   "place.action.wake": "Wake it now",
   "place.action.watch": "Watch",
   "place.action.seePlan": "See your plan",
-  "place.action.manageComputers": "Manage cloud desktops",
+  "place.action.manageComputers": "Computer settings",
   "place.action.tryAgain": "Try again",
   "place.action.openMyCloud": "Open the Cloud",
   "place.action.addBoatKey": "Connect Boat",
@@ -7285,5 +7286,10 @@
   "vault.choices.secret": "Use a saved one",
   "vault.choices.login": "Use a saved login",
   "vault.choices.note": "{bot} can use the one you pick from now on.",
-  "vault.choices.error": "Couldn't use that one. Try again, or type it below."
+  "vault.choices.error": "Couldn't use that one. Try again, or type it below.",
+  "place.view.ccRetired.short": "Unavailable",
+  "place.view.ccRetired.line": "Managed cloud computers are unavailable. Choose VPS, Local VM, or this computer.",
+  "routines.runsOn.unavailable": "Unavailable destination",
+  "routines.runsOn.currentSetup": "Bot’s current setup",
+  "routines.runsOn.currentSetupHint": "Keeps its model and configured computer, including a self-hosted VPS."
 }
