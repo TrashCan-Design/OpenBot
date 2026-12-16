@@ -157,12 +157,51 @@ rl.on('line', line => {
       expect(args.at(-1)).toContain("[System.IO.Directory]::GetAccessControl($p)");
       expect(args.at(-1)).toContain("[System.IO.FileAttributes]::ReparsePoint");
       expect(options).toMatchObject({ timeout: 20_000, maxBuffer: 256 * 1024 });
-      const child = originalExecFile(process.execPath, ["-e", source], { ...options, ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }) }, callback);
+      const once = `process.stdin.on("end", () => console.log(JSON.stringify(${JSON.stringify(privateAcl)}))).resume();`;
+      const child = originalExecFile(process.execPath, ["-e", options.env?.OPENBOT_ACL_PATH ? once : source], { ...options, ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }) }, callback);
       inputs.push(vi.spyOn(child.stdin!, "write"));
       children.push(child); return child;
     }) as typeof childProcess.execFile);
     return { spawn, children, requests: () => inputs.flatMap(input => input.mock.calls.map(call => Number(String(call[0]).trim().split(':')[1]))) };
   }
+
+  it("runs both ACL inspectors with system paths and redirected text pipes in a sealed server", async () => {
+    const f = await fixture(), profile = await f.profile(async () => privateAcl), worker = aclWorker(profile);
+    if (process.platform !== "win32") vi.stubEnv("Path", "sealed");
+    vi.stubEnv("PATH", "sealed");
+    vi.stubEnv("WINDIR", undefined);
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    await antigravityPrivateStat(profile.directory, true);
+    await withAntigravityProfileAcl([profile.directory], inspect => inspect(profile.directory));
+    expect(worker.spawn).toHaveBeenCalledTimes(2);
+    for (const [file, args, options] of worker.spawn.mock.calls) {
+      const { env } = options as childProcess.ExecFileOptions;
+      const system = join(env!.SystemRoot!, "System32"), shell = join(system, "WindowsPowerShell", "v1.0");
+      expect(file).toBe(join(shell, "powershell.exe"));
+      expect(env!.WINDIR).toBe(env!.SystemRoot);
+      expect(env!.PATH).toBe(`${system};${shell}`);
+      expect(Object.keys(env!).filter(key => /^path$/i.test(key))).toEqual(["PATH"]);
+      expect(args).toEqual(expect.arrayContaining(["-InputFormat", "Text"]));
+      expect(args!.at(-1)).not.toContain("OutputEncoding");
+    }
+    expect(process.env.PATH).toBe("sealed");
+  });
+
+  it.each(["request", "EOF"])("retires an ACL worker stalled on %s before the process deadline", async stage => {
+    const tokenPath = "synthetic-token", worker = aclWorker({ tokenPath }, stage === "request" ? "return;" : "rl.on('close', () => setInterval(() => {}, 1000));");
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const operation = withAntigravityProfileAcl([tokenPath], async inspect => {
+        const response = inspect(tokenPath);
+        if (stage === "EOF") await response;
+        setImmediate(() => vi.advanceTimersByTime(10_000));
+        return response;
+      });
+      await expect(operation).rejects.toThrow(/ACL inspection timed out/);
+      expect(worker.children[0].killed).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
 
   it.each([false, true])("kills an ACL worker that ignores EOF after an operation fails (pending request: %s)", async pendingRequest => {
     const tokenPath = "synthetic-token", failure = new Error("Synthetic operation failure");
@@ -201,6 +240,18 @@ rl.on('line', line => {
     expect(worker.spawn).toHaveBeenCalledTimes(1);
     expect(worker.requests()).toEqual(exists ? [0, 1, 2, 3] : [0, 1, 2]);
     expect(worker.children[0].exitCode).toBe(0);
+  });
+
+  it("skips metadata ACL workers without a CLI token and still verifies ACP sign-in", async () => {
+    const f = await fixture(), profile = await f.profile(async () => privateAcl), tokenPath = join(profile.directory, "antigravity-acp", "acp_token.json");
+    await writeFile(tokenPath, "{}", { mode: 0o600 });
+    const worker = aclWorker(profile);
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    expect(await antigravityMetadata(profile.tokenPath)).toBeUndefined();
+    expect(await antigravityMetadata(tokenPath)).toBeUndefined();
+    expect(worker.spawn).not.toHaveBeenCalled();
+    expect(await antigravityProfileAuthenticated({ ...profile, tokenPath })).toBe(true);
+    expect(worker.requests()).toEqual([0, 1, 2, 2]);
   });
 
   it("batches fresh CLI and ACP credential checks before refusing unmatched metadata sign-ins", async () => {
