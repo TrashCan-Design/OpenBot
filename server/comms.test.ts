@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 
+import { redactSecretsInText } from "../shared/redact.ts";
 import { ENVELOPE_MARK } from "./runtime/envelope.ts";
 import { mentionedBots, normalizeGroupDefaultResponder, roomResponders } from "./store.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
@@ -372,7 +373,11 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
       env,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    let stdout = "";
+    const captureStdout = (chunk: string) => { stdout += chunk; };
+    child.stdout!.setEncoding("utf8").on("data", captureStdout);
     child.stderr!.on("data", (c) => (stderr += c));
+    const bootFailure = (reason: string) => new Error(redactSecretsInText(`${reason}. stdout:\n${stdout}\nstderr:\n${stderr}`));
 
     const deadline = Date.now() + hostTimeout(20_000);
     for (;;) {
@@ -381,10 +386,12 @@ describe("routine comms e2e on the job runtime (fake ACP fleet)", () => {
         if (res.ok) break;
       } catch {
       }
-      if (Date.now() > deadline) throw new Error(`server never came up. stderr:\n${stderr}`);
-      if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}. stderr:\n${stderr}`);
+      const exit = child.exitCode ?? child.signalCode;
+      if (exit !== null) throw bootFailure(`server exited ${exit}`);
+      if (Date.now() > deadline) throw bootFailure("server never came up");
       await new Promise((r) => setTimeout(r, 150));
     }
+    child.stdout!.off("data", captureStdout);
     // The random starter can be Pixel, the name create-peer proposes, so pin this fixture's identity first.
     const starter = (await api("GET", "/api/bots")).body.bots[0];
     expect(starter).toBeDefined();

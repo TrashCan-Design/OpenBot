@@ -1,5 +1,6 @@
 // Real server and provider registry; only synthetic Google profiles and ACP.
 import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -7,6 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { verificationServerEnvironment } from "../scripts/control-omb.ts";
+import { redactSecretsInText } from "../shared/redact.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
 import { privateFixtureDirectory, privateFixtureFile } from "./testing/private-fixture.ts";
@@ -30,10 +32,22 @@ async function launch(port: number) {
       cwd: ROOT, env: verificationServerEnvironment(process.env, home, port), stdio: ["ignore", log, log],
     });
   } finally { closeSync(log); }
-  await vi.waitFor(async () => {
-    const health = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(1000) });
-    expect((await health.json() as { pid: number }).pid).toBe(child!.pid);
-  }, { timeout: hostTimeout(20_000), interval: 100 });
+  const server = child;
+  try {
+    await once(server, "spawn");
+    const exit = await vi.waitFor(async () => {
+      const status = server.exitCode ?? server.signalCode;
+      if (status !== null) return status;
+      const health = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(1000) });
+      expect((await health.json() as { pid: number }).pid).toBe(server.pid);
+      return null;
+    }, { timeout: hostTimeout(20_000), interval: 100 });
+    if (exit !== null) throw new Error(`server exited ${exit}`);
+  } catch (cause) {
+    let output: string;
+    try { output = readFileSync(logPath, "utf8"); } catch { throw cause; }
+    throw new Error(`Server startup failed: ${cause}\n${redactSecretsInText(output)}`, { cause });
+  }
 }
 beforeAll(async () => {
   home = realpathSync.native(mkdtempSync(join(tmpdir(), "omb-google-accounts-")));
