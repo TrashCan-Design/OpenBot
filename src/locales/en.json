@@ -7300,5 +7300,5 @@
   "routines.runsOn.currentSetup": "Bot’s current setup",
   "routines.runsOn.currentSetupHint": "Keeps its model and configured computer, including a self-hosted VPS.",
   "computer.confirm.replaceSharedVps": "Replace the shared desktop on your VPS with the version this {app} update needs? This affects every bot using it. Files stored only inside the desktop will be deleted.",
-  "computer.phase.sharedVpsIncompatible": "The shared desktop on your VPS needs an update"
+  "computer.phase.sharedVpsIncompatible": "Your shared desktop needs an update"
 }

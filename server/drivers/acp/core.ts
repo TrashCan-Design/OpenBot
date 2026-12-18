@@ -399,12 +399,12 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           return;
         }
         host.draining = true;
-        // taskkill /T needs the live root when retirement must be confirmed before reuse.
-        const immediate = disposing || support.restartOnMcpChange || why === "startup-recovery" || why === "cancel-timeout";
-        if (!immediate || process.platform !== "win32") {
+        // Windows taskkill /T needs a live root. EOF can make the CLI exit before taskkill finds its descendants.
+        if (process.platform !== "win32") {
           try { session.child.stdin.end(); } catch {}
         }
         if (support.restartOnMcpChange) void retireChild(threadId, session.child);
+        else if (process.platform === "win32") void processes.stop(session.child);
         else setTimeout(() => void processes.stop(session.child), 5_000).unref();
       };
       // A session that ignores session/cancel goes on working, and EOF on stdin does not stop it either. Only a confirmed

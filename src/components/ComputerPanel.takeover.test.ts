@@ -485,7 +485,7 @@ describe("replacing an outdated VPS desktop", () => {
     const confirm = vi.fn(() => true);
     vi.stubGlobal("confirm", confirm);
     await openOutdated();
-    expect(document.body.textContent).toContain("The shared desktop on your VPS needs an update");
+    expect(document.body.textContent).toContain("Your shared desktop needs an update");
     expect(document.body.textContent).not.toContain("Prepare the pinned");
     expect(button("Take control")?.disabled).toBe(true);
     await press(replaceLabel);
@@ -545,7 +545,7 @@ describe("replacing an outdated VPS desktop", () => {
     (refresh as () => void)();
     await settle();
     expect(button(replaceLabel)).toBeUndefined();
-    expect(document.body.textContent).not.toContain("The shared desktop on your VPS needs an update");
+    expect(document.body.textContent).not.toContain("Your shared desktop needs an update");
     expect(button("Take control")?.disabled).toBe(false);
     expect(mutations()).toEqual([]);
   });
