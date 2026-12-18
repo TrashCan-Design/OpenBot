@@ -1,9 +1,11 @@
-export type BrowserBackend = "obscura" | "qutebrowser" | "chrome";
+import { FIREFOX_NOTICE } from "./host/desktop-browser.ts";
+
+export type BrowserBackend = "obscura" | "qutebrowser" | "chrome" | "firefox";
 
 export interface ThreadBrowserState {
   backend: BrowserBackend;
   quteFailures: number;
-  chromeThread?: string;
+  selectedThread?: string;
   pinned: boolean;
   updatedAt: number;
 }
@@ -12,7 +14,6 @@ export interface BrowserFallbackNotice { readonly message: string }
 
 const TTL_MS = 24 * 60 * 60_000;
 const MAX_STATES = 500;
-const FALLBACK_NOTICE = "Qutebrowser failed three infrastructure attempts. OpenBot kept Qutebrowser selected. Retry Qutebrowser or explicitly request another browser.";
 const states = new Map<string, ThreadBrowserState>();
 const notices = new Map<string, { notice: BrowserFallbackNotice; consumed: boolean }>();
 const retained = new Map<string, number>();
@@ -58,7 +59,7 @@ export function retainThreadBrowserState(threadId: string): () => void {
   };
 }
 
-function setState(threadId: string, backend: BrowserBackend, failures: number, pinned: boolean, chromeThread?: string): BrowserBackend {
+function setState(threadId: string, backend: BrowserBackend, failures: number, pinned: boolean, selectedThread?: string): BrowserBackend {
   if (!threadId) throw new Error("Browser routing requires a thread.");
   evictThreadStates();
   if (!states.has(threadId) && states.size >= MAX_STATES) {
@@ -66,7 +67,7 @@ function setState(threadId: string, backend: BrowserBackend, failures: number, p
     if (!oldest) throw new Error("All browser routing states are in use.");
     states.delete(oldest[0]); notices.delete(oldest[0]);
   }
-  states.set(threadId, { backend, quteFailures: failures, pinned, updatedAt: Date.now(), ...(chromeThread ? { chromeThread } : {}) });
+  states.set(threadId, { backend, quteFailures: failures, pinned, updatedAt: Date.now(), ...(selectedThread ? { selectedThread } : {}) });
   return backend;
 }
 
@@ -83,11 +84,12 @@ export function resolveIntelligentBackend(input: {
 }): BrowserBackend {
   const state = getThreadBrowserState(input.threadId);
   const actor = input.actingThread ?? input.threadId;
-  if (explicitlySelectsChrome(input.promptText)) {
+  const requested = requestedBrowser(input.promptText);
+  if (requested === "chrome" || requested === "firefox") {
     notices.delete(input.threadId);
-    return setState(input.threadId, "chrome", 0, true, actor);
+    return setState(input.threadId, requested, 0, true, actor);
   }
-  if (state?.pinned && (state.backend !== "chrome" || state.chromeThread === actor && !input.promptText.trim())) return state.backend;
+  if (state?.pinned && (state.backend !== "chrome" && state.backend !== "firefox" || state.selectedThread === actor && !input.promptText.trim())) return state.backend;
   const needsGui = input.hasActiveViewer || NEEDS_GUI.test(input.promptText);
   const keepReadSession = !input.promptText.trim() && state?.backend === "obscura";
   const backend = !needsGui && input.obscuraAvailable && (keepReadSession || !input.quteAvailable && supportsObscuraRead(input.promptText)) ? "obscura" : "qutebrowser";
@@ -96,11 +98,11 @@ export function resolveIntelligentBackend(input: {
 
 export function recordQutebrowserOutcome(threadId: string, ok: boolean): BrowserBackend {
   const state = getThreadBrowserState(threadId);
-  if (state?.backend === "chrome") return "chrome";
+  if (state?.backend === "chrome" || state?.backend === "firefox") return state.backend;
   const failures = ok ? 0 : Math.min(3, (state?.quteFailures ?? 0) + 1);
   setState(threadId, "qutebrowser", failures, true);
   if (failures >= 3) {
-    if (!notices.has(threadId)) notices.set(threadId, { notice: Object.freeze({ message: FALLBACK_NOTICE }), consumed: false });
+    if (!notices.has(threadId)) notices.set(threadId, { notice: Object.freeze({ message: FIREFOX_NOTICE }), consumed: false });
   } else notices.delete(threadId);
   return "qutebrowser";
 }
@@ -111,11 +113,11 @@ export function pendingBrowserFallbackNotice(threadId: string): BrowserFallbackN
 }
 
 /** The host calls this only after awaiting notice delivery and rechecking live ownership. */
-export function recordBrowserFallbackDelivery(threadId: string, notice: BrowserFallbackNotice | null): BrowserBackend {
+export function recordBrowserFallbackDelivery(threadId: string, notice: BrowserFallbackNotice | null, actor = threadId): BrowserBackend {
   const state = getThreadBrowserState(threadId);
   if (!state || !notice || pendingBrowserFallbackNotice(threadId) !== notice) throw new Error("Browser fallback is no longer pending.");
   notices.delete(threadId);
-  return setState(threadId, "qutebrowser", 0, true);
+  return setState(threadId, "firefox", 0, true, actor);
 }
 
 export function consumeBrowserFallbackNotice(threadId: string): string | null {
@@ -135,7 +137,7 @@ export function sanitizeEnvForObscura(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv
 }
 
 export function dualBrowserSpec(spec: { env?: Record<string, string | undefined> }): boolean {
-  return spec.env?.AGENT_BROWSER_NAMESPACE === "obscura" || spec.env?.AGENT_BROWSER_NAMESPACE === "qutebrowser";
+  return spec.env?.AGENT_BROWSER_NAMESPACE === "obscura" || spec.env?.AGENT_BROWSER_NAMESPACE === "qutebrowser" || spec.env?.AGENT_BROWSER_NAMESPACE === "firefox";
 }
 
 export const IDLE_TTL_MS = 300_000;

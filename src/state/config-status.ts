@@ -169,7 +169,7 @@ export interface BrowserEngineSummary {
   myChromeLendable?: true;
   /** browserEngine.engine: "chrome" when the bots' browsers run on OpenBot's own Chrome driver. */
   engine?: "agent-browser" | "chrome" | "dual";
-  native?: { obscura: { available: boolean; missing: string[] }; qutebrowser: { available: boolean; missing: string[] }; activeBackends: ("obscura" | "qutebrowser")[] };
+  native?: { obscura: { available: boolean; missing: string[] }; qutebrowser: { available: boolean; missing: string[] }; activeBackends: ("obscura" | "qutebrowser" | "firefox")[] };
 }
 
 export interface BrowserProfile {

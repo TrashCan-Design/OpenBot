@@ -1,3 +1,4 @@
+import { desktopBrowserTool, type createSharedBrowser } from "./shared-vps-browser.ts";
 import { listsComputerTool } from "./computer-tool-list.ts";
 import { randomUUID } from "node:crypto";
 import type { SharedVpsSeat } from "./shared-vps-seat.ts";
@@ -5,7 +6,7 @@ import { SHARED_FRESH_OBSERVATION } from "./shared-vps.ts";
 import { compileToolSchema } from "./mcp-schema-validator.ts";
 
 type Json = Record<string, unknown>;
-export interface SharedVpsTarget { alias: string; container: string }
+export interface SharedVpsTarget { alias: string; container: string; openBrowser?: ReturnType<typeof createSharedBrowser> }
 export interface SharedVpsBackend {
   tools(signal: AbortSignal): Promise<unknown[]>;
   call(method: string, params: unknown, signal: AbortSignal, timeout: number): Promise<unknown>;
@@ -44,7 +45,7 @@ export class SharedVpsGateway {
     if (this.connections.size >= 32) throw new Error("Too many shared desktop connections");
     const backend = this.connect(target);
     const entry = { key, backend, tools: backend.tools(AbortSignal.timeout(30_000)).then(tools =>
-      tools.filter(tool => object(tool) && typeof tool.name === "string" && listsComputerTool(tool.name, false))) };
+      tools.filter(tool => object(tool) && typeof tool.name === "string" && tool.name !== desktopBrowserTool.name && listsComputerTool(tool.name, true))) };
     this.connections.set(key, entry);
     this.touch(target, entry);
     void entry.tools.catch(() => this.retire(target, entry));
@@ -126,7 +127,7 @@ export class SharedVpsGateway {
     if (raw.method === "tools/list") {
       const tools = await this.connection(target).tools;
       if (!caller.active()) throw new Error("This bot turn ended");
-      return { tools };
+      return { tools: target.openBrowser ? [...tools, desktopBrowserTool] : tools };
     }
     if (raw.method !== "tools/call" || raw.id === undefined || !object(raw.params) || typeof raw.params.name !== "string" ||
         !object(raw.params.arguments ?? {})) throw new Error("Unsupported shared desktop RPC");
@@ -142,7 +143,11 @@ export class SharedVpsGateway {
       const entry = this.connection(target);
       const tools = await entry.tools;
       if (!caller.active()) throw new Error("This bot turn ended");
-      const tool = tools.find(tool => object(tool) && tool.name === name);
+      const openBrowser = name === desktopBrowserTool.name && target.openBrowser;
+      if (name === "launch_app" && /(?:firefox|qutebrowser|webbrowser|www-browser)/i.test(JSON.stringify(args))) {
+        return failure("Use open_bot_browser to select this bot's browser profile.");
+      }
+      const tool = openBrowser ? desktopBrowserTool : tools.find(tool => object(tool) && tool.name === name);
       if (!object(tool) || !object(tool.inputSchema)) return failure("Unknown shared desktop tool");
       try { if (!compileToolSchema(tool.inputSchema)(args)) return failure("Invalid shared desktop tool arguments"); }
       catch { return failure("The shared desktop tool schema could not be validated"); }
@@ -153,7 +158,9 @@ export class SharedVpsGateway {
       this.writing.add(target.alias); writing = true;
       let result: unknown;
       try {
-        result = await entry.backend.call("tools/call", { name, arguments: args }, AbortSignal.timeout(300_000), 300_000);
+        result = openBrowser
+          ? await openBrowser(() => caller.active() && this.seat.currentOwner(target.alias) === caller.owner && !this.seat.recovering(target.alias))
+          : await entry.backend.call("tools/call", { name, arguments: args }, AbortSignal.timeout(300_000), 300_000);
         if (!object(result) || !Array.isArray(result.content)) throw new Error("Invalid desktop action result");
         this.seat.finish(target.alias, caller.owner, id);
         this.cached.delete(this.key(target));

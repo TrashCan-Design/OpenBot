@@ -57,7 +57,7 @@ describe("computerPrompt", () => {
       "vm-shared": "shared, isolated Cua sandbox",
       box: "You control the assigned cloud computer",
       vps: "This is the user's own VPS",
-      "vps-shared": "Other authorized bots use the same browser sessions",
+      "vps-shared": "Browser profiles are separate for each bot",
       local: "act on the user's computer",
     };
     for (const [kind, distinct] of Object.entries(paragraphs)) {
@@ -203,7 +203,7 @@ describe("computerPrompt", () => {
     expect(SANDBOX_DESKTOP_INPUT).toContain("Qutebrowser");
     expect(SANDBOX_DESKTOP_INPUT).toContain("agent_browser_*");
     expect(SANDBOX_DESKTOP_INPUT).toContain("Qutebrowser first");
-    expect(SANDBOX_DESKTOP_INPUT).toContain("Firefox is used only when the user explicitly requests Firefox");
+    expect(SANDBOX_DESKTOP_INPUT).toContain("after three consecutive Qutebrowser infrastructure failures and then opens Firefox");
     expect(SANDBOX_DESKTOP_INPUT).not.toContain("Firefox already open");
     expect(SANDBOX_DESKTOP_INPUT).not.toContain('firefox "<url>"');
     expect(SANDBOX_DESKTOP_INPUT).not.toContain("execute `firefox");
@@ -346,7 +346,7 @@ describe("shared sentences", () => {
     expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain("Qutebrowser");
     expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain(":hint all");
     expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain("Use Chrome only when the user explicitly requests Chrome");
-    expect(computerPrompt("vps-shared")).toContain("Use only Qutebrowser inside this desktop");
+    expect(computerPrompt("vps-shared")).toContain("call open_bot_browser even if a browser is already visible");
   });
 });
 

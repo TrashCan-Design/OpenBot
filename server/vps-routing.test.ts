@@ -111,6 +111,8 @@ if [ -f "$FAKE_DOCKER_DIR/hold" ]; then
   while [ -f "$FAKE_DOCKER_DIR/hold" ]; do sleep 0.05; done
 fi
 case "$*" in
+  *" exec -u cua "*" -I -c "*" qutebrowser "*) echo '{"failed":true}' ;;
+  *" exec -u cua "*" -I -c "*" firefox "*) echo '{"pid":325,"start":"123","window":284,"profileDevice":1,"profileInode":2}' ;;
   *" run "*) rm -f "$FAKE_DOCKER_DIR/container-missing" ;;
   *" start "*) sed 's/"Running":false/"Running":true/' "$FAKE_DOCKER_DIR/container.json.tpl" > "$FAKE_DOCKER_DIR/container.next"; mv "$FAKE_DOCKER_DIR/container.next" "$FAKE_DOCKER_DIR/container.json.tpl" ;;
   *" container ls "*)
@@ -397,6 +399,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       expect(await rpc("click")).toHaveProperty("isError", true);
       expect(await rpc("get_desktop_state")).toHaveProperty("content");
       expect(await rpc("click")).toEqual({ content: [] });
+      expect(await rpc("open_bot_browser")).toMatchObject({ content: [{ text: expect.stringContaining("firefox window_id 284") }] });
+      const messages = (await api("GET", `/api/threads/${first.threadId}/messages?limit=100`)).body.messages;
+      expect(messages.filter((message: { text?: string }) => message.text?.includes("Switching to Firefox"))).toHaveLength(1);
       expect(await gate("phase=end")).toMatchObject({ held: true, blockedReason: expect.stringContaining("not accepted") });
       await api("POST", `/api/bots/${beta.id}/messages`, { threadId: second.threadId, text: "Work, then use the shared desktop" });
       await until(async () => existsSync(`${askerDump}.mcp.json`), "the second shared bot mount");

@@ -6,7 +6,7 @@ import {
   resolveIntelligentBackend, retainThreadBrowserState, sanitizeEnvForObscura,
 } from "../browser-engine.ts";
 
-export type DualBrowserBackend = "obscura" | "qutebrowser";
+export type DualBrowserBackend = "obscura" | "qutebrowser" | "firefox";
 export interface DualBrowserContext { session: string; botId: string; threadId: string; dataDir: string; profile?: BrowserProfileIdentity }
 export interface DualBrowserProvider {
   status?(): { obscura: { available: boolean; state?: "ready" | "cold" | "missing"; missing: string[] }; qutebrowser: { available: boolean; state?: "ready" | "cold" | "missing"; missing: string[] }; activeBackends: DualBrowserBackend[] };
@@ -122,6 +122,7 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
         caller(); const browser = active.get(context.session); if (!browser) return;
         if (!sameRecipient(browser.context, context)) throw new Error("The shared browser recipient changed.");
         if (browser.context.botId === context.botId && browser.context.threadId === context.threadId) return;
+        if (browser.backend === "firefox" && browser.context.botId !== context.botId) throw new Error("Close the other bot's Firefox window before taking its desktop.");
         if (!context.profile || !options.provider?.admit) throw new Error("Shared desktop actor admission is unavailable.");
         const transfer = options.transfer?.(browser.context, context);
         if (!transfer) throw new Error("The prior actor still owns the browser.");
@@ -152,7 +153,7 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
           }
           const retirePrevious = async (spec: BrowserSpawnSpec) => {
             const previous = active.get(context.session);
-            if (previous && context.profile && (previous.context.botId !== context.botId || previous.context.threadId !== context.threadId)) {
+            if (previous && previous.backend !== "firefox" && context.profile && (previous.context.botId !== context.botId || previous.context.threadId !== context.threadId)) {
               if (!options.provider?.admit) throw new Error("The native provider cannot transfer this shared browser safely.");
               await options.provider.admit(context, current); current();
               previous.context = { ...context }; options.actorChanged?.(context.session);
@@ -185,8 +186,7 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
             if (backend === "qutebrowser" && pendingBrowserFallbackNotice(key)) {
               const notice = await notifyUnavailable(context, current);
               current();
-              recordBrowserFallbackDelivery(key, notice);
-              throw new DualBrowserUnavailableError("qutebrowser", notice.message, false);
+              backend = recordBrowserFallbackDelivery(key, notice, context.threadId);
             }
             if (backend === "chrome") {
               const spec = input.chrome();
@@ -194,7 +194,7 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
               return spec;
             }
             const previous = active.get(context.session);
-            if (previous?.backend === backend && (previous.context.threadId === context.threadId || context.profile)) {
+            if (previous?.backend === backend && (backend !== "firefox" || previous.context.botId === context.botId) && (previous.context.threadId === context.threadId || context.profile)) {
               if (context.profile && (previous.context.botId !== context.botId || previous.context.threadId !== context.threadId) && !options.provider?.admit) throw new Error("The native provider cannot transfer this shared browser safely.");
               await options.provider?.admit?.(context, current); current();
               if (previous.context.botId !== context.botId || previous.context.threadId !== context.threadId) options.actorChanged?.(context.session);
@@ -242,11 +242,15 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
       } finally { releaseState(); }
     },
     context: (session: string) => active.get(session)?.context,
-    spec: (session: string) => active.get(session)?.spec,
+    desktopFirefox: (session: string) => active.get(session)?.backend === "firefox",
+    spec: (session: string) => active.get(session)?.backend === "firefox" ? undefined : active.get(session)?.spec,
     outcome(session: string, error?: unknown) {
       const browser = active.get(session);
-      if (browser?.backend !== "qutebrowser") return;
-      if (error === undefined || qutebrowserInfrastructureFailure(error)) recordQutebrowserOutcome(browserRoutingKey(browser.context), error === undefined);
+      if (browser?.backend !== "qutebrowser") return false;
+      if (error !== undefined && !qutebrowserInfrastructureFailure(error)) return false;
+      const key = browserRoutingKey(browser.context);
+      recordQutebrowserOutcome(key, error === undefined);
+      return Boolean(pendingBrowserFallbackNotice(key));
     },
     async hydrate(session: string, targetUrl: string, caller: { botId: string; threadId: string; current(): void }): Promise<boolean> {
       const expected = active.get(session);
@@ -318,6 +322,6 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
         await closeActive(session, undefined, true);
       })));
     },
-    state: getThreadBrowserState,
+    state: (context: DualBrowserContext) => getThreadBrowserState(browserRoutingKey(context)),
   };
 }

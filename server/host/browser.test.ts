@@ -13,7 +13,7 @@ import type { Audience } from "../audience.ts";
 import { DATA_DIR, type AppConfig } from "../config.ts";
 import type { Store } from "../store.ts";
 import { TurnResources, type TurnOwner } from "../turn-resources.ts";
-import { BrowserRuntime } from "../browser-runtime.ts";
+import { BrowserRuntime, TransportError } from "../browser-runtime.ts";
 import { LentChromeDoors, type ChromeLender } from "../browser/lent-chrome.ts";
 import { audienceBrowserSuffix } from "../browser/audience.ts";
 import { chromeLauncher } from "../browser/chrome/launcher.ts";
@@ -126,7 +126,7 @@ describe("dual browser host caller authorization", () => {
     const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => true });
     const t = freshTurn(); active.set(t.threadId, t.generation);
     expect(await host.browserIntegration("scout", undefined, t, "team", { promptText: "use Firefox to open this site" })).toBeNull();
-    expect(provider.prepare).not.toHaveBeenCalled();
+    expect(provider.prepare).toHaveBeenCalledExactlyOnceWith("firefox", expect.objectContaining({ botId: "scout" }), expect.anything(), expect.any(Function));
     expect(host.usedBrowserSessions.size).toBe(0);
     expect((await host.browserIntegration("scout", undefined, t, "team", { promptText: "read about Firefox extensions" }))?.spec.env.AGENT_BROWSER_NAMESPACE).toBe("qutebrowser");
   });
@@ -138,6 +138,29 @@ describe("dual browser host caller authorization", () => {
     export: async () => {}, hydrate: async () => ({ hydratedCookies: 0 }), teardown: async () => {},
   });
   const freshTurn = () => ({ threadId: randomUUID(), generation: randomUUID() });
+
+  it("switches on the third live transport failure without dispatching the failed action again", async () => {
+    const t = freshTurn(), events: string[] = [];
+    const provider = dual(async backend => { events.push(backend); });
+    const { host, active } = setup("dual", {
+      dualBrowser: provider, holder: () => t, claimBrowser: () => true,
+      notifyBrowserFallback: async () => { events.push("notice"); },
+    });
+    active.set(t.threadId, t.generation);
+    const browser = (await host.browserIntegration("scout", undefined, t, "team", { promptText: "Search the web" }))!;
+    const rpc = vi.spyOn(BrowserRuntime.prototype, "agentRpc").mockRejectedValue(new TransportError("connection lost"));
+    try {
+      const call = () => host.browserRuntime.agentRpc(browser.session, browser.spec, "tools/call", { name: "agent_browser_snapshot", arguments: {} });
+      await expect(call()).rejects.toThrow("connection lost");
+      await expect(call()).rejects.toThrow("connection lost");
+      expect(events).toEqual(["qutebrowser"]);
+      await expect(call()).rejects.toThrow("Use Firefox");
+      expect(events).toEqual(["qutebrowser", "notice", "firefox"]);
+      expect(rpc).toHaveBeenCalledTimes(3);
+      expect(await host.currentBrowserSpec("scout", undefined)).toBeNull();
+      expect(host.browserSessionLive(browser.session)).toBe(true);
+    } finally { rpc.mockRestore(); await host.closeDualBrowsers(); }
+  });
 
   it("keeps a cold viewer native despite an ambient Chrome override", async () => {
     const provider = dual(), resolve = vi.fn(provider.resolve); provider.resolve = resolve;
@@ -1055,7 +1078,9 @@ describe("confirmed Chrome host lifetime", () => {
     const rpc = vi.spyOn(BrowserService.prototype, "agentRpc").mockImplementation(function(this: BrowserService, ...args) {
       services.push(this); return original.apply(this, args);
     });
-    const resolve = vi.fn(async () => { throw Object.assign(new Error("fixture native connection refused"), { code: "ECONNREFUSED" }); });
+    const resolve = vi.fn<NonNullable<BrowserHostDeps["dualBrowser"]>["resolve"]>(async (backend, context) => {
+      if (backend === "firefox") return { command: "fixture-firefox", args: [], env: { AGENT_BROWSER_SESSION: context.session, AGENT_BROWSER_NAMESPACE: backend } };
+      throw Object.assign(new Error("fixture native connection refused"), { code: "ECONNREFUSED" }); });
     const notify = vi.fn(async () => {});
     const provider: NonNullable<BrowserHostDeps["dualBrowser"]> = {
       available: () => true, resolve, prepare: async () => {}, export: async () => {},
@@ -1068,12 +1093,12 @@ describe("confirmed Chrome host lifetime", () => {
     const reopen = () => host.browserIntegration("scout", "work", turn, "team", { promptText: "use chrome" });
     try {
       if (mode === "fallback") {
-        await expect(host.browserIntegration("scout", "work", turn, "team", { promptText: "show me the browser" })).rejects.toThrow("kept Qutebrowser");
+        await expect(host.browserIntegration("scout", "work", turn, "team", { promptText: "show me the browser" })).resolves.toBeNull();
         expect(services).toHaveLength(0);
       }
       const browser = (await reopen())!;
       expect(browser.spec.command).toBe("omb-cdp");
-      expect(resolve).toHaveBeenCalledTimes(mode === "fallback" ? 3 : 0);
+      expect(resolve).toHaveBeenCalledTimes(mode === "fallback" ? 4 : 0);
       expect(notify).toHaveBeenCalledTimes(mode === "fallback" ? 1 : 0);
       expect(host.browserSessionLive(browser.session)).toBe(false);
       await host.browserRuntime.agentRpc(browser.session, browser.spec, "tools/call", { name: "agent_browser_open", arguments: { url: "https://example.com/fixture" } });

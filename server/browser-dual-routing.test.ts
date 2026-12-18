@@ -16,7 +16,7 @@ describe("dual browser routing", () => {
     expect(resolveIntelligentBackend({ ...input, promptText: "open Wikipedia" })).toBe("qutebrowser");
   });
 
-  it.each(["open this site", "read this page and click submit", "extract the data and upload it", "search Wikipedia", "use Firefox", "use obscura and sign in"])("keeps %j on the interactive route even without Qutebrowser", promptText => {
+  it.each(["open this site", "read this page and click submit", "extract the data and upload it", "search Wikipedia", "use obscura and sign in"])("keeps %j on the interactive route even without Qutebrowser", promptText => {
     expect(resolveIntelligentBackend({ ...input, promptText, quteAvailable: false })).toBe("qutebrowser");
   });
 
@@ -33,7 +33,8 @@ describe("dual browser routing", () => {
     expect(resolveIntelligentBackend(input)).toBe("qutebrowser");
     const notice = pendingBrowserFallbackNotice("route");
     expect(notice?.message).toMatch(/three infrastructure attempts/);
-    expect(recordBrowserFallbackDelivery("route", notice)).toBe("qutebrowser");
+    expect(recordBrowserFallbackDelivery("route", notice)).toBe("firefox");
+    expect(resolveIntelligentBackend({ ...input, promptText: "" })).toBe("firefox");
     expect(pendingBrowserFallbackNotice("route")).toBeNull();
     expect(resolveIntelligentBackend(input)).toBe("qutebrowser");
     expect(recordQutebrowserOutcome("route", true)).toBe("qutebrowser");
@@ -67,7 +68,7 @@ describe("dual browser routing", () => {
     const replacement = pendingBrowserFallbackNotice("route");
     expect(replacement).not.toBe(notice);
     expect(() => recordBrowserFallbackDelivery("route", notice)).toThrow("no longer pending");
-    expect(recordBrowserFallbackDelivery("route", replacement)).toBe("qutebrowser");
+    expect(recordBrowserFallbackDelivery("route", replacement)).toBe("firefox");
   });
 
   it("preserves escalation across empty prompt calls and explicit Obscura text", () => {

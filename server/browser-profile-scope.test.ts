@@ -26,8 +26,8 @@ describe("browser recipient identity", () => {
     expect(browserRecipientDataDir("/fixture", { botId: "bot-a" })).not.toBe(browserRecipientDataDir("/fixture", first));
     expect(browserRecipientOwnerId({ ...first, profile: { profileId: "renamed", partitionId: "p-work" } })).toBe(browserRecipientOwnerId(first));
     expect(browserRecipientOwnerId({ ...first, profile: { ...first.profile, partitionId: "p-other" } })).not.toBe(browserRecipientOwnerId(first));
-    expect(browserRoutingKey({ ...first, threadId: "thread-a" })).toBe(browserRoutingKey({ ...second, threadId: "thread-b" }));
-    expect(browserRoutingKey({ botId: "bot-a", threadId: "thread-a" })).toBe("thread-a");
+    expect(browserRoutingKey({ ...first, threadId: "thread-a" })).not.toBe(browserRoutingKey({ ...second, threadId: "thread-a" }));
+    expect(browserRoutingKey({ botId: "bot-a", threadId: "thread-a" })).not.toBe(browserRoutingKey({ botId: "bot-b", threadId: "thread-a" }));
   });
   it("rejects invalid actor, partition and profile identities", () => {
     for (const scope of [{ botId: "../bot" }, { ...first, profile: { ...first.profile, partitionId: "../profile" } }, { ...first, profile: { ...first.profile, profileId: "\0" } }]) expect(() => browserAuthRecipient(scope)).toThrow(/identity/);

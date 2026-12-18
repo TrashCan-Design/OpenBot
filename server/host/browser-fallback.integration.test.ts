@@ -106,7 +106,7 @@ async function fallbackJourney() {
     const current = () => { if (stopObservation) throw new Error("Fallback fixture retired."); };
     const provider = createNativeBrowserProvider({ cfg: {}, botComputer: () => "vm", localTarget: () => target, audienceOf: () => "team", obscuraCandidates: [], key32: randomBytes(32), egressPort: async () => gate!.port,
       guestCurrent: caller => { current(); expect(caller).toEqual(context); },
-      guestAdmit: async (caller, check) => { check(); expect(caller).toEqual(context); expect(host!.state(context.threadId)?.quteFailures).toBe(admissions); if (admissions) await cleaned(); admissions++; const number = admissions; return () => { released.push(number); }; },
+      guestAdmit: async (caller, check) => { check(); expect(caller).toEqual(context); expect(host!.state(context)?.quteFailures).toBe(admissions === 3 ? 0 : admissions); if (admissions) await cleaned(); admissions++; const number = admissions; return () => { released.push(number); }; },
     });
     legacy = new BrowserRuntime({ closeBrowser: async (session, _spec, guard) => { await host!.retireSession(session, guard); return true; } });
     chrome = new ChromeEngine({ dataDir: directory, host: "container", env: { ...process.env, OMB_CHROME_PATH: fullChrome }, egressPort: async () => gate!.port, egressNotice: () => null, idleMs: () => 60000 });
@@ -115,14 +115,14 @@ async function fallbackJourney() {
       notify: async (threadId, message) => { expect(threadId).toBe(context.threadId); await cleaned(); expect(admissions).toBe(3); expect(records.size).toBe(3); expect(released).toEqual([1, 2, 3]); noticeEntered.resolve(); await allowDelivery.promise; noticeResponse!.write(`event: browser-fallback\ndata: ${JSON.stringify({ threadId, message })}\n\n`); await delivered.promise; },
     });
     observation = (async () => { while (!stopObservation) { try { const record = JSON.parse(await readFile(owner, "utf8")); if (typeof record.generation === "string" && typeof record.pid === "number" && typeof record.start === "string") records.set(record.generation, record); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !(error instanceof SyntaxError)) throw error; } await new Promise(resolve => setTimeout(resolve, 10)); } })();
-    const chromePlan = () => { expect(notices).toBe(1); expect(host!.state(context.threadId)).toMatchObject({ backend: "chrome", quteFailures: 0, pinned: true }); expect(admissions).toBe(3); plans++; return chrome!.spec(context.session, `bot:${botId}`); };
+    const chromePlan = () => { expect(notices).toBe(1); expect(host!.state(context)).toMatchObject({ backend: "chrome", quteFailures: 0, pinned: true }); expect(admissions).toBe(4); plans++; return chrome!.spec(context.session, `bot:${botId}`); };
     phase = "three actual readiness failures";
     const preparing = host.prepare(context, { promptText: "show me the browser", watched: true, current, chrome: chromePlan });
     await Promise.race([noticeEntered.promise, preparing.then(spec => { throw new Error(`Browser preparation returned ${spec.env.AGENT_BROWSER_NAMESPACE ?? spec.command} before user-visible notice delivery.`); })]);
-    expect(host.state(context.threadId)).toMatchObject({ backend: "qutebrowser", quteFailures: 3, pinned: true }); expect(plans).toBe(0); expect(pageRequests).toBe(0); expect(mutations).toBe(0); expect(chrome.service.profiles()).toHaveLength(0);
+    expect(host.state(context)).toMatchObject({ backend: "qutebrowser", quteFailures: 3, pinned: true }); expect(plans).toBe(0); expect(pageRequests).toBe(0); expect(mutations).toBe(0); expect(chrome.service.profiles()).toHaveLength(0);
     const log = await readFile(join(dirname(owner), "browser.log"), "utf8"); expect(log).toContain("OpenBot isolated readiness fault");
     allowDelivery.resolve();
-    await expect(preparing).rejects.toThrow("kept Qutebrowser");
+    await expect(preparing).resolves.toMatchObject({ env: { AGENT_BROWSER_NAMESPACE: "firefox" } });
     await sink;
     expect(plans).toBe(0);
     const spec: BrowserSpawnSpec = await host.prepare(context, { promptText: "use Chrome", watched: true, current, chrome: chromePlan });
@@ -137,7 +137,7 @@ async function fallbackJourney() {
     await call("agent_browser_click", { ref: reference });
     await expect.poll(() => call("agent_browser_get_text", { selector: "#result" }), { timeout: 10000, interval: 100 }).toContain("confirmed"); expect(mutations).toBe(1);
     for (let index = 0; index < 2; index++) expect((await host.prepare(context, { promptText: "", watched: false, current, chrome: chromePlan })).command).toBe(CHROME_ENGINE);
-    expect(admissions).toBe(3); expect(records.size).toBe(3); expect(notices).toBe(1); expect(plans).toBe(3); expect(mutations).toBe(1);
+    expect(admissions).toBe(4); expect(records.size).toBe(3); expect(notices).toBe(1); expect(plans).toBe(3); expect(mutations).toBe(1);
   } catch (error) { failure = new Error(`Actual three-failure fallback failed at ${phase}; attempts=${admissions}, acknowledged=${records.size}, notices=${notices}, Chrome plans=${plans}, mutations=${mutations}`, { cause: error }); }
   finally {
     allowDelivery.resolve(); delivered.resolve(); sinkAbort.abort(); noticeResponse?.end();

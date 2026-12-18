@@ -39,7 +39,7 @@ export function browserRecipientVaultId(scope: BrowserRecipientScope): string {
 export function browserRoutingKey(scope: BrowserRecipientScope & { readonly threadId: string }): string {
   if (typeof scope.threadId !== "string" || !scope.threadId || scope.threadId.length > 256) throw new Error("Invalid browser routing actor.");
   const recipient = browserAuthRecipient(scope);
-  return recipient.kind === "bot" ? scope.threadId : `browser-profile:${profileDigest(recipient.id)}`;
+  return JSON.stringify([scope.botId, recipient.kind, recipient.kind === "bot" ? scope.threadId : profileDigest(recipient.id)]);
 }
 
 export function browserRecipientDataDir(dataDir: string, scope: BrowserRecipientScope): string {
