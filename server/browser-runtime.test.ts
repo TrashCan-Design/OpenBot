@@ -1568,7 +1568,7 @@ describe("Qutebrowser runtime operation admission boundary", () => {
 
   it.each(["MCP", "relay"])("passes the raw %s transport error through admission before converting it to an uncertain tool result", async channel => {
     const daemon = daemonSpec(), relay = vi.fn(async () => { throw new TransportError("unit relay response lost"); });
-    const value = runtime({ requestTimeoutMs: 200, callBudgetMs: 2000, relayCommand: relay });
+    const value = runtime({ requestTimeoutMs: 200, callBudgetMs: 2000, followUpReserveMs: 0, relayCommand: relay });
     vi.spyOn(nativeBrowser, "qutebrowserRuntimeSpec").mockReturnValue(daemon.spec);
     let failure: unknown;
     const admission = vi.spyOn(nativeBrowser, "withQutebrowserAdmission").mockImplementation(async (_spec, current, run) => {
@@ -1578,6 +1578,7 @@ describe("Qutebrowser runtime operation admission boundary", () => {
       const params = { name: channel === "MCP" ? "hang" : BROWSER_HOVER_TOOL, arguments: { selector: "button" } };
       await expect(value.agentRpc("unit-session", marker(), "tools/call", params, () => {})).resolves.toMatchObject({ isError: true });
       expect(failure).toBeInstanceOf(TransportError); expect(value.interrupted("unit-session")).toBe(true);
+      if (channel === "MCP") expect(existsSync(daemon.busy)).toBe(true);
       const dispatched = admission.mock.calls.length;
       await expect(value.agentRpc("unit-session", marker(), "tools/call", params, () => {})).resolves.toMatchObject({ isError: true });
       expect(admission).toHaveBeenCalledTimes(dispatched);
