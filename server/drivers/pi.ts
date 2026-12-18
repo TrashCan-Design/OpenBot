@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { PROVIDER_CREDENTIAL_ENV, stripWorkspaceCredentialEnv } from "../config.ts";
 import { openStartupModelCatalog, writeStartupModelCache } from "../startup-model-catalog.ts";
 import { augmentedPath } from "../env-path.ts";
-import { describeSpawnFailure, execCli, killCliTree, spawnCli } from "../procs.ts";
+import { describeSpawnFailure, endCliTree, execCli, killCliTree, spawnCli } from "../procs.ts";
 import {
   deletePromptSplitReceipt,
   promptHalves,
@@ -564,12 +564,10 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         for (const timer of askTimers) clearTimeout(timer);
         askTimers.clear();
         pending.clear();
-        try {
-          child.stdin.end();
-        } catch {}
         completion = (async () => {
-          // The TERM grace lets Pi end the detached tool processes it started; a CLI that ignores TERM is killed after it.
-          if (!await killCliTree(child)) throw new Error("Pi process termination could not be confirmed");
+          // A runtime can exit just after agent_end. Let that exit settle before launching taskkill /T.
+          const grace = process.platform === "win32" && outcome.stopReason === "end_turn" ? 150 : 0;
+          if (!await endCliTree(child, grace)) throw new Error("Pi process termination could not be confirmed");
           rejectWaiters(new Error("pi turn ended"));
           try {
             rmSync(mcpTempDir, { recursive: true, force: true });

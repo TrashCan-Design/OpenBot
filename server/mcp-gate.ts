@@ -12,6 +12,7 @@ import { QUERY_TOOL, QUERY_TOOL_NAME, ResultStore, answerQuery, describeShape, e
 import { fitToolList } from "./mcp-tool-schema.ts";
 import { DEFAULT_RESULT_BUDGET, type HeldResult, trimResultText, trimStructured } from "./mcp-trim.ts";
 import { endCliTree, killCliTree, spawnCli } from "./procs.ts";
+import { SPAWNED_PROXIES } from "./proxy-paths.ts";
 import { toolSchemaProfileFromEnv } from "./tool-schema-profile.ts";
 import { capToolListResult, toolLimitFromEnv } from "./tool-count-limit.ts";
 
@@ -237,7 +238,9 @@ let reaping: Promise<boolean> | undefined;
 const reapChild = (ending = false) => {
   if (reaping) return reaping;
   process.stdin.pause();
-  reaping = ending ? endCliTree(child) : killCliTree(child);
+  // The built-in HTTP proxy owns no subprocesses and sends its MCP session DELETE on EOF.
+  const remote = spec.command === process.execPath && spec.args?.length === 1 && spec.args[0] === SPAWNED_PROXIES.mcpRemote;
+  reaping = !ending ? killCliTree(child) : remote ? endCliTree(child, 3_000, "leaf") : endCliTree(child);
   void reaping.then((stopped) => { if (!stopped) process.exitCode = 1; });
   return reaping;
 };

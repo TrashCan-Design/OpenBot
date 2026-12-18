@@ -1388,7 +1388,9 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       expect(JSON.parse(settings.OMB_REMOTE_MCP_SERVER)).toEqual(whop);
       expect(JSON.parse(settings.OMB_REMOTE_MCP_DIRECTORY)).toEqual({ name: "whop" });
       expect(envVars("legacy")).toEqual(expect.arrayContaining(["ELECTRON_RUN_AS_NODE", record("legacy")]));
-      expect(seen.argv).toContain('mcp_servers.notes.command="npx"');
+      const notes = procs.resolveCli("npx", ["-y", "@x/notes-mcp"]);
+      expect(seen.argv).toContain(`mcp_servers.notes.command=${JSON.stringify(notes.command)}`);
+      expect(seen.argv).toContain(`mcp_servers.notes.args=${JSON.stringify(notes.args)}`);
       expect(seen.argv).toContain("features.shell_snapshot=false");
       const thread = seen.calls.find((call: { method: string }) => call.method === "thread/start");
       expect(thread.params.config["shell_environment_policy.exclude"]).toEqual(["OPENMAUSBOT_CHATGPT_TOKEN", "OMB_REMOTE_MCP_CONFIG_*", "ELECTRON_RUN_AS_NODE"]);

@@ -452,11 +452,13 @@ async function stopCliTree(child: ChildProcess, pid: number, timeoutMs: number):
   });
 }
 
-export async function endCliTree(child: ChildProcess, graceMs = 1_000): Promise<boolean> {
+export async function endCliTree(child: ChildProcess, graceMs = 1_000, scope: "tree" | "leaf" = "tree"): Promise<boolean> {
   captureCliTree(child);
   // Windows taskkill needs a live root to find descendants; EOF can retire that root first.
-  if (process.platform !== "win32") child.stdin?.end();
-  await exitOrDelay(child, graceMs);
+  if (process.platform !== "win32" || scope === "leaf") {
+    try { child.stdin?.end(); } catch {}
+  }
+  if (graceMs > 0) await waitForExit(child, graceMs);
   return killCliTree(child);
 }
 

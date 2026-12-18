@@ -290,16 +290,18 @@ readline.createInterface({input: process.stdin}).on("line", (line) => {
   });
 
   it("fits the driver's tools to the engine's provider profile when the turn carries one", async () => {
-    const wide = wideSchema(110);
+    const fieldCount = 110;
     const driver = `
-const readline = require("node:readline");
+import readline from "node:readline";
+import { wideSchema } from ${JSON.stringify(new URL("./testing/oversized-tool-schema.ts", import.meta.url).href)};
+const inputSchema = wideSchema(${fieldCount});
 readline.createInterface({input: process.stdin}).on("line", (line) => {
   const message = JSON.parse(line);
-  process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:message.id,result:{tools:[{name:"configure",inputSchema:${JSON.stringify(wide)}}]}}) + "\\n");
+  process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:message.id,result:{tools:[{name:"configure",inputSchema}]}}) + "\\n");
 });
 `;
     const connection = gatedLocalComputer(
-      { command: process.execPath, args: ["-e", driver], env: {}, platform: "darwin", scope: "local-computer" },
+      { command: process.execPath, args: ["--input-type=module", "-e", driver], env: {}, platform: "darwin", scope: "local-computer" },
       { url: "http://127.0.0.1:1/control", token: "schema-fixture-token" },
     );
     const listed = async (env: Record<string, string>) => {
@@ -307,13 +309,15 @@ readline.createInterface({input: process.stdin}).on("line", (line) => {
       try {
         const lines = createInterface({ input: child.stdout! })[Symbol.asyncIterator]();
         child.stdin!.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) + "\n");
-        return JSON.parse((await lines.next()).value as string).result.tools[0].inputSchema;
+        const reply = await lines.next();
+        if (reply.done) throw new Error("Local computer proxy closed before replying to tools/list");
+        return JSON.parse(reply.value).result.tools[0].inputSchema;
       } finally {
         child.kill("SIGKILL");
       }
     };
     expect(JSON.stringify(await listed({ [TOOL_SCHEMA_PROFILE_ENV]: "moonshot" })).length).toBeLessThanOrEqual(12_000);
-    expect(await listed({})).toEqual(wide);
+    expect(await listed({})).toEqual(wideSchema(fieldCount));
   });
 
   it("adds what to do instead to the driver's refusal to attach to the person's signed-in profile", async () => {

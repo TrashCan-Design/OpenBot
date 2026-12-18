@@ -396,17 +396,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           return;
         }
         host.draining = true;
-      // EOF is no guaranteed exit: Qwen is tracked before another turn can resume its history.
-        try {
-          session.child.stdin.end();
-        } catch {}
-        if (support.restartOnMcpChange) void retireChild(threadId, session.child);
-        else {
-          const kill = setTimeout(() => {
-            void killCliTree(session.child);
-          }, 5_000);
-          kill.unref?.();
+        // taskkill /T needs the live root when retirement must be confirmed before reuse.
+        const immediate = support.restartOnMcpChange || why === "startup-recovery" || why === "cancel-timeout";
+        if (!immediate || process.platform !== "win32") {
+          try { session.child.stdin.end(); } catch {}
         }
+        if (support.restartOnMcpChange) void retireChild(threadId, session.child);
+        else setTimeout(() => void killCliTree(session.child), 5_000).unref();
       };
       // A session that ignores session/cancel goes on working, and EOF on stdin does not stop it either. Only a confirmed
       // session/close or the end of its process stops it, and ending a shared process ends the other sessions' turns too.

@@ -946,14 +946,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       s.broker = undefined;
       broker?.close();
       appendNative(threadId, { dir: "out", source: "claude.session", msg: { close: why } });
-      // stdin EOF is the CLI's exit signal; give it a moment, then insist
-      try {
-        s.child.stdin.end();
-      } catch {}
-      const kill = setTimeout(() => {
-        stopSession(s);
-      }, 5_000);
-      kill.unref?.();
+      // EOF can remove the root before taskkill /T sees the helpers on Stop or auth recovery.
+      if (process.platform !== "win32" || (why !== "interrupted" && why !== "authentication required")) {
+        try { s.child.stdin.end(); } catch {}
+      } else if (why === "authentication required") return stopSession(s);
+      setTimeout(() => stopSession(s), 5_000).unref();
     };
     const armIdle = (threadId: string) => {
       const s = sessions.get(threadId);
