@@ -193,7 +193,7 @@ fun CompanionRoot(
             bondGeneration += 1
         }
     }
-    LaunchedEffect(pendingNotification, status, restoreState) {
+    LaunchedEffect(pendingNotification, status, restoreState, connection?.id) {
         val target = pendingNotification ?: return@LaunchedEffect
         tapCoordinator.onPending(session, target, onPendingTargetConsumed)
     }

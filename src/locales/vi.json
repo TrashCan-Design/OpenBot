@@ -5126,5 +5126,7 @@
   "place.view.ccRetired.line": "Máy tính đám mây được quản lý không khả dụng. Chọn VPS, máy ảo cục bộ hoặc máy tính này.",
   "routines.runsOn.unavailable": "Đích không khả dụng",
   "routines.runsOn.currentSetup": "Thiết lập hiện tại của bot",
-  "routines.runsOn.currentSetupHint": "Giữ nguyên mô hình và máy tính đã cấu hình, bao gồm VPS tự lưu trữ."
+  "routines.runsOn.currentSetupHint": "Giữ nguyên mô hình và máy tính đã cấu hình, bao gồm VPS tự lưu trữ.",
+  "computer.confirm.replaceSharedVps": "Thay màn hình dùng chung trên VPS của bạn bằng phiên bản cần thiết cho bản cập nhật {app} này? Thao tác này ảnh hưởng đến mọi bot đang sử dụng nó. Các tệp chỉ được lưu bên trong màn hình sẽ bị xóa.",
+  "computer.phase.sharedVpsIncompatible": "Màn hình dùng chung trên VPS của bạn cần được cập nhật"
 }

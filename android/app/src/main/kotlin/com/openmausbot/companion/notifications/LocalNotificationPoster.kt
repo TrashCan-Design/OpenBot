@@ -30,12 +30,12 @@ class LocalNotificationPoster(
         ensureChannels()
     }
 
-    override fun deliver(notification: NotificationFrame, sequence: Int?) {
+    override fun deliver(notification: NotificationFrame, sequence: Int?, connectionId: String) {
         if (!canPost()) return
         val channelId = NotificationMapping.channelId(notification)
-        // Identity lives in Intent data (botId + threadId), not a hashed
+        // Identity lives in Intent data, not a hashed
         // requestCode — extras alone cannot distinguish PendingIntents.
-        val intent = NotificationIntents.contentIntent(appContext, notification)
+        val intent = NotificationIntents.contentIntent(appContext, notification, connectionId)
         val pending = PendingIntent.getActivity(
             appContext,
             0,
@@ -67,7 +67,7 @@ class LocalNotificationPoster(
                 else NotificationCompat.CATEGORY_STATUS,
             )
         try {
-            manager.notify(NotificationMapping.dedupeId(notification, sequence), 0, builder.build())
+            manager.notify(NotificationMapping.dedupeId(notification, sequence, connectionId), 0, builder.build())
         } catch (_: SecurityException) {
             // Permission can be revoked between canPost() and notify(). A missed
             // local banner is safer than crashing the live companion session.
@@ -189,6 +189,7 @@ class LocalNotificationPoster(
         Build.VERSION.SDK_INT >= 33 && !canPost()
 
     companion object {
+        const val EXTRA_CONNECTION_ID = "openmaus.connectionId"
         const val EXTRA_THREAD_ID = "openmaus.threadId"
         const val EXTRA_BOT_ID = "openmaus.botId"
         const val EXTRA_KIND = "openmaus.kind"

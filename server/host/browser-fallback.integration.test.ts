@@ -115,13 +115,17 @@ async function fallbackJourney() {
       notify: async (threadId, message) => { expect(threadId).toBe(context.threadId); await cleaned(); expect(admissions).toBe(3); expect(records.size).toBe(3); expect(released).toEqual([1, 2, 3]); noticeEntered.resolve(); await allowDelivery.promise; noticeResponse!.write(`event: browser-fallback\ndata: ${JSON.stringify({ threadId, message })}\n\n`); await delivered.promise; },
     });
     observation = (async () => { while (!stopObservation) { try { const record = JSON.parse(await readFile(owner, "utf8")); if (typeof record.generation === "string" && typeof record.pid === "number" && typeof record.start === "string") records.set(record.generation, record); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !(error instanceof SyntaxError)) throw error; } await new Promise(resolve => setTimeout(resolve, 10)); } })();
-    const chromePlan = () => { expect(notices).toBe(1); expect(host!.state(context.threadId)).toMatchObject({ backend: "chrome", quteFailures: 3, pinned: true }); expect(admissions).toBe(3); plans++; return chrome!.spec(context.session, `bot:${botId}`); };
+    const chromePlan = () => { expect(notices).toBe(1); expect(host!.state(context.threadId)).toMatchObject({ backend: "chrome", quteFailures: 0, pinned: true }); expect(admissions).toBe(3); plans++; return chrome!.spec(context.session, `bot:${botId}`); };
     phase = "three actual readiness failures";
     const preparing = host.prepare(context, { promptText: "show me the browser", watched: true, current, chrome: chromePlan });
     await Promise.race([noticeEntered.promise, preparing.then(spec => { throw new Error(`Browser preparation returned ${spec.env.AGENT_BROWSER_NAMESPACE ?? spec.command} before user-visible notice delivery.`); })]);
     expect(host.state(context.threadId)).toMatchObject({ backend: "qutebrowser", quteFailures: 3, pinned: true }); expect(plans).toBe(0); expect(pageRequests).toBe(0); expect(mutations).toBe(0); expect(chrome.service.profiles()).toHaveLength(0);
     const log = await readFile(join(dirname(owner), "browser.log"), "utf8"); expect(log).toContain("OpenBot isolated readiness fault");
-    allowDelivery.resolve(); const spec: BrowserSpawnSpec = await preparing; await sink;
+    allowDelivery.resolve();
+    await expect(preparing).rejects.toThrow("kept Qutebrowser");
+    await sink;
+    expect(plans).toBe(0);
+    const spec: BrowserSpawnSpec = await host.prepare(context, { promptText: "use Chrome", watched: true, current, chrome: chromePlan });
     expect(spec.command).toBe(CHROME_ENGINE); expect(notices).toBe(1); await cleaned();
     phase = "approved Chrome and fresh references";
     const chromeVersion = (await run(fullChrome, ["--version"], { timeout: 10000 })).stdout;
@@ -149,5 +153,5 @@ async function fallbackJourney() {
 }
 
 describe.skipIf(!requested)("actual three-attempt Qutebrowser fallback (set OPENBOT_BROWSER_FALLBACK_SMOKE=1 and explicit resources/controller/image/full-Chrome path+SHA256)", () => {
-  it("retires three acknowledged failed native processes, delivers the notice before planning Chrome, and uses fresh Chrome references without replay", fallbackJourney, 180000);
+  it("retires three acknowledged failed native processes, waits for an explicit Chrome request after the notice, and uses fresh Chrome references without replay", fallbackJourney, 180000);
 });

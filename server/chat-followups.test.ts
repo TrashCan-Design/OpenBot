@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import * as journal from "./message-db.ts";
+import { DATA_DIR } from "./config.ts";
 import { cancelChannelMessage, drainChannelMessages, queuedChannelMessage, queueChannelMessage, restoreChannelMessages } from "./channel-queue.ts";
-import { cancelSteeredMessage, drainSteeredMessages, queuedSteerSnapshot, queueSteeredMessage, restoreSteeredMessages, type SteerStore } from "./steer-queue.ts";
+import { cancelSteeredMessage, drainSteeredMessages, holdSteeredQueue, queuedSteerSnapshot, queueSteeredMessage, restoreHeldSteeredQueue, restoreSteeredMessages, type SteerStore } from "./steer-queue.ts";
 import type { BotRecord, Message } from "./store.ts";
 
 afterEach(() => {
@@ -112,7 +115,7 @@ describe("durable accepted follow-ups", () => {
     expect(journal.cancelledChatFollowup("channel", "group", "old-thread", "cancelled")).toBe(true);
   });
 
-  it("runs the person's messages ahead of a teammate's, a steered row stopped before it was read as itself, and never shows that row as queued", async () => {
+  it.each([false, true])("keeps the person's messages ahead of a teammate's and reuses a stopped steered row (restart: %s)", async (restart) => {
     const store = storeFor("bot", "thread");
     const handOn = queueSteeredMessage("bot", "thread", "Nightly note", { peerAsk: { botId: "chief", name: "Chief" } });
     const steered = store.appendMessage("thread", { role: "user", kind: "text", text: "is the PR up?", steered: true });
@@ -120,6 +123,10 @@ describe("durable accepted follow-ups", () => {
     await new Promise((resolve) => setTimeout(resolve, 5));
     const queued = queueSteeredMessage("bot", "thread", "and the docs?", { sendId: "later", first: true });
     queueSteeredMessage("bot", "thread", steered.text!, { prompt: "is the PR up?\n\n[note]", rowId: steered.id, first: true, queuedAt: steered.at });
+    if (restart) {
+      journal.closeMessageDb();
+      restoreSteeredMessages();
+    }
     expect(queuedSteerSnapshot(() => true)).toEqual({ thread: [{ queueId: queued.id, text: "and the docs?" }, { queueId: handOn.id, text: "Nightly note" }] });
     const run = vi.fn();
     const messagesFor = () => store.messages;
@@ -144,6 +151,50 @@ describe("durable accepted follow-ups", () => {
     drainSteeredMessages({ ...store, messagesFor: () => store.messages }, run);
     expect(run.mock.calls[0]?.slice(2, 5)).toEqual(["is the PR up?\n\n[note]", steered, [steered.id]]);
     expect(store.messages).toHaveLength(1);
+  });
+
+  it("restores the exact priority order after cancelling a teammate's item", () => {
+    const teammate = queueSteeredMessage("bot", "thread", "teammate", { peerAsk: { botId: "chief", name: "Chief" }, queuedAt: 10 });
+    const olderPerson = queueSteeredMessage("bot", "thread", "older person", { queuedAt: 20 });
+    const priority = queueSteeredMessage("bot", "thread", "priority person", { first: true, queuedAt: 30 });
+    cancelSteeredMessage("bot", teammate.id);
+    const expected = { thread: [{ queueId: priority.id, text: "priority person" }, { queueId: olderPerson.id, text: "older person" }] };
+    expect(queuedSteerSnapshot(() => true)).toEqual(expected);
+    journal.closeMessageDb();
+    restoreSteeredMessages();
+    expect(queuedSteerSnapshot(() => true)).toEqual(expected);
+  });
+
+  it("preserves the held queue's order after new priority work arrives and a restart", () => {
+    const teammate = queueSteeredMessage("bot", "thread", "teammate", { peerAsk: { botId: "chief", name: "Chief" } });
+    const person = queueSteeredMessage("bot", "thread", "person", { first: true });
+    const held = holdSteeredQueue("bot", "thread", person.id)!;
+    const newer = queueSteeredMessage("bot", "thread", "newer person", { first: true });
+    restoreHeldSteeredQueue(held);
+    const expected = { thread: [{ queueId: person.id, text: "person" }, { queueId: teammate.id, text: "teammate" }, { queueId: newer.id, text: "newer person" }] };
+    expect(queuedSteerSnapshot(() => true)).toEqual(expected);
+    journal.closeMessageDb();
+    restoreSteeredMessages();
+    expect(queuedSteerSnapshot(() => true)).toEqual(expected);
+  });
+
+  it("rolls back enqueue and ordering together when a position write fails", () => {
+    queueSteeredMessage("bot", "thread", "older person");
+    const before = journal.chatFollowups();
+    const snapshot = queuedSteerSnapshot(() => true);
+    const db = new DatabaseSync(join(DATA_DIR, "messages.db"));
+    try {
+      db.exec("CREATE TRIGGER reject_queue_position BEFORE UPDATE OF payload ON chat_followups WHEN json_extract(OLD.payload, '$.text') = 'older person' BEGIN SELECT RAISE(ABORT, 'position write failed'); END");
+      expect(() => queueSteeredMessage("bot", "thread", "rejected person", { first: true, queuedAt: 0 })).toThrow("position write failed");
+      expect(queuedSteerSnapshot(() => true)).toEqual(snapshot);
+      expect(journal.chatFollowups()).toEqual(before);
+    } finally {
+      db.exec("DROP TRIGGER IF EXISTS reject_queue_position");
+      db.close();
+    }
+    journal.closeMessageDb();
+    restoreSteeredMessages();
+    expect(queuedSteerSnapshot(() => true)).toEqual(snapshot);
   });
 
   it("does not publish or cancel in memory when its durable write fails", () => {

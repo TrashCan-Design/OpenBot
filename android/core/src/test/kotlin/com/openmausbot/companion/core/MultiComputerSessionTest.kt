@@ -9,6 +9,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,73 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 class MultiComputerSessionTest {
     private val air = Connection(id = "air", name = "MacBook Air", host = "air.local", port = 8810)
     private val pro = Connection(id = "pro", name = "MacBook Pro", host = "pro.local", port = 8810)
+
+    @Test
+    fun notificationDeliveryCarriesTheSourceComputerForMatchingPayloadsAndSequences() = runTest {
+        val delivered = mutableListOf<Pair<String, Int?>>()
+        val notification = NotificationFrame("done", "bot-1", "Scout", "thread-1", "Done", "Finished")
+        val session = Session(
+            scope = backgroundScope,
+            connectionStore = RegistryStore(ConnectionRegistry(listOf(air, pro), air.id)),
+            tokenStore = Tokens(mapOf(air.id to "air-token", pro.id to "pro-token")),
+            onboardingStore = InMemoryOnboardingStore(),
+            deviceNameProvider = { "Pixel" },
+            notificationSink = object : NotificationSink {
+                override fun deliver(notification: NotificationFrame, sequence: Int?, connectionId: String) {
+                    delivered += connectionId to sequence
+                }
+                override fun setBadge(count: Int) = Unit
+            },
+            eventsFn = { _, _, _ -> flow {
+                emit(StreamFrame(Frame.Hello(cursor = "s:1", resumed = true), seq = 1))
+                emit(StreamFrame(Frame.Notify(notification), seq = 2))
+                awaitCancellation()
+            } },
+            metadataFn = { throw APIError.Status(404) },
+        )
+        session.awaitRestored()
+        session.connect()
+        runCurrent()
+        session.switchComputer(pro.id)
+        runCurrent()
+
+        assertEquals(listOf<Pair<String, Int?>>(air.id to 2, pro.id to 2), delivered)
+    }
+
+    @Test
+    fun notificationTargetsStayWithTheirSavedComputerAcrossSwitchAndRemoval() = runTest {
+        var hydrates = 0
+        val session = Session(
+            scope = backgroundScope,
+            connectionStore = RegistryStore(ConnectionRegistry(listOf(air, pro), air.id)),
+            tokenStore = Tokens(mapOf(air.id to "air-token", pro.id to "pro-token")),
+            onboardingStore = InMemoryOnboardingStore(),
+            deviceNameProvider = { "Pixel" },
+            eventsFn = { _, _, _ -> flow { awaitCancellation() } },
+            hydrateFn = { _, _ ->
+                hydrates += 1
+                Fleet(listOf(sampleBot), emptyList())
+            },
+        )
+        session.awaitRestored()
+        val fromAir = assertNotNull(NotificationTarget.from(sampleBot.id, sampleBot.threadId, air.id))
+        val fromPro = assertNotNull(NotificationTarget.from(sampleBot.id, sampleBot.threadId, pro.id))
+
+        assertNotNull(session.openNotification(fromAir))
+        session.switchComputer(pro.id)
+        runCurrent()
+        val beforeStaleTap = hydrates
+        assertNull(session.openNotification(fromAir))
+        assertEquals(beforeStaleTap, hydrates)
+        assertEquals(pro.id, session.connection.value?.id)
+        assertNotNull(session.openNotification(fromPro))
+
+        session.forgetConnection(air.id)
+        runCurrent()
+        assertNull(session.openNotification(fromAir))
+        assertNull(session.actionError)
+        assertEquals(pro.id, session.connection.value?.id)
+    }
 
     @Test
     fun switchAndRemovalKeepTokensAndRoutesIsolatedByConnectionId() = runTest {

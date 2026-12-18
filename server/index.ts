@@ -6012,17 +6012,25 @@ function claimBotComputerLifecycle(botId: string, allowPreview = false): () => v
   return () => computerLifecycleBusyBots.delete(botId);
 }
 
+function assertSharedVpsIdle(alias: string): void {
+  const resource = sharedVpsResource(alias);
+  if (sharedVpsSeat.recovering(alias)) {
+    throw Object.assign(new Error("Recover the shared desktop before changing its lifecycle"), { status: 409 });
+  }
+  if (turnResources.holder(resource) || turnResources.waiting(resource).length || computerControl.snapshot(sharedVpsControlKey(alias)).held ||
+      store.bots.some(bot => usesSharedVpsDesktop(bot) && vpsSshAliasForBot(cfg, bot) === alias &&
+        (activeVpsThreads.has(bot.id) || bot.cloudBackend === "vps" && (botHasActiveTurn(bot.id) || routines?.activeRunForBot(bot.id))))) {
+    throw Object.assign(new Error("The shared VPS desktop is in use — stop all turns and release control first"), { status: 409 });
+  }
+}
+
 function claimManagedVpsMutation(containerName: string): () => void {
   if (/^openbot-vps-profile-[a-f0-9]{64}$/.test(containerName)) throw Object.assign(new Error("Manage this desktop through its named browser profile."), { status: 409 });
   const sharedAlias = vpsSshAlias(cfg) && vps.vpsContainerName(sharedVpsOwnerId(vpsSshAlias(cfg)!)) === containerName
     ? vpsSshAlias(cfg) : null;
   if (sharedAlias) {
-    const resource = sharedVpsResource(sharedAlias);
-    if (vps.vpsLifecycleBusy() || turnResources.holder(resource) || turnResources.waiting(resource).length ||
-        store.bots.some(bot => usesSharedVpsDesktop(bot) && vpsSshAliasForBot(cfg, bot) === sharedAlias && activeVpsThreads.has(bot.id)) ||
-        computerControl.snapshot(sharedVpsControlKey(sharedAlias)).held) {
-      throw Object.assign(new Error("The shared VPS desktop is in use — stop all turns and release control first"), { status: 409 });
-    }
+    assertSharedVpsIdle(sharedAlias);
+    if (vps.vpsLifecycleBusy()) throw Object.assign(new Error("Wait for the VPS computer action to finish"), { status: 409 });
     return claimBotComputerLifecycle(sharedVpsOwnerId(sharedAlias));
   }
   const owner = store.bots.find((candidate) => vps.vpsContainerName(candidate.id) === containerName);
@@ -8190,7 +8198,7 @@ async function startTurn(
         instance.adapter.capabilities.browserMcp === true
       ) {
         const selectedProfile = liveBot.browserProfile;
-        browser = await browserIntegration(bot.id, selectedProfile, { threadId, generation: dispatchClaimId }, undefined, { promptText: text });
+        browser = await browserIntegration(bot.id, selectedProfile, { threadId, generation: dispatchClaimId }, undefined, { promptText: text, sharedVps: computerKind === "vps" && usesSharedVpsDesktop(liveBot) });
         if (browser) integrations.browser = browser.integration;
         if (browser) {
           const spec = browser.spec;
@@ -9796,7 +9804,7 @@ async function runClaimedGroupMemberTurn(
   if (phone) integrations.device = phone;
   if (roomPlan.browser && !(roomPlan.computer === undefined && roomTeamComputer)) {
     const selectedProfile = readyBot.browserProfile;
-    const browser = await browserIntegration(readyBot.id, selectedProfile, { threadId, generation: internalGeneration }, undefined, { promptText: resolvedLatestImages.text });
+    const browser = await browserIntegration(readyBot.id, selectedProfile, { threadId, generation: internalGeneration }, undefined, { promptText: resolvedLatestImages.text, sharedVps: roomKind === "vps" && usesSharedVpsDesktop(readyBot) });
     if (browser) integrations.browser = browser.integration;
   }
   const browserReadyBot = store.bot(readyBot.id);
@@ -12240,7 +12248,7 @@ ROUTES.push(createComputerRoutes({
   localVmPayload, localVmInventoryPayload, existingPerBotLocalVmCount, teamComputerInUse,
   managedComputerOwners, providerTransitionMessage, botHasActiveTurn, botComputerControlKey, botComputerControlSnapshot,
   computerPreviewBot, computerPreviewSurface, prepareProfileDesktop, namedProfileDesktop: bot => Boolean(nativeProfileForBot(cfg, bot)), actionProfileDesktop, claimBotComputerLifecycle,
-  claimManagedVpsMutation,
+  claimManagedVpsMutation, assertSharedVpsIdle,
 }));
 ROUTES.push(createStatusRoutes({
   store, cfg,
@@ -15274,7 +15282,7 @@ for (const row of chatFollowups()) {
   if (!owned) { settleChatFollowups([row.id], "cancelled"); continue; }
   settleChatFollowups([row.id], "interrupted");
   const messages = store.messagesFor(row.threadId);
-  const recovered = messages.find((message) => message.queueId === row.id && message.role === "user") ?? store.appendMessage(row.threadId, {
+  const recovered = messages.find((message) => message.role === "user" && ((row.kind === "bot" && message.id === row.payload.rowId) || message.queueId === row.id)) ?? store.appendMessage(row.threadId, {
     role: "user", kind: "text", text: row.payload.text, replyToId: row.payload.replyToId,
     sendId: row.payload.sendId, queueId: row.id, sender: row.payload.sender,
     ...(row.kind === "channel" ? { channelMode: row.payload.mode, via: row.payload.via } : {}),

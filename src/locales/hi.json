@@ -2686,5 +2686,7 @@
   "place.view.ccRetired.line": "प्रबंधित क्लाउड कंप्यूटर उपलब्ध नहीं हैं। VPS, लोकल VM या यह कंप्यूटर चुनें।",
   "routines.runsOn.unavailable": "अनुपलब्ध गंतव्य",
   "routines.runsOn.currentSetup": "बॉट का मौजूदा सेटअप",
-  "routines.runsOn.currentSetupHint": "अपना मॉडल और कॉन्फ़िगर किया गया कंप्यूटर बनाए रखता है, जिसमें स्वयं होस्ट किया गया VPS भी शामिल है।"
+  "routines.runsOn.currentSetupHint": "अपना मॉडल और कॉन्फ़िगर किया गया कंप्यूटर बनाए रखता है, जिसमें स्वयं होस्ट किया गया VPS भी शामिल है।",
+  "computer.confirm.replaceSharedVps": "अपने VPS के साझा डेस्कटॉप को इस {app} अपडेट के लिए आवश्यक संस्करण से बदलें? इससे इसका उपयोग करने वाले सभी बॉट प्रभावित होंगे। केवल डेस्कटॉप के अंदर रखी गई फ़ाइलें हटा दी जाएँगी।",
+  "computer.phase.sharedVpsIncompatible": "आपके VPS के साझा डेस्कटॉप को अपडेट करना आवश्यक है"
 }

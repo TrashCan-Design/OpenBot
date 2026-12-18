@@ -1,9 +1,13 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Notification } from "../shared/notification.ts";
 import type { Message } from "./store.ts";
 import { cancelWaitFromCard, createWaitHost, waitContinuesHere, waitContinuationCheck, waitRunChat, waitTurnRunId, type WaitHostDeps } from "./wait-host.ts";
-import type { WaitRecord } from "./waits.ts";
+import { WaitManager, type WaitRecord } from "./waits.ts";
+import { RoutineManager } from "./routines.ts";
 
 const NOW = 1_700_000_000_000;
 const wait: WaitRecord = {
@@ -55,6 +59,52 @@ describe("the store side of waits", () => {
     });
     host = createWaitHost(deps(false));
     cloudHost = createWaitHost(deps(true));
+  });
+
+  it.each(["enqueue", "acknowledgement"])("retries a failed %s across restart with one durable run and notification", async (failurePoint) => {
+    const dir = mkdtempSync(join(tmpdir(), "openbot-wait-delivery-"));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const routineOptions = { file: join(dir, "routines.json"), botState: () => "ready" as const, createTask: () => null, startTurn: async () => {} };
+      let routines = new RoutineManager(routineOptions);
+      enqueue.mockImplementation((input) => routines.enqueueWebhook(input));
+      const file = join(dir, "waits.json");
+      let present = false;
+      let clock = Date.now();
+      const options = { file, ...host, now: () => clock, probes: { stamp: async () => present ? { size: 1, mtimeMs: 1 } : null } };
+      let waits = new WaitManager(options);
+      const created = await waits.create({ botId: "bot-1", threadId: "t-1", label: "build", condition: { kind: "file_exists", path: "/build" }, followUp: "Deploy." });
+      expect(created.state).toBe("created");
+      present = true;
+      if (failurePoint === "enqueue") {
+        enqueue.mockImplementationOnce(() => { throw new Error("queue full"); });
+      } else {
+        const save = vi.spyOn(waits as unknown as { save(): void }, "save");
+        enqueue.mockImplementationOnce((input) => {
+          const receipt = routines.enqueueWebhook(input);
+          save.mockImplementationOnce(() => { throw new Error("disk full"); });
+          return receipt;
+        });
+      }
+      clock += 5_000;
+      if (failurePoint === "acknowledgement") await expect(waits.tick()).rejects.toThrow("disk full");
+      else await waits.tick();
+      expect(waits.all()).toHaveLength(1);
+      expect(notify).toHaveBeenCalledTimes(1);
+      routines = new RoutineManager(routineOptions);
+      waits = new WaitManager(options);
+      await waits.tick();
+      const inputs = enqueue.mock.calls.map(([input]) => input);
+      expect(inputs).toHaveLength(2);
+      expect(inputs[0].deliveryId).toBe(inputs[1].deliveryId);
+      expect(routines.listRuns()).toEqual([expect.objectContaining({ deliveryId: inputs[0].deliveryId, eventSource: "wait" })]);
+      expect(store.messages.filter((message) => message.wait?.status === "fired")).toHaveLength(1);
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(waits.all()).toEqual([]);
+    } finally {
+      errors.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("posts a wait's line once, marks the chat unread and notifies only when it fired", () => {

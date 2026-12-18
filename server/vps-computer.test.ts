@@ -53,6 +53,8 @@ import {
   vpsUnavailableHint,
   inspectVpsForAuto,
   reuseVps,
+  replaceSharedVpsComputer,
+  stopOutdatedSharedVps,
   type VpsCommandRunner,
 } from "./vps-computer.ts";
 
@@ -72,6 +74,7 @@ const hasPillow = (() => {
 })();
 
 function fixture({
+  botId = BOT_ID,
   image = true,
   container = true,
   running = true,
@@ -103,6 +106,7 @@ function fixture({
   environmentId = null,
   containerLabels,
 }: {
+  botId?: string;
   image?: boolean;
   container?: boolean;
   running?: boolean;
@@ -134,7 +138,7 @@ function fixture({
   environmentId?: string | null;
   containerLabels?: Record<string, string>;
 } = {}) {
-  const name = vpsContainerName(BOT_ID);
+  const name = vpsContainerName(botId);
   const provisioningArgs = vpsContainerRunArgs(name);
   const argValue = (flag: string) => {
     const index = provisioningArgs.indexOf(flag);
@@ -142,7 +146,7 @@ function fixture({
     return provisioningArgs.find((arg) => arg.startsWith(`${flag}=`))?.slice(flag.length + 1) ?? "";
   };
   const calls: Array<{ args: string[]; options?: { input?: string; timeoutMs?: number } }> = [];
-  const state = { image, container, running, imageLabelsMatch, inspectedImageId, containerImageId };
+  const state = { image, container, running, imageLabelsMatch, inspectedImageId, containerImageId, containerId };
   const runner: VpsCommandRunner = async (args, options) => {
     calls.push({ args, options });
     const command = args[2];
@@ -181,7 +185,7 @@ function fixture({
               ...(environmentId ? { [VPS_ENVIRONMENT_LABEL]: environmentId } : {}),
             },
           },
-           Id: containerId,
+           Id: state.containerId,
           Image: state.image ? state.containerImageId : "old-image-id",
           HostConfig: {
             Binds: mounts ? ["/host:/container"] : [],
@@ -215,7 +219,7 @@ function fixture({
             Networks: { [networkMode === "default" ? "bridge" : networkMode]: { IPAddress: "172.17.0.5" } },
           },
           Mounts: mounts ? [{ Source: "/host", Destination: "/container" }] : [],
-          State: { Running: state.running },
+          State: { Running: state.running, Status: state.running ? "running" : "exited" },
         }]),
         stderr: "",
       };
@@ -1320,4 +1324,202 @@ it("ends join publication independently from each later viewer lease", async () 
     expect(first.live()).toBe(false); expect(second.live()).toBe(true);
     releaseFirst(); expect(second.live()).toBe(true); secondLease = false; expect(second.live()).toBe(false); releaseSecond();
   } finally { await closeAllVpsDesktopTunnels(); }
+});
+
+describe("explicit shared VPS image replacement", () => {
+  const sharedId = "openbot-shared-desktop:production-vps";
+  const replacementId = "c".repeat(64);
+  const newImageId = `sha256:${"d".repeat(64)}`;
+  function replacementFixture(options: Parameters<typeof fixture>[0] = {}) {
+    const fake = fixture({ image: false, botId: sharedId, containerImageId: `sha256:${"e".repeat(64)}`, rebuiltImageId: newImageId, ...options });
+    const runner: VpsCommandRunner = async (args, commandOptions) => {
+      const result = await fake.runner(args, commandOptions);
+      if (args[2] === "run") {
+        fake.state.containerId = replacementId;
+        return { stdout: `${replacementId}\n`, stderr: "" };
+      }
+      return result;
+    };
+    return { ...fake, runner };
+  }
+
+  it.each([true, false])("recovers an obsolete desktop without starting or deleting it (running=%s)", async running => {
+    const fake = replacementFixture({ running });
+    await stopOutdatedSharedVps(CONFIG, CONTAINER_ID, fake.runner);
+    expect(fake.calls.filter(({ args }) => ["stop", "start", "rm", "run"].includes(args[2]!)).map(({ args }) => args.slice(2)))
+      .toEqual(running ? [["stop", CONTAINER_ID]] : []);
+  });
+
+  it("rejects recovery if ownership, identity or final stopped state cannot be verified", async () => {
+    for (const options of [{ managed: false }, { containerId: replacementId }, { image: true, containerImageId: IMAGE_ID }]) {
+      const fake = replacementFixture(options);
+      await expect(stopOutdatedSharedVps(CONFIG, CONTAINER_ID, fake.runner)).rejects.toThrow("identity or image");
+      expect(fake.calls.some(({ args }) => args[2] === "stop")).toBe(false);
+    }
+    const fake = replacementFixture();
+    await expect(stopOutdatedSharedVps(CONFIG, CONTAINER_ID, async (args, options) => {
+      if (args[2] === "inspect" && args[3] === CONTAINER_ID) return { stdout: JSON.stringify([{ Id: CONTAINER_ID, State: { Running: false, Status: "restarting" } }]), stderr: "" };
+      return fake.runner(args, options);
+    })).rejects.toThrow("not confirmed stopped");
+  });
+
+  it("builds and verifies before removing the exact old identity, then starts the pinned hardened shared desktop", async () => {
+    const fake = replacementFixture({ image: false });
+    const status = await replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, fake.runner);
+    expect(status.ready).toBe(true);
+    expect(status.container_id).toBe(replacementId);
+    const commands = fake.calls.map(({ args }) => args[2]);
+    expect(commands.indexOf("build")).toBeLessThan(commands.indexOf("rm"));
+    expect(fake.calls.find(({ args }) => args[2] === "build")?.options?.input).toContain(`FROM ${BASE_IMAGE}`);
+    expect(fake.calls.find(({ args }) => args[2] === "rm")?.args.slice(2)).toEqual(["rm", "-f", CONTAINER_ID]);
+    const run = fake.calls.find(({ args }) => args[2] === "run")!.args;
+    expect(run.at(-1)).toBe(newImageId);
+    expect(run).toContain("ALL");
+    expect(run).toContain("private");
+    expect(run[run.indexOf("--memory") + 1]).toBe("6g");
+    expect(run).not.toContain("--publish");
+    expect(run).not.toContain("--mount");
+  });
+
+  it.each(["pull", "build"])("preserves the old cold desktop when %s fails without replaying", async (failure) => {
+    const fake = replacementFixture({ image: false });
+    let attempts = 0;
+    const runner: VpsCommandRunner = (args, options) => {
+      if (args[2] === failure) { attempts++; throw new Error("connection lost"); }
+      return fake.runner(args, options);
+    };
+    await expect(replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, runner)).rejects.toThrow("connection lost");
+    expect(attempts).toBe(1);
+    expect(fake.state.container).toBe(true);
+    expect(fake.calls.some(({ args }) => ["rm", "run", "stop"].includes(args[2]))).toBe(false);
+  });
+
+  it.each([
+    { managed: false },
+    { environmentId: "another-environment" },
+    { containerId: "f".repeat(64) },
+    { container: false },
+    { image: true, containerImageId: IMAGE_ID },
+  ])("refuses replacement of a mismatched or current desktop %j", async (options) => {
+    const fake = replacementFixture(options);
+    await expect(replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, fake.runner)).rejects.toThrow();
+    expect(fake.calls.some(({ args }) => ["pull", "build", "rm", "run"].includes(args[2]))).toBe(false);
+  });
+
+  it("requires the shared desktop identity and full immutable confirmation", async () => {
+    const fake = replacementFixture();
+    for (const [bot, id] of [[BOT_ID, CONTAINER_ID], [sharedId, CONTAINER_ID.slice(0, 12)]]) {
+      await expect(replaceSharedVpsComputer(CONFIG, bot, id, () => {}, fake.runner)).rejects.toThrow(/full container identity/);
+    }
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it.each(["identity", "image", "labels", "cancel"])("revalidates %s after the build before removal", async (change) => {
+    const fake = replacementFixture();
+    let canceled = false;
+    const runner: VpsCommandRunner = async (args, options) => {
+      const result = await fake.runner(args, options);
+      if (args[2] === "build") {
+        if (change === "identity") fake.state.containerId = "f".repeat(64);
+        if (change === "image") fake.state.inspectedImageId = "unverified-image";
+        if (change === "labels") fake.state.imageLabelsMatch = false;
+        if (change === "cancel") canceled = true;
+      }
+      return result;
+    };
+    await expect(replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => { if (canceled) throw new Error("stale request"); }, runner)).rejects.toThrow();
+    expect(fake.state.container).toBe(true);
+    expect(fake.calls.some(({ args }) => ["rm", "run"].includes(args[2]))).toBe(false);
+  });
+
+  it("checks the old identity again after memory discovery", async () => {
+    const fake = replacementFixture();
+    const runner: VpsCommandRunner = async (args, options) => {
+      const result = await fake.runner(args, options);
+      if (args[2] === "info") fake.state.containerId = "f".repeat(64);
+      return result;
+    };
+    await expect(replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, runner)).rejects.toThrow(/identity changed/);
+    expect(fake.calls.some(({ args }) => args[2] === "rm")).toBe(false);
+  });
+
+  it("finishes the authorized creation after removal even when the client disconnects", async () => {
+    const fake = replacementFixture();
+    let disconnected = false;
+    const runner: VpsCommandRunner = async (args, options) => {
+      const result = await fake.runner(args, options);
+      if (args[2] === "rm") disconnected = true;
+      return result;
+    };
+    const status = await replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => { if (disconnected) throw new Error("client disconnected"); }, runner);
+    expect(status.ready).toBe(true);
+  });
+
+  it.each(["rm", "run"])("does not replay an uncertain %s or perform a fallback", async (failure) => {
+    const fake = replacementFixture();
+    let attempts = 0;
+    const runner: VpsCommandRunner = async (args, options) => {
+      const result = await fake.runner(args, options);
+      if (args[2] === failure) { attempts++; throw new Error("connection lost"); }
+      return result;
+    };
+    await expect(replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, runner)).rejects.toThrow("connection lost");
+    expect(attempts).toBe(1);
+    if (failure === "rm") expect(fake.calls.some(({ args }) => args[2] === "run")).toBe(false);
+  });
+
+  it("rejects a changed replacement identity instead of claiming readiness", async () => {
+    const fake = replacementFixture();
+    const runner: VpsCommandRunner = async (args, options) => {
+      const result = await fake.runner(args, options);
+      if (args[2] === "run") fake.state.containerId = "f".repeat(64);
+      return result;
+    };
+    await expect(replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, runner)).rejects.toThrow(/identity or image changed/);
+  });
+
+  it("reuses an already verified pinned image without a network pull or rebuild", async () => {
+    const fake = replacementFixture({ image: true });
+    expect((await replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, fake.runner)).ready).toBe(true);
+    expect(fake.calls.some(({ args }) => ["pull", "build"].includes(args[2]))).toBe(false);
+    expect(fake.calls.find(({ args }) => args[2] === "run")?.args.at(-1)).toBe(IMAGE_ID);
+  });
+
+  it("retains an old desktop when building restores its already correct image identity", async () => {
+    const fake = replacementFixture({ containerImageId: newImageId });
+    expect((await replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, fake.runner)).ready).toBe(true);
+    expect(fake.calls.some(({ args }) => ["rm", "run"].includes(args[2]))).toBe(false);
+  });
+
+  it("refuses deletion if the pinned image changes during memory discovery", async () => {
+    const fake = replacementFixture();
+    const runner: VpsCommandRunner = async (args, options) => {
+      const result = await fake.runner(args, options);
+      if (args[2] === "info") fake.state.inspectedImageId = `sha256:${"f".repeat(64)}`;
+      return result;
+    };
+    await expect(replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, runner)).rejects.toThrow(/image changed/);
+    expect(fake.calls.some(({ args }) => args[2] === "rm")).toBe(false);
+  });
+
+  it("serializes a second explicit replacement and rejects its stale confirmation", async () => {
+    const fake = replacementFixture();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let entered!: () => void;
+    const building = new Promise<void>((resolve) => { entered = resolve; });
+    const runner: VpsCommandRunner = async (args, options) => {
+      if (args[2] === "build") { entered(); await gate; }
+      return fake.runner(args, options);
+    };
+    const first = replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, runner);
+    await building;
+    const second = replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, runner);
+    const rejected = expect(second).rejects.toThrow(/identity changed/);
+    release();
+    expect((await first).ready).toBe(true);
+    await rejected;
+    expect(fake.calls.filter(({ args }) => args[2] === "rm")).toHaveLength(1);
+    expect(fake.calls.filter(({ args }) => args[2] === "run")).toHaveLength(1);
+  });
 });

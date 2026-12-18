@@ -6551,5 +6551,7 @@
   "place.view.ccRetired.line": "管理対象のクラウドコンピューターは利用できません。VPS、ローカル VM、またはこのコンピューターを選択してください。",
   "routines.runsOn.unavailable": "利用できない実行先",
   "routines.runsOn.currentSetup": "ボットの現在の設定",
-  "routines.runsOn.currentSetupHint": "セルフホスト VPS を含め、現在のモデルと設定済みコンピューターを使用します。"
+  "routines.runsOn.currentSetupHint": "セルフホスト VPS を含め、現在のモデルと設定済みコンピューターを使用します。",
+  "computer.confirm.replaceSharedVps": "VPS の共有デスクトップを、この {app} アップデートに必要なバージョンに置き換えますか？使用中のすべてのボットに影響します。デスクトップ内にのみ保存されたファイルは削除されます。",
+  "computer.phase.sharedVpsIncompatible": "VPS の共有デスクトップの更新が必要です"
 }

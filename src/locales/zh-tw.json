@@ -4517,5 +4517,7 @@
   "place.view.ccRetired.line": "受管理的雲端電腦無法使用。請選擇 VPS、本機虛擬機或這台電腦。",
   "routines.runsOn.unavailable": "無法使用的執行位置",
   "routines.runsOn.currentSetup": "機器人目前的設定",
-  "routines.runsOn.currentSetupHint": "保留其模型和已設定的電腦，包括自架 VPS。"
+  "routines.runsOn.currentSetupHint": "保留其模型和已設定的電腦，包括自架 VPS。",
+  "computer.confirm.replaceSharedVps": "要將 VPS 上的共用桌面替換為本次 {app} 更新所需的版本嗎？這會影響所有使用該桌面的機器人。僅儲存在桌面內部的檔案將被刪除。",
+  "computer.phase.sharedVpsIncompatible": "VPS 上的共用桌面需要更新"
 }

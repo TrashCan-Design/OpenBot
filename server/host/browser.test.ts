@@ -108,6 +108,19 @@ describe("the bots' browser host and the engine memory guard", () => {
 });
 
 describe("dual browser host caller authorization", () => {
+  it("uses the assigned shared VPS desktop without preparing a per-bot browser or claiming its profile", async () => {
+    const provider = dual(), claimBrowser = vi.fn(() => true);
+    provider.resolve = vi.fn(async () => { throw new Error("A verified per-bot VPS is required."); });
+    const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser });
+    const t = freshTurn(); active.set(t.threadId, t.generation);
+    for (const promptText of ["search Wikipedia", "read this article", "use Qutebrowser", "do not use Chrome"]) {
+      expect(await host.browserIntegration("scout", undefined, t, "team", { promptText, sharedVps: true })).toBeNull();
+    }
+    expect(provider.resolve).not.toHaveBeenCalled();
+    expect(claimBrowser).not.toHaveBeenCalled();
+    await expect(host.browserIntegration("scout", undefined, t, "team", { promptText: "search Wikipedia" })).rejects.toThrow("per-bot VPS");
+  });
+
   it("leaves explicitly requested Firefox to the assigned desktop without preparing a different browser", async () => {
     const provider = dual(); provider.prepare = vi.fn(provider.prepare);
     const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => true });
@@ -126,14 +139,14 @@ describe("dual browser host caller authorization", () => {
   });
   const freshTurn = () => ({ threadId: randomUUID(), generation: randomUUID() });
 
-  it("plans an operator-selected cold Chrome viewer without probing native prerequisites", async () => {
+  it("keeps a cold viewer native despite an ambient Chrome override", async () => {
     const provider = dual(), resolve = vi.fn(provider.resolve); provider.resolve = resolve;
     const { host } = setup("dual", { dualBrowser: provider, claimBrowser: () => true });
     const previous = process.env.OPENBOT_BROWSER_ENGINE;
     try {
       process.env.OPENBOT_BROWSER_ENGINE = "chrome";
       const browser = await host.browserViewerSpec("scout", undefined, "team", () => {}, freshTurn().threadId);
-      expect(browser?.spec?.command).toBe("omb-cdp"); expect(resolve).not.toHaveBeenCalled();
+      expect(browser?.spec).toBeUndefined(); expect(resolve).not.toHaveBeenCalled();
     } finally { if (previous === undefined) delete process.env.OPENBOT_BROWSER_ENGINE; else process.env.OPENBOT_BROWSER_ENGINE = previous; }
   });
 
@@ -325,7 +338,7 @@ describe("dual browser host caller authorization", () => {
     try {
       const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => true, holder: () => t });
       active.set(t.threadId, t.generation);
-      const browser = await host.browserIntegration("scout", undefined, t, "team", { promptText: "read this page" });
+      const browser = await host.browserIntegration("scout", undefined, t, "team", { promptText: "use Obscura to read this page" });
       captured.runtime.watch(browser!.session, browser!.spec)();
       const hydration = host.hydrateBrowserNavigation(browser!.session, "https://example.com/", { ...t, botId: "scout", current: () => {} });
       const interrupted = expect(hydration).rejects.toThrow("person controls");
@@ -353,7 +366,7 @@ describe("dual browser host caller authorization", () => {
     try {
       const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => true, holder: () => t });
       active.set(t.threadId, t.generation);
-      const browser = await host.browserIntegration("scout", undefined, t, "team", { promptText: "read this page" });
+      const browser = await host.browserIntegration("scout", undefined, t, "team", { promptText: "use Obscura to read this page" });
       captured.runtime.watch(browser!.session, browser!.spec)();
       await captured.runtime.take(browser!.session, "person");
       await expect(host.hydrateBrowserNavigation(browser!.session, "https://example.com/", { ...t, botId: "scout", current: () => {} })).rejects.toThrow("person controls");
@@ -420,7 +433,7 @@ describe("dual browser host caller authorization", () => {
     provider.teardown = async () => { order.push("teardown:old"); };
     const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => true });
     const t = freshTurn(); active.set(t.threadId, t.generation);
-    const first = await host.browserIntegration("scout", undefined, t, "team", { promptText: "read this page" });
+    const first = await host.browserIntegration("scout", undefined, t, "team", { promptText: "use Obscura to read this page" });
     const unwatch = runtimes[0].watch(first!.session, first!.spec); unwatch();
     const next = await host.browserIntegration("scout", undefined, t, "team", { promptText: "show me the browser" });
     expect(next?.spec.env.AGENT_BROWSER_NAMESPACE).toBe("qutebrowser");
@@ -1052,8 +1065,12 @@ describe("confirmed Chrome host lifetime", () => {
     cfg.browserProfiles![0]!.partitionId = randomUUID();
     Object.assign(bots[0]!, { browserProfile: "work", computer: "vm" });
     const turn = { threadId: randomUUID(), generation: randomUUID() }; active.set(turn.threadId, turn.generation);
-    const reopen = () => host.browserIntegration("scout", "work", turn, "team", { promptText: mode === "explicit" ? "use chrome" : "show me the browser" });
+    const reopen = () => host.browserIntegration("scout", "work", turn, "team", { promptText: "use chrome" });
     try {
+      if (mode === "fallback") {
+        await expect(host.browserIntegration("scout", "work", turn, "team", { promptText: "show me the browser" })).rejects.toThrow("kept Qutebrowser");
+        expect(services).toHaveLength(0);
+      }
       const browser = (await reopen())!;
       expect(browser.spec.command).toBe("omb-cdp");
       expect(resolve).toHaveBeenCalledTimes(mode === "fallback" ? 3 : 0);

@@ -19,7 +19,7 @@ import { listenLiveFrames } from "@/lib/live-events";
 import { CloudScreenPreview } from "./CloudScreenPreview";
 import { useCloudPreview } from "./useCloudPreview";
 import { CloudBackendPicker } from "./CloudBackendPicker";
-import { SharedVpsModePicker, SharedVpsStatusLine } from "./SharedVpsDesktopControls";
+import { SharedVpsModePicker, SharedVpsStatusLine, type SharedDesktopState } from "./SharedVpsDesktopControls";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
 import { RoutinesSection } from "./bot-settings/RoutinesSection";
 import { routineRunLabel, routineRunTone } from "@/lib/routine-display";
@@ -63,16 +63,13 @@ import { LocalizedPanelError, panelErrorText } from "@/lib/computer-messages";
 interface VpsComputerStatus {
   configured: boolean;
   imageMatches: boolean;
+  container_name: string;
+  container_id: string | null;
   managed: boolean;
   container: "running" | "stopped" | "missing";
   ready: boolean; memoryBytes?: number; memoryHostBytes?: number; memoryDeferred?: boolean;
   problem: string | null;
-  sharedDesktop?: {
-    mode: "shared" | "per-bot";
-    controller?: "bot" | "person" | null;
-    activeBot?: { id: string; name: string } | null;
-    waitingQueue?: Array<{ id: string; name: string }>;
-  };
+  sharedDesktop?: SharedDesktopState;
 }
 
 type Phase =
@@ -245,6 +242,11 @@ export function ComputerPanel({
   const [pending, setPending] = useState<
     "join" | "sleep" | "provision" | "vps-replace" | "vm-start" | "vm-create" | "vm-recreate" | "vm-delete" | null
   >(null);
+  const vpsReplacementPending = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setPending(action => action === "vps-replace" ? null : action);
+    return () => { vpsReplacementPending.current?.abort(); vpsReplacementPending.current = null; };
+  }, [viewerConnectionKey, state.config?.vps?.sshAlias]);
   const [controlPending, setControlPending] = useState(false);
   const [viewerOpen, setViewerOpen] = useState(false);
   const [error, setError] = useState<Error | string | null>(null);
@@ -482,7 +484,7 @@ export function ComputerPanel({
             return;
           }
           if (status.managed && status.container !== "missing" && !status.imageMatches) {
-            setError(status.problem);
+            setError(bot.vpsDesktopMode === "shared" ? null : status.problem);
             setPhase("vps-incompatible");
             return;
           }
@@ -568,6 +570,12 @@ export function ComputerPanel({
     : phase === "vm" && vmStatus?.viewer_url && vmStatus.target_key ? viewerTargetId({ key: vmStatus.target_key })
       : cloudPreviewReady && cloudBackend === "vps" ? `vps/${bot.id}` : null;
   const sharedVps = bot.computer === "cloud" && cloudBackend === "vps" && bot.vpsDesktopMode === "shared";
+  useEffect(() => {
+    if (sharedVps && computerStatusCurrent && vpsStatus?.ready && phase === "vps-incompatible") {
+      setPhase("ready");
+      setError(null);
+    }
+  }, [sharedVps, computerStatusCurrent, vpsStatus?.ready, phase]);
   const takeover = useComputerTakeover({
     botId: bot.id, threadId: bot.threadId, session: `${viewerConnectionKey}:${panelView}`, held: control.held, request: requestControl, shared: sharedVps, check: (id, signal) => requestControl("check", id, signal),
     viewerClose: liveTarget?.startsWith("vps/") ? threadPath("computer/viewer-close") : null,
@@ -866,15 +874,25 @@ export function ComputerPanel({
   };
 
   const replaceVpsComputer = async () => {
-    if (!window.confirm(t("computer.confirm.replaceVps", { name: bot.name }))) return;
+    if (vpsReplacementPending.current) return;
+    if (!window.confirm(t(sharedVps ? "computer.confirm.replaceSharedVps" : "computer.confirm.replaceVps", { name: bot.name }))) return;
+    const controller = new AbortController();
+    vpsReplacementPending.current = controller;
     setPending("vps-replace");
     setError(null);
     try {
-      await api(`/api/bots/${bot.id}/computer/remove`, { method: "POST", body: "{}" });
-      const result: VpsComputerStatus = await api(`/api/bots/${bot.id}/computer/provision`, {
-        method: "POST",
-        body: "{}",
-      });
+      let result: VpsComputerStatus;
+      if (sharedVps) {
+        result = await api(`/api/bots/${bot.id}/computer/replace`, {
+          method: "POST",
+          signal: controller.signal,
+          body: JSON.stringify({ confirmName: vpsStatus?.container_name, containerId: vpsStatus?.container_id }),
+        });
+      } else {
+        await api(`/api/bots/${bot.id}/computer/remove`, { method: "POST", body: "{}" });
+        result = await api(`/api/bots/${bot.id}/computer/provision`, { method: "POST", body: "{}" });
+      }
+      if (controller.signal.aborted) return;
       setVpsStatus(result);
 
       if (result.ready && bot.computer === "cloud") {
@@ -883,11 +901,15 @@ export function ComputerPanel({
       setPhase(result.ready ? "ready" : "error");
       if (!result.ready) setError(result.problem ?? new LocalizedPanelError("computer.err.vpsReplaceNotReady"));
     } catch (e) {
+      if (controller.signal.aborted) return;
       setError(e instanceof Error ? e.message : String(e));
-      setPhase("error");
+      setPhase(sharedVps ? "vps-incompatible" : "error");
     } finally {
-      setPending(null);
-      setRetry((n) => n + 1);
+      if (vpsReplacementPending.current === controller) {
+        vpsReplacementPending.current = null;
+        setPending(null);
+        if (!sharedVps) setRetry((n) => n + 1);
+      }
     }
   };
 
@@ -1015,7 +1037,7 @@ export function ComputerPanel({
     "auto-unavailable": autoView.line,
 
     "vps-unconfigured": t("computer.phase.vpsUnconfigured"),
-    "vps-incompatible": t("computer.phase.vpsIncompatible"),
+    "vps-incompatible": t(sharedVps ? "computer.phase.sharedVpsIncompatible" : "computer.phase.vpsIncompatible"),
     "vps-stopped": t("computer.phase.vpsStopped"),
     "local-unavailable": localDisabledReason ?? t("computer.phase.localUnavailable"),
     "vm-unavailable": t("computer.phase.vmUnavailable"),
@@ -1150,7 +1172,7 @@ export function ComputerPanel({
             {phase === "vm" && !liveHere && <span className="text-[11px]">{t("vm.dest.vm")}</span>}
             {computerStatusCurrent && bot.computer === "cloud" && cloudBackend === "vps" && (phase === "ready" || phase === "starting") && !liveHere && <span className="text-[11px]">{t("computer.badge.vps")}</span>}
         </div>
-        <SharedVpsStatusLine<VpsComputerStatus> active={panelView === "computer" && sharedVps && computerStatusCurrent} ready={vpsStatus?.ready === true} botId={bot.id} desktop={vpsStatus?.sharedDesktop} memoryBytes={vpsStatus?.memoryBytes} memoryHostBytes={vpsStatus?.memoryHostBytes} memoryDeferred={vpsStatus?.memoryDeferred} session={viewerConnectionKey} refresh={(signal) => api(threadPath("computer"), { background: true, signal }) as Promise<VpsComputerStatus>} onStatus={setVpsStatus} control={{ owned: takeover.here, pending: takeover.waiting, position: takeover.queuePosition, take: () => void takeControl(), release: () => void handBack(), cancel: takeover.leave }} />
+        <SharedVpsStatusLine<VpsComputerStatus> active={panelView === "computer" && sharedVps && computerStatusCurrent} ready={vpsStatus?.ready === true} outdated={vpsStatus?.managed && vpsStatus.imageMatches === false} botId={bot.id} desktop={vpsStatus?.sharedDesktop} memoryBytes={vpsStatus?.memoryBytes} memoryHostBytes={vpsStatus?.memoryHostBytes} memoryDeferred={vpsStatus?.memoryDeferred} session={viewerConnectionKey} refresh={(signal) => api(threadPath("computer"), { background: true, signal }) as Promise<VpsComputerStatus>} onStatus={setVpsStatus} control={{ owned: takeover.here, pending: takeover.waiting, position: takeover.queuePosition, take: () => void takeControl(), release: () => void handBack(), cancel: takeover.leave }} />
         <div className={cn("relative flex aspect-[16/10] w-full items-center justify-center overflow-hidden rounded-xl bg-card", liveHere && "ring-2 ring-accent")}>
           {liveHere && liveTarget && takeover.leaseId ? (
             <Suspense fallback={<Loader2 size={18} className="animate-spin text-ink-secondary" />}>
@@ -1323,7 +1345,7 @@ export function ComputerPanel({
                 canManageCloud && (
                 <button
                   onClick={() => void replaceVpsComputer()}
-                  disabled={pending === "vps-replace"}
+                  disabled={pending === "vps-replace" || sharedVps && vpsStatus.sharedDesktop?.recovering === true}
                   className="mt-1 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-white hover:brightness-110 disabled:opacity-50"
                 >
                   {pending === "vps-replace" && <Loader2 size={13} className="mr-1.5 inline animate-spin" />}

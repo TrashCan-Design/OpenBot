@@ -440,8 +440,10 @@ export function createBrowserHost(deps: BrowserHostDeps) {
       },
     };
   }
-  async function browserIntegration(botId: string, profile: string | undefined, turn?: { threadId: string; generation: string }, audience = browserAudience(turn?.threadId), options?: { threadId?: string; promptText?: string }) {
-    if (browserEngineKind(cfg) === "dual" && explicitlySelectsFirefox(options?.promptText ?? "")) return null;
+  async function browserIntegration(botId: string, profile: string | undefined, turn?: { threadId: string; generation: string }, audience = browserAudience(turn?.threadId), options?: { threadId?: string; promptText?: string; sharedVps?: boolean }) {
+    const prompt = options?.promptText ?? "";
+    if (options?.sharedVps && !explicitlySelectsChrome(prompt)) return null;
+    if (browserEngineKind(cfg) === "dual" && explicitlySelectsFirefox(prompt)) return null;
     const profileTarget = profile && profile !== "guest" ? browserProfilePartitionTarget(cfg, profile) : null;
     const partitionId = profile === "guest" ? "guest" : (profileTarget?.partitionId ?? "");
     const browserProfileId = profileTarget?.profileId ?? profile;
@@ -530,7 +532,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     const existing = usedBrowserSessions.get(context.session) ?? dualBrowsers.spec(context.session);
     if (existing) return { session: context.session, spec: completeSpec(existing) };
     const state = getThreadBrowserState(browserRoutingKey(context));
-    if (explicitlySelectsChrome("") || state?.backend === "chrome" && state.pinned) return { session: context.session, spec: completeSpec(chromeSpec(botId, profile, audience).spec) };
+    if (state?.backend === "chrome" && state.pinned && state.chromeThread === context.threadId) return { session: context.session, spec: completeSpec(chromeSpec(botId, profile, audience).spec) };
     return { session: context.session, spec: undefined, nativePending: true as const };
   }
   async function prepareBrowserViewer(botId: string, profile: string | undefined, audience: Audience, current: () => void, requestedThreadId?: string) {

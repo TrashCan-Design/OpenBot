@@ -7298,5 +7298,7 @@
   "place.view.ccRetired.line": "Managed cloud computers are unavailable. Choose VPS, Local VM, or this computer.",
   "routines.runsOn.unavailable": "Unavailable destination",
   "routines.runsOn.currentSetup": "Bot’s current setup",
-  "routines.runsOn.currentSetupHint": "Keeps its model and configured computer, including a self-hosted VPS."
+  "routines.runsOn.currentSetupHint": "Keeps its model and configured computer, including a self-hosted VPS.",
+  "computer.confirm.replaceSharedVps": "Replace the shared desktop on your VPS with the version this {app} update needs? This affects every bot using it. Files stored only inside the desktop will be deleted.",
+  "computer.phase.sharedVpsIncompatible": "The shared desktop on your VPS needs an update"
 }

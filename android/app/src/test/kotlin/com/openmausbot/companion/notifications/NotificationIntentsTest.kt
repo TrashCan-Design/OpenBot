@@ -1,8 +1,15 @@
 package com.openmausbot.companion.notifications
 
+import android.app.PendingIntent
+import android.content.Intent
+import com.openmausbot.companion.core.NotificationFrame
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -41,15 +48,49 @@ class NotificationIntentsTest {
     @Test
     fun `identity encodes the payload pair into the data URI`() {
         assertEquals(
-            "openmaus://notification/bot%3A1/thread%2F2",
-            NotificationIntents.contentIdentity("bot:1", "thread/2"),
+            "openmaus://notification/computer%2Fone/bot%3A1/thread%2F2",
+            NotificationIntents.contentIdentity("computer/one", "bot:1", "thread/2"),
         )
         assertEquals(
-            "openmaus://notification/bot%20one/a%2Fb%3Fc",
-            NotificationIntents.contentIdentity("bot one", "a/b?c"),
+            "openmaus://notification/computer%20one/bot%20one/a%2Fb%3Fc",
+            NotificationIntents.contentIdentity("computer one", "bot one", "a/b?c"),
         )
     }
 
+    @Test
+    fun `same bot and thread on different computers keep separate pending intents`() {
+        val context = RuntimeEnvironment.getApplication()
+        val frame = NotificationFrame("done", "bot", "Scout", "thread", "Done", "Finished")
+        fun pending(connectionId: String): PendingIntent = requireNotNull(PendingIntent.getActivity(
+            context, 0, NotificationIntents.contentIntent(context, frame, connectionId),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        ))
+        val air = pending("air")
+        val pro = pending("pro")
+        assertNotEquals(air, pro)
+        assertEquals(air, pending("air"))
+        val airTarget = assertNotNull(shadowOf(air).savedIntent.notificationTarget())
+        val proTarget = assertNotNull(shadowOf(pro).savedIntent.notificationTarget())
+        assertEquals("air", airTarget.connectionId)
+        assertEquals("pro", proTarget.connectionId)
+        assertEquals(airTarget.botId, proTarget.botId)
+        assertEquals(airTarget.threadId, proTarget.threadId)
+    }
+
+    @Test
+    fun `legacy and partial intents cannot open an unbound notification`() {
+        val intent = Intent()
+            .putExtra(LocalNotificationPoster.EXTRA_BOT_ID, "bot")
+            .putExtra(LocalNotificationPoster.EXTRA_THREAD_ID, "thread")
+        assertNull(intent.notificationTarget())
+        intent.putExtra(LocalNotificationPoster.EXTRA_CONNECTION_ID, " ")
+        assertNull(intent.notificationTarget())
+        intent.putExtra(LocalNotificationPoster.EXTRA_CONNECTION_ID, "air")
+        assertEquals("air", assertNotNull(intent.notificationTarget()).connectionId)
+        intent.removeExtra(LocalNotificationPoster.EXTRA_THREAD_ID)
+        assertNull(intent.notificationTarget())
+    }
+
     private fun identity(botId: String, threadId: String): String =
-        NotificationIntents.contentIdentity(botId, threadId)
+        NotificationIntents.contentIdentity("computer-1", botId, threadId)
 }

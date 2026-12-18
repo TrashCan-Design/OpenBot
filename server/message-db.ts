@@ -4,14 +4,14 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { DATA_DIR } from "./config.ts";
-import { peerProvenanceAuthor, type WorkOrigin } from "./peer-provenance.ts";
-import type { ResolvedSender, SteerQueueReason } from "../shared/wire.ts";
+import { peerProvenanceAuthor } from "./peer-provenance.ts";
 import type { Message } from "./store.ts";
-import type { UsageTrigger } from "./usage-ledger.ts";
+import type { ChatFollowup, FollowupPayload, FollowupStatus } from "./chat-followup-types.ts";
 import { MessageSearchWorker } from "./message-search-worker.ts";
 import { searchMessagesInDatabase, type SearchHit } from "./message-search-query.ts";
 import type { Notification, NotificationLogEntry } from "../shared/notification.ts";
 export type { SearchHit } from "./message-search-query.ts";
+export type { ChatFollowup, FollowupPayload, FollowupStatus } from "./chat-followup-types.ts";
 
 const DB_FILE = () => join(DATA_DIR, "messages.db");
 /** The rows the Today page reads, and among them the failed tool calls. JSON.stringify escapes every quote inside a
@@ -207,35 +207,6 @@ function transaction<T>(fn: (database: DatabaseSync) => T): T {
   }
 }
 
-export interface FollowupPayload {
-  text: string;
-  prompt?: string;
-  replyToId?: string;
-  sendId?: string;
-  dataContext?: Message["dataContext"];
-  reason?: SteerQueueReason;
-  unattended?: boolean;
-  peerAsk?: Message["peerAsk"];
-  mode?: "chat" | "goal";
-  via?: "api" | "call";
-  callId?: string;
-  fromApp?: Message["fromApp"];
-  sender?: ResolvedSender;
-  trigger?: UsageTrigger;
-  origin?: WorkOrigin;
-  queuedAt?: number;
-  rowId?: string;
-}
-export type FollowupStatus = "pending" | "dispatching" | "interrupted" | "cancelled";
-export interface ChatFollowup {
-  id: string;
-  kind: "bot" | "channel" | "aside";
-  ownerId: string;
-  threadId: string;
-  status: FollowupStatus;
-  payload: FollowupPayload;
-}
-
 /** A 202/cancel/dispatch claim must reach disk (FULL sync) before its result is published. */
 function writeFollowups(write: (connection: DatabaseSync) => void): void {
   const connection = db();
@@ -340,10 +311,22 @@ export function markThreadNotificationLogRead(threadId: string, includeSpend = t
   return rows.map((row) => row.id);
 }
 
-export function saveChatFollowup(followup: Omit<ChatFollowup, "status">): void {
-  writeFollowups((connection) => connection.prepare(
-    "INSERT INTO chat_followups(id, kind, owner_id, thread_id, send_id, status, payload) VALUES (?, ?, ?, ?, ?, 'pending', ?)",
-  ).run(followup.id, followup.kind, followup.ownerId, followup.threadId, followup.payload.sendId ?? null, JSON.stringify(followup.payload)));
+export function saveChatFollowup(followup: Omit<ChatFollowup, "status">, orderedIds?: readonly string[]): void {
+  writeFollowups((connection) => {
+    connection.prepare(
+      "INSERT INTO chat_followups(id, kind, owner_id, thread_id, send_id, status, payload) VALUES (?, ?, ?, ?, ?, 'pending', ?)",
+    ).run(followup.id, followup.kind, followup.ownerId, followup.threadId, followup.payload.sendId ?? null, JSON.stringify(followup.payload));
+    if (orderedIds) writeChatFollowupOrder(connection, orderedIds);
+  });
+}
+
+function writeChatFollowupOrder(connection: DatabaseSync, ids: readonly string[]): void {
+  const update = connection.prepare("UPDATE chat_followups SET payload = json_set(payload, '$.queuePosition', ?) WHERE id = ? AND status = 'pending'");
+  ids.forEach((id, position) => update.run(position, id));
+}
+
+export function orderChatFollowups(ids: readonly string[]): void {
+  writeFollowups((connection) => writeChatFollowupOrder(connection, ids));
 }
 
 /** Cancellation tombstones remain so a retried sendId cannot resurrect a dispatch. */

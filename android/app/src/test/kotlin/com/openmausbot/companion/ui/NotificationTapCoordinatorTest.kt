@@ -6,6 +6,8 @@ import com.openmausbot.companion.core.Chat
 import com.openmausbot.companion.core.ChatTarget
 import com.openmausbot.companion.core.Connection
 import com.openmausbot.companion.core.ConnectionStore
+import com.openmausbot.companion.core.ConnectionRegistry
+import com.openmausbot.companion.core.ConnectionRegistryRestore
 import com.openmausbot.companion.core.Fleet
 import com.openmausbot.companion.core.InMemoryOnboardingStore
 import com.openmausbot.companion.core.ModelSelection
@@ -24,6 +26,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockWebServer
 
@@ -51,6 +54,43 @@ class NotificationTapCoordinatorTest {
     @AfterTest
     fun tearDown() {
         server.shutdown()
+    }
+
+    @Test
+    fun `a tap from another saved computer is consumed without navigating`() = runTest {
+        val session = pairedSession(otherComputer = true)
+        val originalId = requireNotNull(session.connection.value).id
+        val navigation = PendingThreadNavigation()
+        val target = requireNotNull(NotificationTarget.from("b1", "task-1", originalId))
+        navigation.offer(target)
+        session.switchComputer("other-computer")
+        runCurrent()
+
+        val coordinator = NotificationTapCoordinator()
+        assertTrue(coordinator.onPending(session, target, navigation::consume))
+        assertNull(coordinator.resolution.value)
+        assertNull(navigation.pending.value)
+        assertEquals("other-computer", session.connection.value?.id)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `a computer switch between resolve and commit rejects the resolved chat`() = runTest {
+        val session = pairedSession(otherComputer = true)
+        val target = requireNotNull(NotificationTarget.from("b1", "task-1", session.connection.value?.id))
+        val navigation = PendingThreadNavigation()
+        navigation.offer(target)
+        val coordinator = NotificationTapCoordinator()
+        assertFalse(coordinator.onPending(session, target, navigation::consume))
+        val held = requireNotNull(coordinator.resolution.value)
+
+        session.switchComputer("other-computer")
+        runCurrent()
+        val navigator = CompanionNavigator()
+        assertFalse(coordinator.commit(held, navigator, navigation::consume))
+        assertEquals(listOf(Destination.Roster), navigator.stack)
+        assertNull(navigation.pending.value)
+        assertNull(coordinator.resolution.value)
     }
 
     @Test
@@ -277,6 +317,7 @@ class NotificationTapCoordinatorTest {
     private suspend fun TestScope.pairedSession(
         botId: String = "b1",
         active: String = "task-1",
+        otherComputer: Boolean = false,
     ): Session {
         val connection = requireNotNull(Connection.parse(server.url("/").toString()))
         return Session(
@@ -285,6 +326,13 @@ class NotificationTapCoordinatorTest {
                 override suspend fun load(): Connection = connection
                 override suspend fun save(connection: Connection) = Unit
                 override suspend fun clear() = Unit
+                override suspend fun loadRegistry() = ConnectionRegistryRestore(
+                    ConnectionRegistry(
+                        if (otherComputer) listOf(connection, connection.copy(id = "other-computer")) else listOf(connection),
+                        connection.id,
+                    ),
+                    migratedLegacyConnection = false,
+                )
             },
             tokenStore = object : TokenStore {
                 override suspend fun save(connectionId: String, token: String) = Unit

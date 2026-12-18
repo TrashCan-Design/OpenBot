@@ -106,10 +106,10 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
     await options.provider!.teardown(context, current);
     if (incomplete.get(session) === context) incomplete.delete(session);
   };
-  async function notifyBeforeChrome(context: DualBrowserContext, current: () => void) {
+  async function notifyUnavailable(context: DualBrowserContext, current: () => void) {
     const notice = pendingBrowserFallbackNotice(browserRoutingKey(context));
     if (!notice) throw new Error("Browser fallback is no longer pending.");
-    if (!options.notify) throw new Error("Chrome fallback requires a user-visible notification.");
+    if (!options.notify) throw new Error("Qutebrowser failure reporting requires a user-visible notification.");
     current();
     await options.notify(context.threadId, notice.message);
     current();
@@ -168,7 +168,7 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
           };
           await closeIncomplete(context.session);
           current();
-          const routing = { threadId: key, promptText: input.promptText, hasActiveViewer: input.watched,
+          const routing = { threadId: key, actingThread: context.threadId, promptText: input.promptText, hasActiveViewer: input.watched,
             obscuraAvailable: options.provider?.available("obscura", context) ?? false, quteAvailable: options.provider?.available("qutebrowser", context) ?? false };
           let backend = resolveIntelligentBackend(routing);
           let triedObscura = backend === "obscura";
@@ -183,9 +183,10 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
           for (;;) {
             current();
             if (backend === "qutebrowser" && pendingBrowserFallbackNotice(key)) {
-              const notice = await notifyBeforeChrome(context, current);
+              const notice = await notifyUnavailable(context, current);
               current();
-              backend = recordBrowserFallbackDelivery(key, notice);
+              recordBrowserFallbackDelivery(key, notice);
+              throw new DualBrowserUnavailableError("qutebrowser", notice.message, false);
             }
             if (backend === "chrome") {
               const spec = input.chrome();

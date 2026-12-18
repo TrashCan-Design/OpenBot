@@ -338,14 +338,15 @@ describe("shared sentences", () => {
     expect(CREDENTIAL_PROMPT).not.toContain("applied immediately");
   });
 
-  it("describes dual-engine Obscura and Qutebrowser routing with Chrome fallback in the browser prompt", () => {
+  it("describes dual-engine Obscura and Qutebrowser routing without automatic Chrome fallback in the browser prompt", () => {
     expect(CHROME_BROWSER_SYSTEM_PROMPT.startsWith(" ")).toBe(true);
     expect(CHROME_BROWSER_SYSTEM_PROMPT.endsWith(SIGN_IN_PROMPT)).toBe(true);
     expect(CHROME_BROWSER_SYSTEM_PROMPT).not.toContain("a real Chrome");
     expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain("Obscura");
     expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain("Qutebrowser");
     expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain(":hint all");
-    expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain("Chrome");
+    expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain("Use Chrome only when the user explicitly requests Chrome");
+    expect(computerPrompt("vps-shared")).toContain("Use only Qutebrowser inside this desktop");
   });
 });
 

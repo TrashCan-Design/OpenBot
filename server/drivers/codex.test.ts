@@ -2009,6 +2009,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
   });
 
   it("refuses ChatGPT sign-out when protocol interruption completes but process termination fails", async () => {
+    vi.stubEnv("FAKE_CODEX_STOP_RETRY_MS", "1");
     vi.spyOn(ChatGptPlanAuthController.prototype, "models").mockResolvedValue({ default: "gpt-6.1-sol", options: [{ id: "gpt-6.1-sol", label: "GPT-6.1 Sol" }] });
     vi.spyOn(ChatGptPlanAuthController.prototype, "accessToken").mockResolvedValue("synthetic-plan-token");
     const revoke = vi.spyOn(ChatGptPlanAuthController.prototype, "signOut").mockResolvedValue();
@@ -2026,12 +2027,18 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       expect(processIsAlive(seen.pid)).toBe(true);
       expect(instance.adapter.hasSession("plan-failed-stop")).toBe(true);
       expect(revoke).not.toHaveBeenCalled();
+      await recorder.until(event => event.type === "turn.completed");
+      expect(instance.adapter.hasSession("plan-failed-stop")).toBe(true);
+      await expect(instance.adapter.sendTurn({ threadId: "plan-failed-stop", text: "again", model: "gpt-6.1-sol" })).rejects.toThrow(/already running/);
+      await expect(instance.signOut!()).rejects.toThrow("could not stop safely");
+      expect(revoke).not.toHaveBeenCalled();
     } finally {
       stopping.mockRestore();
       await instance.adapter.interruptTurn("plan-failed-stop");
     }
     await recorder.until(event => event.type === "turn.completed");
     expect(instance.adapter.hasSession("plan-failed-stop")).toBe(false);
+    expect(recorder.events.filter(event => event.type === "turn.completed")).toHaveLength(1);
   });
 
   it("reports local ChatGPT sign-out with a warning when remote revocation is unconfirmed", async () => {
@@ -2101,7 +2108,14 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     stopping.mockResolvedValue(false);
     await instance.adapter.sendTurn({ threadId: "t-stop-never", text: "hi" });
     await expect(recorder.until((e) => e.type === "turn.completed", 10_000)).resolves.toMatchObject({ ok: true });
+    expect(instance.adapter.hasSession("t-stop-never")).toBe(true);
+    await expect(instance.adapter.sendTurn({ threadId: "t-stop-never", text: "again" })).rejects.toThrow(/already running/);
+    await expect(instance.signOut!()).rejects.toThrow(/could not stop safely/);
+    await expect(instance.dispose()).rejects.toThrow(/could not stop safely/);
+    stopping.mockRestore();
+    await instance.adapter.interruptTurn("t-stop-never");
     expect(instance.adapter.hasSession("t-stop-never")).toBe(false);
+    expect(recorder.events.filter(event => event.type === "turn.completed")).toHaveLength(1);
   });
 
   it("relaunches after a transient startup failure even when the old process's stop is unconfirmed", async () => {

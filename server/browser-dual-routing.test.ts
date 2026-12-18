@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { browserEngineConfigSchema, browserEngineKind } from "./browser/config.ts";
-import { consumeBrowserFallbackNotice, dualBrowserIdleMs, evictThreadStates, getThreadBrowserState, pendingBrowserFallbackNotice, recordBrowserFallbackDelivery, recordQutebrowserOutcome, resolveIntelligentBackend, retainThreadBrowserState, sanitizeEnvForObscura } from "./browser-dual-routing.ts";
+import { explicitlySelectsFirefox, consumeBrowserFallbackNotice, dualBrowserIdleMs, evictThreadStates, getThreadBrowserState, pendingBrowserFallbackNotice, recordBrowserFallbackDelivery, recordQutebrowserOutcome, resolveIntelligentBackend, retainThreadBrowserState, sanitizeEnvForObscura } from "./browser-dual-routing.ts";
 
 const input = { threadId: "route", promptText: "read the page", hasActiveViewer: false, obscuraAvailable: true, quteAvailable: true };
 afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); evictThreadStates(Date.now() + 2 * 24 * 60 * 60_000); });
@@ -10,8 +10,8 @@ describe("dual browser routing", () => {
     expect(resolveIntelligentBackend({ ...input, promptText })).toBe("qutebrowser");
   });
 
-  it("uses Obscura for supported reads only when Qutebrowser is unavailable and preserves internal calls", () => {
-    expect(resolveIntelligentBackend({ ...input, quteAvailable: false })).toBe("obscura");
+  it("uses Obscura only for requested reads when Qutebrowser is unavailable and preserves internal calls", () => {
+    expect(resolveIntelligentBackend({ ...input, promptText: "use Obscura to read this page", quteAvailable: false })).toBe("obscura");
     expect(resolveIntelligentBackend({ ...input, promptText: "" })).toBe("obscura");
     expect(resolveIntelligentBackend({ ...input, promptText: "open Wikipedia" })).toBe("qutebrowser");
   });
@@ -33,10 +33,10 @@ describe("dual browser routing", () => {
     expect(resolveIntelligentBackend(input)).toBe("qutebrowser");
     const notice = pendingBrowserFallbackNotice("route");
     expect(notice?.message).toMatch(/three infrastructure attempts/);
-    expect(recordBrowserFallbackDelivery("route", notice)).toBe("chrome");
+    expect(recordBrowserFallbackDelivery("route", notice)).toBe("qutebrowser");
     expect(pendingBrowserFallbackNotice("route")).toBeNull();
-    expect(resolveIntelligentBackend(input)).toBe("chrome");
-    expect(recordQutebrowserOutcome("route", true)).toBe("chrome");
+    expect(resolveIntelligentBackend(input)).toBe("qutebrowser");
+    expect(recordQutebrowserOutcome("route", true)).toBe("qutebrowser");
   });
 
   it("refuses fallback delivery without three failures and clears pending notice after recovery", () => {
@@ -67,11 +67,11 @@ describe("dual browser routing", () => {
     const replacement = pendingBrowserFallbackNotice("route");
     expect(replacement).not.toBe(notice);
     expect(() => recordBrowserFallbackDelivery("route", notice)).toThrow("no longer pending");
-    expect(recordBrowserFallbackDelivery("route", replacement)).toBe("chrome");
+    expect(recordBrowserFallbackDelivery("route", replacement)).toBe("qutebrowser");
   });
 
   it("preserves escalation across empty prompt calls and explicit Obscura text", () => {
-    expect(resolveIntelligentBackend({ ...input, quteAvailable: false })).toBe("obscura");
+    expect(resolveIntelligentBackend({ ...input, promptText: "use Obscura to read this page", quteAvailable: false })).toBe("obscura");
     expect(resolveIntelligentBackend({ ...input, promptText: "sign in" })).toBe("qutebrowser");
     expect(resolveIntelligentBackend({ ...input, promptText: "" })).toBe("qutebrowser");
     expect(resolveIntelligentBackend({ ...input, promptText: "use obscura" })).toBe("qutebrowser");
@@ -80,11 +80,28 @@ describe("dual browser routing", () => {
     expect(getThreadBrowserState("route")?.quteFailures).toBe(0);
   });
 
-  it("persists explicit user and operator Chrome selection", () => {
+  it("limits Chrome to an affirmative request and its internal calls", () => {
     expect(resolveIntelligentBackend({ ...input, promptText: "use Chrome" })).toBe("chrome");
     expect(consumeBrowserFallbackNotice("route")).toBeNull();
+    expect(resolveIntelligentBackend({ ...input, promptText: "" })).toBe("chrome");
+    expect(resolveIntelligentBackend(input)).toBe("qutebrowser");
     vi.stubEnv("OPENBOT_BROWSER_ENGINE", "chrome");
-    expect(resolveIntelligentBackend({ ...input, threadId: "operator" })).toBe("chrome");
+    expect(resolveIntelligentBackend({ ...input, threadId: "operator" })).toBe("qutebrowser");
+  });
+
+  it.each(["Don't use Chrome", "Do not use Firefox. Use Qutebrowser", "Summarize how to use Firefox extensions",
+    "read the page", 'Explain "use Chrome"', "open Firefox documentation", "open it in Chrome if Qute fails", "never switch to Chrome"])("does not infer a browser request from %j", promptText => {
+    expect(resolveIntelligentBackend({ ...input, promptText, quteAvailable: false })).toBe("qutebrowser");
+    expect(explicitlySelectsFirefox(promptText)).toBe(false);
+  });
+
+  it.each(["open it in Chrome", "please use Google Chrome", "ok switch to Chrome", "open https://example.com in Chrome", 'use Chrome to search "football"'])("accepts %j", promptText => {
+    expect(resolveIntelligentBackend({ ...input, promptText })).toBe("chrome");
+  });
+
+  it("does not share a Chrome request with another conversation on the same profile", () => {
+    expect(resolveIntelligentBackend({ ...input, actingThread: "first", promptText: "use Chrome" })).toBe("chrome");
+    expect(resolveIntelligentBackend({ ...input, actingThread: "second", promptText: "" })).toBe("qutebrowser");
   });
 
   it("expires idle states, refreshes pinned lookup activity and caps insertions immediately", () => {

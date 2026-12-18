@@ -25,10 +25,9 @@ object NotificationMapping {
         else -> CHANNEL_DONE
     }
 
-    /** Matches iOS: `openmaus.{threadId}.{seq}` (title fallback when seq is null). */
-    fun dedupeId(notification: NotificationFrame, sequence: Int?): String {
+    fun dedupeId(notification: NotificationFrame, sequence: Int?, connectionId: String): String {
         val suffix = sequence?.toString() ?: notification.title
-        return "openmaus.${notification.threadId}.$suffix"
+        return "openmaus.${connectionId.length}:$connectionId.${notification.threadId}.$suffix"
     }
 
     fun isHighImportance(notification: NotificationFrame): Boolean = notification.isBlocking

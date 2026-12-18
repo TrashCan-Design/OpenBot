@@ -103,6 +103,28 @@ describe("server-owned shared desktop", () => {
     await f.rpc(a.caller, "click");
     expect(f.calls).toEqual(["get_desktop_state", "get_desktop_state", "click"]);
   });
+  it("discards a delayed capture after a second click by the same owner", async () => {
+    let complete!: (value: unknown) => void;
+    let reads = 0;
+    const f = fixture(async (_method, params) => {
+      if ((params as { name: string }).name === "click") return { content: [] };
+      return ++reads === 2 ? new Promise(resolve => { complete = resolve; }) : screen;
+    });
+    const a = f.owner("a");
+    await a.caller.claim();
+    await f.gateway.observe(target, a.caller);
+    await f.rpc(a.caller, "click");
+    const pending = f.gateway.observe(target);
+    await vi.waitFor(() => expect(complete).toBeTypeOf("function"));
+    await f.rpc(a.caller, "click");
+    const next = f.gateway.observe(target);
+    complete({ content: [{ ...screen.content[0], data: "before-click" }] });
+    expect((await pending).result).toEqual(screen);
+    expect((await next).result).toEqual(screen);
+    expect((await f.gateway.observe(target)).result).toEqual(screen);
+    expect(reads).toBe(3);
+  });
+
   it("refreshes a pending observation across a handoff and reports the change once to the new owner", async () => {
     let complete!: (value: unknown) => void;
     let count = 0;

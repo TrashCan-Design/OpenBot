@@ -14,6 +14,9 @@ const fixture = vi.hoisted(() => ({
   /** Whether a take with a lease gets it: false plays a hold someone else already has. */
   owned: true,
   sharedStatus: false,
+  vpsMismatch: false,
+  replacement: null as Promise<void> | null,
+  mutationBodies: [] as unknown[],
   advanced: false,
   statusReads: 0,
   controls: [] as Array<{ action?: string; controlLeaseId?: string }>,
@@ -77,7 +80,14 @@ vi.mock("@/state/store", async (importOriginal) => ({
       };
     }
     if (route === "/api/bots/scout/local-computer/screenshot") return { image: "data:image/png;base64,FRAME" };
+    if (route === "/api/bots/scout/computer/replace" || route === "/api/bots/scout/computer/provision") {
+      fixture.mutationBodies.push(JSON.parse(String(init?.body)));
+      await fixture.replacement;
+      fixture.vpsMismatch = false;
+      return { configured: true, ready: true, managed: true, imageMatches: true, container: "running", problem: null, container_name: "openbot-shared", container_id: "b".repeat(64) };
+    }
     if (route === "/api/bots/scout/computer") {
+      if (fixture.vpsMismatch) return { ...(fixture.sharedStatus ? { sharedDesktop: { mode: "shared", recovering: true } } : {}), configured: true, ready: false, managed: true, imageMatches: false, container: "running", problem: "Prepare the pinned OpenBot Cua image on the VPS (Driver 0.37.0)", container_name: "openbot-shared", container_id: "a".repeat(64) };
       fixture.statusReads++;
       return { configured: true, ready: true, managed: true, imageMatches: true, container: "running", problem: null, box: { state: "ready" },
         ...(fixture.sharedStatus ? { sharedDesktop: { mode: "shared", controller: "bot", activeBot: { id: "alpha", name: "Alpha" }, waitingQueue: [{ id: "beta", name: "Beta" }] } } : {}) };
@@ -174,6 +184,9 @@ beforeEach(() => {
   fixture.answerReply = null;
   fixture.owned = true;
   fixture.sharedStatus = false;
+  fixture.vpsMismatch = false;
+  fixture.replacement = null;
+  fixture.mutationBodies = [];
   fixture.advanced = false;
   fixture.statusReads = 0;
   flushMode = null;
@@ -448,4 +461,110 @@ it("waits for captured native close before answering the sign-in card", async ()
   await settle(); expect(fixture.posts.filter(path => path.includes("/sign-in-cards/"))).toEqual([]);
   complete(true); await pending;
   expect(fixture.posts.filter(path => path.includes("/sign-in-cards/"))).toEqual(["/api/bots/scout/sign-in-cards/card/done"]);
+});
+
+
+describe("replacing an outdated VPS desktop", () => {
+  const mutations = () => fixture.posts.filter((path) => !path.endsWith("/screenshot"));
+  const replaceLabel = "Replace the desktop on your VPS";
+  const openOutdated = async (mode: "shared" | "per-bot" = "shared") => {
+    fixture.advanced = true;
+    fixture.vpsMismatch = true;
+    await open(makeBot({ computer: "cloud", busy: false, vpsDesktopMode: mode }));
+  };
+
+  it("requires recovery before an outdated shared desktop can be replaced", async () => {
+    fixture.sharedStatus = true;
+    await openOutdated();
+    expect(document.body.textContent).toContain("Recovery required");
+    expect(button(replaceLabel)?.disabled).toBe(true);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("warns about every bot and desktop file loss before replacing the captured shared container", async () => {
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    await openOutdated();
+    expect(document.body.textContent).toContain("The shared desktop on your VPS needs an update");
+    expect(document.body.textContent).not.toContain("Prepare the pinned");
+    expect(button("Take control")?.disabled).toBe(true);
+    await press(replaceLabel);
+    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/every bot.*Files stored only inside the desktop will be deleted/));
+    expect(mutations()).toEqual(["/api/bots/scout/computer/replace"]);
+    expect(fixture.mutationBodies).toEqual([{ confirmName: "openbot-shared", containerId: "a".repeat(64) }]);
+    expect(button(replaceLabel)).toBeUndefined();
+  });
+
+  it("does not mutate when confirmation is cancelled", async () => {
+    vi.stubGlobal("confirm", vi.fn(() => false));
+    await openOutdated();
+    await press(replaceLabel);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("keeps the failed attempt visible without retrying and clears it after a deliberate successful retry", async () => {
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    await openOutdated();
+    fixture.replacement = Promise.reject(new Error("VPS replacement could not acquire the shared desktop"));
+    await press(replaceLabel);
+    await settle();
+    expect(document.body.textContent).toContain("VPS replacement could not acquire the shared desktop");
+    expect(mutations()).toEqual(["/api/bots/scout/computer/replace"]);
+    fixture.replacement = null;
+    await press(replaceLabel);
+    expect(mutations()).toEqual(["/api/bots/scout/computer/replace", "/api/bots/scout/computer/replace"]);
+    expect(document.body.textContent).not.toContain("VPS replacement could not acquire the shared desktop");
+  });
+
+  it("allows only one pending shared replacement", async () => {
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    await openOutdated();
+    let finish!: () => void;
+    fixture.replacement = new Promise<void>((resolve) => { finish = resolve; });
+    flushSync(() => { button(replaceLabel)!.click(); button(replaceLabel)!.click(); });
+    await settle();
+    expect(mutations()).toEqual(["/api/bots/scout/computer/replace"]);
+    finish();
+    await settle();
+  });
+
+  it("retains the remove and provision flow for private VPS desktops", async () => {
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    await openOutdated("per-bot");
+    await press(replaceLabel);
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Scout's desktop"));
+    expect(mutations()).toEqual(["/api/bots/scout/computer/remove", "/api/bots/scout/computer/provision"]);
+  });
+  it("updates an incompatible member tab when polling finds the desktop ready", async () => {
+    const intervals = vi.spyOn(window, "setInterval");
+    await openOutdated();
+    fixture.vpsMismatch = false;
+    const refresh = intervals.mock.calls.find(([, delay]) => delay === 5_000)?.[0];
+    expect(typeof refresh).toBe("function");
+    (refresh as () => void)();
+    await settle();
+    expect(button(replaceLabel)).toBeUndefined();
+    expect(document.body.textContent).not.toContain("The shared desktop on your VPS needs an update");
+    expect(button("Take control")?.disabled).toBe(false);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("ignores a failed response after switching away from the VPS", async () => {
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    await openOutdated();
+    let fail!: (error: Error) => void;
+    fixture.replacement = new Promise<void>((_, reject) => { fail = reject; });
+    await press(replaceLabel);
+    shown = makeBot({ computer: "off", busy: false });
+    draw();
+    await settle();
+    const switchedView = document.body.textContent;
+    fail(new Error("stale replacement failed"));
+    await settle();
+    expect(document.body.textContent).toBe(switchedView);
+    expect(document.body.textContent).not.toContain("stale replacement failed");
+    expect(mutations()).toEqual(["/api/bots/scout/computer/replace"]);
+  });
+
 });

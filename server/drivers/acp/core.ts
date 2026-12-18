@@ -15,8 +15,9 @@ import { decodeInjectId } from "../local-inject.ts";
 import { DeviceAuthController, type DeviceSignIn } from "../device-auth.ts";
 import { deletePromptSplitReceipt, promptHalves, readPromptSplitReceipt, splitSessionPrompt, writePromptSplitReceipt } from "../prompt-split.ts";
 import type { PromptSplitReceipt } from "../prompt-split.ts";
-import { describeSpawnFailure, execCli, killCliTree, spawnCli } from "../../procs.ts";
+import { captureCliTree, describeSpawnFailure, execCli, killCliTree, spawnCli } from "../../procs.ts";
 import { runAcpOneShot } from "./background-text.ts";
+import { AcpProcessOwnership } from "./process-ownership.ts";
 import { readAcpImageBlocks } from "./image-blocks.ts";
 import { isHermesReasoningReplay } from "./reasoning-replay.ts";
 import { sanitizeAcpToolMessage } from "./tool-log.ts";
@@ -361,13 +362,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       }
       const active = new Map<string, Turn>();
       const sessions = new Map<string, AcpSession>();
+      const processes = new AcpProcessOwnership((child) => killCliTree(child));
     // Retain every closing Qwen child until its tree is gone: closing drops the pool entry, not its native writer lease.
       const retiring = new Map<string, Set<ReturnType<typeof spawnCli>>>();
       const retireChild = async (threadId: string, child: ReturnType<typeof spawnCli>): Promise<boolean> => {
         let children = retiring.get(threadId);
         if (!children) retiring.set(threadId, children = new Set());
         children.add(child);
-        const stopped = await killCliTree(child);
+        const stopped = await processes.stop(child);
         if (stopped) {
           children.delete(child);
           if (!children.size && retiring.get(threadId) === children) retiring.delete(threadId);
@@ -379,6 +381,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       const closeSession = (threadId: string, why: string) => {
         const session = sessions.get(threadId);
         if (!session || session.closing) return;
+        captureCliTree(session.child);
         session.closing = true;
         session.current?.toolDeadlines?.close();
         if (session.idleTimer) clearTimeout(session.idleTimer);
@@ -397,12 +400,12 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         }
         host.draining = true;
         // taskkill /T needs the live root when retirement must be confirmed before reuse.
-        const immediate = support.restartOnMcpChange || why === "startup-recovery" || why === "cancel-timeout";
+        const immediate = disposing || support.restartOnMcpChange || why === "startup-recovery" || why === "cancel-timeout";
         if (!immediate || process.platform !== "win32") {
           try { session.child.stdin.end(); } catch {}
         }
         if (support.restartOnMcpChange) void retireChild(threadId, session.child);
-        else setTimeout(() => void killCliTree(session.child), 5_000).unref();
+        else setTimeout(() => void processes.stop(session.child), 5_000).unref();
       };
       // A session that ignores session/cancel goes on working, and EOF on stdin does not stop it either. Only a confirmed
       // session/close or the end of its process stops it, and ending a shared process ends the other sessions' turns too.
@@ -421,7 +424,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             settle(link.threadId, other, false, "exit_before_result");
           }
         }
-        if (await killCliTree(host.child)) return true;
+        if (await processes.stop(host.child)) return true;
         if (session.current) emit({ ...base(threadId, session.current.turnId), type: "runtime.error",
           message: `${support.displayName} ignored Stop and its process could not be ended` });
         return false;
@@ -615,7 +618,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         hostKey: string | null): AcpHost => {
         const running = sharedHost(hostKey, threadId, cwd);
         if (running) return running;
-        const child = spawnCli(launch.command, argv, { cwd, env, stdio: ["pipe", "pipe", "pipe"], box: { allowEnv: instanceEnvNames(input.environment, env) } }, "bot");
+        const child = processes.own(spawnCli(launch.command, argv, { cwd, env, stdio: ["pipe", "pipe", "pipe"], box: { allowEnv: instanceEnvNames(input.environment, env) } }, "bot"));
         const host = new AcpHost(child, hostKey, { source: SOURCE, logMessage: nativeLogMessage, keepStderr: !support.redactStderr, unrouted: refuse });
         hosts.add(host);
         child.once("close", () => hosts.delete(host));
@@ -1087,6 +1090,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         // The folder and the tool selection ride session/new, so threads differing only there can share a process; never two audiences of a Team Cloud, whose engine homes differ.
         const hostKey = support.shareProcess && inheritedScopeFingerprint === null ? JSON.stringify([...processContract, launchModel ?? null, engineHomes.scope()]) : null;
         const launchSession = () => {
+          requireRunning();
           const opened = openSession(threadId, launch, [...(launch.args ?? []), ...spawnArgs], launchEnv, cwd, contractKey, hostKey);
           opened.launchModel = launchModel;
           launchedThisTurn = true;
@@ -1538,7 +1542,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 session.current = null;
                 if (current.interruptTimer) clearTimeout(current.interruptTimer);
                 closeSession(threadId, "startup-recovery");
-                const stopped = session.host.links.size > 0 || await killCliTree(session.child).catch(() => false);
+                const stopped = session.host.links.size > 0 || await processes.stop(session.child);
                 if (current.interruptTimer) clearTimeout(current.interruptTimer);
                 active.delete(threadId);
                 if (stopped && !state.stopped) {
@@ -1604,6 +1608,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
     /** Memory upkeep's one-shot: a fresh process and session, no MCP servers, an empty folder, and
      * every tool, file or permission request refused. */
       const generateMemoryText = async (prompt: string, options: TextGenerationOptions = {}): Promise<string> => {
+        requireRunning();
         if (startupModelRefresh) await startupModelRefresh;
         const turnConfig: AcpConfig = { ...config, fullAuto: false };
         const env = childEnv(turnConfig);
@@ -1611,6 +1616,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           throw new Error(support.loginNote);
         }
         const cwd = mkdtempSync(join(await support.oneShotFolder?.() ?? tmpdir(), "omb-acp-memory-"));
+        let spawned = false;
+        const cleanup = () => { try { rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {} };
         try {
           const turn = { threadId: `memory-text-${newId()}`, text: prompt, approvalMode: "ask", cwd } as SendTurnInput;
           support.applyTurnEnv?.(env, { fullAuto: false, cwd, threadId: turn.threadId, mcpServers: [] });
@@ -1618,8 +1625,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           const spawnEnv = launch.env ?? env;
           return await runAcpOneShot({
             displayName: support.displayName,
-            spawn: spawnCli,
-            kill: killCliTree,
+            spawn: (...args) => { requireRunning(); const child = processes.own(spawnCli(...args), cleanup); spawned = true; return child; },
+            kill: (child) => processes.stop(child),
             command: launch.command,
             argv: [...(launch.args ?? []), ...support.spawnArgs(turnConfig, turn)],
             env: spawnEnv,
@@ -1646,8 +1653,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             options,
           });
         } finally {
-          // On Windows the engine can hold the folder a moment after exit.
-          try { rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
+          if (!spawned) cleanup();
         }
       };
 
@@ -1717,9 +1723,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             closeSession(threadId, "dispose");
             settle(threadId, session, true, "cancelled");
           }
-          for (const [threadId, children] of retiring) {
-            for (const child of children) void retireChild(threadId, child);
-          }
+          if (!(await processes.stopAll())) throw new Error(`${support.displayName} could not stop safely. Try removing the provider again.`);
           listeners.clear();
         },
       };

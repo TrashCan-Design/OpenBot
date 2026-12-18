@@ -6,23 +6,22 @@ import com.openmausbot.companion.MainActivity
 import com.openmausbot.companion.core.NotificationFrame
 import com.openmausbot.companion.core.NotificationTarget
 
-/**
- * The two ids a notification tap carries — the same pair iOS reads from
- * `userInfo` in `Notifications.swift:65-69`. Both are required; a partial
- * extra is not a destination.
- */
-fun Intent.notificationTarget(): NotificationTarget? =
-    NotificationTarget.from(
+fun Intent.notificationTarget(): NotificationTarget? {
+    val connectionId = getStringExtra(LocalNotificationPoster.EXTRA_CONNECTION_ID)
+        ?.takeIf { it.isNotBlank() } ?: return null
+    return NotificationTarget.from(
         getStringExtra(LocalNotificationPoster.EXTRA_BOT_ID),
         getStringExtra(LocalNotificationPoster.EXTRA_THREAD_ID),
+        connectionId,
     )
+}
 
 /**
  * Filterable identity for notification content Intents.
  *
  * PendingIntent equality uses request code plus Intent.filterEquals fields
  * (action, data, type, package, component, categories) — **extras do not
- * participate**. Putting `botId` and `threadId` only in extras lets two
+ * participate**. Putting connection, bot and thread ids only in extras lets two
  * notifications for the same room thread, or two thread ids whose
  * `String.hashCode()` collide, share one PendingIntent and overwrite each
  * other's target under `FLAG_UPDATE_CURRENT`.
@@ -32,24 +31,21 @@ fun Intent.notificationTarget(): NotificationTarget? =
 object NotificationIntents {
     const val ACTION_OPEN = "com.openmausbot.companion.OPEN_NOTIFICATION"
 
-    /**
-     * Stable, unhashed identity string for [android.content.Intent.setData].
-     * Distinct for every `(botId, threadId)` pair — including UUID strings
-     * that collide under 32-bit [String.hashCode].
-     */
-    fun contentIdentity(botId: String, threadId: String): String =
-        "openmaus://notification/${encode(botId)}/${encode(threadId)}"
+    fun contentIdentity(connectionId: String, botId: String, threadId: String): String =
+        "openmaus://notification/${encode(connectionId)}/${encode(botId)}/${encode(threadId)}"
 
-    fun contentUri(botId: String, threadId: String): Uri =
-        Uri.parse(contentIdentity(botId, threadId))
+    fun contentUri(connectionId: String, botId: String, threadId: String): Uri =
+        Uri.parse(contentIdentity(connectionId, botId, threadId))
 
     fun contentIntent(
         packageContext: android.content.Context,
         notification: NotificationFrame,
+        connectionId: String,
     ): Intent = Intent(packageContext, MainActivity::class.java).apply {
         action = ACTION_OPEN
-        data = contentUri(notification.botId, notification.threadId)
+        data = contentUri(connectionId, notification.botId, notification.threadId)
         flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        putExtra(LocalNotificationPoster.EXTRA_CONNECTION_ID, connectionId)
         putExtra(LocalNotificationPoster.EXTRA_THREAD_ID, notification.threadId)
         putExtra(LocalNotificationPoster.EXTRA_BOT_ID, notification.botId)
         putExtra(LocalNotificationPoster.EXTRA_KIND, notification.kind)

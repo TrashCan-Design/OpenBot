@@ -2747,14 +2747,14 @@ describe("ACP turns (fake CLI)", () => {
 
     it("fails normally when process cleanup cannot be confirmed", async () => {
       await failStartup();
-      const kill = procs.killCliTree;
       const stop = vi.spyOn(procs, "killCliTree").mockResolvedValue(false);
       try {
         const ack = await instance.adapter.sendTurn({ threadId: "startup-kill-failed", text: "go", startupRecovery: true });
         expect(await recorder.until((event) => event.type === "turn.completed" && event.turnId === ack.turnId)).toMatchObject({ ok: false });
         expect(recorder.events.some((event) => event.type === "runtime.error")).toBe(true);
+        await expect(instance.dispose()).rejects.toThrow("could not stop safely");
       } finally {
-        await Promise.all(stop.mock.calls.map(([child]) => kill(child, 0)));
+        stop.mockRestore();
       }
     });
 

@@ -19,10 +19,10 @@ import kotlinx.coroutines.flow.asStateFlow
  *   cold-start restore, which is exactly when a notification tap is slowest.
  *
  * So the extras stay on the Intent and what is remembered is which
- * `(botId, threadId)` pair has already been opened. That composite token rides
- * in the Activity's saved instance state (memory, not disk): it survives a
+ * `(connectionId, botId, threadId)` destination has already been opened. That
+ * composite token rides in the Activity's saved instance state (memory, not disk): it survives a
  * configuration change and is gone on a genuinely fresh launch. It holds only
- * the two opaque ids from the notification payload — never a credential or
+ * the opaque ids from the notification payload — never a credential or
  * device token.
  */
 class PendingThreadNavigation(consumedToken: String? = null) {
@@ -80,19 +80,33 @@ class PendingThreadNavigation(consumedToken: String? = null) {
          * harness's ids are opaque, so a chosen separator would be a guess about
          * what they cannot contain.
          */
-        fun tokenOf(target: NotificationTarget): String =
-            "${target.botId.length}:${target.botId}${target.threadId}"
+        fun tokenOf(target: NotificationTarget): String {
+            val owner = target.connectionId?.let { "@${it.length}:$it" }.orEmpty()
+            return "$owner${target.botId.length}:${target.botId}${target.threadId}"
+        }
 
         fun parseToken(raw: String?): NotificationTarget? {
             if (raw.isNullOrEmpty()) return null
-            val mark = raw.indexOf(':')
+            var connectionId: String? = null
+            var destination = raw
+            if (raw.startsWith('@')) {
+                val mark = raw.indexOf(':')
+                if (mark <= 1) return null
+                val length = raw.substring(1, mark).toIntOrNull() ?: return null
+                val start = mark + 1
+                if (length <= 0 || length > raw.length - start) return null
+                connectionId = raw.substring(start, start + length)
+                destination = raw.substring(start + length)
+            }
+            val mark = destination.indexOf(':')
             if (mark <= 0) return null
-            val length = raw.substring(0, mark).toIntOrNull() ?: return null
+            val length = destination.substring(0, mark).toIntOrNull() ?: return null
             val start = mark + 1
-            if (length < 0 || start + length > raw.length) return null
+            if (length < 0 || length > destination.length - start) return null
             return NotificationTarget.from(
-                raw.substring(start, start + length),
-                raw.substring(start + length),
+                destination.substring(start, start + length),
+                destination.substring(start + length),
+                connectionId,
             )
         }
     }

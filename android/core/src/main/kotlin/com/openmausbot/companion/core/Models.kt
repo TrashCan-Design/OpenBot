@@ -139,17 +139,19 @@ data class OptionCard(
 data class NotificationTarget private constructor(
     val botId: String,
     val threadId: String,
+    val connectionId: String? = null,
 ) {
     fun requiresTaskSwitch(activeThreadId: String): Boolean = threadId != activeThreadId
 
     companion object {
-        fun from(botId: String?, threadId: String?): NotificationTarget? {
+        fun from(botId: String?, threadId: String?, connectionId: String? = null): NotificationTarget? {
             if (botId.isNullOrBlank() || threadId.isNullOrBlank()) return null
-            return NotificationTarget(botId, threadId)
+            if (connectionId != null && connectionId.isBlank()) return null
+            return NotificationTarget(botId, threadId, connectionId)
         }
 
         fun from(payload: Map<String, String>): NotificationTarget? =
-            from(payload["botId"], payload["threadId"])
+            from(payload["botId"], payload["threadId"], payload["connectionId"])
     }
 }
 

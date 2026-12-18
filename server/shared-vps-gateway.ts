@@ -75,19 +75,20 @@ export class SharedVpsGateway {
     if (pending) return pending;
     const epoch = this.seat.version(target.alias), owner = this.seat.currentOwner(target.alias);
     const entry = this.connection(target, true);
-    const work = (async () => {
+    let work!: Promise<Frame>;
+    work = (async () => {
       await entry.tools;
       const at = Date.now();
       const result = await entry.backend.call("tools/call", { name: "get_desktop_state", arguments: {} }, AbortSignal.timeout(15_000), 15_000);
       if (!object(result) || result.isError === true || !Array.isArray(result.content) ||
           !result.content.some(part => object(part) && part.type === "image" && typeof part.data === "string" && part.data.length > 0 && /^image\/(png|jpeg)$/.test(String(part.mimeType)))) throw new Error("The shared desktop observation returned no screen image");
       const frame = { result, at, epoch, owner };
-      if (this.seat.version(target.alias) === epoch) this.cached.set(key, frame);
+      if (this.captures.get(key) === work && this.seat.version(target.alias) === epoch) this.cached.set(key, frame);
       return frame;
     })();
     this.captures.set(key, work);
     try { return await work; }
-    catch (error) { await this.retire(target, entry); throw error; }
+    catch (error) { if (this.captures.get(key) === work) await this.retire(target, entry); throw error; }
     finally { if (this.captures.get(key) === work) this.captures.delete(key); }
   }
   async observe(target: SharedVpsTarget, caller?: SharedVpsCaller): Promise<Frame> {
@@ -95,11 +96,12 @@ export class SharedVpsGateway {
     if (this.readers >= 128) throw new Error("Too many desktop observers; try again shortly");
     this.readers++;
     try {
+      const stale = (frame: Frame) => this.cached.get(this.key(target)) !== frame || frame.epoch !== this.seat.version(target.alias);
       let frame = await this.capture(target);
-      if (frame.epoch !== this.seat.version(target.alias)) {
+      if (stale(frame)) {
         if (caller && !caller.active()) throw new Error("This bot turn ended");
         frame = await this.capture(target);
-        if (frame.epoch !== this.seat.version(target.alias)) throw new Error("Desktop control changed during capture. Observe again.");
+        if (stale(frame)) throw new Error("Desktop control changed during capture. Observe again.");
       }
       if (caller) {
         if (!caller.active()) throw new Error("This bot turn ended");
@@ -155,6 +157,7 @@ export class SharedVpsGateway {
         if (!object(result) || !Array.isArray(result.content)) throw new Error("Invalid desktop action result");
         this.seat.finish(target.alias, caller.owner, id);
         this.cached.delete(this.key(target));
+        this.captures.delete(this.key(target));
       } catch (error) {
         this.seat.block(target.alias);
         await this.retire(target, entry);

@@ -1025,7 +1025,7 @@ class Session(
                             _state.update { state -> batch.fold(state) { next, frame -> next.apply(frame).advance(frame.seq) } }
                             batch.forEach { frame ->
                                 (frame.frame as? Frame.Notify)?.let {
-                                    notificationSink.deliver(it.notification, frame.seq)
+                                    notificationSink.deliver(it.notification, frame.seq, activeClient.connection.id)
                                 }
                             }
                             notificationSink.setBadge(_state.value.unreadCount)
@@ -2014,6 +2014,9 @@ class Session(
         awaitRestored()
         return notificationGate.withLock {
             val activeClient = client
+            if (target.connectionId != null && target.connectionId != activeClient?.connection?.id) {
+                return@withLock null
+            }
             if (activeClient == null) {
                 _actionError.value = "Pair this phone with your computer to open that task."
                 return@withLock null

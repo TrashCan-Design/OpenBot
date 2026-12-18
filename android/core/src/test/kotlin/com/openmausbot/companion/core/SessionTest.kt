@@ -2604,6 +2604,7 @@ class SessionTest {
         runCurrent()
         assertEquals(1, notifications.delivered.size)
         assertEquals(42, notifications.delivered.single().second)
+        assertEquals(listOf("c1"), notifications.connectionIds)
     }
 
     @Test
@@ -2850,10 +2851,12 @@ private object EagerDispatcher : CoroutineDispatcher() {
 
 private class RecordingNotifications : NotificationSink {
     val delivered = mutableListOf<Pair<NotificationFrame, Int?>>()
+    val connectionIds = mutableListOf<String>()
     var lastBadge = 0
         private set
-    override fun deliver(notification: NotificationFrame, sequence: Int?) {
+    override fun deliver(notification: NotificationFrame, sequence: Int?, connectionId: String) {
         delivered += notification to sequence
+        connectionIds += connectionId
     }
     override fun setBadge(count: Int) {
         lastBadge = count

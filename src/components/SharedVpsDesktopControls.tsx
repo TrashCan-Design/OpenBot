@@ -17,6 +17,7 @@ export interface SharedDesktopState {
 export function SharedVpsStatusLine<T extends { ready: boolean; sharedDesktop?: SharedDesktopState; memoryBytes?: number }>(props: {
   active: boolean;
   ready: boolean;
+  outdated?: boolean;
   botId: string;
   desktop?: SharedDesktopState;
   memoryBytes?: number;
@@ -76,7 +77,7 @@ export function SharedVpsStatusLine<T extends { ready: boolean; sharedDesktop?: 
   const waiting = props.desktop?.waitingQueue ?? [];
   const waitingForControl = props.control.pending, position = props.control.position;
   const owns = props.control.owned && props.desktop?.controller === "person" && !props.desktop?.recovering;
-  const availability = !props.ready ? "Offline" : props.desktop?.recovering ? "Recovery required" : owns ? "You have control" : props.desktop?.controller === "person" ? "A person has control" : props.desktop?.activeBot ? `${props.desktop.activeBot.name} is using it` : "Ready";
+  const availability = props.desktop?.recovering ? "Recovery required" : !props.ready ? "Offline" : owns ? "You have control" : props.desktop?.controller === "person" ? "A person has control" : props.desktop?.activeBot ? `${props.desktop.activeBot.name} is using it` : "Ready";
   return (
     <div className="mb-2 rounded-lg bg-card px-3 py-2 text-[12px] text-ink-secondary" aria-live="polite">
       <span className="font-medium text-ink">Shared VPS Desktop</span>
@@ -86,11 +87,11 @@ export function SharedVpsStatusLine<T extends { ready: boolean; sharedDesktop?: 
       {waitingForControl && <span className="ml-2">Queued for control{position ? `: position ${position}` : ""}</span>}
       {waiting.length > 0 && <div className="mt-1">Waiting: {waiting.map(entry => entry.name).join(", ")}</div>}
       <div className="mt-2 flex flex-wrap gap-2">
-        {!owns && !waitingForControl && !props.desktop?.recovering && <button type="button" className="rounded-lg bg-control px-3 py-2 text-ink" onClick={props.control.take}>{t("computer.takeControl")}</button>}
+        {!owns && !waitingForControl && !props.desktop?.recovering && <button type="button" className="rounded-lg bg-control px-3 py-2 text-ink" disabled={!props.ready} onClick={props.control.take}>{t("computer.takeControl")}</button>}
         {waitingForControl && <button type="button" className="rounded-lg bg-control px-3 py-2 text-ink" onClick={props.control.cancel}>Cancel request</button>}
         {owns && <button type="button" className="rounded-lg bg-control px-3 py-2 text-ink" onClick={props.control.release}>Release control</button>}
       </div>
-      {props.desktop?.recovering && <div className="mt-2"><label><input type="checkbox" checked={confirmStop} onChange={event => setConfirmStop(event.target.checked)} /> Stop running work and unsaved app state; keep the existing container and files.</label><button type="button" disabled={!confirmStop || recovering} onClick={recover}>Stop and reconnect desktop</button></div>}
+      {props.desktop?.recovering && <div className="mt-2"><label><input type="checkbox" checked={confirmStop} onChange={event => setConfirmStop(event.target.checked)} /> Stop running work and unsaved app state; keep the existing container and files.</label><button type="button" disabled={!confirmStop || recovering} onClick={recover}>{props.outdated ? t("vm.safety.stop") : "Stop and reconnect desktop"}</button></div>}
       {note && <div className="mt-1">{t(note)}</div>}
     </div>
   );

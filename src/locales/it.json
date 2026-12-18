@@ -6327,5 +6327,7 @@
   "place.view.ccRetired.line": "I computer cloud gestiti non sono disponibili. Scegli VPS, una VM locale o questo computer.",
   "routines.runsOn.unavailable": "Destinazione non disponibile",
   "routines.runsOn.currentSetup": "Configurazione attuale del bot",
-  "routines.runsOn.currentSetupHint": "Mantiene il modello e il computer configurato, incluso un VPS ospitato autonomamente."
+  "routines.runsOn.currentSetupHint": "Mantiene il modello e il computer configurato, incluso un VPS ospitato autonomamente.",
+  "computer.confirm.replaceSharedVps": "Sostituire il desktop condiviso sul tuo VPS con la versione richiesta da questo aggiornamento di {app}? Questo riguarda tutti i bot che lo usano. I file salvati solo nel desktop verranno eliminati.",
+  "computer.phase.sharedVpsIncompatible": "Il desktop condiviso sul tuo VPS richiede un aggiornamento"
 }

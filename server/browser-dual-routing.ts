@@ -3,6 +3,7 @@ export type BrowserBackend = "obscura" | "qutebrowser" | "chrome";
 export interface ThreadBrowserState {
   backend: BrowserBackend;
   quteFailures: number;
+  chromeThread?: string;
   pinned: boolean;
   updatedAt: number;
 }
@@ -11,25 +12,32 @@ export interface BrowserFallbackNotice { readonly message: string }
 
 const TTL_MS = 24 * 60 * 60_000;
 const MAX_STATES = 500;
-const FALLBACK_NOTICE = "Qutebrowser failed three infrastructure attempts. Switching to Chrome will reset browser references.";
+const FALLBACK_NOTICE = "Qutebrowser failed three infrastructure attempts. OpenBot kept Qutebrowser selected. Retry Qutebrowser or explicitly request another browser.";
 const states = new Map<string, ThreadBrowserState>();
 const notices = new Map<string, { notice: BrowserFallbackNotice; consumed: boolean }>();
 const retained = new Map<string, number>();
-const EXPLICIT_CHROME = /\b(?:use|with|in|via|open\s+in|switch\s+to)\s+(?:google\s+)?chrome\b/i;
-const EXPLICIT_FIREFOX = /\b(?:use|with|in|via|open(?:\s+in)?|switch\s+to|launch|start)\s+(?:mozilla\s+)?firefox\b/i;
+const DIRECT_BROWSER = /^(?:use|launch|start|switch to|open(?: in)?) (?:google |mozilla )?(chrome|firefox|obscura)\b(?![-.]\w| (?:extensions?|documentation|docs|settings|alternatives?|history|tutorials?)\b)/i;
+const OPEN_WITH_BROWSER = /^(?:open|browse|visit|load) [^"“”`;!?]{1,180} (?:in|with|via|using) (?:google |mozilla )?(chrome|firefox)\b(?:[.!]| please)?$/i;
+
+function requestedBrowser(text: string): string | undefined {
+  const command = text.trim().replace(/\s+/g, " ").replace(/^(?:(?:ok(?:ay)?|please|now|(?:can|could|would) you)[, ]+)+/i, "");
+  if (/\b(?:not|never|avoid|without|unless|except|don['’]t|if)\b/i.test(command)) return;
+  return (DIRECT_BROWSER.exec(command) ?? OPEN_WITH_BROWSER.exec(command))?.[1]?.toLowerCase();
+}
+
 const NEEDS_GUI = /\b(?:qutebrowser|firefox|gui\s*browser|open\s+gui|log\s*in|sign\s*in|sign\s*up|2fa|otp|captcha|checkout|buy|purchase|book|reserve|fill\s+(?:out|in)|interact|upload|attach|submit|show\s+me|open\s+(?:it|on\s+screen|desktop)|search|click|type|press|select|check|uncheck|toggle|scroll|hover|drag|download|accept|send|post|delete|remove|update|edit)\b/i;
 const READ_ONLY = /^\s*(?:please\s+)?(?:read|summari[sz]e|extract)\b/i;
 
 export function supportsObscuraRead(promptText: string): boolean {
-  return READ_ONLY.test(promptText) && !NEEDS_GUI.test(promptText);
+  return requestedBrowser(promptText) === "obscura" && READ_ONLY.test(promptText.replace(/^\s*(?:please\s+)?use obscura to\s+/i, "")) && !NEEDS_GUI.test(promptText);
 }
 
 export function explicitlySelectsChrome(promptText: string): boolean {
-  return process.env.OPENBOT_BROWSER_ENGINE === "chrome" || EXPLICIT_CHROME.test(promptText);
+  return requestedBrowser(promptText) === "chrome";
 }
 
 export function explicitlySelectsFirefox(promptText: string): boolean {
-  return EXPLICIT_FIREFOX.test(promptText);
+  return requestedBrowser(promptText) === "firefox";
 }
 
 export function evictThreadStates(now = Date.now()): void {
@@ -50,7 +58,7 @@ export function retainThreadBrowserState(threadId: string): () => void {
   };
 }
 
-function setState(threadId: string, backend: BrowserBackend, failures: number, pinned: boolean): BrowserBackend {
+function setState(threadId: string, backend: BrowserBackend, failures: number, pinned: boolean, chromeThread?: string): BrowserBackend {
   if (!threadId) throw new Error("Browser routing requires a thread.");
   evictThreadStates();
   if (!states.has(threadId) && states.size >= MAX_STATES) {
@@ -58,7 +66,7 @@ function setState(threadId: string, backend: BrowserBackend, failures: number, p
     if (!oldest) throw new Error("All browser routing states are in use.");
     states.delete(oldest[0]); notices.delete(oldest[0]);
   }
-  states.set(threadId, { backend, quteFailures: failures, pinned, updatedAt: Date.now() });
+  states.set(threadId, { backend, quteFailures: failures, pinned, updatedAt: Date.now(), ...(chromeThread ? { chromeThread } : {}) });
   return backend;
 }
 
@@ -71,14 +79,15 @@ export function getThreadBrowserState(threadId: string): Readonly<ThreadBrowserS
 }
 
 export function resolveIntelligentBackend(input: {
-  threadId: string; promptText: string; hasActiveViewer: boolean; obscuraAvailable: boolean; quteAvailable: boolean;
+  threadId: string; actingThread?: string; promptText: string; hasActiveViewer: boolean; obscuraAvailable: boolean; quteAvailable: boolean;
 }): BrowserBackend {
   const state = getThreadBrowserState(input.threadId);
+  const actor = input.actingThread ?? input.threadId;
   if (explicitlySelectsChrome(input.promptText)) {
     notices.delete(input.threadId);
-    return setState(input.threadId, "chrome", state?.quteFailures ?? 0, true);
+    return setState(input.threadId, "chrome", 0, true, actor);
   }
-  if (state?.pinned) return state.backend;
+  if (state?.pinned && (state.backend !== "chrome" || state.chromeThread === actor && !input.promptText.trim())) return state.backend;
   const needsGui = input.hasActiveViewer || NEEDS_GUI.test(input.promptText);
   const keepReadSession = !input.promptText.trim() && state?.backend === "obscura";
   const backend = !needsGui && input.obscuraAvailable && (keepReadSession || !input.quteAvailable && supportsObscuraRead(input.promptText)) ? "obscura" : "qutebrowser";
@@ -106,7 +115,7 @@ export function recordBrowserFallbackDelivery(threadId: string, notice: BrowserF
   const state = getThreadBrowserState(threadId);
   if (!state || !notice || pendingBrowserFallbackNotice(threadId) !== notice) throw new Error("Browser fallback is no longer pending.");
   notices.delete(threadId);
-  return setState(threadId, "chrome", state.quteFailures, true);
+  return setState(threadId, "qutebrowser", 0, true);
 }
 
 export function consumeBrowserFallbackNotice(threadId: string): string | null {

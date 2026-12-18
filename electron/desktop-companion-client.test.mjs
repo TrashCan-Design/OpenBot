@@ -44,6 +44,22 @@ afterEach(async () => {
 });
 
 describe("desktop companion request deadlines", () => {
+  it("gives only POST shared local computer startup exactly 120 seconds", () => {
+    expect(desktopCompanionApiTimeoutMs("/api/local-computer/start", "POST")).toBe(120_000);
+    expect(desktopCompanionApiTimeoutMs("/api/local-computer/start?threadId=t", "POST")).toBe(120_000);
+    for (const method of ["GET", "PUT", "DELETE"]) {
+      expect(desktopCompanionApiTimeoutMs("/api/local-computer/start", method)).toBe(30_000);
+    }
+    expect(desktopCompanionApiTimeoutMs("/api/local-computer/start/extra", "POST")).toBe(30_000);
+    expect(desktopCompanionApiTimeoutMs("/api/local-computer/starting", "POST")).toBe(30_000);
+  });
+
+  it("allows an administrator's shared VPS replacement to pull and build before the desktop starts", () => {
+    expect(desktopCompanionApiTimeoutMs("/api/bots/b1/computer/replace", "POST")).toBe(1_800_000);
+    expect(desktopCompanionApiTimeoutMs("/api/bots/b1/computer/replace", "GET")).toBe(30_000);
+    expect(desktopCompanionApiTimeoutMs("/api/bots/b1/computer/replace/extra", "POST")).toBe(30_000);
+  });
+
   it.each([
     ["POST", "/api/bots/b1/computer/join", 205000],
     ["POST", "/api/bots/b1/computer/provision?threadId=t", 205000],
@@ -127,6 +143,48 @@ describe("desktop companion request deadlines", () => {
     expect(cleaned.every(result => result.status === "fulfilled")).toBe(true);
     if (endpoint.directory) expect(fs.existsSync(endpoint.directory)).toBe(false);
   }, 50000);
+});
+
+describe("desktop companion download headers", () => {
+  it.each([true, false])("preserves folder detection and file bodies (folder=%s)", async (folder) => {
+    let received;
+    const body = folder ? JSON.stringify({ name: "fixture", entries: [{ name: "report.txt", bytes: 12 }], truncated: false }) : "fixture file";
+    const remote = createServer((req, res) => {
+      received = req.headers;
+      req.resume();
+      res.writeHead(200, {
+        "content-type": folder ? "application/json" : "text/plain",
+        "content-length": Buffer.byteLength(body),
+        "content-disposition": 'attachment; filename="fixture.txt"',
+        "cache-control": "private, no-store",
+        ...(folder ? { "x-openmausbot-folder": "1" } : {}),
+        "x-fixture-private": "not-forwarded",
+      });
+      res.end(body);
+    });
+    servers.push(remote);
+    await new Promise(resolve => remote.listen(0, "127.0.0.1", resolve));
+    const relay = createServer((req, res) => proxyDesktopCompanionApi(req, res, {
+      ...access, endpoint: `http://127.0.0.1:${remote.address().port}`,
+    }));
+    servers.push(relay);
+    await new Promise(resolve => relay.listen(0, "127.0.0.1", resolve));
+
+    const response = await fetch(`http://127.0.0.1:${relay.address().port}/api/threads/t1/messages/m1/file`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer renderer-cannot-override", origin: "http://renderer.invalid" },
+      body: JSON.stringify({ path: "/workspace/fixture", ...(folder ? { listFolder: true } : {}) }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-openmausbot-folder")).toBe(folder ? "1" : null);
+    expect(response.headers.get("content-type")).toBe(folder ? "application/json" : "text/plain");
+    expect(response.headers.get("content-disposition")).toBe('attachment; filename="fixture.txt"');
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("x-fixture-private")).toBeNull();
+    expect(await response.text()).toBe(body);
+    expect(received.authorization).toBe(`Bearer ${token}`);
+    expect(received.origin).toBeUndefined();
+  });
 });
 
 describe("desktop companion endpoint", () => {

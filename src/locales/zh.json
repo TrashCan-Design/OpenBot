@@ -3537,5 +3537,7 @@
   "place.view.ccRetired.line": "托管云电脑不可用。请选择 VPS、本地虚拟机或这台电脑。",
   "routines.runsOn.unavailable": "不可用的运行位置",
   "routines.runsOn.currentSetup": "机器人的当前配置",
-  "routines.runsOn.currentSetupHint": "保留其模型和已配置的电脑，包括自托管 VPS。"
+  "routines.runsOn.currentSetupHint": "保留其模型和已配置的电脑，包括自托管 VPS。",
+  "computer.confirm.replaceSharedVps": "将 VPS 上的共享桌面替换为本次 {app} 更新所需的版本？这会影响所有使用该桌面的机器人。仅保存在桌面内部的文件将被删除。",
+  "computer.phase.sharedVpsIncompatible": "VPS 上的共享桌面需要更新"
 }
