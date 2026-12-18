@@ -227,6 +227,8 @@ export function desktopCompanionProxyTarget(endpoint, requestUrl) {
 
 export function desktopCompanionApiTimeoutMs(url, method = "POST", fallback = 30_000) {
   if (method !== "POST") return fallback;
+  if (/^\/api\/local-computer\/start(?:\?|$)/.test(url)) return 120_000;
+  if (/^\/api\/bots\/[\w-]+\/computer\/replace(?:\?|$)/.test(url)) return 30 * 60_000;
   if (/^\/api\/bots\/[\w-]+\/(?:computer\/(?:join|provision)|local-computer\/(?:join|run|start))(?:\?|$)/.test(url)) return 205_000;
   if (/^\/api\/bots\/[\w-]+\/computer\/(?:control|viewer-close)(?:\?|$)/.test(url)) return 125_000;
   if (/^\/api\/bots\/[\w-]+\/computer\/screenshot(?:\?|$)/.test(url)) return 95_000;
@@ -247,7 +249,7 @@ export function proxyDesktopCompanionApi(req, res, access) {
   const upstream = request(target, { method: req.method, headers }, (remote) => {
     upstream.setTimeout(0);
     const responseHeaders = {};
-    for (const name of ["content-type", "content-length", "content-disposition", "cache-control"]) {
+    for (const name of ["content-type", "content-length", "content-disposition", "cache-control", "x-openmausbot-folder"]) {
       const value = remote.headers[name];
       if (value !== undefined) responseHeaders[name] = value;
     }

@@ -1,7 +1,7 @@
 // One tool-free ACP exchange for memory upkeep: a fresh process and session, no MCP servers, an empty
 // folder. It fails closed: any agent request, or any tool call it reports, ends the call.
 import type { TextGenerationOptions, TextGenerationUsage } from "../../contracts.ts";
-import type { killCliTree, spawnCli } from "../../procs.ts";
+import type { spawnCli } from "../../procs.ts";
 
 export const BACKGROUND_TEXT_TIMEOUT_MS = 120_000;
 export const BACKGROUND_TEXT_MAX_CHARS = 200_000;
@@ -10,7 +10,7 @@ const MAX_STDOUT_BYTES = 4_000_000;
 export interface AcpOneShotInput {
   displayName: string;
   spawn: typeof spawnCli;
-  kill: typeof killCliTree;
+  kill: (child: ReturnType<typeof spawnCli>) => Promise<boolean>;
   command: string;
   argv: string[];
   env: Record<string, string | undefined>;
@@ -52,8 +52,8 @@ export function runAcpOneShot(input: AcpOneShotInput): Promise<string> {
       signal?.removeEventListener("abort", abort);
       for (const waiter of pending.values()) waiter.reject(error ?? new Error(`${name} background call closed`));
       pending.clear();
-      // Windows keeps the session folder locked until the process exits.
-      await input.kill(child).catch(() => undefined);
+      const stopped = await input.kill(child).catch(() => false);
+      if (!stopped) error = new Error(`${name} background process could not stop safely`, { cause: error });
       if (!error && usage) {
         try {
           onUsage?.(usage);

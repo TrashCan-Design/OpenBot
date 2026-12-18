@@ -282,8 +282,8 @@ describe("ACP turns (fake CLI)", () => {
     delete process.env.OMB_ACP_SESSION_IDLE_MIN_MS;
     delete process.env.FAKE_ACP_LAUNCH_COUNT_FILE;
     recorder?.stop();
-    await instance?.dispose();
-    vi.restoreAllMocks();
+    try { await instance?.dispose(); }
+    finally { vi.restoreAllMocks(); }
     await removeTempDir(scratch);
   });
 
@@ -2696,6 +2696,21 @@ describe("ACP turns (fake CLI)", () => {
       expect(recorder.events.some((event) => event.type === "runtime.error")).toBe(true);
     });
 
+    it("keeps the Windows process root available for tree shutdown after an RPC failure", async () => {
+      await failStartup("503 permission denied");
+      const spawn = vi.spyOn(procs, "spawnCli");
+      const kill = procs.killCliTree;
+      const inputEnded: boolean[] = [];
+      vi.spyOn(procs, "killCliTree").mockImplementation((child, timeout) => {
+        if (child === spawn.mock.results[0]?.value) inputEnded.push(child.stdin!.writableEnded);
+        return kill(child, timeout);
+      });
+      const ack = await instance.adapter.sendTurn({ threadId: "startup-retirement", text: "go", startupRecovery: true });
+      expect(await recorder.until(event => event.type === "turn.completed" && event.turnId === ack.turnId)).toMatchObject({ ok: false });
+      await instance.dispose();
+      expect(inputEnded).toEqual([process.platform !== "win32"]);
+    });
+
     it("acknowledges before a prompt timeout and never offers startup recovery afterward", async () => {
       process.env.OPENMAUS_ACP_PROMPT_IDLE_TIMEOUT_MS = "100";
       await create(GrokAgentDriver, "stall-after-text");
@@ -2747,14 +2762,14 @@ describe("ACP turns (fake CLI)", () => {
 
     it("fails normally when process cleanup cannot be confirmed", async () => {
       await failStartup();
-      const kill = procs.killCliTree;
       const stop = vi.spyOn(procs, "killCliTree").mockResolvedValue(false);
       try {
         const ack = await instance.adapter.sendTurn({ threadId: "startup-kill-failed", text: "go", startupRecovery: true });
         expect(await recorder.until((event) => event.type === "turn.completed" && event.turnId === ack.turnId)).toMatchObject({ ok: false });
         expect(recorder.events.some((event) => event.type === "runtime.error")).toBe(true);
+        await expect(instance.dispose()).rejects.toThrow("could not stop safely");
       } finally {
-        await Promise.all(stop.mock.calls.map(([child]) => kill(child, 0)));
+        stop.mockRestore();
       }
     });
 

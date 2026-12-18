@@ -27,6 +27,7 @@ import {
 import { PER_BOT_VPS_MEMORY, PIDS_LIMIT, considerSharedDesktopMemory, raisePidsLimit, sharedProvisionMemory } from "./container-limits.ts";
 import { DATA_DIR, isValidSshAlias, vpsSshAlias, type AppConfig } from "./config.ts";
 import { augmentedPath } from "./env-path.ts";
+import { sharedVpsOwnerId } from "./shared-vps.ts";
 
 import { prepareVpsSsh, type VpsSshSetup } from "./vps-ssh.ts";
 import { loadEnvironmentId } from "./environment.ts";
@@ -333,9 +334,10 @@ function hasNoPublishedPorts(config: {
   );
 }
 
-function statusProblem(status: VpsComputerStatus): string | null {
+function statusProblem(status: VpsComputerStatus, botId: string): string | null {
   if (!status.configured) return "Configure a VPS SSH alias in Settings → API keys";
   if (!status.daemonUp) return "Docker over SSH could not reach the VPS; check the SSH alias and Docker on the VPS";
+  if (status.managed && status.container !== "missing" && !status.imageMatches && botId.startsWith("openbot-shared-desktop:")) return "Replace the shared VPS desktop in the Screen panel to use the current image. Replacing it deletes files stored in that desktop.";
   if (!status.image) return `Prepare the pinned OpenBot Cua image on the VPS (Driver ${CUA_DRIVER_VERSION})`;
   if (status.container === "missing") return "No OpenBot container exists for this bot on the VPS";
   if (!status.imageMatches) return "The VPS container uses an incompatible or untrusted OpenBot image";
@@ -410,7 +412,7 @@ async function computeVpsComputerStatus(
       Image?: string;
       NetworkSettings?: { Networks?: Record<string, { IPAddress?: string }> | null; Ports?: Record<string, unknown[] | null> | null };
       Mounts?: unknown;
-      State?: { Running?: boolean };
+      State?: { Running?: boolean; StartedAt?: string };
     }>;
     const detail = inspected[0];
     const labels = detail?.Config?.Labels;
@@ -434,7 +436,7 @@ async function computeVpsComputerStatus(
       (environmentLabel === undefined || environmentLabel === vpsEnvironmentId());
     if (status.managed && status.container_id) raisePidsLimit(status.container_id, detail?.HostConfig?.PidsLimit, run);
     const memoryLock = vpsLockKey(cfg, botId);
-    if (status.managed && botId.startsWith("openbot-shared-desktop:") && !(memoryLock && lifecycleLocks.has(memoryLock))) await considerSharedDesktopMemory(status, run);
+    if (status.managed && botId.startsWith("openbot-shared-desktop:") && !(memoryLock && lifecycleLocks.has(memoryLock))) await considerSharedDesktopMemory(status, run, detail?.State?.StartedAt);
     status.network = hasNoPublishedPorts(detail?.HostConfig, detail?.NetworkSettings?.Networks, detail?.NetworkSettings?.Ports) ? "private" : "unsafe";
     status.mounts = hasNoHostMounts(detail ?? {}, botId, cfg) ? "none" : "unsafe";
     status.security = dockerSecurityIsHardened(detail?.HostConfig, { restartPolicy: "any" })
@@ -510,7 +512,7 @@ async function computeVpsComputerStatus(
     }
   }
 
-  status.problem = statusProblem(status);
+  status.problem = statusProblem(status, botId);
   status.ready = status.problem === null;
   return status;
 }
@@ -956,6 +958,92 @@ export async function removeManagedVpsComputer(
     viewerConnections.delete(key);
     if (instance.ownerBotId) stopDesktopTunnel(instance.ownerBotId);
     return { removed: true, name: instance.name };
+  });
+}
+
+export async function stopOutdatedSharedVps(cfg: AppConfig, container: string, runner: VpsCommandRunner): Promise<void> {
+  cfg = snapshotVpsConfig(cfg);
+  const alias = vpsSshAlias(cfg);
+  if (!alias || !FULL_CONTAINER_ID.test(container)) throw new Error("Cannot verify the shared desktop identity");
+  const owner = sharedVpsOwnerId(alias);
+  const key = `${alias}:${vpsContainerName(owner)}`;
+  await withVpsLifecycleLock(key, async () => {
+    invalidateVpsStatus(key);
+    const inspect = async () => {
+      const status = await computeVpsComputerStatus(cfg, owner, runner);
+      if (!status.daemonUp || !status.managed || status.container_id !== container || status.imageMatches || status.container === "missing") {
+        throw new Error("The outdated shared desktop identity or image changed during recovery");
+      }
+      return status;
+    };
+    try {
+      await closeAllVpsDesktopTunnels(owner);
+      if ((await inspect()).container === "running") await runner(vpsDockerArgs(alias, ["stop", container]), { timeoutMs: 120_000 });
+      if ((await inspect()).container !== "stopped") throw new Error("The shared desktop is still running");
+      const result = await runner(vpsDockerArgs(alias, ["inspect", container]), { timeoutMs: 10_000 });
+      const [detail] = JSON.parse(result.stdout);
+      if (detail?.Id !== container || detail.State?.Running !== false || !["exited", "created"].includes(detail.State.Status)) {
+        throw new Error("The old desktop was not confirmed stopped");
+      }
+    } finally {
+      invalidateVpsStatus(key);
+    }
+  });
+}
+
+export async function replaceSharedVpsComputer(
+  cfg: AppConfig,
+  botId: string,
+  containerId: string,
+  current: () => void,
+  runner: VpsCommandRunner = defaultRunner,
+): Promise<VpsComputerStatus> {
+  cfg = snapshotVpsConfig(cfg);
+  const alias = vpsSshAlias(cfg);
+  const conflict = (message: string) => Object.assign(new Error(message), { status: 409 });
+  if (!alias || botId !== sharedVpsOwnerId(alias) || !FULL_CONTAINER_ID.test(containerId)) {
+    throw conflict("A configured shared VPS desktop and its full container identity are required");
+  }
+  const key = `${alias}:${vpsContainerName(botId)}`;
+  return withVpsLifecycleLock(key, async () => {
+    invalidateVpsStatus(key);
+    const checkedRunner: VpsCommandRunner = (args, options) => { current(); return runner(args, options); };
+    const revalidate = async () => {
+      const status = await computeVpsComputerStatus(cfg, botId, checkedRunner);
+      current();
+      if (!status.daemonUp || status.container === "missing" || !status.managed || status.container_id !== containerId) {
+        throw conflict("The shared VPS desktop identity changed — refresh and try again");
+      }
+      return status;
+    };
+    try {
+      const before = await revalidate();
+      if (before.imageMatches) throw conflict("The shared VPS desktop already uses the current image");
+      if (!before.image) await prepareVpsImage(alias, checkedRunner);
+      const prepared = await revalidate();
+      if (prepared.imageMatches) return prepared;
+      const imageId = prepared.image_id;
+      if (!prepared.image || !imageId) throw conflict("The prepared VPS image could not be verified");
+      const memory = await sharedProvisionMemory(botId, (args, timeoutMs) => checkedRunner(vpsDockerArgs(alias, args), { timeoutMs }));
+      await closeAllVpsDesktopTunnels(botId);
+      const latest = await revalidate();
+      if (latest.imageMatches) return latest;
+      if (!latest.image || latest.image_id !== imageId) throw conflict("The prepared VPS image changed — retry the update");
+      current();
+      await runner(vpsDockerArgs(alias, ["rm", "-f", containerId]), { timeoutMs: 2 * 60_000 });
+      viewerConnections.delete(key);
+      // Once removal succeeds, finish the authorized creation even if the requesting client disconnects.
+      const created = await runner(vpsDockerArgs(alias, vpsContainerRunArgs(latest.container_name, imageId, undefined, memory)), { timeoutMs: 2 * 60_000 });
+      const replacementId = created.stdout.trim();
+      if (!FULL_CONTAINER_ID.test(replacementId) || replacementId === containerId) throw conflict("The replacement VPS desktop identity could not be verified");
+      const status = await waitForVpsReady(cfg, botId, runner);
+      if (status.container_id !== replacementId || !status.image || status.image_id !== imageId || !status.imageMatches) {
+        throw conflict("The replacement VPS desktop identity or image changed — refresh its status");
+      }
+      return status;
+    } finally {
+      invalidateVpsStatus(key);
+    }
   });
 }
 

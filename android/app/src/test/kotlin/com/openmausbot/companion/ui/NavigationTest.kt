@@ -326,6 +326,23 @@ class PendingThreadNavigationTest {
         assertEquals(target, PendingThreadNavigation.parseToken(token))
     }
 
+    @Test
+    fun `consumption on one computer does not suppress the same task on another`() {
+        val air = requireNotNull(com.openmausbot.companion.core.NotificationTarget.from("bot:1", "thread:2", "air:3"))
+        val pro = requireNotNull(com.openmausbot.companion.core.NotificationTarget.from("bot:1", "thread:2", "pro:3"))
+        val navigation = PendingThreadNavigation()
+        navigation.offer(air)
+        navigation.consume(air)
+        val token = navigation.consumedToken()
+        assertEquals(air, PendingThreadNavigation.parseToken(token))
+        val restored = PendingThreadNavigation(token)
+        restored.offer(air)
+        assertNull(restored.pending.value)
+        restored.offer(pro)
+        restored.consume(air)
+        assertEquals(pro, restored.pending.value)
+    }
+
     private fun target(botId: String, threadId: String) =
         requireNotNull(com.openmausbot.companion.core.NotificationTarget.from(botId, threadId))
 }

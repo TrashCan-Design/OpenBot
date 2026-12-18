@@ -394,6 +394,7 @@ class NotificationDirectionTest {
                 body = body,
             ),
             sequence = 1,
+            connectionId = "computer-1",
         )
         val posted = shadowOf(manager).allNotifications.single()
         return posted.extras.getCharSequence(extra).toString()

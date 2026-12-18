@@ -13,7 +13,7 @@ beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.stubGloba
 afterEach(() => { if (root) act(() => { flushSync(() => root!.unmount()); }); root = undefined; container?.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); state.api.mockReset(); });
 function render(recovering = false) {
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
-  const props = { active: true, ready: true, botId: "alpha", desktop: { mode: "shared" as const, controller: "person" as const, recovering }, refresh: vi.fn(async (_signal: AbortSignal) => ({ ready: true })), onStatus: vi.fn() };
+  const props = { active: true, ready: true, outdated: false, botId: "alpha", desktop: { mode: "shared" as const, controller: "person" as const, recovering }, refresh: vi.fn(async (_signal: AbortSignal) => ({ ready: true })), onStatus: vi.fn() };
   function Panel() {
     const path = "/api/bots/alpha/computer/control";
     const request = (action: string, id?: string, signal?: AbortSignal) => api(path, { method: "POST", body: JSON.stringify({ action, controlLeaseId: id }), signal });
@@ -79,6 +79,20 @@ describe("shared desktop control cancellation", () => {
     await act(async () => { finish({ ready: true }); await Promise.resolve(); });
     expect(props.onStatus).not.toHaveBeenCalled();
   });
+  it("offers confirmed stop without promising a restart on an outdated desktop", async () => {
+    const { props, draw } = render(true);
+    props.ready = false; props.outdated = true; draw();
+    expect(container.textContent).toContain("Recovery required");
+    expect(container.textContent).not.toContain("reconnect");
+    click("Stop");
+    expect(state.api).not.toHaveBeenCalled();
+    act(() => container.querySelector("input")!.click());
+    click("Stop");
+    await act(async () => { await Promise.resolve(); });
+    expect(state.api.mock.calls[0]?.[0]).toBe("/api/bots/alpha/computer/recover");
+    expect(JSON.parse(state.api.mock.calls[0]?.[1].body)).toEqual({ confirmStop: true });
+  });
+
   it("aborts recovery on a conversation change and never refreshes the replacement", async () => {
     let finish!: (value: unknown) => void;
     state.api.mockImplementation(() => new Promise(resolve => { finish = resolve; }));

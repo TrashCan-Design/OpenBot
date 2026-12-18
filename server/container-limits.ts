@@ -6,7 +6,7 @@ const PREVIOUS_PIDS_LIMIT = 512;
 
 const raised = new Set<string>();
 const raisedMemory = new Set<string>();
-const deferredMemory = new Map<string, number>();
+const deferredMemory = new Map<string, { host: number; startedAt?: string }>();
 const infoRetryAt = new Map<string, number>();
 const INFO_RETRY_MS = 60_000;
 
@@ -61,16 +61,23 @@ export function sharedDesktopMemoryPlan(current: number | null | undefined, host
 export async function considerSharedDesktopMemory(
   status: { container_id: string | null; memoryBytes?: number; memoryHostBytes?: number; memoryDeferred?: boolean },
   docker: (args: string[], timeoutMs?: number) => Promise<{ stdout?: string }>,
+  startedAt?: string,
 ): Promise<void> {
   if (!status.container_id) return;
   const current = status.memoryBytes;
-  const deferredHost = deferredMemory.get(status.container_id);
-  if (deferredHost !== undefined) {
-    status.memoryDeferred = true;
-    status.memoryHostBytes = deferredHost;
+  delete status.memoryDeferred;
+  delete status.memoryHostBytes;
+  if (typeof current !== "number" || current <= 0 || current >= SHARED_DESKTOP_MEMORY_BYTES || raisedMemory.has(status.container_id)) {
+    deferredMemory.delete(status.container_id);
     return;
   }
-  if (typeof current !== "number" || current <= 0 || current >= SHARED_DESKTOP_MEMORY_BYTES || raisedMemory.has(status.container_id)) return;
+  const deferred = deferredMemory.get(status.container_id);
+  if (deferred && deferred.startedAt === startedAt) {
+    status.memoryDeferred = true;
+    status.memoryHostBytes = deferred.host;
+    return;
+  }
+  deferredMemory.delete(status.container_id);
   if ((infoRetryAt.get(status.container_id) ?? 0) > Date.now()) return;
   let host: number | null = null;
   try {
@@ -84,7 +91,7 @@ export async function considerSharedDesktopMemory(
   status.memoryHostBytes = host ?? undefined;
   const plan = sharedDesktopMemoryPlan(current, host);
   if (plan === "defer" && host !== null) {
-    deferredMemory.set(status.container_id, host);
+    deferredMemory.set(status.container_id, { host, startedAt });
     status.memoryDeferred = true;
     return;
   }

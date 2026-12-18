@@ -53,6 +53,25 @@ describe("shared desktop memory", () => {
     ]);
   });
 
+  it("rechecks deferred memory only after a desktop restart and clears a manual increase", async () => {
+    const status = { container_id: "restart", memoryBytes: 4 * GiB };
+    const docker = vi.fn().mockResolvedValueOnce({ stdout: String(6 * GiB) }).mockResolvedValue({ stdout: String(12 * GiB) });
+    await considerSharedDesktopMemory(status, docker, "first");
+    await considerSharedDesktopMemory(status, docker, "first");
+    expect(docker).toHaveBeenCalledTimes(1);
+    expect(status).toHaveProperty("memoryDeferred", true);
+    await considerSharedDesktopMemory(status, docker, "second");
+    expect(status).not.toHaveProperty("memoryDeferred");
+    expect(docker.mock.calls.map(([args]) => args[0])).toEqual(["info", "info", "update"]);
+    const manual = { container_id: "manual", memoryBytes: 4 * GiB };
+    docker.mockResolvedValueOnce({ stdout: String(6 * GiB) });
+    await considerSharedDesktopMemory(manual, docker, "first");
+    manual.memoryBytes = 8 * GiB;
+    await considerSharedDesktopMemory(manual, docker, "first");
+    expect(manual).not.toHaveProperty("memoryDeferred");
+    expect(docker).toHaveBeenCalledTimes(4);
+  });
+
   it("does not latch a failed host read, and retries an update whose reply was lost", async () => {
     const calls: string[][] = [];
     let failUpdate = true;

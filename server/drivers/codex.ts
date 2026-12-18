@@ -873,16 +873,18 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         for (const finish of Array.from(asks.values())) finish("deny", "OpenBot: the turn ended", "system");
         for (const p of rpcPending.values()) p.reject(new Error("turn settled"));
         rpcPending.clear();
-        const complete = () => {
+        let completed = false;
+        const complete = (stopped: boolean) => {
           if (active.get(threadId)?.stop !== stop) return;
-          active.delete(threadId);
+          if (stopped) active.delete(threadId);
+          if (completed) return;
+          completed = true;
           emit({ ...base(threadId, turnId), type: "turn.completed", ok, stopReason, cost: null, ...(state.usage ? { usage: state.usage } : {}) });
         };
-        completeStoppedTurn = complete;
+        completeStoppedTurn = () => complete(true);
         if (await stop()) return;
         emit({ ...base(threadId, turnId), type: "runtime.error", message: "codex did not shut down after termination was requested" });
-        await keepStopping(terminate, () => active.get(threadId)?.stop === stop);
-        complete();
+        complete(await keepStopping(terminate, () => active.get(threadId)?.stop === stop));
       };
 
       // Retires this process before anything async, so a late rpc timer rejection cannot relaunch again.
@@ -1697,6 +1699,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     cancelAuthentication: () => (planAuth ?? authentication).cancel(),
     signOut: async () => {
       if (!planAuth) {
+        if ((await Promise.all([...active.values()].map(({ stop }) => stop()))).some(stopped => !stopped)) throw new Error("A Codex task could not stop safely. Stop the task before signing out.");
         const mark = loginMark();
         await authentication.signOut();
         loginAccepted(mark);
@@ -1765,7 +1768,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       planGeneration++;
       await authentication.dispose();
       await planAuth?.dispose();
-      await Promise.all([...active.values()].map(({ stop }) => stop()));
+      if ((await Promise.all([...active.values()].map(({ stop }) => stop()))).some(stopped => !stopped)) throw new Error("Codex could not stop safely. Try removing the provider again.");
       listeners.clear();
     },
   };

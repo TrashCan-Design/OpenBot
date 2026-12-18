@@ -276,6 +276,10 @@ class DecodingTest {
 
     @Test
     fun notificationTargetRequiresBothExactIds() {
+        val owned = assertNotNull(NotificationTarget.from("bot-1", "task-2", "computer-1"))
+        assertEquals("computer-1", owned.connectionId)
+        assertEquals(owned, NotificationTarget.from(mapOf("botId" to "bot-1", "threadId" to "task-2", "connectionId" to "computer-1")))
+        assertNull(NotificationTarget.from("bot-1", "task-2", " "))
         assertEquals(
             NotificationTarget.from("bot-1", "detached-task-2"),
             NotificationTarget.from(mapOf("botId" to "bot-1", "threadId" to "detached-task-2")),

@@ -2743,5 +2743,7 @@
   "place.view.ccRetired.line": "Verwaltete Cloud-Computer sind nicht verfügbar. Wähle VPS, eine lokale VM oder diesen Computer.",
   "routines.runsOn.unavailable": "Nicht verfügbares Ziel",
   "routines.runsOn.currentSetup": "Aktuelle Einrichtung des Bots",
-  "routines.runsOn.currentSetupHint": "Behält sein Modell und seinen konfigurierten Computer bei, einschließlich eines selbst gehosteten VPS."
+  "routines.runsOn.currentSetupHint": "Behält sein Modell und seinen konfigurierten Computer bei, einschließlich eines selbst gehosteten VPS.",
+  "computer.confirm.replaceSharedVps": "Den gemeinsamen Desktop auf deinem VPS durch die für dieses {app}-Update benötigte Version ersetzen? Dies betrifft alle Bots, die ihn nutzen. Dateien, die nur im Desktop gespeichert sind, werden gelöscht.",
+  "computer.phase.sharedVpsIncompatible": "Der gemeinsame Desktop auf deinem VPS benötigt ein Update"
 }

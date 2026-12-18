@@ -5126,5 +5126,7 @@
   "place.view.ccRetired.line": "Yönetilen bulut bilgisayarları kullanılamıyor. VPS, yerel sanal makine veya bu bilgisayarı seçin.",
   "routines.runsOn.unavailable": "Kullanılamayan hedef",
   "routines.runsOn.currentSetup": "Botun mevcut kurulumu",
-  "routines.runsOn.currentSetupHint": "Kendi barındırdığınız VPS dahil olmak üzere modelini ve yapılandırılmış bilgisayarını korur."
+  "routines.runsOn.currentSetupHint": "Kendi barındırdığınız VPS dahil olmak üzere modelini ve yapılandırılmış bilgisayarını korur.",
+  "computer.confirm.replaceSharedVps": "VPS’inizdeki paylaşılan masaüstü, bu {app} güncellemesinin gerektirdiği sürümle değiştirilsin mi? Bu, masaüstünü kullanan tüm botları etkiler. Yalnızca masaüstünün içinde saklanan dosyalar silinecek.",
+  "computer.phase.sharedVpsIncompatible": "VPS’inizdeki paylaşılan masaüstünün güncellenmesi gerekiyor"
 }

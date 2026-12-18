@@ -111,6 +111,8 @@ if [ -f "$FAKE_DOCKER_DIR/hold" ]; then
   while [ -f "$FAKE_DOCKER_DIR/hold" ]; do sleep 0.05; done
 fi
 case "$*" in
+  *" exec -u cua "*" -I -c "*" qutebrowser "*) echo '{"failed":true}' ;;
+  *" exec -u cua "*" -I -c "*" firefox "*) echo '{"pid":325,"start":"123","window":284,"profileDevice":1,"profileInode":2}' ;;
   *" run "*) rm -f "$FAKE_DOCKER_DIR/container-missing" ;;
   *" start "*) sed 's/"Running":false/"Running":true/' "$FAKE_DOCKER_DIR/container.json.tpl" > "$FAKE_DOCKER_DIR/container.next"; mv "$FAKE_DOCKER_DIR/container.next" "$FAKE_DOCKER_DIR/container.json.tpl" ;;
   *" container ls "*)
@@ -164,7 +166,7 @@ posixOnly("VPS turn routing e2e (fake ACP fleet + fake docker over SSH)", () => 
   let askerDump: string;
   let dockerLog: string;
 
-  type ApiBody = Record<string, string | boolean | null | RoutineSchedule | { instanceId: string; model: string } | { sshAlias: string }>;
+  type ApiBody = Record<string, string | boolean | null | RoutineSchedule | { instanceId: string; model: string } | { sshAlias: string } | { engine: "dual" | "agent-browser" }>;
 
   const api = async (method: string, path: string, body?: ApiBody): Promise<{ status: number; body: any }> => {
     const res = await fetch(`${BASE}${path}`, {
@@ -361,24 +363,25 @@ for await (const line of createInterface({ input: process.stdin })) {
   }, 30_000);
 
   it("queues distinct shared bots, cancels a person waiting, and hands the desktop to the next bot", async () => {
-    await api("PUT", "/api/config", { vps: { sshAlias: "production-vps" } });
+    expect((await api("PATCH", "/api/config", { browserEngine: { engine: "dual" }, vps: { sshAlias: "production-vps" } })).status).toBe(200);
     const alpha = (await api("POST", "/api/bots")).body.bot;
     const beta = (await api("POST", "/api/bots")).body.bot;
     for (const [bot, engine] of [[alpha, "vps"], [beta, "asker"]] as const) {
-      expect((await api("PATCH", `/api/bots/${bot.id}`, { name: engine, computer: "cloud", cloudBackend: "vps", vpsDesktopMode: "shared", modelSelection: { instanceId: engine, model: "fake-model" } })).status).toBe(200);
+      expect((await api("PATCH", `/api/bots/${bot.id}`, { name: engine, browser: true, computer: "cloud", cloudBackend: "vps", vpsDesktopMode: "shared", modelSelection: { instanceId: engine, model: "fake-model" } })).status).toBe(200);
     }
     for (const path of [gateFile, askerGate, `${acpDump}.mcp.json`, `${askerDump}.mcp.json`]) rmSync(path, { force: true });
     const first = (await api("POST", `/api/bots/${alpha.id}/tasks`, { title: "Shared first" })).body.task;
     const second = (await api("POST", `/api/bots/${beta.id}/tasks`, { title: "Shared second" })).body.task;
     const control = (dump: string) => {
       const mounts = JSON.parse(readFileSync(`${dump}.mcp.json`, "utf8"));
+      expect(mounts.some((mount: { name: string }) => mount.name === "browser")).toBe(false);
       const computer = mounts.find((mount: any) => mount.name === "computer");
       const value = (name: string) => computer.env.find((entry: any) => entry.name === name)?.value ?? "";
       expect(value("OMB_VPS_RECONNECT")).toBe("1");
       return createControlClient({ url: value("OMB_CONTROL_URL"), token: value("OMB_CONTROL_TOKEN") });
     };
     try {
-      await api("POST", `/api/bots/${alpha.id}/messages`, { threadId: first.threadId, text: "Use the shared desktop" });
+      await api("POST", `/api/bots/${alpha.id}/messages`, { threadId: first.threadId, text: "Use Qutebrowser to search Wikipedia on the shared desktop" });
       await until(async () => existsSync(`${acpDump}.mcp.json`), "the first shared bot mount");
       const firstControl = control(acpDump);
       expect(await firstControl.state(true)).toMatchObject({ held: false });
@@ -396,6 +399,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       expect(await rpc("click")).toHaveProperty("isError", true);
       expect(await rpc("get_desktop_state")).toHaveProperty("content");
       expect(await rpc("click")).toEqual({ content: [] });
+      expect(await rpc("open_bot_browser")).toMatchObject({ content: [{ text: expect.stringContaining("firefox window_id 284") }] });
+      const messages = (await api("GET", `/api/threads/${first.threadId}/messages?limit=100`)).body.messages;
+      expect(messages.filter((message: { text?: string }) => message.text?.includes("Switching to Firefox"))).toHaveLength(1);
       expect(await gate("phase=end")).toMatchObject({ held: true, blockedReason: expect.stringContaining("not accepted") });
       await api("POST", `/api/bots/${beta.id}/messages`, { threadId: second.threadId, text: "Work, then use the shared desktop" });
       await until(async () => existsSync(`${askerDump}.mcp.json`), "the second shared bot mount");
@@ -419,6 +425,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       writeFileSync(gateFile, "open"); writeFileSync(askerGate, "open");
       await api("POST", `/api/bots/${alpha.id}/interrupt`, { threadId: first.threadId });
       await api("POST", `/api/bots/${beta.id}/interrupt`, { threadId: second.threadId });
+      await until(async () => !(await botById(alpha.id))?.busy && !(await botById(beta.id))?.busy, "both shared desktop turns to stop");
+      expect((await api("PATCH", "/api/config", { browserEngine: { engine: "agent-browser" } })).status).toBe(200);
     }
   }, 60_000);
 

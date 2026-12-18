@@ -5635,5 +5635,7 @@
   "place.view.ccRetired.line": "Los equipos administrados en la nube no están disponibles. Elige VPS, una máquina virtual local o este equipo.",
   "routines.runsOn.unavailable": "Destino no disponible",
   "routines.runsOn.currentSetup": "Configuración actual del bot",
-  "routines.runsOn.currentSetupHint": "Conserva su modelo y el equipo configurado, incluido un VPS autoalojado."
+  "routines.runsOn.currentSetupHint": "Conserva su modelo y el equipo configurado, incluido un VPS autoalojado.",
+  "computer.confirm.replaceSharedVps": "¿Reemplazar el escritorio compartido de tu VPS por la versión que necesita esta actualización de {app}? Esto afecta a todos los bots que lo usan. Se eliminarán los archivos guardados solo dentro del escritorio.",
+  "computer.phase.sharedVpsIncompatible": "El escritorio compartido de tu VPS necesita una actualización"
 }

@@ -199,7 +199,7 @@ export interface RuntimeRouterOptions {
   annotate?(spec: BrowserSpawnSpec, result: unknown): unknown;
   /** The annotated answer, last, for what only the session's host knows about it. */
   afterCall?(session: string, spec: BrowserSpawnSpec, result: unknown): unknown;
-  onError?(session: string, spec: BrowserSpawnSpec, error: unknown): void;
+  onError?(session: string, spec: BrowserSpawnSpec, error: unknown): void | Promise<void>;
 }
 
 /** afterClaim's refusal, thrown out of the engine's dispatch and answered as the call's result. */
@@ -250,7 +250,7 @@ export class RuntimeRouter {
       result = await (target ? this.#chrome.service.agentRpc(target, method, params, dispatch) : this.#old.agentRpc(session, spec, method, params, dispatch, ctx));
     } catch (error) {
       if (error instanceof ClaimRefused) return { isError: true, content: [{ type: "text", text: error.message }] };
-      this.#onError?.(session, spec, error);
+      await this.#onError?.(session, spec, error);
       throw error;
     }
     if (method !== "tools/call") return result;

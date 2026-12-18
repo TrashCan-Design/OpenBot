@@ -6309,5 +6309,7 @@
   "place.view.ccRetired.line": "Computadores gerenciados na nuvem estão indisponíveis. Escolha VPS, uma VM local ou este computador.",
   "routines.runsOn.unavailable": "Destino indisponível",
   "routines.runsOn.currentSetup": "Configuração atual do bot",
-  "routines.runsOn.currentSetupHint": "Mantém o modelo e o computador configurado, incluindo um VPS auto-hospedado."
+  "routines.runsOn.currentSetupHint": "Mantém o modelo e o computador configurado, incluindo um VPS auto-hospedado.",
+  "computer.confirm.replaceSharedVps": "Substituir a área de trabalho compartilhada do seu VPS pela versão necessária para esta atualização do {app}? Isso afeta todos os bots que a utilizam. Os arquivos armazenados apenas dentro da área de trabalho serão excluídos.",
+  "computer.phase.sharedVpsIncompatible": "A área de trabalho compartilhada do seu VPS precisa de uma atualização"
 }

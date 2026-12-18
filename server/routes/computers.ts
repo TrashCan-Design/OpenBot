@@ -16,13 +16,14 @@ import { localVmViewerStatus } from "../desktop-viewer-targets.ts";
 import { keepFirefoxProfileBeforeRemove } from "../local-vm-profiles.ts";
 import type { ComputerIdleTimer } from "../computer-idle.ts";
 import type { LocalVmLease } from "../local-vm-lease.ts";
-import type { RequestAuth } from "../request-auth.ts";
+import { ownerOrAdmin, type RequestAuth } from "../request-auth.ts";
+import { sharedVpsOwnerId } from "../shared-vps.ts";
 import type { RoutineManager } from "../routines.ts";
 import type { SessionRegistry } from "../sessions.ts";
 import { type BotRecord, type Store } from "../store.ts";
 import type { TeamComputerRecord, TeamComputers } from "../team-computers.ts";
 import * as vps from "../vps-computer.ts";
-import { vpsAliasesInPlay } from "../vps-hosts.ts";
+import { vpsAliasesInPlay, vpsConfigForBot, vpsSshAliasForBot } from "../vps-hosts.ts";
 import type { BusyFlag, RemoteComputerProvider } from "./config.ts";
 import { createComputerFramesRoutes } from "./computer-frames.ts";
 import { createComputerUsageRoutes } from "./computer-usage.ts";
@@ -73,6 +74,7 @@ export interface ComputerRouteDeps {
   /** `allowPreview`: a desktop link only reads the screen, so a panel's preview in flight does not refuse it. */
   claimBotComputerLifecycle(botId: string, allowPreview?: boolean): () => void;
   claimManagedVpsMutation(containerName: string): () => void;
+  assertSharedVpsIdle(alias: string): void;
 }
 
 export function createComputerRoutes(deps: ComputerRouteDeps): RouteHandler {
@@ -142,6 +144,41 @@ export function createComputerRoutes(deps: ComputerRouteDeps): RouteHandler {
         ));
       } finally {
         releaseComputerLifecycle();
+      }
+    }
+
+    m = path.match(/^\/api\/bots\/([\w-]+)\/computer\/replace$/);
+    if (m && method === "POST") {
+      if (!ownerOrAdmin(auth)) return json(res, 403, { error: "Only an administrator can replace the shared desktop" });
+      if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
+        return json(res, 415, { error: "content-type must be application/json" });
+      }
+      const body = await readBody(req);
+      const botId = m[1], bot = store.bot(botId);
+      if (!bot) return json(res, 404, { error: "no such bot" });
+      const alias = vpsSshAliasForBot(cfg, bot);
+      if (!alias) return json(res, 409, { error: "Configure the shared VPS before replacing its desktop" });
+      const owner = sharedVpsOwnerId(alias);
+      const current = () => {
+        const member = store.bot(botId);
+        if (req.aborted || res.destroyed || auth.kind === "session" && !deps.sessions.isLive(auth.session.id) ||
+            member?.computer !== "cloud" || member.cloudBackend !== "vps" || member.vpsDesktopMode !== "shared" ||
+            deps.namedProfileDesktop?.(member) !== false || vpsSshAliasForBot(cfg, member) !== alias ||
+            computerLifecycleBusyBots.has(botId) || computerProviderConfigTransitions.has("vps")) {
+          throw Object.assign(new Error("The shared VPS desktop selection or session changed. Refresh before replacing it."), { status: 409 });
+        }
+        deps.assertSharedVpsIdle(alias);
+      };
+      current();
+      if (body?.confirmName !== vps.vpsContainerName(owner) || typeof body.containerId !== "string" || !/^[a-f0-9]{64}$/i.test(body.containerId)) {
+        return json(res, 400, { error: "Confirm the current shared desktop name and container ID before replacing it" });
+      }
+      const release = claimManagedVpsMutation(body.confirmName);
+      try {
+        const status = await vps.replaceSharedVpsComputer(vpsConfigForBot(cfg, bot), owner, body.containerId, current);
+        return json(res, 200, status);
+      } finally {
+        release();
       }
     }
 

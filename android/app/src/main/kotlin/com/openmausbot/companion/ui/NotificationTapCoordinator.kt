@@ -43,9 +43,11 @@ class NotificationTapCoordinator {
         val generation: Long,
         val chat: Chat,
         val target: NotificationTarget,
+        val connectionId: String,
     )
 
     private var nextGeneration = 0L
+    private var resolvedSession: Session? = null
     private val _resolution = MutableStateFlow<Resolution?>(null)
     val resolution: StateFlow<Resolution?> = _resolution.asStateFlow()
 
@@ -67,12 +69,20 @@ class NotificationTapCoordinator {
         target: NotificationTarget,
         consume: (NotificationTarget) -> Unit,
     ): Boolean {
-        val result = NotificationOpen.open(session, target)
-        // Always advance the generation so an in-flight commit for a previous
-        // tap cannot succeed after this pending entry replaced it.
         nextGeneration += 1
-        _resolution.value = result.chat?.let { chat ->
-            Resolution(generation = nextGeneration, chat = chat, target = target)
+        val generation = nextGeneration
+        val connectionId = session.connection.value?.id
+        _resolution.value = null
+        resolvedSession = null
+        val result = NotificationOpen.open(session, target)
+        if (generation != nextGeneration) return false
+        if (result.consumed && connectionId != session.connection.value?.id) {
+            consume(target)
+            return true
+        }
+        if (result.chat != null && connectionId != null) {
+            resolvedSession = session
+            _resolution.value = Resolution(generation, result.chat, target, connectionId)
         }
         val consumeNow = result.consumed && result.chat == null
         if (consumeNow) consume(target)
@@ -83,12 +93,12 @@ class NotificationTapCoordinator {
     fun discardResolved() {
         nextGeneration += 1
         _resolution.value = null
+        resolvedSession = null
     }
 
     /**
      * Single commit: [CompanionNavigator.openFromNotification] then identified
-     * consume. Returns false when [expected] is stale (another tap or bond
-     * leave replaced it) — in that case neither step runs.
+     * consume. Returns false when [expected] belongs to another target or computer.
      *
      * The navigator is received here so the order cannot be inverted from
      * RootScreen: there is no separate "consume after resolve" API on the
@@ -101,9 +111,16 @@ class NotificationTapCoordinator {
     ): Boolean {
         val current = _resolution.value
         if (current == null || current.generation != expected.generation) return false
+        val session = resolvedSession
+        if (session == null || session.connection.value?.id != current.connectionId || leavesBond(session.status.value)) {
+            discardResolved()
+            consume(current.target)
+            return false
+        }
         navigator.openFromNotification(current.chat)
         val target = current.target
         _resolution.value = null
+        resolvedSession = null
         consume(target)
         return true
     }

@@ -6448,5 +6448,7 @@
   "place.view.ccRetired.line": "Zarządzane komputery w chmurze są niedostępne. Wybierz VPS, lokalną maszynę wirtualną lub ten komputer.",
   "routines.runsOn.unavailable": "Niedostępne miejsce wykonania",
   "routines.runsOn.currentSetup": "Bieżąca konfiguracja bota",
-  "routines.runsOn.currentSetupHint": "Zachowuje swój model i skonfigurowany komputer, w tym samodzielnie hostowany VPS."
+  "routines.runsOn.currentSetupHint": "Zachowuje swój model i skonfigurowany komputer, w tym samodzielnie hostowany VPS.",
+  "computer.confirm.replaceSharedVps": "Zastąpić współdzielony pulpit na Twoim VPS wersją wymaganą przez tę aktualizację {app}? Wpłynie to na wszystkie korzystające z niego boty. Pliki zapisane wyłącznie wewnątrz pulpitu zostaną usunięte.",
+  "computer.phase.sharedVpsIncompatible": "Współdzielony pulpit na Twoim VPS wymaga aktualizacji"
 }

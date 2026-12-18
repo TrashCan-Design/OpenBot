@@ -66,7 +66,7 @@ internal class RecordingSink : NotificationSink {
     val delivered = mutableListOf<Pair<NotificationFrame, Int?>>()
     val badges = mutableListOf<Int>()
 
-    override fun deliver(notification: NotificationFrame, sequence: Int?) {
+    override fun deliver(notification: NotificationFrame, sequence: Int?, connectionId: String) {
         delivered += notification to sequence
     }
 

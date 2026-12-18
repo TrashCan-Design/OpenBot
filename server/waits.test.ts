@@ -207,12 +207,40 @@ describe("WaitManager", () => {
     const storedAtFollowUp: number[] = [];
     h.followUp.mockImplementation(() => { storedAtFollowUp.push(JSON.parse(readFileSync(h.file, "utf8")).waits.length); });
     const reloaded = h.reload(); h.postOk = true; await reloaded.tick();
-    expect(storedAtFollowUp).toEqual([0]);
+    expect(storedAtFollowUp).toEqual([1]);
     expect(h.post).toHaveBeenCalledTimes(2);
     expect(h.posts).toHaveLength(1);
     expect(h.followUp).toHaveBeenCalledTimes(1);
     await reloaded.tick(); expect(h.post).toHaveBeenCalledTimes(2);
     expect(h.followUp).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a fired follow-up through queue rejection and restart without posting again", async () => {
+    const h = harness();
+    const failure = new Error("queue storage unavailable");
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const result = await h.create({ kind: "file_exists", path: "/r.txt" }, { followUp: "Deploy." });
+      expect(result.state).toBe("created");
+      h.followUp.mockImplementationOnce(() => { throw failure; });
+      h.stamp = { size: 1, mtimeMs: 1 };
+      h.advance(5_000);
+      await h.manager.tick();
+      const pending = h.manager.all()[0];
+      expect(pending).toMatchObject({ followUp: "Deploy.", ending: { status: "fired" }, noticePosted: true });
+      expect(h.settleCard).not.toHaveBeenCalled();
+      expect(h.manager.nextWakeAt()).toBe(h.now() + WAIT_WAKE_MS);
+      expect(error).toHaveBeenCalledWith(`wait ${pending.id}: could not queue follow-up`, failure);
+      h.stamp = null;
+      const probes = h.stampCalls;
+      await h.reload().tick();
+      expect(h.followUp.mock.calls.map(([wait]) => wait.id)).toEqual([pending.id, pending.id]);
+      expect(h.stampCalls).toBe(probes);
+      expect(h.posts).toHaveLength(1);
+      expect(h.settleCard).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: pending.id }), "fired");
+      expect(h.reload().all()).toEqual([]);
+      expect(h.manager.nextWakeAt()).toBeNull();
+    } finally { error.mockRestore(); }
   });
 
   it("expires after its hours with one last check, quietly and without a follow-up", async () => {

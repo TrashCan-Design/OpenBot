@@ -61,7 +61,8 @@ export async function recoverSharedVps(gateway: SharedVpsGateway, seat: SharedVp
   };
   await gateway.recover({ alias, container }, async () => {
     const current = await vps.vpsComputerStatus(config, owner, pinnedRunner);
-    if (current.container_id !== container) throw new Error("The desktop identity changed during recovery");
+    if (!current.managed || current.container_id !== container) throw new Error("The desktop identity changed during recovery");
+    if (current.imageMatches === false) return vps.stopOutdatedSharedVps(config, container, pinnedRunner);
     const stopped = current.container === "stopped" ? current : await vps.vpsComputerAction("stop", config, owner, pinnedRunner);
     if (stopped.container_id !== container || stopped.container !== "stopped") throw new Error("The old desktop was not confirmed stopped");
     const started = await vps.vpsComputerAction("start", config, owner, pinnedRunner);

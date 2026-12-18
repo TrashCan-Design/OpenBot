@@ -4,6 +4,7 @@ import com.openmausbot.companion.core.NotificationFrame
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class NotificationMappingTest {
@@ -28,10 +29,12 @@ class NotificationMappingTest {
     }
 
     @Test
-    fun dedupeIdMatchesIosContract() {
+    fun dedupeIdIncludesTheSavedComputer() {
         val notification = frame("approval", threadId = "thread-9", title = "Allow?")
-        assertEquals("openmaus.thread-9.42", NotificationMapping.dedupeId(notification, 42))
-        assertEquals("openmaus.thread-9.Allow?", NotificationMapping.dedupeId(notification, null))
+        assertEquals("openmaus.3:air.thread-9.42", NotificationMapping.dedupeId(notification, 42, "air"))
+        assertEquals("openmaus.3:air.thread-9.Allow?", NotificationMapping.dedupeId(notification, null, "air"))
+        assertNotEquals(NotificationMapping.dedupeId(notification, 42, "air"), NotificationMapping.dedupeId(notification, 42, "pro"))
+        assertNotEquals(NotificationMapping.dedupeId(notification, null, "air"), NotificationMapping.dedupeId(notification, null, "pro"))
     }
 
     private fun frame(

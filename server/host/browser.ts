@@ -49,7 +49,7 @@ import { launchSettingsKey } from "../browser-launch-key.ts";
 import { NativeBrowserEscalationError } from "../browser/obscura.ts";
 import { qutebrowserRuntimeSpec } from "./native-browser.ts";
 import { deleteBrowserAuthVault, browserAuthVaultBotDirectory } from "../browser/auth-vault.ts";
-import { explicitlySelectsChrome, explicitlySelectsFirefox } from "../browser-dual-routing.ts";
+import { dualBrowserSpec, explicitlySelectsChrome, explicitlySelectsFirefox } from "../browser-dual-routing.ts";
 import { browserRecipientDataDir, browserRoutingKey } from "../browser-profile-scope.ts";
 export { createNativeBrowserProvider, provisionNativeProfileGuest } from "./native-browser.ts";
 export { createNativeDesktopAdmission, personHoldsDesktopSeat } from "./native-browser-admission.ts";
@@ -120,7 +120,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
 
   const agentBrowserRuntime = new BrowserRuntime({
     closeBrowser: async (session, spec, current, actor) => {
-      if (spec.env.AGENT_BROWSER_NAMESPACE === "obscura" || spec.env.AGENT_BROWSER_NAMESPACE === "qutebrowser") {
+      if (dualBrowserSpec(spec)) {
         await dualBrowsers.retireSession(session, current, actor); usedBrowserSessions.delete(session); return true;
       }
       return closeBrowserSession(spec.command, browserRuntimeEnv({ ...spec.env, AGENT_BROWSER_SESSION: session }));
@@ -225,14 +225,23 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     },
     annotate: passkeyAnnotation(CLOUD_HOME ? "cloud" : DESKTOP_MANAGED ? "desktop" : "server"),
     // agent-browser's own error names only the CDP connection; the door knows what went wrong on the way.
-    onError: (session, _spec, error) => {
+    onError: async (session, spec, error) => {
       if (error instanceof NativeBrowserEscalationError) {
         const context = dualBrowsers.context(session);
         if (context) recordQutebrowserOutcome(browserRoutingKey(context), true);
-      } else dualBrowsers.outcome(session, error);
+      } else if (spec.env.AGENT_BROWSER_NAMESPACE === "qutebrowser" && dualBrowsers.spec(session)?.args[0] === spec.args[0] && dualBrowsers.outcome(session, error)) {
+        const context = dualBrowsers.context(session)!;
+        const holder = turnResources.holder(`browser:${session}`);
+        if (!holder || holder.threadId !== context.threadId || activeInternalGenerationByThread.get(holder.threadId) !== holder.generation) return;
+        const bot = store.bot(context.botId);
+        if (!bot || agentBrowserRuntime.interrupted(session)) return;
+        const switched = await browserIntegration(bot.id, bot.browserProfile, holder, browserAudience(context.threadId));
+        if (switched || !dualBrowsers.desktopFirefox(session)) return;
+        throw new Error("Qutebrowser lost its connection. Use Firefox through the assigned desktop's computer tools. Check the result before continuing and never repeat an uncertain action.", { cause: error });
+      }
     },
     afterCall: (session, spec, result) => {
-      if (!(result as { isError?: boolean } | null)?.isError) dualBrowsers.outcome(session);
+      if (spec.env.AGENT_BROWSER_NAMESPACE === "qutebrowser" && dualBrowsers.spec(session)?.args[0] === spec.args[0] && !(result as { isError?: boolean } | null)?.isError) dualBrowsers.outcome(session);
       const failed = result as { isError?: unknown; content?: unknown };
       const found = failed?.isError === true && viaDoor(session, spec) ? doors?.problem(session) : null;
       // A door refused under an earlier holder says nothing about a caller that may use it.
@@ -440,11 +449,13 @@ export function createBrowserHost(deps: BrowserHostDeps) {
       },
     };
   }
-  async function browserIntegration(botId: string, profile: string | undefined, turn?: { threadId: string; generation: string }, audience = browserAudience(turn?.threadId), options?: { threadId?: string; promptText?: string }) {
-    if (browserEngineKind(cfg) === "dual" && explicitlySelectsFirefox(options?.promptText ?? "")) return null;
+  async function browserIntegration(botId: string, profile: string | undefined, turn?: { threadId: string; generation: string }, audience = browserAudience(turn?.threadId), options?: { threadId?: string; promptText?: string; sharedVps?: boolean }) {
+    const prompt = options?.promptText ?? "";
+    if (options?.sharedVps && !explicitlySelectsChrome(prompt)) return null;
     const profileTarget = profile && profile !== "guest" ? browserProfilePartitionTarget(cfg, profile) : null;
     const partitionId = profile === "guest" ? "guest" : (profileTarget?.partitionId ?? "");
     const browserProfileId = profileTarget?.profileId ?? profile;
+    if (browserEngineKind(cfg) === "dual" && explicitlySelectsFirefox(prompt) && usesMyChrome(browserProfileId)) return null;
     if (browserEngineKind(cfg) === "dual" && !usesMyChrome(browserProfileId)) {
       if (profileTarget && audience !== "team") throw new Error("Shared native browser profiles are available only to team conversations.");
       const session = currentBrowserSession(botId, profile, audience), threadId = turn?.threadId ?? options?.threadId;
@@ -472,6 +483,11 @@ export function createBrowserHost(deps: BrowserHostDeps) {
       const context: DualBrowserContext = { session, botId, threadId, dataDir: DATA_DIR, ...(profileTarget ? { profile: profileTarget } : {}) };
       const prepared = await dualBrowsers.prepare(context, { promptText: options?.promptText ?? "", watched: agentBrowserRuntime.watched(session) || Boolean(deps.isWatched?.(botId, session)), current,
         chrome: () => chromeSpec(botId, profile, audience).spec });
+      if (prepared.env.AGENT_BROWSER_NAMESPACE === "firefox") {
+        current(); usedBrowserSessions.delete(session);
+        if (!turn) throw new Error("Firefox is on the assigned desktop. Use its computer tools and fresh window state. Never repeat an uncertain action.");
+        return null;
+      }
       const spec = { ...prepared, args: [...(prepared.args ?? [])], env: Object.fromEntries(Object.entries(prepared.env).flatMap(([name, value]) => value === undefined ? [] : [[name, value]])) };
       current(); usedBrowserSessions.set(session, spec);
       return { profile: partitionId, session, spec, integration: turn ? turnIntegration(botId, session, turn) : spec };
@@ -530,7 +546,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     const existing = usedBrowserSessions.get(context.session) ?? dualBrowsers.spec(context.session);
     if (existing) return { session: context.session, spec: completeSpec(existing) };
     const state = getThreadBrowserState(browserRoutingKey(context));
-    if (explicitlySelectsChrome("") || state?.backend === "chrome" && state.pinned) return { session: context.session, spec: completeSpec(chromeSpec(botId, profile, audience).spec) };
+    if (state?.backend === "chrome" && state.pinned && state.selectedThread === context.threadId) return { session: context.session, spec: completeSpec(chromeSpec(botId, profile, audience).spec) };
     return { session: context.session, spec: undefined, nativePending: true as const };
   }
   async function prepareBrowserViewer(botId: string, profile: string | undefined, audience: Audience, current: () => void, requestedThreadId?: string) {
@@ -547,6 +563,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
       if (activeInternalGenerationByThread.get(context.threadId) !== generation || next?.threadId !== holder?.threadId || next?.generation !== holder?.generation || agentBrowserRuntime.working(context.session) || agentBrowserRuntime.interrupted(context.session)) throw new Error("The browser is busy or its viewer authority changed.");
     };
     const spec = completeSpec(await dualBrowsers.prepare(context, { promptText: "", watched: true, current: guard, chrome: () => chromeSpec(botId, profile, audience).spec }));
+    if (spec.env.AGENT_BROWSER_NAMESPACE === "firefox") { guard(); usedBrowserSessions.delete(context.session); throw new Error("Firefox is running on the assigned desktop. Open its computer view."); }
     guard(); usedBrowserSessions.set(context.session, spec);
     return { session: context.session, spec };
   }
@@ -602,7 +619,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
   }
   async function closeBrowser(session: string, spec: Spec, current?: () => void, actor?: BrowserLifecycleActor): Promise<boolean> {
     current?.();
-    if (spec.env.AGENT_BROWSER_NAMESPACE === "obscura" || spec.env.AGENT_BROWSER_NAMESPACE === "qutebrowser") {
+    if (dualBrowserSpec(spec)) {
       if (agentBrowserRuntime.working(session) || agentBrowserRuntime.interrupted(session)) throw new Error("The browser is busy or uncertain; it cannot be closed yet.");
       const closed = await browserRuntime.closeUnused(session, spec, current, actor); current?.();
       if (closed) { await agentBrowserRuntime.close(session); current?.(); }
@@ -633,6 +650,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     return existsSync(browserDaemonFile(browserRuntimeEnv({ ...spec?.env, AGENT_BROWSER_SESSION: session }), ".pid"));
   }
   function browserSessionLive(session: string): boolean {
+    if (dualBrowsers.desktopFirefox(session)) return true;
     const spec = usedBrowserSessions.get(session);
     const target = chromeTarget(session, spec) ?? chromeEngine.target(session);
     return Boolean(target && chromeEngine.service.busy(target)) || Boolean(spec && browserRunning(session, spec));

@@ -2686,5 +2686,7 @@
   "place.view.ccRetired.line": "Les ordinateurs cloud gérés sont indisponibles. Choisissez un VPS, une VM locale ou cet ordinateur.",
   "routines.runsOn.unavailable": "Destination indisponible",
   "routines.runsOn.currentSetup": "Configuration actuelle du bot",
-  "routines.runsOn.currentSetupHint": "Conserve son modèle et son ordinateur configuré, y compris un VPS auto-hébergé."
+  "routines.runsOn.currentSetupHint": "Conserve son modèle et son ordinateur configuré, y compris un VPS auto-hébergé.",
+  "computer.confirm.replaceSharedVps": "Remplacer le bureau partagé de votre VPS par la version requise pour cette mise à jour de {app} ? Cela affecte tous les bots qui l’utilisent. Les fichiers stockés uniquement dans le bureau seront supprimés.",
+  "computer.phase.sharedVpsIncompatible": "Le bureau partagé de votre VPS nécessite une mise à jour"
 }

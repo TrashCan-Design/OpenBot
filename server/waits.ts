@@ -46,6 +46,7 @@ export interface WaitRecord {
   createdAt: number; expiresAt: number; nextCheckAt: number; errors: number; cardMessageId?: string;
   /** Decided and saved first; posted once its chat is free. */
   ending?: WaitNotice;
+  noticePosted?: true;
 }
 export interface NewWait {
   botId: string; threadId: string; label: string; condition: NewWaitCondition; followUp?: string; hours?: number; assignmentId?: string;
@@ -92,6 +93,7 @@ const recordSchema = z.object({
   errors: z.number(),
   cardMessageId: z.string().optional(),
   ending: z.object({ status: z.enum(["fired", "expired", "stopped"]), text: z.string() }).optional(),
+  noticePosted: z.literal(true).optional(),
 });
 const fileSchema = z.object({ version: z.literal(1), waits: z.array(z.unknown()) });
 
@@ -276,7 +278,7 @@ export class WaitManager {
   /** When a sleeping Cloud should wake to check: WAIT_WAKE_MS on while a wait is open, never a page's next minute (the
    * home would never sleep), null with none open. */
   nextWakeAt(): number | null {
-    return this.waits.some((w) => !w.ending) ? this.now() + WAIT_WAKE_MS : null;
+    return this.waits.some((w) => !w.ending || (w.ending.status === "fired" && w.followUp)) ? this.now() + WAIT_WAKE_MS : null;
   }
 
   removeForBot(botId: string): number {
@@ -373,12 +375,18 @@ export class WaitManager {
 
       for (const wait of this.waits.slice()) {
         if (!wait.ending) continue;
-        let posted = false;
-        try { posted = this.options.post(wait, wait.ending); } catch (error) { console.error(`wait ${wait.id}: could not post`, error); }
-        if (!posted) continue;
+        if (!wait.noticePosted) {
+          let posted = false;
+          try { posted = this.options.post(wait, wait.ending); } catch (error) { console.error(`wait ${wait.id}: could not post`, error); }
+          if (!posted) continue;
+          this.commit(() => { wait.noticePosted = true; });
+        }
         const status = wait.ending.status;
+        if (status === "fired" && wait.followUp) {
+          try { this.options.followUp(wait as WaitRecord & { followUp: string }); }
+          catch (error) { console.error(`wait ${wait.id}: could not queue follow-up`, error); continue; }
+        }
         this.commit(() => { this.waits = this.waits.filter((w) => w !== wait); });
-        if (status === "fired" && wait.followUp) this.safely(() => this.options.followUp(wait as WaitRecord & { followUp: string }));
         if (wait.cardMessageId) this.safely(() => this.options.settleCard(wait, status === "fired" ? "fired" : "expired"));
       }
     } finally {

@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import type { AppConfig } from "../config.ts";
 import type { RequestAuth } from "../request-auth.ts";
+import { sharedVpsOwnerId } from "../shared-vps.ts";
 import type { BotRecord } from "../store.ts";
 import * as vps from "../vps-computer.ts";
 import { createComputerRoutes, type ComputerRouteDeps } from "./computers.ts";
@@ -15,7 +16,7 @@ vi.mock("../container-computer.ts", async importOriginal => ({ ...await importOr
 
 vi.mock("../vps-computer.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../vps-computer.ts")>();
-  return { ...actual, removeManagedVpsComputer: vi.fn() };
+  return { ...actual, removeManagedVpsComputer: vi.fn(), replaceSharedVpsComputer: vi.fn() };
 });
 
 const remove = vi.mocked(vps.removeManagedVpsComputer);
@@ -96,6 +97,59 @@ describe("POST /api/computers/vps/:name/remove", () => {
 
     expect(removed.status).toBe(200);
     expect(remove).toHaveBeenCalledWith(cfg, [], CONTAINER, CONTAINER);
+  });
+});
+
+describe("shared VPS replacement authorization", () => {
+  function replacement() {
+    const bot = { id: "scout", computer: "cloud", cloudBackend: "vps", vpsDesktopMode: "shared" } as BotRecord;
+    const cfg = cfgWith("production"), owner = sharedVpsOwnerId("production");
+    const release = vi.fn(), claim = vi.fn(() => release);
+    const state = { live: true, named: false, idle: true };
+    const route = createComputerRoutes({
+      cfg, store: { bot: () => bot }, sessions: { isLive: () => state.live },
+      namedProfileDesktop: () => state.named, claimManagedVpsMutation: claim,
+      computerLifecycleBusyBots: new Set(), computerProviderConfigTransitions: new Set(),
+      assertSharedVpsIdle: () => { if (!state.idle) throw Object.assign(new Error("busy"), { status: 409 }); },
+    } as unknown as ComputerRouteDeps);
+    const url = new URL("http://fixture/api/bots/scout/computer/replace");
+    const json = vi.fn();
+    const req = { headers: { "content-type": "application/json" }, aborted: false };
+    const post = (scope = "admin") => route({
+      req, res: {}, url, path: url.pathname, method: "POST", json,
+      auth: { kind: "session", session: { id: "paired" }, scopes: [scope] },
+      readBody: async () => ({ confirmName: vps.vpsContainerName(owner), containerId: "a".repeat(64) }),
+    } as unknown as RouteContext);
+    return { post, state, cfg, req, bot, claim, release, json };
+  }
+
+  it("rejects clients and non-JSON requests before claiming the desktop", async () => {
+    const f = replacement();
+    await f.post("client");
+    expect(f.json).toHaveBeenLastCalledWith({}, 403, expect.anything());
+    f.req.headers["content-type"] = "text/plain";
+    await f.post();
+    expect(f.json).toHaveBeenLastCalledWith({}, 415, expect.anything());
+    expect(f.claim).not.toHaveBeenCalled();
+  });
+
+  it.each(["session", "alias", "mode", "profile", "place", "request", "busy"])("rechecks %s before removing the confirmed desktop", async change => {
+    const f = replacement();
+    vi.mocked(vps.replaceSharedVpsComputer).mockImplementationOnce(async (_cfg, _id, _container, current) => {
+      current();
+      if (change === "session") f.state.live = false;
+      if (change === "alias") f.cfg.vps!.sshAlias = "other-host";
+      if (change === "mode") f.bot.vpsDesktopMode = "per-bot";
+      if (change === "profile") f.state.named = true;
+      if (change === "place") f.bot.computer = "browser";
+      if (change === "request") f.req.aborted = true;
+      if (change === "busy") f.state.idle = false;
+      current();
+      throw new Error("replacement proceeded after authority changed");
+    });
+    await expect(f.post()).rejects.toMatchObject({ status: 409 });
+    expect(f.release).toHaveBeenCalledOnce();
+    expect(f.json).not.toHaveBeenCalled();
   });
 });
 
