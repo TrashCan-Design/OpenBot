@@ -4,11 +4,12 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { PROVIDER_CREDENTIAL_ENV, stripWorkspaceCredentialEnv } from "../config.ts";
 import { openStartupModelCatalog, writeStartupModelCache } from "../startup-model-catalog.ts";
 import { augmentedPath } from "../env-path.ts";
-import { describeSpawnFailure, endCliTree, execCli, killCliTree, spawnCli } from "../procs.ts";
+import { describeSpawnFailure, execCli, killCliTree, spawnCli } from "../procs.ts";
 import {
   deletePromptSplitReceipt,
   promptHalves,
@@ -566,8 +567,8 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         pending.clear();
         completion = (async () => {
           // A runtime can exit just after agent_end. Let that exit settle before launching taskkill /T.
-          const grace = process.platform === "win32" && outcome.stopReason === "end_turn" ? 150 : 0;
-          if (!await endCliTree(child, grace)) throw new Error("Pi process termination could not be confirmed");
+          if (process.platform === "win32" && outcome.stopReason === "end_turn") await delay(150);
+          if (!await killCliTree(child)) throw new Error("Pi process termination could not be confirmed");
           rejectWaiters(new Error("pi turn ended"));
           try {
             rmSync(mcpTempDir, { recursive: true, force: true });
