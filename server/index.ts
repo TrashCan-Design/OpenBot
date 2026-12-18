@@ -207,8 +207,8 @@ import { recoveryCapabilityError, startupBackups } from "./automatic-recovery.ts
 import { createQuotaSwitchHost } from "./host/quota-switch.ts"; import { quotaSwitchEnabled } from "./quota-switch.ts";
 import { applyChannelUpdate, checkedChannelMembers } from "./channel-update.ts";
 import { screenshotWasRequested } from "./screenshot-request.ts";
-import { describeSharedDesktop, sharedVpsControlKey, sharedVpsOwnerId, sharedVpsResource, vpsDesktopOwnerId as legacyVpsDesktopOwnerId } from "./shared-vps.ts";
-import { SharedVpsJournal } from "./shared-vps-journal.ts"; import { createSharedVpsGateway, drainSharedVpsViewers, recoverSharedVps, sharedVpsPreview } from "./shared-vps-host.ts";
+import { sharedVpsControlKey, sharedVpsOwnerId, sharedVpsResource, vpsDesktopOwnerId as legacyVpsDesktopOwnerId } from "./shared-vps.ts";
+import { SharedVpsJournal } from "./shared-vps-journal.ts"; import { createSharedVpsGateway, drainSharedVpsViewers, requestSharedVpsRecovery, sharedVpsPreview } from "./shared-vps-host.ts";
 import { SharedVpsSeat } from "./shared-vps-seat.ts";
 import { createInternalComputerRoutes, SHARED_VPS_MCP_PATH } from "./routes/internal-computer.ts";
 import { decodeGeneratedImage } from "./generated-image.ts";
@@ -508,6 +508,7 @@ import { lazyClaimRetryText, settledWithin, startAutoVmClaim, type AutoVmClaimTa
 import { CONTROL_ACT_WITHIN_MS, CONTROL_BUSY, CONTROL_HANDED_BACK, CONTROL_WAIT_MS, CONTROL_WAITED, controlRefusal, type ControlState } from "./control-client.ts";
 import { computerFreeAfterText, computerParkedText, computerPersonAwayText, computerStoppedWaitingText, computerWaitingText, type ComputerHolder } from "./computer-wait.ts";
 import { modelContextWindow } from "./model-context-window.ts";
+import { isBrowserLookup } from "./computer-tool-list.ts";
 import { browserIsThePlace, chosenPin, cloudPlaceRefusal, computerSkippedNote, computerToolsRefusal, parseSurface, PlaceUnavailableError, placeUnavailable, resolveSurface, surfaceLabel, surfaceOfComputerKind, surfacePrompt, type ComputerWant, type PlaceSource, type Surface } from "./surface.ts";
 import {
   PendingTurnCancellations,
@@ -2180,7 +2181,7 @@ async function bindTurnComputer(owner: TurnOwner, resource: string, exclusive = 
       if (!active()) throw new DirectTurnSetupCancelled("Computer wait cancelled");
       if (!exclusive || claimTurnResource(owner, resource)) break;
       if (!waitingMessage) {
-        const position = turnResources.startWaiting(resource, owner);
+        const position = turnResources.startWaiting(resource, owner, active);
         const estimateMs = turnResources.waitEstimateMs(resource);
         const blocker = turnResources.blocker(resource, owner);
         const holderBot = blocker && store.botByThread(blocker.threadId);
@@ -2212,7 +2213,7 @@ async function bindTurnComputer(owner: TurnOwner, resource: string, exclusive = 
         computerParks.set(owner.generation, resource);
         throw new ComputerWaitParked(computerParkedText(holder, COMPUTER_WAIT_MAX_MS), resource, owner.generation);
       }
-      await new Promise<void>(resolve => setTimeout(resolve, 100));
+      await turnResources.waitForRelease(resource);
     }
   } finally {
     endWait(active() && turnResources.owns(resource, owner) ? "acquired" : "stopped");
@@ -5010,16 +5011,15 @@ const watchdog = new TurnWatchdog({
       }
       // A cleared UI busy flag must not strand this finished generation's computer claim.
       releaseTurnResources(stalledResourceOwner);
+      stopScreenPoller(turn.botId, turn.threadId);
+      vpsThreadEnded(turn.botId, turn.threadId);
+      directTurnBots.delete(turn.threadId);
       const currentBot = store.bot(turn.botId);
       if (currentBot?.busy && (threadBusy(currentBot.id, turn.threadId) || stalledRoomSpeaker)) {
-        stopScreenPoller(currentBot.id, turn.threadId);
-        vpsThreadEnded(currentBot.id, turn.threadId);
         if (store.taskByThread(currentBot.id, turn.threadId)) store.setTaskActivity(currentBot.id, turn.threadId, "idle");
         else store.setActivity(currentBot.id, "idle");
-        directTurnBots.delete(turn.threadId);
-        // Stands in for the missing turn.completed: release everything queued behind this bot.
-        drainQueuedSends();
       }
+      drainQueuedSends();
     };
     const release = setTimeout(releaseOwnership, 6_000);
     release.unref?.();
@@ -5638,16 +5638,9 @@ function botComputerControlKey(bot: BotRecord): string {
 function sharedVpsSnapshot(bot: BotRecord) {
   if (!usesSharedVpsDesktop(bot)) return { mode: "per-bot" as const };
   const alias = vpsSshAliasForBot(cfg, bot);
-  const resource = alias ? sharedVpsResource(alias) : "";
-  return describeSharedDesktop({
-    alias, holder: alias ? turnResources.holder(resource) ?? null : null,
-    waiting: alias ? turnResources.waiting(resource) : [],
-    personControls: alias ? computerControl.snapshot(sharedVpsControlKey(alias)).held : false, recovering: alias ? sharedVpsSeat.recovering(alias) : false,
-    botFor: (owner) => {
-      const found = store.botByThread(owner.threadId) ?? store.bots.find(candidate => activeVpsThreads.get(candidate.id)?.has(owner.threadId) &&
-        usesSharedVpsDesktop(candidate) && vpsSshAliasForBot(cfg, candidate) === alias);
-      return found ? { id: found.id, name: found.name } : null;
-    },
+  return sharedVpsSeat.snapshot(alias, owner => {
+    return store.botByThread(owner.threadId) ?? store.bots.find(candidate => activeVpsThreads.get(candidate.id)?.has(owner.threadId) &&
+      usesSharedVpsDesktop(candidate) && vpsSshAliasForBot(cfg, candidate) === alias) ?? null;
   });
 }
 
@@ -8331,6 +8324,7 @@ async function startTurn(
         systemVolatile: prompt.volatile,
         mentionTurn: tagged.length > 0,
         integrations,
+        ...(integrations.browser && integrations.localComputer && !toolScope && isBrowserLookup(text) ? { browserLookup: true } : {}),
         ...(integrations.browser && browserIsThePlace(turnSurfacePlan(bot, undefined, threadId, true)) ? { preloadBrowserTools: true } : {}),
         ...settingsTurnFields(cfg, DATA_DIR, managedPolicy.restrictsMcp()),
         cwd,
@@ -11748,7 +11742,7 @@ async function stopCompanyInstances(ids: string[]) {
     settleDirectFollowup(owner?.generation, { ok: false, text: interrupted });
       // A completed thread may already have started a new turn: never clear that owner.
     if (directTurnGenerationByThread.get(threadId) !== generation) continue;
-    stopScreenPoller(botId, threadId); releaseLocalVmThread(threadId);
+    stopScreenPoller(botId, threadId); releaseLocalVmThread(threadId); vpsThreadEnded(botId, threadId);
     watchdog.settle(threadId); closeOpenApprovals(threadId); directTurnBots.delete(threadId);
     routines?.failThread(threadId, "Company connection changed while this thread was running", { stopReason: "interrupted" });
     if (store.taskByThread(botId, threadId)) {
@@ -15129,7 +15123,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const closedViewers = lease ? desktopViewer.closeForLease(owner, bot.id, lease, bot.threadId) : desktopViewer.closeForOwner(owner, bot.id, true);
       return json(res, 200, { closed: closedViewers > 0 });
     }
-    m = path.match(/^\/api\/bots\/([\w-]+)\/computer\/(provision|join|sleep|exec|screenshot|remove)$/);
+    m = path.match(/^\/api\/bots\/([\w-]+)\/computer\/(provision|join|sleep|exec|screenshot|remove|recover)$/);
     if (m && method === "POST") {
       const botId = m[1];
       const previewOnly = m[2] === "screenshot" || m[2] === "join";
@@ -15157,8 +15151,14 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       if (bot.cloudBackend !== "vps") return json(res, 410, { error: "Boat is unavailable in OpenBot" });
       if (bot.cloudBackend === "vps") {
-        const sharedAlias = usesSharedVpsDesktop(bot) ? vpsSshAliasForBot(cfg, bot) : null; if (sharedAlias && sharedVpsSeat.recovering(sharedAlias) && !["recover", "screenshot"].includes(m[2]!)) return json(res, 409, { error: "Recover the shared desktop before changing its lifecycle" });
-        if (m[2] === "recover") { if (!sharedAlias) return json(res, 400, { error: "Recovery requires a shared desktop" }); const body = await readBody(req); if (body.confirmStop !== true) return json(res, 400, { error: "Confirm stopping running work before recovery" }); const release = claimBotComputerLifecycle(desktopId); try { await recoverSharedVps(sharedVpsGateway, sharedVpsSeat, cfg, sharedAlias); return json(res, 200, { ok: true }); } finally { release(); } }
+        const sharedAlias = usesSharedVpsDesktop(bot) ? vpsSshAliasForBot(cfg, bot) : null;
+        if (sharedAlias && sharedVpsSeat.recovering(sharedAlias) && !["recover", "screenshot"].includes(m[2]!)) {
+          return json(res, 409, { error: "Recover the shared desktop before changing its lifecycle" });
+        }
+        if (m[2] === "recover") {
+          const result = await requestSharedVpsRecovery(sharedVpsGateway, sharedVpsSeat, cfg, sharedAlias, (await readBody(req))?.confirmStop === true, () => claimBotComputerLifecycle(desktopId));
+          return json(res, result.status, result.body);
+        }
         if (m[2] === "screenshot") {
           res.setHeader("cache-control", "private, no-store");
           const status = sharedAlias ? await vps.vpsComputerStatus(vpsConfigForBot(cfg, bot), desktopId) : null;

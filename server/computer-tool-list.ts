@@ -16,6 +16,13 @@ const DRIVER_UPKEEP: ReadonlySet<string> = new Set([
  * its own approval, guidance and result handling. */
 const BATCH_RUNNERS: ReadonlySet<string> = new Set(["run_steps", "run_script"]);
 
+export const DESKTOP_DISCOVERY: ReadonlySet<string> = new Set(["list_apps", "list_windows"]);
+
+export function isBrowserLookup(text: string): boolean {
+  if (/\b(?:firefox|chrome|desktop|window|screen|apps?|computer|vps|vm|terminal|clipboard|upload|download|save|paste)\b/i.test(text)) return false;
+  return /^\s*(?:please\s+)?(?:(?:open|read|visit|summari[sz]e)\s+(?:https?:\/\/|www\.|wikipedia\b|google\b)|search\s+(?:(?:the\s+)?web|wikipedia|google)\b)/i.test(text);
+}
+
 function drivesItsOwnBrowser(name: string): boolean {
   return name.startsWith("browser_") || name === "get_browser_state" || name === "page";
 }

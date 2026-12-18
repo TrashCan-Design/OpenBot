@@ -1,5 +1,5 @@
 import { TransportError, type BrowserSpawnSpec } from "../browser-runtime.ts";
-import { explicitlySelectsChrome } from "../browser-dual-routing.ts";
+import { explicitlySelectsChrome, supportsObscuraRead } from "../browser-dual-routing.ts";
 import { browserRoutingKey, type BrowserProfileIdentity } from "../browser-profile-scope.ts";
 import {
   getThreadBrowserState, recordQutebrowserOutcome, pendingBrowserFallbackNotice, recordBrowserFallbackDelivery,
@@ -168,8 +168,18 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
           };
           await closeIncomplete(context.session);
           current();
-          let backend = resolveIntelligentBackend({ threadId: key, promptText: input.promptText, hasActiveViewer: input.watched,
-            obscuraAvailable: options.provider?.available("obscura", context) ?? false, quteAvailable: options.provider?.available("qutebrowser", context) ?? false });
+          const routing = { threadId: key, promptText: input.promptText, hasActiveViewer: input.watched,
+            obscuraAvailable: options.provider?.available("obscura", context) ?? false, quteAvailable: options.provider?.available("qutebrowser", context) ?? false };
+          let backend = resolveIntelligentBackend(routing);
+          let triedObscura = backend === "obscura";
+          const readFallback = (error: unknown) => {
+            if (backend !== "qutebrowser" || triedObscura || !routing.obscuraAvailable || routing.hasActiveViewer ||
+                getThreadBrowserState(key)?.pinned || !supportsObscuraRead(input.promptText) ||
+                !(error instanceof DualBrowserUnavailableError && error.backend === "qutebrowser" || qutebrowserInfrastructureFailure(error))) return false;
+            triedObscura = true;
+            backend = resolveIntelligentBackend({ ...routing, quteAvailable: false });
+            return backend === "obscura";
+          };
           for (;;) {
             current();
             if (backend === "qutebrowser" && pendingBrowserFallbackNotice(key)) {
@@ -197,6 +207,7 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
               current();
             } catch (error) {
               current();
+              if (readFallback(error)) continue;
               if (backend === "obscura" && error instanceof DualBrowserUnavailableError && error.backend === "obscura") { backend = "qutebrowser"; continue; }
               if (backend !== "qutebrowser" || !qutebrowserInfrastructureFailure(error)) throw error;
               backend = recordQutebrowserOutcome(key, false);
@@ -214,6 +225,7 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
             } catch (error) {
               await closeIncomplete(context.session);
               current();
+              if (readFallback(error)) continue;
               if (backend === "obscura" && error instanceof DualBrowserUnavailableError && error.backend === "obscura") { backend = "qutebrowser"; continue; }
               if (backend !== "qutebrowser" || !qutebrowserInfrastructureFailure(error)) throw error;
               backend = recordQutebrowserOutcome(key, false);

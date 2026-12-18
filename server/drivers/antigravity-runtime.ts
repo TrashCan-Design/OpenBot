@@ -181,7 +181,7 @@ async function externalRuntime(candidate: string, source: "override" | "path"): 
   return { executablePath, harnessPath, source, version: null };
 }
 
-async function cliRuntime(candidate: string, source: "override" | "path", baseDir: string): Promise<AntigravityRuntime | null> {
+async function cliRuntime(candidate: string, source: "override" | "path", baseDir: string, standalone?: AntigravityRuntime): Promise<AntigravityRuntime | null> {
   try {
     const profileRoot = join(baseDir, "providers", "antigravity"), canonicalProfiles = await realpath(profileRoot).catch(() => profileRoot);
     if (!serverMayRunFrom(candidate) || under(candidate, profileRoot) || under(candidate, canonicalProfiles)) return null;
@@ -220,11 +220,10 @@ async function cliRuntime(candidate: string, source: "override" | "path", baseDi
       cliProbes.set(key, probe);
     }
     const found = await probe.result;
-    return found ? { ...found, source } : null;
+    return found ? { ...found, source } : probe.retired ? standalone ?? null : null;
   } catch { return null; }
 }
 
-/** Legacy `agy` commands (saved absolute paths, Windows shims) migrate without editing user config. */
 export async function resolveAntigravityRuntime(
   binaryPath?: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -232,20 +231,27 @@ export async function resolveAntigravityRuntime(
 ): Promise<AntigravityRuntime> {
   const override = binaryPath?.trim();
   const legacyCli = override !== undefined && /(?:^|[\\/])agy(?:\.(?:cmd|bat|exe|ps1))?$/iu.test(override);
-  if (override && override !== "agy") {
-    for (const candidate of pathCandidates(override, env)) {
-      const found = await externalRuntime(candidate, "override");
-      if (found) return found;
-      if (legacyCli && /(?:^|[\\/])agy(?:\.exe)?$/iu.test(override)) {
-        const cli = await cliRuntime(candidate, "override", baseDir);
+  const cliName = process.platform === "win32" ? "agy.exe" : "agy";
+  if (override && legacyCli) {
+    if (/(?:^|[\\/])agy(?:\.exe)?$/iu.test(override)) {
+      for (const candidate of pathCandidates(override, env)) {
+        const standalone = isAbsolute(override) ? await externalRuntime(candidate, "override") : null;
+        const cli = await cliRuntime(candidate, "override", baseDir, standalone ?? undefined);
         if (cli) return cli;
       }
     }
-    if (!legacyCli) {
-      throw new AntigravitySetupError(
-        "The custom Antigravity ACP executable or its localharness_external sibling is missing.",
-      );
+    for (const candidate of pathCandidates(cliName, env)) {
+      const cli = await cliRuntime(candidate, "path", baseDir);
+      if (cli) return cli;
     }
+  } else if (override) {
+    for (const candidate of pathCandidates(override, env)) {
+      const found = await externalRuntime(candidate, "override");
+      if (found) return found;
+    }
+    throw new AntigravitySetupError(
+      "The custom Antigravity ACP executable or its localharness_external sibling is missing.",
+    );
   }
 
   const asset = resolveAntigravityReleaseAsset();
@@ -258,7 +264,7 @@ export async function resolveAntigravityRuntime(
     const found = await externalRuntime(candidate, "path");
     if (found) return found;
   }
-  if (!override || legacyCli || override === "agy") for (const candidate of pathCandidates(process.platform === "win32" ? "agy.exe" : "agy", env)) {
+  if (!override) for (const candidate of pathCandidates(cliName, env)) {
     const cli = await cliRuntime(candidate, "path", baseDir);
     if (cli) return cli;
   }

@@ -108,6 +108,16 @@ describe("the bots' browser host and the engine memory guard", () => {
 });
 
 describe("dual browser host caller authorization", () => {
+  it("leaves explicitly requested Firefox to the assigned desktop without preparing a different browser", async () => {
+    const provider = dual(); provider.prepare = vi.fn(provider.prepare);
+    const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => true });
+    const t = freshTurn(); active.set(t.threadId, t.generation);
+    expect(await host.browserIntegration("scout", undefined, t, "team", { promptText: "use Firefox to open this site" })).toBeNull();
+    expect(provider.prepare).not.toHaveBeenCalled();
+    expect(host.usedBrowserSessions.size).toBe(0);
+    expect((await host.browserIntegration("scout", undefined, t, "team", { promptText: "read about Firefox extensions" }))?.spec.env.AGENT_BROWSER_NAMESPACE).toBe("qutebrowser");
+  });
+
   const dual = (prepare?: NonNullable<BrowserHostDeps["dualBrowser"]>["prepare"]): NonNullable<BrowserHostDeps["dualBrowser"]> => ({
     available: () => true,
     resolve: async (backend, ctx) => ({ command: "fixture-browser", args: [], env: { AGENT_BROWSER_NAMESPACE: backend, AGENT_BROWSER_SESSION: ctx.session } }),
@@ -305,6 +315,7 @@ describe("dual browser host caller authorization", () => {
 
   it("holds off idle cleanup and human control until pending authentication hydration settles", async () => {
     const captured = captureRuntime(), t = freshTurn(), provider = dual();
+    provider.available = backend => backend === "obscura";
     let finishHydration!: () => void;
     const hydrationWork = new Promise<void>(resolve => { finishHydration = resolve; });
     const hydrate = vi.fn(async () => { await hydrationWork; return { hydratedCookies: 0 }; });
@@ -337,6 +348,7 @@ describe("dual browser host caller authorization", () => {
 
   it("refuses authentication hydration while a person already controls the browser", async () => {
     const captured = captureRuntime(), t = freshTurn(), provider = dual();
+    provider.available = backend => backend === "obscura";
     provider.hydrate = vi.fn(provider.hydrate);
     try {
       const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => true, holder: () => t });
@@ -404,6 +416,7 @@ describe("dual browser host caller authorization", () => {
     });
     try {
     const order: string[] = [], provider = dual(async backend => { order.push(`prepare:${backend}`); });
+    provider.available = backend => backend === "obscura";
     provider.teardown = async () => { order.push("teardown:old"); };
     const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => true });
     const t = freshTurn(); active.set(t.threadId, t.generation);

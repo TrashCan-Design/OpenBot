@@ -29,7 +29,7 @@ const context = { botId: "fixture", session: "bot-fixture", threadId: "fixture-t
 const run = promisify(execFile);
 function fixture() {
   const target = perBotLocalVmTarget(context.botId, context.dataDir, "linux");
-  const labels = { [OPENBOT_MANAGED_LABEL]: "1", [OPENBOT_DRIVER_LABEL]: CUA_DRIVER_VERSION, [OPENBOT_BASE_IMAGE_LABEL]: BASE_IMAGE_DIGEST, [OPENBOT_IMAGE_LAYER_LABEL]: "8", [OPENBOT_WORKSPACE_LABEL]: "1", [OPENBOT_TARGET_LABEL]: target.label };
+  const labels = { [OPENBOT_MANAGED_LABEL]: "1", [OPENBOT_DRIVER_LABEL]: CUA_DRIVER_VERSION, [OPENBOT_BASE_IMAGE_LABEL]: BASE_IMAGE_DIGEST, [OPENBOT_IMAGE_LAYER_LABEL]: IMAGE_LAYER_VERSION, [OPENBOT_WORKSPACE_LABEL]: "1", [OPENBOT_TARGET_LABEL]: target.label };
   const image = { Id: `sha256:${"b".repeat(64)}`, Config: { Labels: labels } };
   const detail = { Id: "a".repeat(64), Image: image.Id, State: { Running: true }, Config: { Labels: labels }, NetworkSettings: { Networks: { bridge: {} }, Ports: {} }, HostConfig: { NetworkMode: "bridge", Privileged: false, CapDrop: ["ALL"], CapAdd: ["SETUID", "SETGID"], IpcMode: "private", CgroupnsMode: "private" }, Mounts: [
     { Type: "bind", Source: target.workspaceDir, Destination: "/home/cua/workspace", RW: true },
@@ -305,6 +305,8 @@ describe("native guest admission", () => {
   it("accepts only the exact bot's image, private network and two scoped mounts", () => {
     const { detail, image, target } = fixture();
     expect(nativeGuestIsSafe(detail, image, context, target)).toBe(true);
+    const oldLabels = { ...detail.Config.Labels, [OPENBOT_IMAGE_LAYER_LABEL]: "8" };
+    expect(nativeGuestIsSafe({ ...detail, Config: { Labels: oldLabels } }, { ...image, Config: { Labels: oldLabels } }, context, target)).toBe(false);
     for (const NetworkMode of ["host", "container:foreign", "none", "malicious-network"]) expect(nativeGuestIsSafe({ ...detail, HostConfig: { ...detail.HostConfig, NetworkMode } }, image, context, target)).toBe(false);
     expect(nativeGuestIsSafe({ ...detail, Mounts: [...detail.Mounts, { Type: "bind", Source: "/", Destination: "/host", RW: true }] }, image, context, target)).toBe(false);
     expect(nativeGuestIsSafe(detail, image, { ...context, botId: "foreign" }, target)).toBe(false);

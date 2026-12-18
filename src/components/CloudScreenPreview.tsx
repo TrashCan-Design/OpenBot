@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Loader2, Maximize2, Monitor } from "lucide-react";
+import { Hand, Loader2, Maximize2, Minimize2, Monitor } from "lucide-react";
 
 import { t } from "@/lib/i18n";
 
@@ -9,7 +9,10 @@ export function cloudPreviewStatusLabel(state: { visible: boolean; refreshing: b
   return state.starting ? t("computer.phase.starting") : t("computer.preview.connectingScreen");
 }
 
-export function CloudScreenPreview({ src, name, error, starting, opening, disabled, refreshing = false, retry = 0, onOpen, onRetry }: {
+export function CloudScreenPreview({ src, name, error, starting, opening, disabled, refreshing = false, retry = 0, onOpen, onRetry, expanded = false, onExpandedChange, onTakeControl }: {
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
+  onTakeControl?: () => void;
   src: string | null;
   name: string;
   error: string | null;
@@ -27,54 +30,68 @@ export function CloudScreenPreview({ src, name, error, starting, opening, disabl
   const visible = Boolean(src && loaded === src && failed !== src);
   const problem = error ?? (src && failed === src ? t("computer.preview.imageFailed") : null);
 
+  useEffect(() => {
+    if (!expanded) return;
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") onExpandedChange?.(false); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [expanded, onExpandedChange]);
+
   return (
-    <div className="relative h-full w-full" aria-busy={!problem && (!visible || opening || refreshing)}>
-      {src && (
-        <button
-          type="button"
-          onClick={onOpen}
-          disabled={disabled || starting || opening || !visible}
-          className="group absolute inset-0 flex h-full w-full items-center justify-center disabled:cursor-wait"
-          aria-label={t("computer.openLiveDesktopAria", { name })}
-          title={t("computer.openLiveDesktop")}
-        >
-          <img
-            key={retry}
-            src={src}
-            alt={t("computer.screenOf", { name })}
-            onLoad={() => { setLoaded(src); setFailed(null); }}
-            onError={() => setFailed(src)}
-            className={`h-full w-full object-contain transition group-hover:brightness-75 ${visible ? "" : "invisible"}`}
-          />
-          {visible && (
-            <span className="absolute right-2 top-2 flex items-center gap-1 rounded-md bg-black/70 px-2 py-1 text-[11px] font-medium text-white">
-              {opening ? <Loader2 size={12} className="animate-spin" /> : <Maximize2 size={12} />}
-              {opening ? t("computer.preview.connecting") : t("computer.open")}
-            </span>
-          )}
-        </button>
-      )}
-      {!visible && !problem && (
-        <div role="status" className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-[12px] text-ink-secondary">
-          <Loader2 size={18} className="animate-spin" />
-          {cloudPreviewStatusLabel({ visible: false, refreshing, starting })}
-        </div>
-      )}
-      {visible && refreshing && !problem && (
-        <div role="status" className="absolute bottom-2 left-2 flex items-center gap-1 rounded-md bg-black/70 px-2 py-1 text-[11px] text-white">
-          <Loader2 size={12} className="animate-spin" />
-          {cloudPreviewStatusLabel({ visible: true, refreshing: true, starting: false })}
-        </div>
-      )}
-      {problem && (
-        <div role="alert" className={`absolute inset-x-0 flex flex-col items-center justify-center gap-2 bg-card/95 p-4 text-center text-[12px] text-ink-secondary ${visible ? "bottom-0" : "inset-y-0"}`}>
-          {!visible && <Monitor size={22} />}
-          <span>{visible ? t("computer.preview.paused") : t("computer.preview.cantConnect")} {problem}</span>
-          <button type="button" onClick={() => onRetry(!visible)} className="rounded-md bg-control px-3 py-1.5 text-ink hover:bg-raised-hover">
-            {t("computer.preview.retry")}
+    <div data-observe-expanded={expanded || undefined} className={expanded ? "fixed inset-0 z-[65] flex flex-col bg-app" : "relative h-full w-full"}>
+      {expanded && <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline/40 bg-panel px-3 py-2 text-[12px] text-ink">
+        <span>{t("computer.screenOf", { name })}</span><span>{t("computer.watchOnly")}</span>
+        <button type="button" disabled={disabled || opening} onClick={onTakeControl} className="ml-auto flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-accent-ink disabled:opacity-50"><Hand size={14} />{t("computer.takeControl")}</button>
+        <button type="button" onClick={() => onExpandedChange?.(false)} className="flex items-center gap-1.5 rounded-lg bg-control px-3 py-2"><Minimize2 size={14} />{t("desktopViewer.exitFullscreen")}</button>
+      </header>}
+      <div className="relative h-full min-h-0 w-full flex-1" aria-busy={!problem && (!visible || opening || refreshing)}>
+        {src && (
+          <button
+            type="button"
+            onClick={expanded ? undefined : onOpen}
+            disabled={expanded || disabled || starting || opening || !visible}
+            className={`absolute inset-0 flex h-full w-full items-center justify-center ${expanded ? "cursor-default" : "group disabled:cursor-wait"}`}
+            aria-label={t("computer.openLiveDesktopAria", { name })}
+            title={t("computer.openLiveDesktop")}
+          >
+            <img
+              key={retry}
+              src={src}
+              alt={t("computer.screenOf", { name })}
+              onLoad={() => { setLoaded(src); setFailed(null); }}
+              onError={() => setFailed(src)}
+              className={`h-full w-full object-contain transition group-hover:brightness-75 ${visible ? "" : "invisible"}`}
+            />
+            {visible && !expanded && (
+              <span className="absolute right-2 top-2 flex items-center gap-1 rounded-md bg-black/70 px-2 py-1 text-[11px] font-medium text-white">
+                {opening ? <Loader2 size={12} className="animate-spin" /> : <Maximize2 size={12} />}
+                {opening ? t("computer.preview.connecting") : t("computer.open")}
+              </span>
+            )}
           </button>
-        </div>
-      )}
+        )}
+        {!visible && !problem && (
+          <div role="status" className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-[12px] text-ink-secondary">
+            <Loader2 size={18} className="animate-spin" />
+            {cloudPreviewStatusLabel({ visible: false, refreshing, starting })}
+          </div>
+        )}
+        {visible && refreshing && !problem && (
+          <div role="status" className="absolute bottom-2 left-2 flex items-center gap-1 rounded-md bg-black/70 px-2 py-1 text-[11px] text-white">
+            <Loader2 size={12} className="animate-spin" />
+            {cloudPreviewStatusLabel({ visible: true, refreshing: true, starting: false })}
+          </div>
+        )}
+        {problem && (
+          <div role="alert" className={`absolute inset-x-0 flex flex-col items-center justify-center gap-2 bg-card/95 p-4 text-center text-[12px] text-ink-secondary ${visible ? "bottom-0" : "inset-y-0"}`}>
+            {!visible && <Monitor size={22} />}
+            <span>{visible ? t("computer.preview.paused") : t("computer.preview.cantConnect")} {problem}</span>
+            <button type="button" onClick={() => onRetry(!visible)} className="rounded-md bg-control px-3 py-1.5 text-ink hover:bg-raised-hover">
+              {t("computer.preview.retry")}
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

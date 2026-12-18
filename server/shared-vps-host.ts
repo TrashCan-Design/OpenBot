@@ -9,14 +9,16 @@ import * as vps from "./vps-computer.ts";
 import type { BotRecord } from "./store.ts";
 
 export async function drainSharedVpsViewers(alias: string, bots: readonly BotRecord[], aliasFor: (bot: BotRecord) => string | null, viewer: { drainForTarget(id: string): Promise<void> }): Promise<void> {
-  await Promise.all(bots.filter(bot => bot.cloudBackend === "vps" && bot.vpsDesktopMode === "shared" && aliasFor(bot) === alias).map(bot => viewer.drainForTarget(`vps/${bot.id}`)));
-  vps.stopDesktopTunnel(sharedVpsOwnerId(alias));
+  const viewers = bots.filter(bot => bot.cloudBackend === "vps" && bot.vpsDesktopMode === "shared" && aliasFor(bot) === alias).map(async bot => viewer.drainForTarget(`vps/${bot.id}`));
+  const closed = await Promise.allSettled([...viewers, vps.closeAllVpsDesktopTunnels(sharedVpsOwnerId(alias))]);
+  if (closed.some(result => result.status === "rejected")) throw new Error("Shared desktop disconnect was not confirmed.");
 }
 
 export function createSharedVpsGateway(seat: SharedVpsSeat): SharedVpsGateway {
   return new SharedVpsGateway(seat, target => {
     const ssh = prepareVpsSsh(DATA_DIR, augmentedPath());
-    return new ChatMcpClient({ command: "docker", args: vps.vpsContainerMcpArgs(target.alias, target.container), env: { PATH: ssh.path } }, true);
+    const client = new ChatMcpClient({ command: "docker", args: vps.vpsContainerMcpArgs(target.alias, target.container), env: { PATH: ssh.path } }, true);
+    return { tools: signal => client.tools(signal, undefined, 30_000), call: client.call.bind(client), close: () => client.close() };
   });
 }
 
@@ -32,6 +34,18 @@ export async function sharedVpsPreview(gateway: SharedVpsGateway, target: Shared
   const image = content.find(part => part.type === "image" && typeof part.data === "string" && /^image\/(png|jpeg)$/.test(part.mimeType ?? ""));
   if (!image) throw new Error("Cua returned no desktop image");
   return { png: image.data!, format: image.mimeType === "image/jpeg" ? "jpeg" : "png", capturedAt: frame.at, epoch: frame.epoch, inputPermitted: false };
+}
+
+export async function requestSharedVpsRecovery(gateway: SharedVpsGateway, seat: SharedVpsSeat, cfg: AppConfig,
+  alias: string | null, confirmed: boolean, claim: () => () => void) {
+  if (!alias) return { status: 400, body: { error: "Recovery requires a shared desktop" } };
+  if (!confirmed) return { status: 400, body: { error: "Confirm stopping running work before recovery" } };
+  if (!seat.recovering(alias)) return { status: 409, body: { error: "The desktop is not awaiting recovery" } };
+  const release = claim();
+  try {
+    await recoverSharedVps(gateway, seat, cfg, alias);
+    return { status: 200, body: { ok: true } };
+  } finally { release(); }
 }
 
 export async function recoverSharedVps(gateway: SharedVpsGateway, seat: SharedVpsSeat, cfg: AppConfig, alias: string): Promise<void> {

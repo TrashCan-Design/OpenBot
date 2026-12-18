@@ -30,6 +30,7 @@ import {
 import { resolveAntigravityReleaseAsset } from "./antigravity-release.ts";
 import { VERIFICATION_TEMP_KEY, scheduleAntigravityTempSweep } from "./antigravity-temp.ts";
 import { augmentedPath } from "../env-path.ts";
+import { antigravityToolDeadline } from "./antigravity-tools.ts";
 
 export const STATIC_ANTIGRAVITY_MODELS: ModelCatalog = {
   default: "gemini-3.8-flash",
@@ -79,7 +80,7 @@ const support: AcpSupport = {
   // Named for what people look for: Google moved personal Gemini subscriptions (free, AI Pro, AI Ultra) from Gemini CLI to Antigravity on 2026-06-18.
   displayName: "Google Gemini (Antigravity)",
   models: STATIC_ANTIGRAVITY_MODELS,
-  defaultCli: "agy", // migration alias: resolveAntigravityRuntime treats it as managed
+  defaultCli: "agy",
   nativeSource: "antigravity.acp",
   loginNote: "Antigravity needs a Google account — choose Sign in with Google in engine setup",
   install: {
@@ -101,6 +102,7 @@ const support: AcpSupport = {
   clientFileSystem: true,
   redactStderr: true,
   sanitizeToolPayload: true,
+  toolDeadline: update => antigravityToolDeadline(update),
   resolveModelsOnCreate: false,
 
   resolveCommand: async (env, config, instanceId) => {

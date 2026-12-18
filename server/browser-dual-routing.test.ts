@@ -6,6 +6,20 @@ const input = { threadId: "route", promptText: "read the page", hasActiveViewer:
 afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); evictThreadStates(Date.now() + 2 * 24 * 60 * 60_000); });
 
 describe("dual browser routing", () => {
+  it.each(["", "browse this website", "open Wikipedia and search for world war 2", "read the page", "summarize this article"])("chooses Qutebrowser first for %j", promptText => {
+    expect(resolveIntelligentBackend({ ...input, promptText })).toBe("qutebrowser");
+  });
+
+  it("uses Obscura for supported reads only when Qutebrowser is unavailable and preserves internal calls", () => {
+    expect(resolveIntelligentBackend({ ...input, quteAvailable: false })).toBe("obscura");
+    expect(resolveIntelligentBackend({ ...input, promptText: "" })).toBe("obscura");
+    expect(resolveIntelligentBackend({ ...input, promptText: "open Wikipedia" })).toBe("qutebrowser");
+  });
+
+  it.each(["open this site", "read this page and click submit", "extract the data and upload it", "search Wikipedia", "use Firefox", "use obscura and sign in"])("keeps %j on the interactive route even without Qutebrowser", promptText => {
+    expect(resolveIntelligentBackend({ ...input, promptText, quteAvailable: false })).toBe("qutebrowser");
+  });
+
   it("does not silently use Chrome when Qutebrowser is unavailable", () => {
     expect(resolveIntelligentBackend({ ...input, hasActiveViewer: true, quteAvailable: false })).toBe("qutebrowser");
     expect(getThreadBrowserState("route")?.quteFailures).toBe(0);
@@ -57,7 +71,7 @@ describe("dual browser routing", () => {
   });
 
   it("preserves escalation across empty prompt calls and explicit Obscura text", () => {
-    expect(resolveIntelligentBackend(input)).toBe("obscura");
+    expect(resolveIntelligentBackend({ ...input, quteAvailable: false })).toBe("obscura");
     expect(resolveIntelligentBackend({ ...input, promptText: "sign in" })).toBe("qutebrowser");
     expect(resolveIntelligentBackend({ ...input, promptText: "" })).toBe("qutebrowser");
     expect(resolveIntelligentBackend({ ...input, promptText: "use obscura" })).toBe("qutebrowser");
@@ -94,7 +108,7 @@ describe("dual browser routing", () => {
     resolveIntelligentBackend({ ...input, hasActiveViewer: true });
     vi.setSystemTime(25 * 60 * 60_000);
     const release = retainThreadBrowserState("route");
-    expect(resolveIntelligentBackend(input)).toBe("obscura");
+    expect(resolveIntelligentBackend(input)).toBe("qutebrowser");
     release();
   });
 

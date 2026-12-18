@@ -10,7 +10,7 @@ export type TurnOwner = {
 export class TurnResources {
   private readonly owners = new Map<string, TurnOwner>();
   /** Only turns actually waiting: a lazy claim that failed once and moved on must not block the front. */
-  private readonly waiters = new Map<string, TurnOwner[]>();
+  private readonly waiters = new Map<string, Array<TurnOwner & { current?: () => boolean }>>();
   private readonly waitStats = new Map<string, { ewmaMs: number; samples: number }>();
   private readonly claimListeners = new Set<(resource: string, owner: TurnOwner) => void>();
   private readonly releaseListeners = new Set<(resource: string, owner: TurnOwner) => void>();
@@ -27,15 +27,16 @@ export class TurnResources {
     return () => { this.releaseListeners.delete(listener); };
   }
 
-  startWaiting(resource: string, owner: TurnOwner): number {
+  startWaiting(resource: string, owner: TurnOwner, current?: () => boolean): number {
     const queue = this.waiters.get(resource);
+    const waiter = current ? { ...owner, current } : owner;
     if (!queue) {
-      this.waiters.set(resource, [owner]);
+      this.waiters.set(resource, [waiter]);
       return 1;
     }
     const index = queue.findIndex(waiting => sameOwner(waiting, owner));
     if (index >= 0) return index + 1;
-    queue.push(owner);
+    queue.push(waiter);
     return queue.length;
   }
 
@@ -60,6 +61,20 @@ export class TurnResources {
 
   waiting(resource: string): readonly TurnOwner[] {
     return [...(this.waiters.get(resource) ?? [])];
+  }
+
+  waitForRelease(resource: string, signal?: AbortSignal): Promise<void> {
+    return new Promise(resolve => {
+      const stop = this.onRelease(key => { if (key === resource) done(); });
+      const timer = setTimeout(done, 100);
+      signal?.addEventListener("abort", done, { once: true });
+      function done() {
+        stop();
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", done);
+        resolve();
+      }
+    });
   }
 
   noteWait(resource: string, waitedMs: number): void {
@@ -94,6 +109,8 @@ export class TurnResources {
     if (existing && sameOwner(existing, owner)) return true;
     // A current holder's revalidation never loses its own claim to this queue.
     const queue = this.waiters.get(resource);
+    while (queue?.length && queue[0]!.current?.() === false) queue.shift();
+    if (queue && !queue.length) this.waiters.delete(resource);
     if (queue?.length && !sameOwner(queue[0]!, owner)) return false;
     if (queue?.length) {
       queue.shift();

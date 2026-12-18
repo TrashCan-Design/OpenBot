@@ -100,7 +100,7 @@ describe("mounted desktop control renewal", () => {
       const id = control.leaseId;
       expect(id).toMatch(/^[0-9a-f]{36}$/);
       await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
-      expect(request).toHaveBeenLastCalledWith("renew", id);
+      expect(request).toHaveBeenLastCalledWith("renew", id, expect.any(AbortSignal));
       owned = false;
       await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
       expect(control.here).toBe(false);
@@ -109,4 +109,30 @@ describe("mounted desktop control renewal", () => {
       expect(request.mock.calls.map(call => call[0])).toEqual(["take", "renew", "renew"]);
     } finally { await act(async () => root.unmount()); }
   });
+  it("bounds a stalled renewal and releases its captured lease", async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response("{}")); vi.stubGlobal("fetch", fetch);
+    let control!: ReturnType<typeof useComputerTakeover>;
+    let signal: AbortSignal | undefined;
+    const request = vi.fn(async (action: "take" | "release" | "renew", _lease?: string, current?: AbortSignal) => {
+      if (action === "renew") { signal = current; return new Promise<{ held: boolean; owned: boolean }>(() => {}); }
+      return { held: true, owned: true };
+    });
+    function Fixture() { control = useComputerTakeover({ botId: "scout", threadId: "actual-thread", session: "fixture", held: true, request, viewerClose: null }); return null; }
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(createElement(Fixture)));
+      await act(async () => { await control.take(); });
+      const id = control.leaseId;
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      expect(control.here).toBe(true);
+      expect(signal?.aborted).toBe(false);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(signal?.aborted).toBe(true);
+      expect(control.here).toBe(false);
+      expect(fetch).toHaveBeenCalledWith("/api/bots/scout/computer/control?threadId=actual-thread", expect.objectContaining({ body: JSON.stringify({ action: "release", controlLeaseId: id }) }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(40_000); });
+      expect(request.mock.calls.map(call => call[0])).toEqual(["take", "renew"]);
+    } finally { await act(async () => root.unmount()); }
+  });
+
 });

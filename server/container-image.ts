@@ -10,7 +10,7 @@ export const BASE_IMAGE = `${BASE_IMAGE_REPOSITORY}@${BASE_IMAGE_DIGEST}`;
 // localhost/ is explicit: Podman prepends it to unqualified build tags and may then resolve the name on Docker Hub.
 // Image and container labels, not this mutable tag, decide compatibility.
 export const IMAGE_REPOSITORY = "localhost/openbot/cua-local-vm";
-export const IMAGE_LAYER_VERSION = "8";
+export const IMAGE_LAYER_VERSION = "9";
 export const IMAGE_LAYER_LABEL = "com.openmausbot.image-layer";
 export const OPENBOT_IMAGE_LAYER_LABEL = "com.openbot.image-layer";
 export const IMAGE = `${IMAGE_REPOSITORY}:driver-${CUA_DRIVER_VERSION}-v${IMAGE_LAYER_VERSION}`;
@@ -60,6 +60,22 @@ const NATIVE_REQUIREMENTS = [
   "PyYAML==6.0.4 --hash=sha256:50588147ab2c6a59b5f990a4905db80899a6c2bd197e046a6201f1e67587e794",
   "MarkupSafe==3.0.4 --hash=sha256:434139499bb20b502ed3baa1f169e618f924a97e7a777fea1a49446d80106cf6",
 ].join("\n");
+
+const DESKTOP_BROWSER_SETUP = `set -eu
+desktop_home="$1"
+desktop_helpers="$2"
+install -d -m 0755 "$desktop_home/.config/xfce4" "$desktop_home/.config/autostart" "$desktop_home/.local/share/applications" "$desktop_helpers"
+for entry in firefox.desktop firefox-esr.desktop; do
+  printf '%s\\n' '[Desktop Entry]' 'Hidden=true' > "$desktop_home/.config/autostart/$entry"
+done
+if [ ! -x "$3" ]; then
+  if [ -f "$desktop_home/.config/xfce4/helpers.rc" ]; then sed -i '/^WebBrowser=/d' "$desktop_home/.config/xfce4/helpers.rc"; fi
+  exit 0
+fi
+printf '%s\\n' 'WebBrowser=openbot-qutebrowser' 'TerminalEmulator=xfce4-terminal' > "$desktop_home/.config/xfce4/helpers.rc"
+printf '%s\\n' '[Desktop Entry]' 'Type=X-XFCE-Helper' 'Name=Qutebrowser' 'Icon=qutebrowser' 'X-XFCE-Category=WebBrowser' 'X-XFCE-Binaries=qutebrowser;' 'X-XFCE-Commands=qutebrowser --config /etc/qutebrowser/config.py;' 'X-XFCE-CommandsWithParameter=qutebrowser --config /etc/qutebrowser/config.py "%s";' > "$desktop_helpers/openbot-qutebrowser.desktop"
+printf '%s\\n' '[Desktop Entry]' 'Type=Application' 'Name=Qutebrowser' 'Exec=/usr/local/bin/qutebrowser --config /etc/qutebrowser/config.py %u' 'Terminal=false' 'MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;' > "$desktop_home/.local/share/applications/openbot-qutebrowser.desktop"
+printf '%s\\n' '[Default Applications]' 'text/html=openbot-qutebrowser.desktop' 'x-scheme-handler/http=openbot-qutebrowser.desktop' 'x-scheme-handler/https=openbot-qutebrowser.desktop' > "$desktop_home/.config/mimeapps.list"`;
 
 export function nativeBrowserDockerfile(): string {
   return `RUN set -eux; \\
@@ -166,6 +182,8 @@ RUN set -eux; \\
     echo '6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2  /usr/local/share/licenses/noto-cjk/OFL.txt' | sha256sum -c -; \\
     fc-cache -f
 ${nativeBrowserDockerfile()}
+RUN ${JSON.stringify(["/bin/sh", "-c", DESKTOP_BROWSER_SETUP, "openbot-desktop-browser", "/home/cua", "/usr/share/xfce4/helpers", "/usr/local/bin/qutebrowser"])}
+RUN chown -R cua:cua /home/cua/.config /home/cua/.local
 ${workspacePreparationDockerfile(VM_WORKSPACE_GUEST)}
 # A bot's own desktop: a 200 ms (not 800) watch for windows an action opens still sees Firefox popups; no cursor glide; plain logs.
 RUN printf '%s\\n' \\

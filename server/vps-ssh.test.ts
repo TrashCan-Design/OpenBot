@@ -70,11 +70,11 @@ describe.skipIf(process.platform === "win32")("VPS SSH connection sharing on POS
   it.skipIf(!existsSync("/usr/bin/ssh"))("quotes spaces in user config and socket paths for OpenSSH", () => {
     const home = scratch();
     const userConfig = join(home, "my config");
-    writeFileSync(userConfig, "Host fixture-vps\n  HostName 192.0.2.1\n");
+    writeFileSync(userConfig, "Host fixture-vps\n  HostName 192.0.2.1\n", { mode: 0o600 });
     const config = vpsSshConfigText("/isolated/space path/100%", userConfig, join(home, "absent"));
     // A real file, not /dev/stdin: spawnSync feeds stdin through a socketpair, which Linux refuses to reopen (ENXIO).
     const generatedConfig = join(home, "generated config");
-    writeFileSync(generatedConfig, config);
+    writeFileSync(generatedConfig, config, { mode: 0o600 });
     const parsed = spawnSync("/usr/bin/ssh", ["-G", "-F", generatedConfig, "fixture-vps"], { encoding: "utf8" });
     expect(parsed.status, parsed.stderr).toBe(0);
     expect(parsed.stdout).toContain("hostname 192.0.2.1\n");

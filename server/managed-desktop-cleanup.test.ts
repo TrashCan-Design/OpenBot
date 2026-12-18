@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { changedInstanceIds, engineLaunches } from "./config.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
 import { makeFakeDriver } from "./testing/fake-driver.ts";
@@ -51,6 +51,7 @@ function fixture(kind: "direct" | "group", threadIds = ["first"]) {
   const interruptCalls: string[] = [], cancelled: string[] = [], revoked: string[] = [], messages: string[] = [], settled: string[] = [], detached: string[] = [];
   const roomStops: Array<{ threadId: string; status: string; detail: string; byHarness?: boolean }> = [];
   const causes: Array<{ threadId: string; cause: string; interrupted: boolean }> = [];
+  const vpsThreadEnded = vi.fn<(botId: string, threadId: string) => void>();
   // What Stop does and a computer-wait park must not: stop the request, its teammates, the person's message.
   const directRequestOwners = new Map<string, { messageId?: string; stopped: boolean; generations: Set<string> }>();
   const stopAwaiting: string[] = [], patched: Array<[string, string, object]> = [];
@@ -106,6 +107,7 @@ function fixture(kind: "direct" | "group", threadIds = ["first"]) {
     },
     revokeInternalCapabilitiesForThread: (threadId: string) => revoked.push(threadId),
     releaseLocalVmThread: (threadId: string) => vmLeases.delete(threadId),
+    vpsThreadEnded,
     stopScreenPoller: (_botId: string, threadId: string) => screens.delete(threadId),
     watchdog: { settle: (threadId: string) => watched.delete(threadId) },
     closeOpenApprovals: (threadId: string) => approvals.delete(threadId),
@@ -116,7 +118,7 @@ function fixture(kind: "direct" | "group", threadIds = ["first"]) {
   vm.runInContext(code, context, { filename: "index.ts (Company cleanup ownership fixture)" });
   return {
     bots, tasks, groups, owners, directBots, speakers, vmLeases, approvals, screens, watched,
-    autoVmClaims, yourComputerAsks,
+    autoVmClaims, yourComputerAsks, vpsThreadEnded,
     interruptCalls, cancelled, revoked, messages, settled, detached, roomStops, causes,
     directRequestOwners, stopAwaiting, patched,
     context,
@@ -162,6 +164,7 @@ it("preserves a personal direct turn started while a slower Company sibling is s
   expect(f.tasks.get("first")?.busy).toBe(true);
   expect(f.tasks.get("slow")?.busy).toBe(false);
   expect(f.owners.has("slow")).toBe(false);
+  expect(f.vpsThreadEnded.mock.calls).toEqual([["slow", "slow"]]);
   expect(f.settled).toContain("company-first");
   expect(f.detached).toEqual(["company"]);
 });
@@ -224,6 +227,7 @@ for (const kind of ["direct", "group"] as const) {
     expect(f.approvals.has("first")).toBe(false);
     expect(f.watched.has("first")).toBe(false);
     if (kind === "direct") {
+      expect(f.vpsThreadEnded.mock.calls).toEqual([["first", "first"]]);
       expect(f.directBots.has("first")).toBe(false);
       expect(f.tasks.get("first")?.busy).toBe(false);
       expect(f.messages).toEqual(["first"]);

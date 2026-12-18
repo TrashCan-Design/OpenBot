@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { createDualBrowserHost, DualBrowserUnavailableError, qutebrowserInfrastructureFailure, type DualBrowserContext, type DualBrowserHostOptions, type DualBrowserProvider } from "./dual-browser.ts";
+import { createDualBrowserHost, DualBrowserUnavailableError, qutebrowserInfrastructureFailure, type DualBrowserBackend, type DualBrowserContext, type DualBrowserHostOptions, type DualBrowserProvider } from "./dual-browser.ts";
 import { TransportError, type BrowserSpawnSpec } from "../browser-runtime.ts";
 
 const context = (): DualBrowserContext => ({ session: `bot-${randomUUID()}`, botId: "fixture", threadId: randomUUID(), dataDir: "/fixture" });
@@ -20,6 +20,60 @@ function deferred() {
 }
 
 describe("dual browser host boundaries", () => {
+  it("prepares Qutebrowser first for a supported read when both backends are available", async () => {
+    const f = fixture(), ctx = context();
+    expect((await f.host.prepare(ctx, input("read this page"))).env.AGENT_BROWSER_NAMESPACE).toBe("qutebrowser");
+    expect(f.provider.prepare).toHaveBeenCalledExactlyOnceWith("qutebrowser", ctx, expect.any(Object), expect.any(Function));
+  });
+
+  it.each(["resolve", "prepare"] as const)("falls back to Obscura for a read after Qutebrowser %s is unavailable", async stage => {
+    const events: string[] = [], f = fixture(), ctx = context();
+    const unavailable = async (backend: DualBrowserBackend, current: DualBrowserContext) => {
+      events.push(backend);
+      if (backend === "qutebrowser") throw new DualBrowserUnavailableError(backend, "not installed", false);
+      return spec(current, backend);
+    };
+    if (stage === "resolve") f.provider.resolve = unavailable;
+    else f.provider.prepare = async (backend, current) => { await unavailable(backend, current); };
+    expect((await f.host.prepare(ctx, input("read this page"))).env.AGENT_BROWSER_NAMESPACE).toBe("obscura");
+    expect(events).toEqual(["qutebrowser", "obscura"]);
+    expect((await f.host.prepare(ctx, input(""))).env.AGENT_BROWSER_NAMESPACE).toBe("obscura");
+    expect(f.notify).not.toHaveBeenCalled();
+    expect(f.host.state(ctx.threadId)?.backend).toBe("obscura");
+    if (stage === "prepare") expect(f.provider.teardown).toHaveBeenCalledExactlyOnceWith(ctx, expect.any(Function));
+  });
+
+  it("does not use the read fallback for denied authority or an interactive task", async () => {
+    const denied = fixture({ resolve: async () => { throw new Error("lease revoked"); } });
+    await expect(denied.host.prepare(context(), input("read this page"))).rejects.toThrow("lease revoked");
+    expect(denied.notify).not.toHaveBeenCalled();
+    const prepare = vi.fn(async (_backend: DualBrowserBackend) => { throw new DualBrowserUnavailableError("qutebrowser", "not installed", false); });
+    const interactive = fixture({ prepare });
+    await expect(interactive.host.prepare(context(), input("read this page and click submit"))).rejects.toThrow("not installed");
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(prepare.mock.calls[0]?.[0]).toBe("qutebrowser");
+    expect(interactive.notify).not.toHaveBeenCalled();
+  });
+
+  it("preserves an interactive pin when a later read loses its Qutebrowser runtime", async () => {
+    const f = fixture(), ctx = context();
+    await f.host.prepare(ctx, input("sign in"));
+    await f.host.closeSession(ctx.session);
+    const resolve = vi.fn(async () => { throw new DualBrowserUnavailableError("qutebrowser", "not installed", false); });
+    f.provider.resolve = resolve;
+    await expect(f.host.prepare(ctx, input("read this page"))).rejects.toThrow("not installed");
+    expect(resolve).toHaveBeenCalledOnce();
+    expect(f.host.state(ctx.threadId)?.backend).toBe("qutebrowser");
+  });
+
+  it("does not loop between unavailable read and interactive backends", async () => {
+    const resolve = vi.fn(async (backend: "obscura" | "qutebrowser") => { throw new DualBrowserUnavailableError(backend, "not installed"); });
+    const f = fixture({ resolve }), ctx = context();
+    expect(await f.host.prepare(ctx, input("read this page"))).toEqual(chrome());
+    expect(resolve.mock.calls.map(call => call[0])).toEqual(["qutebrowser", "obscura", "qutebrowser", "qutebrowser", "qutebrowser"]);
+    expect(f.notify).toHaveBeenCalledExactlyOnceWith(ctx.threadId, expect.stringContaining("three infrastructure attempts"));
+  });
+
   it("re-admits only an existing actor before desktop takeover and rejects a concurrent foreign lease", async () => {
     const first = { ...context(), profile: { profileId: "work", partitionId: randomUUID() } }, next = { ...first, botId: "next", threadId: randomUUID() }, pending = deferred();
     const admit = vi.fn(async () => { await pending.promise; }), f = fixture({ admit }), changed = vi.fn();
@@ -126,7 +180,7 @@ describe("dual browser host boundaries", () => {
   it("does not hydrate a canceled request after waiting for another preparation", async () => {
     const ctx = context(), hydrate = vi.fn(async () => ({ hydratedCookies: 0 }));
     let release!: () => void;
-    const f = fixture({ hydrate });
+    const f = fixture({ hydrate, available: backend => backend === "obscura" });
     await f.host.prepare(ctx, input("read this page"));
     f.provider.resolve = () => new Promise(resolve => { release = () => resolve(spec(ctx)); });
     const switching = f.host.prepare(ctx, input());
@@ -144,7 +198,7 @@ describe("dual browser host boundaries", () => {
   it("rejects queued hydration when the active browser context changed", async () => {
     const ctx = context(), hydrate = vi.fn(async () => ({ hydratedCookies: 0 }));
     let release!: () => void;
-    const f = fixture({ hydrate });
+    const f = fixture({ hydrate, available: backend => backend === "obscura" });
     await f.host.prepare(ctx, input("read this page"));
     f.provider.teardown = () => new Promise(resolve => { release = resolve; });
     const closing = f.host.closeSession(ctx.session);
@@ -404,7 +458,7 @@ describe("dual browser host boundaries", () => {
   });
 
   it("preserves the old browser if resolving or retiring its replacement fails", async () => {
-    const f = fixture(), ctx = context();
+    const f = fixture({ available: backend => backend === "obscura" }), ctx = context();
     await f.host.prepare(ctx, input("read the page"));
     f.provider.resolve = async () => { throw new Error("pure planning probe failed"); };
     await expect(f.host.prepare(ctx, input())).rejects.toThrow("pure planning probe failed");

@@ -4,6 +4,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { PROVIDER_CREDENTIAL_ENV, stripWorkspaceCredentialEnv } from "../config.ts";
 import { openStartupModelCatalog, writeStartupModelCache } from "../startup-model-catalog.ts";
@@ -564,11 +565,9 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         for (const timer of askTimers) clearTimeout(timer);
         askTimers.clear();
         pending.clear();
-        try {
-          child.stdin.end();
-        } catch {}
         completion = (async () => {
-          // The TERM grace lets Pi end the detached tool processes it started; a CLI that ignores TERM is killed after it.
+          // A runtime can exit just after agent_end. Let that exit settle before launching taskkill /T.
+          if (process.platform === "win32" && outcome.stopReason === "end_turn") await delay(150);
           if (!await killCliTree(child)) throw new Error("Pi process termination could not be confirmed");
           rejectWaiters(new Error("pi turn ended"));
           try {

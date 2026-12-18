@@ -1,5 +1,4 @@
 // stdout is the MCP transport. Never log there.
-import { spawn } from "node:child_process";
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -12,7 +11,8 @@ import { directoryCallTarget, isDirectoryTool } from "./mcp-directory.ts";
 import { QUERY_TOOL, QUERY_TOOL_NAME, ResultStore, answerQuery, describeShape, exampleQuery } from "./mcp-shape.ts";
 import { fitToolList } from "./mcp-tool-schema.ts";
 import { DEFAULT_RESULT_BUDGET, type HeldResult, trimResultText, trimStructured } from "./mcp-trim.ts";
-import { killCliTree } from "./procs.ts";
+import { endCliTree, killCliTree, spawnCli } from "./procs.ts";
+import { SPAWNED_PROXIES } from "./proxy-paths.ts";
 import { toolSchemaProfileFromEnv } from "./tool-schema-profile.ts";
 import { capToolListResult, toolLimitFromEnv } from "./tool-count-limit.ts";
 
@@ -226,7 +226,7 @@ for (const key of Object.keys(childEnv)) if (key.startsWith("OMB_GATE_")) delete
 
 // CreateProcess cannot exec an npm .cmd shim or a node-shebang script, and a shell would re-interpret JSON argv.
 const resolved = resolveCliSpawn(spec.command, spec.args ?? []);
-const child = spawn(resolved.command, resolved.args, {
+const child = spawnCli(resolved.command, resolved.args, {
   stdio: ["pipe", "pipe", "pipe"],
   env: childEnv,
   shell: false,
@@ -234,28 +234,32 @@ const child = spawn(resolved.command, resolved.args, {
   ...(process.platform === "win32" ? { windowsHide: true } : {}),
 });
 
-// The real server must not outlive a killed gate, and on Windows only taskkill /T reaps a tree.
-let reaping = false;
-const reapChild = () => {
-  if (reaping) return;
-  reaping = true;
-  void killCliTree(child);
+let reaping: Promise<boolean> | undefined;
+const reapChild = (ending = false) => {
+  if (reaping) return reaping;
+  process.stdin.pause();
+  // The built-in HTTP proxy owns no subprocesses and sends its MCP session DELETE on EOF.
+  const remote = spec.command === process.execPath && spec.args?.length === 1 && spec.args[0] === SPAWNED_PROXIES.mcpRemote;
+  reaping = !ending ? killCliTree(child) : remote ? endCliTree(child, 3_000, "leaf") : endCliTree(child);
+  void reaping.then((stopped) => { if (!stopped) process.exitCode = 1; });
+  return reaping;
 };
-process.on("SIGTERM", () => {
-  reapChild();
-  process.exit(0);
-});
-process.on("SIGINT", () => {
-  reapChild();
-  process.exit(0);
-});
-process.on("exit", reapChild);
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.on(signal, () => { process.exitCode = 0; void reapChild(); });
+}
 
 child.on("error", (error) => {
   process.stderr.write(`mcp-gate(${NAME}): could not start ${resolved.command}: ${String(error)}\n`);
-  process.exit(1);
+  process.exitCode = 1;
+  void reapChild();
 });
 child.stderr.pipe(process.stderr);
+
+function closeGate(message: string): void {
+  process.stderr.write(`mcp-gate(${NAME}): ${message}\n`);
+  process.exitCode = 1;
+  void reapChild();
+}
 
 type Pending =
   | { kind: "call"; tool: string; trim: boolean; params?: Json }
@@ -269,6 +273,7 @@ function callTarget(name: string, args: unknown): string | undefined {
 const pending = new Map<string, Pending>();
 
 createInterface({ input: process.stdin }).on("line", (line) => {
+  if (reaping) return;
   let message: Json | undefined;
   if (line.trim()) {
     try {
@@ -310,7 +315,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     return rejectRequest(message.id, -32600, "Tool listing needs a request ID");
   }
   if (id && typeof message?.method === "string") {
-    if (scope && pending.has(id)) fail("duplicate request ID on a restricted connection");
+    if (scope && pending.has(id)) return closeGate("duplicate request ID on a restricted connection");
     if (message.method === "tools/call") {
       const name = typeof params?.name === "string" ? params.name : "tool";
       const target = callTarget(name, params?.arguments);
@@ -327,7 +332,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   }
   child.stdin.write(`${line}\n`);
 });
-process.stdin.on("end", () => child.stdin.end());
+process.stdin.on("end", () => { process.exitCode = process.exitCode ?? 0; void reapChild(true); });
 
 createInterface({ input: child.stdout }).on("line", (line) => {
   if (!line.trim()) return;
@@ -336,16 +341,16 @@ createInterface({ input: child.stdout }).on("line", (line) => {
     const parsed: unknown = JSON.parse(line);
     if (isRecord(parsed)) message = parsed;
   } catch {
-    if (scope) fail("unreadable upstream frame on a restricted connection");
+    if (scope) return closeGate("unreadable upstream frame on a restricted connection");
   }
   if (!message || (scope && message.jsonrpc !== "2.0")) {
-    if (scope) fail("invalid upstream frame on a restricted connection");
+    if (scope) return closeGate("invalid upstream frame on a restricted connection");
     process.stdout.write(`${line}\n`);
     return;
   }
   const id = typeof message.method === "string" ? undefined : requestKey(message.id);
   const request = id === undefined ? undefined : pending.get(id);
-  if (scope && id !== undefined && !request) fail("unrequested upstream response on a restricted connection");
+  if (scope && id !== undefined && !request) return closeGate("unrequested upstream response on a restricted connection");
   if (request?.kind === "initialize" && request.original && message.error !== undefined && id !== undefined) {
     pending.set(id, { kind: "initialize" });
     process.stderr.write(`mcp-gate(${NAME}): the server refused the MCP Apps extension; connecting without it\n`);
@@ -401,4 +406,7 @@ createInterface({ input: child.stdout }).on("line", (line) => {
   process.stdout.write(`${JSON.stringify(message)}\n`);
 });
 
-child.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
+child.on("exit", (code, signal) => {
+  process.exitCode = process.exitCode ?? code ?? (signal ? 1 : 0);
+  void reapChild();
+});

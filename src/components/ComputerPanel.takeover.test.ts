@@ -19,7 +19,7 @@ const fixture = vi.hoisted(() => ({
   controls: [] as Array<{ action?: string; controlLeaseId?: string }>,
   posts: [] as string[],
   beacons: [] as Array<{ url: string; body: Record<string, unknown>; keepalive: boolean }>,
-  live: null as null | { target: string; expanded: boolean; onUnreachable: () => void },
+  live: null as null | { target: string; expanded: boolean; onUnreachable: (diagnostic: Error) => void },
 }));
 vi.mock("./DesktopCapabilities", async (importOriginal) => ({
   ...await importOriginal<typeof import("./DesktopCapabilities")>(),
@@ -37,10 +37,11 @@ vi.mock("./DesktopCapabilities", async (importOriginal) => ({
 }));
 vi.mock("@/lib/interface-mode", () => ({ useAdvancedMode: () => fixture.advanced, setAdvancedMode: () => {} }));
 vi.mock("./CloudScreenPreview", () => ({
-  CloudScreenPreview: ({ onOpen }: { onOpen: () => void }) => createElement("button", { "data-preview": "", onClick: onOpen }, "preview"),
+  CloudScreenPreview: ({ onOpen, expanded, onTakeControl }: { onOpen: () => void; expanded: boolean; onTakeControl: () => void }) => createElement("div", { "data-preview": "", "data-expanded": String(expanded) },
+    createElement("button", { onClick: onOpen }, "preview"), expanded && createElement("button", { onClick: onTakeControl }, "Take control from preview")),
 }));
 vi.mock("./LiveDesktop", () => ({
-  LiveDesktop: (props: { target: string; expanded: boolean; onUnreachable: () => void }) => {
+  LiveDesktop: (props: { target: string; expanded: boolean; onUnreachable: (diagnostic: Error) => void }) => {
     fixture.live = props;
     return createElement("div", { "data-live-desktop": "", "data-target": props.target, "data-expanded": String(props.expanded) });
   },
@@ -226,8 +227,8 @@ describe("taking control of a Local VM", () => {
     expect(button("Take control")).toBeDefined();
   });
 
-  it("Full screen takes control straight into the whole window", async () => {
-    await open(makeBot({ computer: "vm" }));
+  it.each(["per-bot", "shared"] as const)("Full screen takes control of a Local VM with saved VPS mode %s", async vpsDesktopMode => {
+    await open(makeBot({ computer: "vm", vpsDesktopMode }));
     await press("Full screen");
     expect(fixture.controls.map((control) => control.action)).toEqual(["take"]);
     await shownLive();
@@ -292,7 +293,7 @@ describe("taking control of a Local VM", () => {
     await open(makeBot({ computer: "vm" }));
     await press("Take control");
     await shownLive();
-    flushSync(() => fixture.live!.onUnreachable());
+    flushSync(() => fixture.live!.onUnreachable(new Error("OpenBot couldn't open the live desktop. Try again.")));
     await settle();
     expect(releases()).toHaveLength(1);
     expect(liveDesktop()).toBeNull();
@@ -323,6 +324,24 @@ describe("taking control of other computers", () => {
     expect(document.body.textContent).toContain("Alpha is using it");
     expect(document.body.textContent).toContain("Waiting: Beta");
     expect(button("Take control")).toBeDefined();
+  });
+
+  it.each(["preview", "Full screen"])("opens a shared VPS with %s as one fullscreen observe preview until explicit Take control", async label => {
+    fixture.sharedStatus = true;
+    await open(makeBot({ computer: "cloud", cloudBackend: "vps", vpsDesktopMode: "shared" }));
+    const captures = () => fixture.posts.filter(path => path.endsWith("/screenshot")).length;
+    expect(captures()).toBe(1);
+    await press(label);
+    expect(document.querySelectorAll("[data-preview]")).toHaveLength(1);
+    expect(document.querySelector<HTMLElement>("[data-preview]")!.dataset.expanded).toBe("true");
+    expect(captures()).toBe(1);
+    expect(fixture.controls).toEqual([]);
+    expect(liveDesktop()).toBeNull();
+    expect(fixture.posts.some(path => path.endsWith("/join"))).toBe(false);
+    await press("Take control from preview");
+    await shownLive();
+    expect(fixture.controls.map(control => control.action)).toEqual(["take"]);
+    expect(liveDesktop()!.dataset.expanded).toBe("true");
   });
 
   it("a VPS is driven in place too, and handing back closes its viewer tunnel", async () => {

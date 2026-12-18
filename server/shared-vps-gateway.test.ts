@@ -37,6 +37,17 @@ function fixture(call?: SharedVpsBackend["call"], file?: string) {
 }
 
 describe("server-owned shared desktop", () => {
+  it("keeps batch execution and driver upkeep out of the shared tool catalog", async () => {
+    const seat = new SharedVpsSeat(new TurnResources(), new ComputerControl());
+    const tools = ["click", "run_script", "run_steps", "get_config", "get_desktop_state"].map(name => ({ name }));
+    const gateway = new SharedVpsGateway(seat, () => ({ tools: async () => tools, call: vi.fn(), close: async () => {} }));
+    gateways.push(gateway);
+    const caller = { owner: "bot:turn", active: () => true, claim: vi.fn() };
+    await expect(gateway.rpc(target, caller, { jsonrpc: "2.0", method: "tools/list", id: 1 }))
+      .resolves.toEqual({ tools: [{ name: "click" }, { name: "get_desktop_state" }] });
+    expect(caller.claim).not.toHaveBeenCalled();
+  });
+
   it("isolates a failed observation transport from an active writer", async () => {
     const resources = new TurnResources(), seat = new SharedVpsSeat(resources, new ComputerControl());
     const closed: number[] = []; let index = 0, reads = 0, complete!: (value: unknown) => void;
@@ -92,6 +103,26 @@ describe("server-owned shared desktop", () => {
     await f.rpc(a.caller, "click");
     expect(f.calls).toEqual(["get_desktop_state", "get_desktop_state", "click"]);
   });
+  it("refreshes a pending observation across a handoff and reports the change once to the new owner", async () => {
+    let complete!: (value: unknown) => void;
+    let count = 0;
+    const f = fixture(async () => ++count === 1 ? new Promise(resolve => { complete = resolve; }) : screen);
+    const a = f.owner("a"), b = f.owner("b");
+    await a.caller.claim();
+    const previous = f.gateway.observe(target);
+    await vi.waitFor(() => expect(complete).toBeTypeOf("function"));
+    a.stop();
+    await b.caller.claim();
+    const next = f.rpc(b.caller, "get_desktop_state");
+    complete({ content: [{ type: "image", data: "old", mimeType: "image/png" }] });
+    expect((await previous).result).toEqual(screen);
+    await expect(next).resolves.toMatchObject({ content: [{ type: "text", text: expect.stringContaining("handed over") }, ...screen.content] });
+    await expect(f.rpc(b.caller, "get_desktop_state")).resolves.toEqual(screen);
+    expect(f.calls).toEqual(["get_desktop_state", "get_desktop_state"]);
+    await f.rpc(b.caller, "click");
+    expect(f.calls.at(-1)).toBe("click");
+  });
+
   it("does not let the next owner overlap an admitted action", async () => {
     let complete!: (value: unknown) => void;
     const pending = new Promise(resolve => { complete = resolve; });

@@ -136,6 +136,14 @@ describe("createToolListNormalizer", () => {
     expect(rewritten.result.tools[0].inputSchema).not.toHaveProperty("anyOf");
   });
 
+  it("filters the desktop catalog on every page without changing responses to other requests", () => {
+    const normalizer = createToolListNormalizer(undefined, undefined, [], name => name !== "run_steps");
+    normalizer.observeRequest(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
+    const response = list(1, [{ name: "run_steps", inputSchema: {} }, { name: "click", inputSchema: { type: "object" } }]);
+    expect(JSON.parse(normalizer.rewriteResponse(response)).result.tools.map((tool: { name: string }) => tool.name)).toEqual(["click"]);
+    expect(normalizer.rewriteResponse(response)).toBe(response);
+  });
+
   it("matches string ids exactly and forgets an id once answered", () => {
     const normalizer = createToolListNormalizer();
     normalizer.observeRequest(JSON.stringify({ jsonrpc: "2.0", id: "7", method: "tools/list" }));

@@ -5,9 +5,11 @@ import { TurnResources } from "./turn-resources.ts";
 import { SharedVpsJournal } from "./shared-vps-journal.ts";
 import { SharedVpsSeat } from "./shared-vps-seat.ts";
 import { SharedVpsGateway } from "./shared-vps-gateway.ts";
-import { recoverSharedVps } from "./shared-vps-host.ts";
-const fake = vi.hoisted(() => ({ status: vi.fn(), action: vi.fn(), runner: vi.fn() }));
-vi.mock("./vps-computer.ts", async importOriginal => ({ ...await importOriginal<typeof import("./vps-computer.ts")>(), vpsComputerStatus: fake.status, vpsComputerAction: fake.action, defaultRunner: fake.runner }));
+import type { BotRecord } from "./store.ts";
+import { sharedVpsOwnerId } from "./shared-vps.ts";
+import { drainSharedVpsViewers, recoverSharedVps } from "./shared-vps-host.ts";
+const fake = vi.hoisted(() => ({ close: vi.fn(), status: vi.fn(), action: vi.fn(), runner: vi.fn() }));
+vi.mock("./vps-computer.ts", async importOriginal => ({ ...await importOriginal<typeof import("./vps-computer.ts")>(), closeAllVpsDesktopTunnels: fake.close, vpsComputerStatus: fake.status, vpsComputerAction: fake.action, defaultRunner: fake.runner }));
 const container = "a".repeat(64), alias = "gcp";
 const config = { vps: { sshAlias: alias } } as AppConfig;
 const gateways: SharedVpsGateway[] = [];
@@ -32,6 +34,21 @@ describe("shared desktop recovery lifecycle", () => {
     const f = fixture(); await recoverSharedVps(f.gateway, f.seat, config, alias);
     expect(fake.runner.mock.calls.map(([args]) => args)).toEqual([["-H", "ssh://gcp", "stop", container], ["-H", "ssh://gcp", "start", container]]);
     expect(f.seat.unresolved(alias)).toEqual([]); expect(f.seat.recovering(alias)).toBe(false);
+  });
+  it("closes only this shared tunnel even when one of its viewers fails to disconnect", async () => {
+    const bots = ["one", "two", "other"].map(id => ({ id, cloudBackend: "vps", vpsDesktopMode: "shared" } as BotRecord));
+    const viewer = { drainForTarget: vi.fn().mockRejectedValueOnce(new Error("viewer")).mockResolvedValue(undefined) };
+    await expect(drainSharedVpsViewers(alias, bots, bot => bot.id === "other" ? "elsewhere" : alias, viewer)).rejects.toThrow("disconnect");
+    expect(viewer.drainForTarget.mock.calls).toEqual([["vps/one"], ["vps/two"]]);
+    expect(fake.close.mock.calls).toEqual([[sharedVpsOwnerId(alias)]]);
+  });
+  it("retains the recovery barrier when the stopped desktop fails to restart", async () => {
+    const f = fixture();
+    fake.runner.mockResolvedValueOnce({ stdout: "", stderr: "" }).mockRejectedValueOnce(new Error("restart failed"));
+    await expect(recoverSharedVps(f.gateway, f.seat, config, alias)).rejects.toThrow("restart failed");
+    expect(fake.runner).toHaveBeenCalledTimes(2);
+    expect(f.seat.recovering(alias)).toBe(true);
+    expect(f.seat.unresolved(alias).some(row => row.id === "abandoned")).toBe(true);
   });
   it("keeps the journal blocked if SSH fails before stop is confirmed", async () => {
     const f = fixture(); fake.runner.mockRejectedValue(new Error("SSH lost"));

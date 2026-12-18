@@ -25,6 +25,8 @@ import {
   WEBHOOK_PROMPT,
   AUTOMATION_REPLY_PROMPT,
   SANDBOX_DESKTOP_INPUT,
+  BROWSER_TOOL_EFFICIENCY_PROMPT,
+  DUAL_BROWSER_WORKFLOW_PROMPT,
   SIGN_IN_PROMPT,
   savedLoginsPrompt,
   type ComputerPromptKind,
@@ -200,6 +202,9 @@ describe("computerPrompt", () => {
     expect(SANDBOX_DESKTOP_INPUT).toContain("Obscura");
     expect(SANDBOX_DESKTOP_INPUT).toContain("Qutebrowser");
     expect(SANDBOX_DESKTOP_INPUT).toContain("agent_browser_*");
+    expect(SANDBOX_DESKTOP_INPUT).toContain("Qutebrowser first");
+    expect(SANDBOX_DESKTOP_INPUT).toContain("Firefox is used only when the user explicitly requests Firefox");
+    expect(SANDBOX_DESKTOP_INPUT).not.toContain("Firefox already open");
     expect(SANDBOX_DESKTOP_INPUT).not.toContain('firefox "<url>"');
     expect(SANDBOX_DESKTOP_INPUT).not.toContain("execute `firefox");
     expect(computerPrompt("local")).not.toContain(SANDBOX_DESKTOP_INPUT);
@@ -207,6 +212,17 @@ describe("computerPrompt", () => {
   });
   it("is empty with no computer", () => {
     expect(computerPrompt(null)).toBe("");
+  });
+
+  it("keeps browser tool efficiency, screenshot handling and role boundaries on every browser prompt", () => {
+    for (const prompt of [SANDBOX_DESKTOP_INPUT, BUILT_IN_BROWSER_SYSTEM_PROMPT, CHROME_BROWSER_SYSTEM_PROMPT]) {
+      expect(prompt).toContain(DUAL_BROWSER_WORKFLOW_PROMPT);
+      expect(prompt).toContain(BROWSER_TOOL_EFFICIENCY_PROMPT);
+      expect(prompt).toContain("never use view_file to read a screenshot or binary output");
+      expect(prompt).toContain("do not bypass a refusal through another tool");
+      expect(prompt).toContain("only this turn's assigned desktop and browser profile");
+    }
+    expect(computerPrompt("vps-shared")).toContain("After you gain control, take a fresh get_desktop_state");
   });
 
   it("shares the authorized sign-in policy across every computer and browser surface", () => {

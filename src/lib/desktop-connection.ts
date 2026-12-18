@@ -10,7 +10,7 @@ export interface DesktopConnectionEvents {
 /** The connection never came up: the link was wrong, the desktop is gone, or it did not answer in time. */
 export class DesktopUnreachable extends Error {
   readonly invalid: boolean;
-  constructor(invalid = false) {
+  constructor(invalid = false, readonly stage: "join" | "metadata" | "stream" = "stream", readonly status?: number) {
     super(invalid ? "invalid desktop link" : "desktop unreachable");
     this.invalid = invalid;
   }
@@ -37,12 +37,12 @@ export async function connectDesktop(screen: HTMLElement, target: string, option
     const joined = await fetch(`/api/bots/${target.slice(4)}/computer/join${query}`, {
       method: "POST", headers: { "content-type": "application/json" }, body: "{}", signal,
     });
-    if (!joined.ok) throw new DesktopUnreachable();
+    if (!joined.ok) throw new DesktopUnreachable(false, "join", joined.status);
   }
   const path = `/api/desktop-viewer/${target}`;
   const query = authority.size ? `?${authority}` : "";
   const response = await fetch(`${path}${query}`, { signal, credentials: "same-origin", cache: "no-store", redirect: "error" });
-  if (!response.ok) throw new DesktopUnreachable();
+  if (!response.ok) throw new DesktopUnreachable(false, "metadata", response.status);
   const config = await response.json();
   cancelled.throwIfAborted();
   const websocket = new URL(`${path}/websockify${query}`, location.href);
@@ -73,7 +73,7 @@ export async function connectDesktop(screen: HTMLElement, target: string, option
   cancelled.addEventListener("abort", () => { clearTimeout(deadline); clearInterval(renewal); }, { once: true });
   client.addEventListener("connect", () => {
     clearTimeout(deadline);
-    if (!cancelled.aborted) events.connected();
+    if (!cancelled.aborted && !ended) events.connected();
   });
   client.addEventListener("disconnect", end);
   client.addEventListener("clipboard", (event) => {

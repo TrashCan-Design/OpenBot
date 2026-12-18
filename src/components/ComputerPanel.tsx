@@ -6,7 +6,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { z } from "zod";
 import { waitForLocalVmReady } from "@/lib/local-vm-readiness";
 import { CalendarClock, ChevronRight, Columns2, Box, Check, Cloud, Sparkles, Globe, Hand, Loader2, Maximize2, Monitor, Moon, Power, Settings, X } from "lucide-react";
-import { api, ApiError, currentTaskBot, useStore, type Bot, type ConfigStatus } from "@/state/store";
+import { api, currentTaskBot, useStore, type Bot, type ConfigStatus } from "@/state/store";
 import { setAdvancedMode, useAdvancedMode } from "@/lib/interface-mode";
 import { ComputerFilesPane } from "./ComputerFilesPane";
 import { effectivePlace, isComputerPlace, placeLabelKey, placeOffered } from "@/lib/place";
@@ -17,7 +17,7 @@ import { useCaptionChrome } from "@/components/DesktopCapabilities";
 import { usePageVisible } from "@/lib/page-visible";
 import { listenLiveFrames } from "@/lib/live-events";
 import { CloudScreenPreview } from "./CloudScreenPreview";
-import { isRemoteScreenshotContention } from "@/lib/remote-desktop";
+import { useCloudPreview } from "./useCloudPreview";
 import { CloudBackendPicker } from "./CloudBackendPicker";
 import { SharedVpsModePicker, SharedVpsStatusLine } from "./SharedVpsDesktopControls";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
@@ -567,17 +567,22 @@ export function ComputerPanel({
   const liveTarget = !computerStatusCurrent ? null
     : phase === "vm" && vmStatus?.viewer_url && vmStatus.target_key ? viewerTargetId({ key: vmStatus.target_key })
       : cloudPreviewReady && cloudBackend === "vps" ? `vps/${bot.id}` : null;
+  const sharedVps = bot.computer === "cloud" && cloudBackend === "vps" && bot.vpsDesktopMode === "shared";
   const takeover = useComputerTakeover({
-    botId: bot.id, threadId: bot.threadId, session: `${viewerConnectionKey}:${panelView}`, held: control.held, request: requestControl, shared: bot.vpsDesktopMode === "shared" && cloudBackend === "vps", check: id => requestControl("check", id),
+    botId: bot.id, threadId: bot.threadId, session: `${viewerConnectionKey}:${panelView}`, held: control.held, request: requestControl, shared: sharedVps, check: (id, signal) => requestControl("check", id, signal),
     viewerClose: liveTarget?.startsWith("vps/") ? threadPath("computer/viewer-close") : null,
   });
   const liveHere = takeover.here && Boolean(liveTarget);
+  const [observeSession, setObserveSession] = useState<string | null>(null);
+  const observing = sharedVps && !liveHere && panelView === "computer" && observeSession === viewerConnectionKey;
+  useEffect(() => { setObserveSession(null); }, [viewerConnectionKey, panelView, liveHere]);
   useEffect(() => { if (liveTarget) void loadLiveDesktop(); }, [liveTarget]);
 
   const pageVisible = usePageVisible();
   const lastLiveAt = useRef(0);
-  const previewBusy = useRef(bot.busy);
-  useEffect(() => { previewBusy.current = bot.busy; }, [bot.busy]);
+  const previewActive = bot.busy || observing || (sharedVps && Boolean(vpsStatus?.sharedDesktop?.controller));
+  const previewBusy = useRef(previewActive);
+  useEffect(() => { previewBusy.current = previewActive; }, [previewActive]);
   useEffect(() => {
     lastLiveAt.current = 0;
     if (!cloudPreviewReady) return;
@@ -592,62 +597,8 @@ export function ComputerPanel({
     });
   }, [cloudPreviewReady, bot.id, bot.threadId]);
 
-  useEffect(() => {
-    if (panelView !== "computer" || !cloudPreviewReady || viewerOpen || liveHere || !pageVisible || pending || controlPending) return;
-    let inFlight = false;
-    let lastAttemptAt = -Infinity;
-    let retryDelay: number | null = null;
-    let contentionSince: number | null = null;
-    const controller = new AbortController();
-    setPreviewError(null);
-    setPreviewRefreshing(true);
-    const shoot = async () => {
-      if (inFlight || controller.signal.aborted) return;
-      if (Date.now() - lastAttemptAt < (retryDelay ?? (previewBusy.current ? 4000 : 30_000))) return;
-      if (previewBusy.current && Date.now() - lastLiveAt.current < 10_000) return;
-      inFlight = true;
-      retryDelay = null;
-      const startedAt = Date.now();
-      try {
-        const { png, format } = await api(threadPath("computer/screenshot"), {
-          method: "POST",
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(90_000)]),
-        });
-        if (!controller.signal.aborted && lastLiveAt.current <= startedAt) {
-          if (typeof png !== "string" || !png.trim()) throw new LocalizedPanelError("computer.err.emptyFrame");
-          setPolledFrame({ png, mime: format === "jpeg" ? "image/jpeg" : "image/png" });
-          setPreviewError(null);
-          setPreviewRefreshing(false);
-          contentionSince = null;
-        }
-      } catch (e) {
-        if (!controller.signal.aborted && lastLiveAt.current <= startedAt) {
-          if (e instanceof ApiError && isRemoteScreenshotContention(e)) {
-            retryDelay = 1000;
-            contentionSince ??= Date.now();
-            const prolonged = Date.now() - contentionSince >= 10_000;
-            setPreviewError(prolonged ? e : null);
-            setPreviewRefreshing(!prolonged);
-          } else {
-            contentionSince = null;
-            setPreviewRefreshing(false);
-            setPreviewError(e instanceof Error && e.name === "TimeoutError"
-              ? new LocalizedPanelError("computer.err.frameTimeout")
-              : e instanceof Error ? e : new LocalizedPanelError("computer.err.screenUnavailable"));
-          }
-        }
-      } finally {
-        inFlight = false;
-        lastAttemptAt = Date.now();
-      }
-    };
-    void shoot();
-    const timer = setInterval(shoot, 1000);
-    return () => {
-      controller.abort();
-      clearInterval(timer);
-    };
-  }, [panelView, cloudPreviewReady, threadPath, cloudBackend, viewerOpen, liveHere, pageVisible, pending, controlPending, previewRetry]);
+  useCloudPreview({ active: panelView === "computer" && cloudPreviewReady && !viewerOpen && !liveHere && pageVisible && !pending && !controlPending,
+    threadPath, shared: sharedVps, busy: previewBusy, lastLiveAt, previewRetry, setPolledFrame, setPreviewError, setPreviewRefreshing });
 
   useEffect(() => {
     if (panelView !== "computer" || phase !== "vm" || !computerStatusCurrent || viewerOpen || liveHere || !pageVisible) return;
@@ -819,6 +770,8 @@ export function ComputerPanel({
       setControlPending(false);
     }
   };
+
+  const openPreview = (expand = false) => sharedVps && !takeover.here ? setObserveSession(viewerConnectionKey) : void takeControl(expand);
 
   const handBack = async () => {
     setError(null);
@@ -1197,7 +1150,7 @@ export function ComputerPanel({
             {phase === "vm" && !liveHere && <span className="text-[11px]">{t("vm.dest.vm")}</span>}
             {computerStatusCurrent && bot.computer === "cloud" && cloudBackend === "vps" && (phase === "ready" || phase === "starting") && !liveHere && <span className="text-[11px]">{t("computer.badge.vps")}</span>}
         </div>
-        <SharedVpsStatusLine active={panelView === "computer" && cloudBackend === "vps" && bot.vpsDesktopMode === "shared" && computerStatusCurrent} ready={vpsStatus?.ready === true} botId={bot.id} desktop={vpsStatus?.sharedDesktop} memoryBytes={vpsStatus?.memoryBytes} memoryHostBytes={vpsStatus?.memoryHostBytes} memoryDeferred={vpsStatus?.memoryDeferred} refresh={() => api(threadPath("computer"), { background: true }) as Promise<VpsComputerStatus>} onStatus={setVpsStatus} control={{ owned: takeover.here, pending: takeover.waiting, position: takeover.queuePosition, take: () => void takeControl(), release: () => void handBack(), cancel: takeover.leave }} />
+        <SharedVpsStatusLine<VpsComputerStatus> active={panelView === "computer" && sharedVps && computerStatusCurrent} ready={vpsStatus?.ready === true} botId={bot.id} desktop={vpsStatus?.sharedDesktop} memoryBytes={vpsStatus?.memoryBytes} memoryHostBytes={vpsStatus?.memoryHostBytes} memoryDeferred={vpsStatus?.memoryDeferred} session={viewerConnectionKey} refresh={(signal) => api(threadPath("computer"), { background: true, signal }) as Promise<VpsComputerStatus>} onStatus={setVpsStatus} control={{ owned: takeover.here, pending: takeover.waiting, position: takeover.queuePosition, take: () => void takeControl(), release: () => void handBack(), cancel: takeover.leave }} />
         <div className={cn("relative flex aspect-[16/10] w-full items-center justify-center overflow-hidden rounded-xl bg-card", liveHere && "ring-2 ring-accent")}>
           {liveHere && liveTarget && takeover.leaseId ? (
             <Suspense fallback={<Loader2 size={18} className="animate-spin text-ink-secondary" />}>
@@ -1205,7 +1158,7 @@ export function ComputerPanel({
                 target={liveTarget} threadId={bot.threadId} botId={bot.id} controlLeaseId={takeover.leaseId} name={bot.name} poster={frameSrc}
                 expanded={takeover.expanded} onExpandedChange={takeover.setExpanded}
                 onHandBack={() => void handBack()} handingBack={takeover.handingBack}
-                onUnreachable={() => { takeover.leave(); setError(new LocalizedPanelError("computer.err.openDesktop")); }}
+                onUnreachable={(diagnostic) => { takeover.leave(); setError(diagnostic); }}
               />
             </Suspense>
           ) : cloudPreviewReady || (bot.computer === "cloud" && phase === "starting") ? (
@@ -1219,7 +1172,8 @@ export function ComputerPanel({
               starting={phase === "starting"}
               opening={pending === "join"}
               disabled={controlPending}
-              onOpen={() => void takeControl()}
+              expanded={observing} onExpandedChange={() => setObserveSession(null)} onTakeControl={() => void takeControl(true)}
+              onOpen={() => openPreview()}
               onRetry={(discardFrame) => {
                 lastLiveAt.current = 0;
                 if (discardFrame) setPolledFrame(null);
@@ -1473,7 +1427,7 @@ export function ComputerPanel({
             )}
             <button
               type="button"
-              onClick={() => void takeControl(true)}
+              onClick={() => openPreview(true)}
               disabled={pending === "join" || (!control.held && controlPending) || (phase === "vm" && !liveTarget)}
               className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-control py-2 text-[13px] text-ink hover:bg-raised-hover disabled:opacity-50"
               title={t("computer.openLiveDesktop")}
@@ -1510,7 +1464,7 @@ export function ComputerPanel({
             )}
             {control.held && (
               <button
-                onClick={() => void takeControl(true)}
+                onClick={() => openPreview(true)}
                 disabled={pending === "join"}
                 className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-control py-2 text-[13px] text-ink hover:bg-raised-hover disabled:opacity-50"
               >

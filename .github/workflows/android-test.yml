@@ -6,6 +6,7 @@ on:
     branches:
       - 'release/0.1.145'
       - 'release/0.1.146'
+      - 'release/0.1.147'
 
 permissions:
   contents: read
@@ -16,7 +17,7 @@ concurrency:
 
 jobs:
   android:
-    if: github.ref == 'refs/heads/release/0.1.145' || github.ref == 'refs/heads/release/0.1.146'
+    if: github.ref == 'refs/heads/release/0.1.145' || github.ref == 'refs/heads/release/0.1.146' || github.ref == 'refs/heads/release/0.1.147'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

@@ -171,13 +171,24 @@ export function openVpsExecStream(command: string, args: string[], env: NodeJS.P
   child.stderr.resume(); let closing: Promise<void> | undefined;
   const close = () => {
     if (closing) return closing;
-    const work = (async () => { child.stdin.destroy(); child.stdout.destroy(); if (!await killCliTree(child, 250)) throw new Error("Private VPS stream cleanup is uncertain."); })(); closing = work;
+    const work = (async () => {
+      try {
+        if (!await killCliTree(child, process.platform === "win32" ? 5_000 : 250)) throw new Error("Private VPS stream cleanup is uncertain.");
+      } finally {
+        child.stdin.destroy();
+        child.stdout.destroy();
+      }
+    })();
+    closing = work;
     void work.catch(() => { if (closing === work) closing = undefined; }); return work;
   };
   const stream = new Duplex({
     read() { child.stdout.resume(); },
     write(chunk, encoding, callback) { try { current(); child.stdin.write(chunk, encoding, callback); } catch (error) { callback(error as Error); } },
-    final(callback) { child.stdin.end(callback); },
+    final(callback) {
+      if (process.platform === "win32") void close().then(() => callback(), callback);
+      else child.stdin.end(callback);
+    },
     destroy(error, callback) { void close().then(() => callback(error), failure => callback(failure)); },
   });
   stream.on("error", () => {});

@@ -227,6 +227,32 @@ it("retains the completion fallback when no continuation or maintenance arrives"
   expect(await events.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true, stopReason: "end_turn" });
 });
 
+it("finishes the Windows exit grace after the completion clock returns to real time", async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const terminate = procs.killCliTree;
+  const kill = vi.spyOn(procs, "killCliTree").mockImplementation((child, timeout) => {
+    expect(child.stdin?.writableEnded).toBe(false);
+    Object.defineProperty(process, "platform", platform);
+    return terminate(child, timeout);
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    await instance.adapter.sendTurn({ threadId: "windows-clock", text: "maintenance:legacy" });
+    await events.until((event) => event.type === "content.delta" && event.delta === "maintenance-ready");
+    Object.defineProperty(process, "platform", { value: "win32" });
+    await vi.advanceTimersByTimeAsync(60_001);
+    vi.useRealTimers();
+    expect(await events.until((event) => event.type === "turn.completed"))
+      .toMatchObject({ ok: true, stopReason: "end_turn" });
+    expect(kill).toHaveBeenCalledOnce();
+    expect(instance.adapter.hasSession("windows-clock")).toBe(false);
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    vi.useRealTimers();
+    kill.mockRestore();
+  }
+});
+
 it.each(["toolUse", "tool_use", "tool_calls"])("accumulates usage across %s rounds without counting duplicate fields", async (reason) => {
   await instance.adapter.sendTurn({ threadId: "usage", text: `usage:${reason}` });
   expect(await events.until((event) => event.type === "turn.completed")).toMatchObject({

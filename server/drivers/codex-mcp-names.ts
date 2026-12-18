@@ -8,12 +8,17 @@ import { isDeepStrictEqual } from "node:util";
 
 import type { McpServerSpec } from "../contracts.ts";
 import { parseToml } from "../toml-lite.ts";
+import { codexCliOverrides } from "./codex-process.ts";
 
 const HEADER = /^[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([A-Za-z0-9_-]+))[ \t]*[.\]]/gm;
 
-/** Inline tables are not scanned; a collision there still surfaces as codex's own configuration error. */
 export function mcpServerNamesInToml(toml: string): Set<string> {
   const names = new Set<string>();
+  try {
+    const servers = parseToml(toml).mcp_servers;
+    if (isRecord(servers)) for (const name of Object.keys(servers)) names.add(name);
+    return names;
+  } catch {}
   for (const match of toml.matchAll(HEADER)) {
     const name = match[1] !== undefined ? match[1].replace(/\\(.)/g, "$1") : match[2] ?? match[3];
     if (name) names.add(name);
@@ -29,7 +34,7 @@ export interface CodexConfigMcp {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-export function codexConfigMcp(env: Record<string, string | undefined>): CodexConfigMcp {
+export function codexConfigMcp(env: Record<string, string | undefined>, cli = "codex"): CodexConfigMcp {
   const codexHome = env.CODEX_HOME || join(env.HOME || env.USERPROFILE || homedir(), ".codex");
   let text = "";
   try {
@@ -40,7 +45,19 @@ export function codexConfigMcp(env: Record<string, string | undefined>): CodexCo
     const servers = parseToml(text).mcp_servers;
     if (isRecord(servers)) tables = servers;
   } catch {}
-  return { names: mcpServerNamesInToml(text), tables };
+  const names = mcpServerNamesInToml(text);
+  const overrides = codexCliOverrides(cli).overrides;
+  for (let index = 1; index < overrides.length; index += 2) {
+    try {
+      const servers = parseToml(overrides[index]!).mcp_servers;
+      if (!isRecord(servers)) continue;
+      for (const [name, value] of Object.entries(servers)) {
+        names.add(name);
+        tables[name] = { ...(isRecord(tables[name]) ? tables[name] : {}), ...(isRecord(value) ? value : {}) };
+      }
+    } catch {}
+  }
+  return { names, tables };
 }
 
 export function codexConfigMcpServerNames(env: Record<string, string | undefined>): Set<string> {

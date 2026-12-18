@@ -15,6 +15,7 @@ import { recordEvents } from "../testing/events.ts";
 import { catalogServer, CUA_DRIVER_WINDOWS_TOOLS, syntheticToolNames } from "../testing/cua-driver-tools.ts";
 import { startFakeHttpMcp } from "../testing/fake-http-mcp-server.ts";
 import { whopLikeCatalog } from "../testing/whop-like-catalog.ts";
+import { GroqDriver } from "./groq.ts";
 import { GrokDriver } from "./grok.ts";
 import { CerebrasDriver } from "./cerebras.ts";
 import { MinimaxDriver } from "./minimax.ts";
@@ -34,7 +35,7 @@ interface ChatRequest {
 }
 
 type Script = (body: ChatRequest, response: ServerResponse, round: number) => void;
-type Provider = "openai-compat" | "grok" | "minimax" | "cerebras";
+type Provider = "openai-compat" | "grok" | "groq" | "minimax" | "cerebras";
 const API_KEY_CANARY = "fixture-credential-cda00ee8d8384f54";
 
 function deferred<T = void>() {
@@ -122,6 +123,8 @@ async function fixture(script: Script, provider: Provider = "openai-compat", api
   const common = { instanceId: randomUUID(), displayName: "Tool contract fixture", enabled: true };
   const instance: ProviderInstance = provider === "minimax"
     ? await MinimaxDriver.create({ ...common, config: { url: `${origin}/v1` }, environment: { MINIMAX_API_KEY: apiKey } })
+    : provider === "groq"
+    ? await GroqDriver.create({ ...common, config: GroqDriver.decodeConfig({ url: `${origin}/v1` }), environment: { GROQ_API_KEY: apiKey } })
     : provider === "cerebras"
     ? await CerebrasDriver.create({ ...common, config: CerebrasDriver.decodeConfig({ url: `${origin}/v1` }), environment: { CEREBRAS_API_KEY: apiKey } })
     : await (provider === "grok" ? GrokDriver : OpenAICompatDriver).create({
@@ -131,9 +134,9 @@ async function fixture(script: Script, provider: Provider = "openai-compat", api
     });
   const recorder = recordEvents(instance.adapter);
   const threadId = randomUUID();
-  const integrations: SendTurnInput["integrations"] = {
+  const integrations = {
     custom: { audit: { command: process.execPath, args: [helper, directory, origin], env: {} } },
-  };
+  } satisfies SendTurnInput["integrations"];
   cleanups.push(async () => {
     recorder.stop();
     await instance.dispose();
@@ -522,19 +525,22 @@ describe("optional built-in question compatibility", () => {
 
 describe("OpenAI-compatible computer images", () => {
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jBv0AAAAASUVORK5CYII=";
-  it.each(["localComputer", "browser"] as const)("delivers %s screenshots after tool results and preserves approval", async (source) => {
+  it.each([
+    ["openai-compat", "localComputer"], ["openai-compat", "browser"],
+    ["grok", "localComputer"], ["grok", "browser"],
+  ] as const)("%s delivers %s screenshots after tool results and preserves approval", async (provider, source) => {
     const prefix = source === "browser" ? "browser" : "computer";
     const f = await fixture((_body, response, round) => {
       if (round === 1) sse(response, [chunk({ tool_calls: [{ ...toolCall(), function: { ...toolCall().function, name: `${prefix}_write` } }] }, "tool_calls")]);
       else answer(response, "Inspected the fixture screenshot.");
-    });
+    }, provider);
     writeFileSync(join(f.directory, "mcp.mjs"), MCP_SCRIPT.replace(
       'text: "Stored " + args.name + "=" + args.value',
       `text: "Screenshot captured" }, { type: "image", mimeType: "image/png", data: ${JSON.stringify(png)}`,
     ));
     const imagePath = join(f.directory, "input.png");
     writeFileSync(imagePath, Buffer.from(png, "base64"));
-    await f.start({ integrations: { [source]: f.integrations!.custom!.audit }, images: [{ path: imagePath, mime: "image/png", bytes: Buffer.from(png, "base64").length }] });
+    await f.start({ model: provider === "grok" ? "grok-4.7" : "fixture-model", integrations: { [source]: f.integrations!.custom!.audit }, images: [{ path: imagePath, mime: "image/png", bytes: Buffer.from(png, "base64").length }] });
     await f.decide();
     expect(await f.completed()).toMatchObject({ ok: true });
     expect(f.effects()).toHaveLength(1);
@@ -549,6 +555,32 @@ describe("OpenAI-compatible computer images", () => {
       { type: "image_url", image_url: { url: `data:image/png;base64,${png}` } },
     ] });
     expect(f.instance.adapter.capabilities).toMatchObject({ computerMcp: true, localComputerMcp: true, browserMcp: true, nativeImageInput: true });
+  });
+
+  it.each([
+    ["grok", "grok-3-mini", "browser"],
+    ["groq", "llama-3.3-70b-versatile", "browser"],
+    ["groq", "llama-3.3-70b-versatile", "localComputer"],
+  ] as const)("%s %s keeps %s text tools and omits attachments and returned screenshots", async (provider, model, source) => {
+    const f = await fixture((_body, response, round) => round === 1
+      ? sse(response, [chunk({ tool_calls: [toolCall(source === "browser" ? "browser_write" : "computer_write")] }, "tool_calls")])
+      : answer(response, "Stored the receipt using text tools."), provider);
+    writeFileSync(join(f.directory, "mcp.mjs"), MCP_SCRIPT.replace(
+      'text: "Stored " + args.name + "=" + args.value',
+      `text: "Stored receipt" }, { type: "image", mimeType: "image/png", data: ${JSON.stringify(png)}`,
+    ));
+    const imagePath = join(f.directory, "input.png");
+    writeFileSync(imagePath, Buffer.from(png, "base64"));
+    await f.start({ model, integrations: { [source]: f.integrations.custom.audit },
+      images: [{ path: imagePath, mime: "image/png", bytes: Buffer.from(png, "base64").length }] });
+    await f.decide();
+    expect(await f.completed()).toMatchObject({ ok: true });
+    expect(f.effects()).toHaveLength(1);
+    expect(f.requests).toHaveLength(2);
+    expect(f.requests[0].messages.at(-1)?.content).toContain("cannot see images");
+    expect(f.requests[1].messages.at(-1)?.content).toContain("cannot see images");
+    expect(JSON.stringify(f.requests)).not.toContain("image_url");
+    expect(JSON.stringify(f.requests)).not.toContain(png);
   });
 
   it.each(["gpt-oss-120b", "qwen-3.8-27b"])("Cerebras %s refuses unadvertised browser and computer calls without sending input images", async (model) => {
@@ -1448,8 +1480,8 @@ describe("a turn with the person's Windows computer, the built-in browser and th
     ...more,
   });
 
-  it("sends at most 128 tools, ask_user and every agents tool among them", async () => {
-    const f = await fixture((_body, response) => answer(response));
+  it.each(["openai-compat", "grok"] as const)("%s sends at most 128 tools, ask_user and every agents tool among them", async (provider) => {
+    const f = await fixture((_body, response) => answer(response), provider);
     await f.start({ integrations: integrations(42) });
     expect(await f.completed()).toMatchObject({ ok: true });
     const names = f.requests[0].tools!.map((tool) => tool.function.name);

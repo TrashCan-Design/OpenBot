@@ -5,6 +5,7 @@ import type { spawnCli } from "../../procs.ts";
 import { errorReplyFailure, type ErrorReplyFailure } from "../engine-errors.ts";
 import type { AcpConfig } from "./core.ts";
 import type { AcpHost, AcpLink } from "./host.ts";
+import { AcpToolDeadlines, type AcpToolDeadline } from "./tool-deadlines.ts";
 
 export type AcpAskFinish = (
   behavior: string,
@@ -32,6 +33,8 @@ export interface AcpTurn {
   runningTools: Set<string>;
   unkeyedToolIds: string[];
   endedToolIds: Set<string>;
+  toolDeadlines?: AcpToolDeadlines;
+  toolTimeout?: string;
   interruptTimer: ReturnType<typeof setTimeout> | null;
   stopQuietWatch: (() => void) | null;
   flushAssistantText: () => void;
@@ -64,6 +67,43 @@ export interface AcpSession {
   launchModel?: string;
 }
 
+export function prepareTurnInterrupt(session: AcpSession, current: AcpTurn, actions: {
+  deadline?: (update: Record<string, unknown>) => AcpToolDeadline | null;
+  report(message: string): void;
+  stop(): void;
+  force(): void;
+}): () => void {
+  const interrupt = () => {
+    current.toolDeadlines?.close();
+    current.state.stopped = true;
+    for (const finish of Array.from(current.asks.values())) finish("cancel", "system");
+    if (!session.sessionId) return actions.stop();
+    session.acp.send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: session.sessionId } });
+    if (current.interruptTimer) clearTimeout(current.interruptTimer);
+    current.interruptTimer = setTimeout(() => {
+      current.state.cancelling = true;
+      actions.force();
+    }, 5_000);
+    current.interruptTimer.unref?.();
+  };
+  if (actions.deadline) current.toolDeadlines = new AcpToolDeadlines(actions.deadline, message => {
+    if (current.state.settled || session.current !== current) return;
+    current.toolTimeout = message;
+    actions.report(message);
+    interrupt();
+  });
+  return interrupt;
+}
+
+export function settleTurnState(current: AcpTurn): void {
+  current.state.settled = true;
+  current.toolDeadlines?.close();
+  current.acknowledge();
+  current.stopQuietWatch?.();
+  if (current.interruptTimer) clearTimeout(current.interruptTimer);
+  for (const finish of current.asks.values()) finish("cancel", "system");
+}
+
 /** A `tool_call` without a status is pending (ACP's default); a `tool_call_update` without one leaves the call as it was. */
 export function trackRunningTool(current: AcpTurn, update: { toolCallId?: unknown; status?: unknown }, defaultStatus?: "pending"): void {
   if (typeof update.toolCallId !== "string" || !update.toolCallId) return;
@@ -82,6 +122,10 @@ export interface AcpTurnEnd {
  * person's stop. A reply that is only a provider's error body fails the turn in plain words. Otherwise `end_turn` with
  * nothing to show is a lost turn: a provider may cut a reasoning-only stream and still answer end_turn. */
 export function endTurn(current: AcpTurn, ok: boolean, stopReason: string | null, ai: string): AcpTurnEnd {
+  if (current.toolTimeout) {
+    ok = false;
+    if (stopReason !== "stop_failed") stopReason = "tool_timeout";
+  }
   const ended = ok && stopReason === null;
   const errorReply = ended && !current.state.stopped && !current.state.repliedText ? errorReplyFailure(ai, current.state.text) : null;
   if (!errorReply) current.flushAssistantText();
