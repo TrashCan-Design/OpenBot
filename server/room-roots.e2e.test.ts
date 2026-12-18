@@ -90,6 +90,10 @@ async function scenario(test: (f: any) => Promise<void>, options: { fake?: Recor
       (plan[botId] ??= { script: [] }).script.push(...entries);
       writeFileSync(planPath, JSON.stringify(plan));
     };
+    const replaceScript = (botId: string, ...entries: unknown[]) => {
+      plan[botId] = { script: [] };
+      script(botId, ...entries);
+    };
     writeFileSync(planPath, JSON.stringify(plan));
 
     const room = async (name: string, memberIds: string[], defaultResponder: Responder) => {
@@ -127,7 +131,7 @@ async function scenario(test: (f: any) => Promise<void>, options: { fake?: Recor
     const ready = (name: string) => join(dataDir, `${name}.ready`);
     const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     try {
-      await test({ api, cli, bot, clive, dataDir, script, room, post, roomView, bots, db, roots, roomRoots, eventsOf, turns, turn, own, messages, chips, said, final,
+      await test({ api, cli, bot, clive, dataDir, script, replaceScript, room, post, roomView, bots, db, roots, roomRoots, eventsOf, turns, turn, own, messages, chips, said, final,
         gate, open, ready, settle, restart });
     } catch (error) {
       const summary = {
@@ -536,14 +540,19 @@ it("R7 a goal step the watchdog stops after it posted a credential card fails as
   const card = (await messages()).find((message) => message.kind === "secret")!;
   const step = f.roomRoots(room.threadId)[0];
   expect(step).toMatchObject({ status: "running", goalRunId: expect.any(String) });
+  f.replaceScript(f.clive.id, { key: "C-RETRY", match: ["R7S-GOAL"], reply: "R7S-RETRY: no coordination decision." });
   writeFileSync(join(f.dataDir, "stall-turns"), "now");
   try { await expect.poll(() => f.roomRoots(room.threadId)[0]?.status, { timeout: 20_000 }).toBe("failed"); } finally { rmSync(join(f.dataDir, "stall-turns"), { force: true }); }
   expect(f.roomRoots(room.threadId)[0]).toMatchObject({ id: step.id, status: "failed", outcome: "stalled", executions: 1 });
   expect(f.roomRoots(room.threadId)[0].cards).toBeUndefined();
   expect((await messages()).find((message) => message.id === card.id)?.secret).toMatchObject({ stopped: true });
-  // The run retries a stalled step once: that attempt ends without a decision, and so does the run.
   f.open("step");
-  await expect.poll(async () => (await messages()).find((message) => message.kind === "goal.run")?.goalRun?.status, { timeout: 30_000 }).not.toBe("working");
+  await expect.poll(async () => (await messages()).find((message) => message.kind === "goal.run")?.goalRun?.status, { timeout: 30_000 }).toBe("blocked");
+  expect(f.roomRoots(room.threadId).map((row: any) => [row.status, row.outcome, row.executions]))
+    .toEqual([["failed", "stalled", 1], ["completed", "done", 1]]);
+  expect(f.turns(f.clive.id).filter((record: any) => record.planKey !== "C-STEP").map((record: any) => record.planKey)).toEqual(["C-RETRY"]);
+  expect((await messages()).filter((message) => message.kind === "secret").map((message) => message.id)).toEqual([card.id]);
+  expect(await f.said(room.threadId, "R7S-LATE")).toBe(0);
   expect(nothingLive(f)).toEqual([]);
 }, { fake: { OMB_TEST_STALL_CLOCK: "1" } }), hostTimeout(60_000));
 
