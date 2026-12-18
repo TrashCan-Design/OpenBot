@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/state/store";
+import { desktopRequest } from "@/lib/desktop-request";
+import { usePageVisible } from "@/lib/page-visible";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
+import type { LocaleKey } from "@/locales";
 
 export interface SharedDesktopState {
   mode: "shared" | "per-bot";
@@ -19,54 +22,55 @@ export function SharedVpsStatusLine<T extends { ready: boolean; sharedDesktop?: 
   memoryBytes?: number;
   memoryHostBytes?: number;
   memoryDeferred?: boolean;
-  refresh: () => Promise<T>;
+  session?: string;
+  refresh: (signal: AbortSignal) => Promise<T>;
   onStatus: (status: T) => void;
   control: { owned: boolean; pending: boolean; position: number | null; take(): void; release(): void; cancel(): void };
 }) {
-  const [frame, setFrame] = useState<{ png: string; format: string; at: number; epoch?: number } | null>(null);
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState<LocaleKey | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const revision = useRef(0);
-  const frameRequest = useRef<AbortController | null>(null);
-  const callbacks = useRef(props);
-  callbacks.current = props;
+  const visible = usePageVisible();
+  const recovery = useRef<AbortController | null>(null);
   useEffect(() => {
     const generation = ++revision.current;
-    setFrame(null); setNote("");
-    if (!props.active) return;
+    const controller = new AbortController();
+    setNote(null); setConfirmStop(false); setRecovering(false);
+    if (!props.active || !visible) return;
+    const refresh = props.refresh, onStatus = props.onStatus;
     let checking = false;
     const tick = async () => {
       if (checking) return;
       checking = true;
       try {
-        const status = await callbacks.current.refresh();
-        if (revision.current !== generation) return;
-        callbacks.current.onStatus(status);
-      } catch (error) {
-        if (revision.current === generation) { setNote(error instanceof Error ? error.message : "Could not confirm desktop ownership"); }
+        const status = await desktopRequest(refresh, controller.signal, 10_000);
+        if (revision.current !== generation || controller.signal.aborted) return;
+        onStatus(status); setNote(null);
+      } catch {
+        if (revision.current === generation && !controller.signal.aborted) setNote("computer.shared.statusUnavailable");
       } finally { checking = false; }
     };
-    const interval = window.setInterval(() => void tick(), 2_000);
+    const interval = window.setInterval(() => void tick(), 5_000);
     return () => {
-      ++revision.current; window.clearInterval(interval); frameRequest.current?.abort();
+      ++revision.current; controller.abort(); window.clearInterval(interval); recovery.current?.abort();
     };
-  }, [props.active, props.botId]);
-  const observe = () => {
-    frameRequest.current?.abort();
-    const controller = new AbortController(), generation = revision.current;
-    frameRequest.current = controller; setNote("");
-    void api(`/api/bots/${props.botId}/computer/screenshot`, { method: "POST", body: "{}", signal: controller.signal }).then((body: { png?: string; format?: string; capturedAt?: number; epoch?: number }) => {
-      if (!controller.signal.aborted && revision.current === generation && body.png) setFrame({ png: body.png, format: body.format ?? "png", at: body.capturedAt ?? Date.now(), epoch: body.epoch });
-    }).catch((error: unknown) => { if (!controller.signal.aborted && revision.current === generation) setNote(error instanceof Error ? error.message : "The screen is unavailable"); });
-  };
+  }, [props.active, props.botId, props.session, visible]);
   const recover = () => {
-    if (!confirmStop || recovering) return;
-    setRecovering(true); setNote("");
-    void api(`/api/bots/${props.botId}/computer/recover`, { method: "POST", body: JSON.stringify({ confirmStop: true }) })
-      .then(async () => { setConfirmStop(false); callbacks.current.onStatus(await callbacks.current.refresh()); })
-      .catch((error: unknown) => setNote(error instanceof Error ? error.message : "Recovery failed; writes remain blocked"))
-      .finally(() => setRecovering(false));
+    if (!confirmStop || recovery.current) return;
+    const controller = new AbortController(), generation = revision.current;
+    const refresh = props.refresh, onStatus = props.onStatus;
+    recovery.current = controller;
+    setRecovering(true); setNote(null);
+    void desktopRequest(signal => api(`/api/bots/${props.botId}/computer/recover`, { method: "POST", body: JSON.stringify({ confirmStop: true }), signal }), controller.signal, 30_000)
+      .then(async () => {
+        if (controller.signal.aborted || revision.current !== generation) return;
+        setConfirmStop(false);
+        const status = await desktopRequest(refresh, controller.signal, 10_000);
+        if (!controller.signal.aborted && revision.current === generation) onStatus(status);
+      })
+      .catch(() => { if (!controller.signal.aborted && revision.current === generation) setNote("computer.shared.recoveryFailed"); })
+      .finally(() => { if (recovery.current === controller) { recovery.current = null; if (revision.current === generation) setRecovering(false); } });
   };
   if (!props.active) return null;
   const waiting = props.desktop?.waitingQueue ?? [];
@@ -82,14 +86,12 @@ export function SharedVpsStatusLine<T extends { ready: boolean; sharedDesktop?: 
       {waitingForControl && <span className="ml-2">Queued for control{position ? `: position ${position}` : ""}</span>}
       {waiting.length > 0 && <div className="mt-1">Waiting: {waiting.map(entry => entry.name).join(", ")}</div>}
       <div className="mt-2 flex flex-wrap gap-2">
-        <button type="button" className="rounded-lg bg-control px-3 py-2 text-ink" onClick={observe}>Observe</button>
-        {!owns && !waitingForControl && !props.desktop?.recovering && <button type="button" className="rounded-lg bg-control px-3 py-2 text-ink" onClick={props.control.take}>Request control</button>}
+        {!owns && !waitingForControl && !props.desktop?.recovering && <button type="button" className="rounded-lg bg-control px-3 py-2 text-ink" onClick={props.control.take}>{t("computer.takeControl")}</button>}
         {waitingForControl && <button type="button" className="rounded-lg bg-control px-3 py-2 text-ink" onClick={props.control.cancel}>Cancel request</button>}
         {owns && <button type="button" className="rounded-lg bg-control px-3 py-2 text-ink" onClick={props.control.release}>Release control</button>}
       </div>
       {props.desktop?.recovering && <div className="mt-2"><label><input type="checkbox" checked={confirmStop} onChange={event => setConfirmStop(event.target.checked)} /> Stop running work and unsaved app state; keep the existing container and files.</label><button type="button" disabled={!confirmStop || recovering} onClick={recover}>Stop and reconnect desktop</button></div>}
-      {frame && <><img className="mt-2 max-h-40 rounded-md" alt="Shared desktop, observed without control" src={`data:image/${frame.format};base64,${frame.png}`} /><div>Capture started at {new Date(frame.at).toLocaleTimeString()}. It may be stale. Epoch {frame.epoch ?? "unknown"}.</div></>}
-      {note && <div className="mt-1">{note}</div>}
+      {note && <div className="mt-1">{t(note)}</div>}
     </div>
   );
 }

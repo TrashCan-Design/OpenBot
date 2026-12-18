@@ -17,7 +17,7 @@ import { appMountFor, mcpStdioServer } from "../mcp-gate-config.ts";
 import { REMOTE_MCP_STARTUP_MS, remoteMcpSpec } from "../mcp-http.ts";
 import { compileToolSchema } from "../mcp-schema-validator.ts";
 import { fitToolList } from "../mcp-tool-schema.ts";
-import { listsComputerTool } from "../computer-tool-list.ts";
+import { DESKTOP_DISCOVERY, listsComputerTool } from "../computer-tool-list.ts";
 import { capToolList, shareToolBudget } from "../tool-count-limit.ts";
 import type { ToolSchemaProfile } from "../tool-schema-profile.ts";
 import { allowsTool, canUseMcpServer, parseToolScope, type ToolScope } from "../../shared/tool-scope.ts";
@@ -277,7 +277,7 @@ function omitBlankDefaults(builtInBrowser: boolean, tool: string, args: unknown)
 
 /** Under `schemaProfile` the model reads each tool's schema fitted to its provider; calls are still checked against the full one. */
 export async function mountChatTools(integrations: SendTurnInput["integrations"], signal: AbortSignal, computerUse = false, toolScope?: ToolScope, callTimeoutMs: number = DEFAULT_CALL_MS,
-  schemaProfile?: ToolSchemaProfile): Promise<ChatToolSession> {
+  schemaProfile?: ToolSchemaProfile, browserLookup = false): Promise<ChatToolSession> {
   const parsed = parseToolScope(toolScope);
   if (!parsed.ok) throw new Error(parsed.error);
   const scope = parsed.scope;
@@ -337,7 +337,8 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
       clients.push(client);
       started.set(name, client);
       const computer = descriptor === integrations?.localComputer;
-      const keeps = (tool: unknown) => !computer || !object(tool) || typeof tool.name !== "string" || listsComputerTool(tool.name, besideBrowser);
+      const keeps = (tool: unknown) => !computer || !object(tool) || typeof tool.name !== "string" ||
+        (listsComputerTool(tool.name, besideBrowser) && !(browserLookup && besideBrowser && !scope && DESKTOP_DISCOVERY.has(tool.name)));
       const include = (tool: unknown) => keeps(tool) && (scope === undefined || (object(tool) && typeof tool.name === "string"
         && ((searchable.has(name) && isDirectoryTool(tool.name)) || allowsTool(scope, { kind: "mcp", server: name, name: tool.name }))));
       const tools = await client.tools(signal, include, searchable.has(name) ? REMOTE_MCP_STARTUP_MS : STARTUP_MS, observers.get(name));

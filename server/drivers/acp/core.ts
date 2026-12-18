@@ -60,8 +60,9 @@ import { openQuestionRequest, questionRequestFor, type AcpQuestionRequest } from
 import { commandSummary, toolDetailPreview } from "../../tool-summary.ts";
 import { acpToolEndEvents } from "./tool-items.ts"; import { screenshotWasRequested } from "../../screenshot-request.ts";
 import { AcpHost } from "./host.ts";
+import type { AcpToolDeadline } from "./tool-deadlines.ts";
 import { decodeAcpConfig, type AcpConfig } from "./config.ts";
-import { endTurn, trackRunningTool, type AcpAskFinish, type AcpSession, type AcpTurn } from "./turn-state.ts";
+import { endTurn, trackRunningTool, prepareTurnInterrupt, settleTurnState, type AcpAskFinish, type AcpSession, type AcpTurn } from "./turn-state.ts";
 import { recoveryPromptFor } from "../../resume-recovery.ts";
 import { engineIdleMs, sessionIdlePolicy } from "../session-idle.ts";
 import { classifyError } from "../retry.ts";
@@ -195,6 +196,8 @@ export interface AcpSupport {
   };
   /** Bound provider-native tool payloads before writing diagnostic logs. */
   sanitizeToolPayload?: boolean;
+  /** A deadline for a provider's announced native operation, independent of other session traffic. */
+  toolDeadline?(update: Record<string, unknown>): AcpToolDeadline | null;
   /** Mutate the child env once the turn model is known; catalog refresh and snapshot see only `transformEnv`. */
   applyTurnEnv?(
     env: Record<string, string | undefined>,
@@ -377,6 +380,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const session = sessions.get(threadId);
         if (!session || session.closing) return;
         session.closing = true;
+        session.current?.toolDeadlines?.close();
         if (session.idleTimer) clearTimeout(session.idleTimer);
         appendNative(threadId, { dir: "out", source: SOURCE, msg: { close: why } });
         sessions.delete(threadId);
@@ -580,11 +584,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       const settle = (threadId: string, session: AcpSession, ok: boolean, stopReason: string | null) => {
         const current = session.current;
         if (!current || current.state.settled) return;
-        current.state.settled = true;
-        current.acknowledge();
-        current.stopQuietWatch?.();
-        if (current.interruptTimer) clearTimeout(current.interruptTimer);
-        for (const finish of current.asks.values()) finish("cancel", "system");
+        settleTurnState(current);
         session.acp.failAll(new Error("turn settled"));
       // Detach before the final events: a listener may start the next turn synchronously.
         session.current = null;
@@ -864,6 +864,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           }
           if (!current || !current.state.promptSent) return;
           const u = p.update ?? {};
+          current.toolDeadlines?.update(u);
           const finished = u.status === "completed" || u.status === "failed";
           const toolEnded = (itemId: string | undefined) => {
             current.state.producedItem = true;
@@ -1179,21 +1180,12 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           receiveModelVariants,
         };
 
-        const interrupt = () => {
-          state.stopped = true;
-          for (const finish of Array.from(current.asks.values())) finish("cancel", "system");
-          if (session.sessionId) {
-            session.acp.send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: session.sessionId } });
-            if (current.interruptTimer) clearTimeout(current.interruptTimer);
-            current.interruptTimer = setTimeout(() => {
-              state.cancelling = true;
-              void endUncancelled(threadId, session).then((ended) => settle(threadId, session, ended, ended ? "cancelled" : "stop_failed"));
-            }, 5_000);
-            current.interruptTimer.unref?.();
-          } else {
-            closeSession(threadId, "stop");
-          }
-        };
+        const interrupt = prepareTurnInterrupt(session, current, {
+          deadline: support.toolDeadline,
+          report: message => emit({ ...base(threadId, turnId), type: "runtime.error", message, stalled: true }),
+          stop: () => closeSession(threadId, "stop"),
+          force: () => { void endUncancelled(threadId, session).then(ended => settle(threadId, session, ended, ended ? "cancelled" : "stop_failed")); },
+        });
         active.set(threadId, { stop: () => { state.stopped = true; closeSession(threadId, "stop"); }, interrupt, turnId, asks });
         if (retryOf === undefined) emit({ ...base(threadId, turnId), type: "turn.started" });
         session.current = current;

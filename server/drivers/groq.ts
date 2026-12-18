@@ -89,7 +89,7 @@ export const GroqDriver: ProviderDriver<GroqConfig> = {
     return createOpenAIChatRuntime({
       input, driverKind: "groq", apiKey, apiUrl: config.url,
       tools: config.tools, models: () => catalog, refreshModels, reasoning: true,
-      reasoningReplayField: "reasoning", computerUse: false, imageInput: () => false,
+      reasoningReplayField: "reasoning", computerUse: true, imageInput: false,
       requestBody: (model, messages, stream) => ({ model, messages, stream }),
       httpErrorLabel: "Groq",
       missingKeyError: "Save a Groq API key in Settings → API keys, or set GROQ_API_KEY.",

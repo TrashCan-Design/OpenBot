@@ -70,4 +70,74 @@ describe("Windows killCliTree", () => {
 
     await expect(killCliTree(child(), 10)).resolves.toBe(false);
   });
+
+  it("waits for taskkill completion when the root exits first", async () => {
+    const proc = child();
+    let complete!: (error: Error | null) => void;
+    mocks.execFile.mockImplementation((_file, _args, _options, callback) => { complete = callback; return {}; });
+    const finished = vi.fn();
+    const stop = killCliTree(proc).then(finished);
+    Object.assign(proc, { exitCode: 0 });
+    proc.emit("exit", 0, null);
+    proc.emit("close", 0, null);
+    await Promise.resolve();
+    expect(finished).not.toHaveBeenCalled();
+    complete(null);
+    await stop;
+    expect(finished).toHaveBeenCalledWith(true);
+    expect(mocks.execFile.mock.calls[0]?.[1]).toEqual(["/PID", "12345", "/T", "/F"]);
+  });
+
+  it("retains failed tree cleanup after root exit without retrying the retired PID", async () => {
+    const proc = child();
+    mocks.execFile.mockImplementation((_file, _args, _options, callback) => {
+      queueMicrotask(() => {
+        Object.assign(proc, { exitCode: 0 });
+        proc.emit("exit", 0, null);
+        callback(new Error("partial taskkill"), "", "");
+      });
+      return {};
+    });
+    await expect(killCliTree(proc)).resolves.toBe(false);
+    await expect(killCliTree(proc)).resolves.toBe(false);
+    expect(mocks.execFile).toHaveBeenCalledTimes(1);
+    expect(proc.kill).not.toHaveBeenCalled();
+  });
+
+  it("does not report a root-only fallback as successful tree cleanup", async () => {
+    const proc = child();
+    vi.mocked(proc.kill).mockImplementation(() => { Object.assign(proc, { exitCode: 0 }); proc.emit("exit", 0, null); return true; });
+    mocks.execFile.mockImplementation((_file, _args, _options, callback) => {
+      queueMicrotask(() => callback(new Error("taskkill unavailable"), "", ""));
+      return {};
+    });
+    await expect(killCliTree(proc)).resolves.toBe(false);
+    expect(proc.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not taskkill an already exited root or invalid PID", async () => {
+    for (const pid of [1, process.pid, -1, 1.5]) {
+      await expect(killCliTree(Object.assign(child(), { pid }))).resolves.toBe(false);
+    }
+    await expect(killCliTree(Object.assign(child(), { exitCode: 0 }))).resolves.toBe(true);
+    expect(mocks.execFile).not.toHaveBeenCalled();
+  });
+
+
+  it("shares concurrent attempts and retries failure only while the root remains live", async () => {
+    const proc = child();
+    let complete!: (error: Error | null) => void;
+    mocks.execFile.mockImplementation((_file, _args, _options, callback) => { complete = callback; return {}; });
+    const first = killCliTree(proc);
+    expect(killCliTree(proc)).toBe(first);
+    complete(new Error("denied"));
+    await expect(first).resolves.toBe(false);
+    const second = killCliTree(proc);
+    expect(second).not.toBe(first);
+    Object.assign(proc, { exitCode: 0 });
+    complete(null);
+    await expect(second).resolves.toBe(true);
+    expect(mocks.execFile).toHaveBeenCalledTimes(2);
+  });
+
 });

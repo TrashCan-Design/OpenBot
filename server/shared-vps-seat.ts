@@ -2,7 +2,7 @@ import { SharedVpsJournal } from "./shared-vps-journal.ts";
 import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import type { ComputerControl } from "./computer-control.ts";
-import { sharedAliasFromResource, sharedVpsControlKey, sharedVpsResource } from "./shared-vps.ts";
+import { describeSharedDesktop, sharedAliasFromResource, sharedVpsControlKey, sharedVpsResource } from "./shared-vps.ts";
 import { TurnResources, type TurnOwner } from "./turn-resources.ts";
 
 const TAKE_TIMEOUT_MS = 120_000;
@@ -13,7 +13,7 @@ type Seat = { operationId: string; owner: TurnOwner; session: string; confirmed:
 /** Shared VPS person control participates in the same FIFO desktop queue as bot turns. */
 export class SharedVpsSeat {
   private readonly seats = new Map<string, Seat>();
-  private readonly waitRequests = new Map<string, number>();
+  private readonly waitRequests = new Map<string, { session: string; cancel: AbortController; count: number }>();
   private readonly responses = new Map<string, number>();
   private readonly journal: SharedVpsJournal;
   private readonly draining = new Set<string>();
@@ -77,7 +77,10 @@ export class SharedVpsSeat {
     const owner = this.owner(alias, lease, session);
     const requestKey = this.requestKey(alias, lease, session);
     const deadline = Date.now() + TAKE_TIMEOUT_MS;
-    this.waitRequests.set(requestKey, (this.waitRequests.get(requestKey) ?? 0) + 1);
+    const request = this.waitRequests.get(requestKey) ?? { session, cancel: new AbortController(), count: 0 };
+    request.count++;
+    this.waitRequests.set(requestKey, request);
+    signal = signal ? AbortSignal.any([signal, request.cancel.signal]) : request.cancel.signal;
     this.resources.startWaiting(resource, owner);
     // Release only a claim this attempt made and did not keep. Another take of this lease matches by id, not by this object.
     let releaseClaim = false;
@@ -106,18 +109,11 @@ export class SharedVpsSeat {
             return { held: true, owned: true, acquired: acquired.acquired };
           }
         }
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(done, 100);
-          const aborted = () => { clearTimeout(timer); done(); };
-          function done() { signal?.removeEventListener("abort", aborted); resolve(); }
-          signal?.addEventListener("abort", aborted, { once: true });
-        });
+        await this.resources.waitForRelease(resource, signal);
       }
       throw Object.assign(new Error(signal?.aborted ? "Desktop control request cancelled" : "Timed out waiting for the shared desktop"), { status: signal?.aborted ? 499 : 409 });
     } finally {
-      const requests = (this.waitRequests.get(requestKey) ?? 1) - 1;
-      if (requests) this.waitRequests.set(requestKey, requests);
-      else {
+      if (--request.count === 0) {
         this.waitRequests.delete(requestKey);
         this.resources.stopWaiting(resource, owner);
       }
@@ -151,6 +147,7 @@ export class SharedVpsSeat {
     }
     if (action === "release") {
       if (!lease) return { status: 400, body: { error: "Shared desktop release requires its control lease" } };
+      this.waitRequests.get(this.requestKey(alias, lease, session))?.cancel.abort();
       const released = this.release(alias, lease, session);
       return { status: 200, body: { ...this.control.snapshot(key), released } };
     }
@@ -190,7 +187,7 @@ export class SharedVpsSeat {
       if (this.pending(alias) === 0) this.finishDrain(alias);
     };
     const closing = this.onRelease(alias);
-    if (closing && typeof closing.then === "function") void Promise.resolve(closing).finally(finish).catch(() => {});
+    if (closing && typeof closing.then === "function") void Promise.resolve(closing).then(finish).catch(() => { if (this.seats.get(alias) === seat) this.block(alias); });
     else finish();
     return true;
   }
@@ -210,11 +207,13 @@ export class SharedVpsSeat {
   version(alias: string): number { return this.epoch.get(alias) ?? 0; }
 
   /** A successful desktop look is remembered per owner; another owner's look does not replace it. */
-  note(alias: string, owner: string, epoch = this.version(alias)): void {
-    if (epoch !== this.version(alias) || this.recovering(alias)) return;
+  note(alias: string, owner: string, epoch = this.version(alias)): string | undefined {
+    if (epoch !== this.version(alias) || this.recovering(alias) || this.currentOwner(alias) !== owner) return;
     let owners = this.seen.get(alias);
     if (!owners) this.seen.set(alias, owners = new Map());
+    const first = owners.get(owner) !== epoch;
     owners.set(owner, epoch);
+    if (first && epoch > 1) return "Shared desktop handed over. Use this fresh screen, discard earlier window references and coordinates, and check the result before continuing.";
   }
 
   finish(alias: string, owner: string, id: string): void {
@@ -240,6 +239,7 @@ export class SharedVpsSeat {
   }
 
   releaseSession(sessionId: string): void {
+    for (const request of this.waitRequests.values()) if (request.session === sessionId) request.cancel.abort();
     for (const [alias, seat] of this.seats) {
       if (seat.session === sessionId) this.release(alias, seat.owner.generation, sessionId);
     }
@@ -248,6 +248,21 @@ export class SharedVpsSeat {
   /** What an observer may read. It does not take, renew, or queue for control. */
   recovering(alias: string): boolean {
     return this.draining.has(alias) || this.resources.owns(sharedVpsResource(alias), this.recoveryOwner(alias));
+  }
+
+  snapshot(alias: string | null, botFor: (owner: TurnOwner) => { id: string; name: string } | null) {
+    const resource = alias ? sharedVpsResource(alias) : "";
+    return describeSharedDesktop({
+      alias,
+      botFor: owner => {
+        const bot = botFor(owner);
+        return bot ? { id: bot.id, name: bot.name } : null;
+      },
+      holder: alias ? this.resources.holder(resource) ?? null : null,
+      waiting: alias ? this.resources.waiting(resource) : [],
+      personControls: alias ? this.control.snapshot(sharedVpsControlKey(alias)).held : false,
+      recovering: alias ? this.recovering(alias) : false,
+    });
   }
 
   frame(alias: string): { epoch: number; inputPermitted: false; recovering: boolean; controller: "person" | "bot" | null } {
@@ -303,6 +318,7 @@ export class SharedVpsSeat {
   }
 
   close(): void {
+    for (const request of this.waitRequests.values()) request.cancel.abort();
     for (const alias of this.seats.keys()) this.release(alias);
   }
 }

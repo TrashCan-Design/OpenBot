@@ -16,10 +16,20 @@ const states = new Map<string, ThreadBrowserState>();
 const notices = new Map<string, { notice: BrowserFallbackNotice; consumed: boolean }>();
 const retained = new Map<string, number>();
 const EXPLICIT_CHROME = /\b(?:use|with|in|via|open\s+in|switch\s+to)\s+(?:google\s+)?chrome\b/i;
-const NEEDS_GUI = /\b(?:qutebrowser|gui\s*browser|open\s+gui|log\s*in|sign\s*in|sign\s*up|2fa|otp|captcha|checkout|buy|purchase|book|reserve|fill\s+(?:out|in)|interact|upload|attach|submit\s+form|show\s+me|open\s+(?:it|on\s+screen|desktop)|drag\s+and\s+drop)\b/i;
+const EXPLICIT_FIREFOX = /\b(?:use|with|in|via|open(?:\s+in)?|switch\s+to|launch|start)\s+(?:mozilla\s+)?firefox\b/i;
+const NEEDS_GUI = /\b(?:qutebrowser|firefox|gui\s*browser|open\s+gui|log\s*in|sign\s*in|sign\s*up|2fa|otp|captcha|checkout|buy|purchase|book|reserve|fill\s+(?:out|in)|interact|upload|attach|submit|show\s+me|open\s+(?:it|on\s+screen|desktop)|search|click|type|press|select|check|uncheck|toggle|scroll|hover|drag|download|accept|send|post|delete|remove|update|edit)\b/i;
+const READ_ONLY = /^\s*(?:please\s+)?(?:read|summari[sz]e|extract)\b/i;
+
+export function supportsObscuraRead(promptText: string): boolean {
+  return READ_ONLY.test(promptText) && !NEEDS_GUI.test(promptText);
+}
 
 export function explicitlySelectsChrome(promptText: string): boolean {
   return process.env.OPENBOT_BROWSER_ENGINE === "chrome" || EXPLICIT_CHROME.test(promptText);
+}
+
+export function explicitlySelectsFirefox(promptText: string): boolean {
+  return EXPLICIT_FIREFOX.test(promptText);
 }
 
 export function evictThreadStates(now = Date.now()): void {
@@ -69,8 +79,10 @@ export function resolveIntelligentBackend(input: {
     return setState(input.threadId, "chrome", state?.quteFailures ?? 0, true);
   }
   if (state?.pinned) return state.backend;
-  const backend = input.hasActiveViewer || NEEDS_GUI.test(input.promptText) || !input.obscuraAvailable ? "qutebrowser" : "obscura";
-  return setState(input.threadId, backend, state?.quteFailures ?? 0, backend === "qutebrowser");
+  const needsGui = input.hasActiveViewer || NEEDS_GUI.test(input.promptText);
+  const keepReadSession = !input.promptText.trim() && state?.backend === "obscura";
+  const backend = !needsGui && input.obscuraAvailable && (keepReadSession || !input.quteAvailable && supportsObscuraRead(input.promptText)) ? "obscura" : "qutebrowser";
+  return setState(input.threadId, backend, state?.quteFailures ?? 0, backend === "qutebrowser" && needsGui);
 }
 
 export function recordQutebrowserOutcome(threadId: string, ok: boolean): BrowserBackend {

@@ -17,6 +17,7 @@ export function createServerSupervisor({
   let attempts = 0;
   let timer = null;
   let shutdownPromise = null;
+  let recoveryPromise = null;
 
   const isCurrent = (proc) => !stopped && current === proc;
 
@@ -35,26 +36,33 @@ export function createServerSupervisor({
     }
     const delay = retryDelaysMs[attempts++];
     log(`server recovery attempt ${attempts}/${retryDelaysMs.length} in ${delay}ms`);
-    timer = setTimeout(async () => {
-      timer = null;
-      if (stopped || paused) return;
-      let result;
-      try {
-        result = await restart();
-      } catch (error) {
-        log(`server recovery failed: ${error?.message ?? error}`);
-        // A thrown start with a still-owned child is not permission to fork a sibling.
-        result = { abort: current !== null };
-      }
-      if (stopped || paused) {
-        if (result?.proc) void stop(result.proc);
-        return;
-      }
-      if (result?.proc && ready(result.proc)) return;
-      if (result?.abort) onExhausted();
-      else schedule();
+    timer = setTimeout(() => {
+      recoveryPromise = recover().catch((error) => {
+        log(`server cleanup failed: ${error?.message ?? error}`);
+        return false;
+      });
     }, delay);
     timer.unref?.();
+  }
+
+  async function recover() {
+    timer = null;
+    if (stopped || paused) return;
+    let result;
+    try {
+      result = await restart();
+    } catch (error) {
+      log(`server recovery failed: ${error?.message ?? error}`);
+      // A thrown start with a still-owned child is not permission to fork a sibling.
+      result = { abort: current !== null };
+    }
+    if (stopped || paused) {
+      if (result?.proc) return stop(result.proc);
+      return true;
+    }
+    if (result?.proc && ready(result.proc)) return;
+    if (result?.abort) onExhausted();
+    else schedule();
   }
 
   function watch(proc) {
@@ -93,7 +101,9 @@ export function createServerSupervisor({
     current = null;
     readySince = null;
     onUnavailable();
-    shutdownPromise = Promise.resolve(stop(proc));
+    const cleanup = Promise.resolve(stop(proc));
+    shutdownPromise = Promise.all([cleanup, recoveryPromise]).then(([stoppedChild, stoppedReplacement]) =>
+      stoppedChild !== false && stoppedReplacement !== false);
     return shutdownPromise;
   }
 

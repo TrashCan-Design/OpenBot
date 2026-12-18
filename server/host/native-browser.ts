@@ -14,7 +14,7 @@ import { createObscuraSession, resolveObscuraBinary, obscuraProcessEnv, purgeObs
 import { nativeAuthBotDirectory, type NativeProfileAclTools } from "../browser/native-state.ts";
 import { browserEgress } from "../browser/egress/registry.ts";
 import { openQutebrowserExportTransport } from "../browser-dual-transport.ts";
-import { IMAGE, OPENBOT_IMAGE_LAYER_LABEL, dockerSecurityIsHardened, imageLabelsMatch, containerOwnershipLabelsMatch, qutebrowserProfileMount, perBotLocalVmTarget, containerComputerAction, containerComputerStatus, type CommandRunner, type ContainerComputerStatus, type LocalVmTarget, type Runtime } from "../container-computer.ts";
+import { IMAGE, IMAGE_LAYER_VERSION, OPENBOT_IMAGE_LAYER_LABEL, dockerSecurityIsHardened, imageLabelsMatch, containerOwnershipLabelsMatch, qutebrowserProfileMount, perBotLocalVmTarget, containerComputerAction, containerComputerStatus, type CommandRunner, type ContainerComputerStatus, type LocalVmTarget, type Runtime } from "../container-computer.ts";
 import { OPENBOT_VPS_CONTAINER_LABEL, OPENBOT_VPS_MANAGED_LABEL, vpsContainerName, vpsDockerArgs, vpsComputerAction } from "../vps-computer.ts";
 import { vpsBrowserProfileMount, purgeGuestBrowserProfileProgram, discoverGuestBrowserProfilesProgram, retainedBrowserProfilesExist, readNativeProfileBinding, saveNativeProfileBinding, type NativeProfileBinding } from "../vps-browser-profile.ts";
 import { DATA_DIR, vpsSshAlias, type AppConfig } from "../config.ts";
@@ -126,7 +126,7 @@ interface GuestInspection {
 export function nativeGuestIsSafe(detail: GuestInspection | undefined, image: GuestInspection | undefined, context: DualBrowserContext, target?: LocalVmTarget, remoteProfile?: { source: string; destination: string }, allowStopped = false): boolean {
   const labels = detail?.Config?.Labels, mount = target ? qutebrowserProfileMount(context.botId, context.dataDir) : remoteProfile;
   if (!mount) return false;
-  if (!detail?.Id || !/^(?:sha256:)?[a-f0-9]{64}$/.test(detail.Id) || typeof detail.State?.Running !== "boolean" || !allowStopped && !detail.State.Running || !image?.Id || !/^(?:sha256:)?[a-f0-9]{64}$/.test(image.Id) || detail.Image !== image.Id || !imageLabelsMatch(image.Config?.Labels) || !imageLabelsMatch(labels) || labels?.[OPENBOT_IMAGE_LAYER_LABEL] !== "8") return false;
+  if (!detail?.Id || !/^(?:sha256:)?[a-f0-9]{64}$/.test(detail.Id) || typeof detail.State?.Running !== "boolean" || !allowStopped && !detail.State.Running || !image?.Id || !/^(?:sha256:)?[a-f0-9]{64}$/.test(image.Id) || detail.Image !== image.Id || !imageLabelsMatch(image.Config?.Labels) || !imageLabelsMatch(labels) || labels?.[OPENBOT_IMAGE_LAYER_LABEL] !== IMAGE_LAYER_VERSION) return false;
   if (!dockerSecurityIsHardened(detail.HostConfig, { restartPolicy: "any" }) || detail.HostConfig?.Binds?.length || detail.HostConfig?.VolumesFrom?.length || Object.keys(detail.HostConfig?.PortBindings ?? {}).length) return false;
   if (!["default", "bridge"].includes(detail.HostConfig?.NetworkMode ?? "")) return false;
   if (detail.HostConfig?.PublishAllPorts || Object.values(detail.NetworkSettings?.Ports ?? {}).some(bindings => bindings?.length) || Object.keys(detail.NetworkSettings?.Networks ?? {}).length !== 1 || !detail.NetworkSettings?.Networks?.bridge) return false;

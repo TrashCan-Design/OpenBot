@@ -100,7 +100,16 @@ describe("connecting to a desktop", () => {
   it("a viewer the server refuses is unreachable, not a hang", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 409 })));
     await expect(connectDesktop(document.createElement("div"), "local/shared", { signal: new AbortController().signal, events: events() }))
-      .rejects.toBeInstanceOf(DesktopUnreachable);
+      .rejects.toMatchObject({ stage: "metadata", status: 409 });
+  });
+
+  it("reports only the failed setup stage and HTTP status", async () => {
+    const fetch = vi.fn(async () => new Response("private-server-diagnostic", { status: 502 }));
+    vi.stubGlobal("fetch", fetch);
+    const result = connectDesktop(document.createElement("div"), "vps/scout", { signal: new AbortController().signal, events: events() });
+    await expect(result).rejects.toBeInstanceOf(DesktopUnreachable);
+    await expect(result).rejects.toMatchObject({ stage: "join", status: 502, message: "desktop unreachable" });
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it("a desktop that never answers is given up after 15 seconds, and says so once", async () => {
@@ -110,6 +119,8 @@ describe("connecting to a desktop", () => {
     await vi.advanceTimersByTimeAsync(15_000);
     expect(clients[0]!.disconnected).toBe(1);
     expect(on.disconnected).toHaveBeenCalledTimes(1);
+    clients[0]!.emit("connect");
+    expect(on.connected).not.toHaveBeenCalled();
   });
 
   it("goes quiet once the viewer has left", async () => {

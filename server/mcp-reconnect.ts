@@ -50,12 +50,7 @@ export class ReconnectingMcp extends EventEmitter implements McpProcess {
     this.stop = options.stop ?? killCliTree;
     const input = createInterface({ input: this.stdin, crlfDelay: Infinity });
     input.on("line", line => this.send(line));
-    input.on("close", () => {
-      this.ending = true;
-      clearTimeout(this.retryTimer);
-      if (this.child) this.child.stdin.end();
-      else this.finish(0);
-    });
+    input.on("close", () => { this.kill(); });
     this.connect(false);
   }
 
@@ -135,6 +130,7 @@ export class ReconnectingMcp extends EventEmitter implements McpProcess {
       this.stdout.write(line + "\n");
     });
     child.on("error", error => { if (!this.ended) this.stderr.write(`VPS desktop transport: ${error.message}\n`); });
+    child.once("exit", () => { if (this.child === child) this.stopChild(child); });
     child.on("close", async (code, signal) => {
       if (this.child !== child) return;
       child.stderr.unpipe(this.stderr);

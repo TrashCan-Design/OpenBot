@@ -226,6 +226,14 @@ describe("Chat MCP session", () => {
     expect(calls).toEqual([dropped ? {} : { url: " " }, { url: "https://example.com" }]);
   });
 
+  it("keeps fresh observations and browser tools while hiding redundant desktop enumeration on web lookups", async () => {
+    const computer = fixture(`if (message.method === "tools/list") { reply(message, {tools:["list_apps","list_windows","get_desktop_state","get_window_state"].map(name => ({name,inputSchema:schema}))}); continue; }`);
+    const browser = fixture(`if (message.method === "tools/list") { reply(message, {tools:[{name:"agent_browser_read",inputSchema:schema}]}); continue; }`);
+    const session = await mountChatTools({ localComputer: computer.server, browser: browser.server }, computer.controller.signal, true, undefined, undefined, undefined, true);
+    sessions.push(session);
+    expect(session.definitions.map(tool => tool.function.name)).toEqual(["computer_get_desktop_state", "computer_get_window_state", "browser_agent_browser_read"]);
+  });
+
   it("shows a model behind Moonshot each schema fitted to its limit, and still checks calls against the full one", async () => {
     const full = wideSchema(110);
     const f = fixture("", full);

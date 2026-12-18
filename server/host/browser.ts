@@ -49,7 +49,7 @@ import { launchSettingsKey } from "../browser-launch-key.ts";
 import { NativeBrowserEscalationError } from "../browser/obscura.ts";
 import { qutebrowserRuntimeSpec } from "./native-browser.ts";
 import { deleteBrowserAuthVault, browserAuthVaultBotDirectory } from "../browser/auth-vault.ts";
-import { explicitlySelectsChrome } from "../browser-dual-routing.ts";
+import { explicitlySelectsChrome, explicitlySelectsFirefox } from "../browser-dual-routing.ts";
 import { browserRecipientDataDir, browserRoutingKey } from "../browser-profile-scope.ts";
 export { createNativeBrowserProvider, provisionNativeProfileGuest } from "./native-browser.ts";
 export { createNativeDesktopAdmission, personHoldsDesktopSeat } from "./native-browser-admission.ts";
@@ -441,6 +441,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     };
   }
   async function browserIntegration(botId: string, profile: string | undefined, turn?: { threadId: string; generation: string }, audience = browserAudience(turn?.threadId), options?: { threadId?: string; promptText?: string }) {
+    if (browserEngineKind(cfg) === "dual" && explicitlySelectsFirefox(options?.promptText ?? "")) return null;
     const profileTarget = profile && profile !== "guest" ? browserProfilePartitionTarget(cfg, profile) : null;
     const partitionId = profile === "guest" ? "guest" : (profileTarget?.partitionId ?? "");
     const browserProfileId = profileTarget?.profileId ?? profile;

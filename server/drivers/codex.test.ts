@@ -1697,6 +1697,56 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     expect(seen.env.OMB_VM_TOKEN).toBe("vm-secret");
   });
 
+  it.each([undefined, "existing-thread"])("stops before a prompt when the computer mount is absent on startup (%s)", async (resumeCursor) => {
+    const dump = join(scratch, "missing-computer.json"); process.env.FAKE_CODEX_DUMP = dump;
+    await create({ environment: { FAKE_CODEX_MCP_CONFIG: "{}" } });
+    await instance.adapter.sendTurn({ threadId: "missing-computer", text: "Use the desktop", resumeCursor,
+      integrations: { localComputer: { command: process.execPath, args: ["/fixture/computer.mjs"], env: {} } } });
+    expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(recorder.events).toContainEqual(expect.objectContaining({ type: "runtime.error", message: expect.stringContaining("did not register this bot's computer tools") }));
+    const seen = existsSync(dump) ? JSON.parse(readFileSync(dump, "utf8")) : { calls: [] };
+    expect(seen.calls.some((call: { method: string }) => call.method === "turn/start")).toBe(false);
+  });
+
+  it.each(["happy", "mcp-failure-hangs"])("reports computer MCP startup failure immediately before sending the prompt (%s)", async (mode) => {
+    const dump = join(scratch, "failed-computer.json"); process.env.FAKE_CODEX_DUMP = dump;
+    await create({ mode, environment: { FAKE_CODEX_MCP_FAILED: "computer" } });
+    await instance.adapter.sendTurn({ threadId: "failed-computer", text: "Use the desktop",
+      integrations: { localComputer: { command: process.execPath, args: ["/fixture/computer.mjs"], env: {} } } });
+    expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(recorder.events).toContainEqual(expect.objectContaining({ type: "runtime.error", message: expect.stringContaining("couldn't connect to this bot's computer tools") }));
+    expect(JSON.parse(readFileSync(dump, "utf8")).calls.some((call: { method: string }) => call.method === "turn/start")).toBe(false);
+  });
+
+  it("registers only selected computer tools through the real stdio gate", async () => {
+    const dump = join(scratch, "scoped-computer.json"); process.env.FAKE_CODEX_DUMP = dump;
+    const tools = join(scratch, "computer-tools.json");
+    writeFileSync(tools, JSON.stringify(["click", "type_text"].map(name => ({ name, inputSchema: { type: "object", properties: {} } }))));
+    await create({ environment: { FAKE_CODEX_MCP_START: "1", FAKE_CODEX_MCP_OVERRIDES: "1" } });
+    await instance.adapter.sendTurn({ threadId: "scoped-computer", text: "Use the desktop", toolScope: { allow: ["native:*", "mcp:computer:click"] },
+      integrations: { localComputer: { command: process.execPath, args: [join(dirname(FAKE_CLI), "fake-mcp-server.ts")], env: { FAKE_MCP_TOOLS_FILE: tools }, scope: "local-computer" } } });
+    expect(await recorder.until(event => event.type === "turn.completed"), JSON.stringify(recorder.events)).toMatchObject({ ok: true });
+    expect(JSON.parse(readFileSync(dump, "utf8")).mcpStartup.computer).toEqual({ status: "ready", tools: ["click"] });
+  });
+
+  it("avoids native inline and CLI MCP name collisions while retaining logical computer tool scope", async () => {
+    const dump = join(scratch, "colliding-computer.json"); process.env.FAKE_CODEX_DUMP = dump;
+    mkdirSync(join(scratch, ".codex"));
+    writeFileSync(join(scratch, ".codex/config.toml"), 'mcp_servers = { computer = { url = "https://native.example.test" } }');
+    await create({ cli: `${FAKE_CLI} -c 'mcp_servers.computer_openmausbot.url="https://cli.example.test"'`,
+      environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_OVERRIDES: "1" } });
+    await instance.adapter.sendTurn({ threadId: "colliding-computer", text: "Use the desktop", toolScope: { allow: ["native:*", "mcp:computer:click"] },
+      integrations: { localComputer: { command: process.execPath, args: ["/fixture/computer.mjs"], env: {} } } });
+    expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: true });
+    const seen = JSON.parse(readFileSync(dump, "utf8"));
+    expect(seen.argv).toContain("mcp_servers.computer_openmausbot2.startup_timeout_sec=45");
+    expect(seen.argv).toContain("mcp_servers.computer.enabled=false");
+    expect(seen.argv).toContain("mcp_servers.computer_openmausbot.enabled=false");
+    expect(seen.argv.some((arg: string) => arg.startsWith("mcp_servers.computer_openmausbot2.command="))).toBe(true);
+    const gate = Object.entries(seen.env).find(([name]) => name.startsWith("OMB_GATE_CONFIG_"));
+    expect(JSON.parse(String(gate?.[1]))).toMatchObject({ OMB_GATE_NAME: "computer", OMB_GATE_TOOL_SCOPE: JSON.stringify({ allow: ["native:*", "mcp:computer:click"] }) });
+  });
+
   it("sends the local provider when the picker id is custom-encoded", async () => {
     await create({ environment: { UNSLOTH_STUDIO_AUTH_TOKEN: "unsloth-secret" } });
     const dump = join(scratch, "dump.json");

@@ -32,6 +32,7 @@ export class LocalizedPanelError extends Error {
     readonly key: LocaleKey,
     readonly problem?: string | null,
     readonly fallbackKey?: LocaleKey,
+    readonly params?: () => Record<string, string | number>,
   ) {
     super(key);
   }
@@ -39,7 +40,7 @@ export class LocalizedPanelError extends Error {
 
 export function panelErrorText(error: Error | string | null): string | null {
   if (error instanceof LocalizedPanelError) {
-    return t(error.key, error.fallbackKey ? { problem: localizeComputerProblem(error.problem) ?? t(error.fallbackKey) } : undefined);
+    return t(error.key, error.params?.() ?? (error.fallbackKey ? { problem: localizeComputerProblem(error.problem) ?? t(error.fallbackKey) } : undefined));
   }
   return localizeComputerProblem(error instanceof Error ? error.message : error);
 }

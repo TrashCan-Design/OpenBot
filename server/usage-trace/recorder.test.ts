@@ -125,6 +125,40 @@ describe("trace recorder", () => {
       .toEqual([[0, 1_000], [2_000, 3_000], [3_400, 5_000]]);
   });
 
+  it("pairs namespaced bridge receipts while keeping simultaneous equal calls distinct", () => {
+    const recorder = createTraceRecorder({ dataDir: dataDir(), now: () => T0 + 5_000 });
+    recorder.observe(started("bot", "t", 0, "grok"));
+    recorder.observe(tool("bot", "t", 100, "a", "agents_use_tool", { name: "list_bots" }));
+    recorder.observe(tool("bot", "t", 200, "b", "mcp__agents__use_tool", { name: "list_bots" }));
+    recorder.receipt("bot", { name: "list_bots", startedAt: T0 + 210, endedAt: T0 + 300, ok: false });
+    recorder.receipt("bot", { name: "list_bots", startedAt: T0 + 110, endedAt: T0 + 450, ok: true });
+    recorder.observe(done("bot", "t", 470, "a"));
+    recorder.observe(done("bot", "t", 480, "b", false));
+    const tools = recorder.liveTurns()[0]!.spans.filter(span => span.kind === "tool");
+    expect(tools).toMatchObject([{ timedBy: "omb", status: "ok" }, { timedBy: "omb", status: "error" }]);
+  });
+
+  it("pairs desktop labels and MCP receipts one to one, including delayed ACP events", () => {
+    const recorder = createTraceRecorder({ dataDir: dataDir(), now: () => T0 + 20_000 });
+    recorder.observe(started("bot", "t", 0, "antigravity"));
+    recorder.observe(tool("bot", "t", 100, "a", "Running mcp_computer_get_desktop_state"));
+    recorder.receipt("bot", { name: "get_desktop_state", startedAt: T0 + 120, endedAt: T0 + 200, ok: true });
+    recorder.observe(done("bot", "t", 230, "a"));
+    recorder.receipt("bot", { name: "get_desktop_state", startedAt: T0 + 300, endedAt: T0 + 6_000, ok: false, error: "No image" });
+    recorder.observe(tool("bot", "t", 6_100, "b", "Get desktop state"));
+    recorder.observe(done("bot", "t", 6_200, "b", false));
+    recorder.observe(tool("bot", "t", 6_250, "c", "computer.list_apps"));
+    recorder.receipt("bot", { name: "list_apps", startedAt: T0 + 6_300, endedAt: T0 + 6_400, ok: true });
+    recorder.observe(done("bot", "t", 6_450, "c"));
+    recorder.observe(tool("bot", "t", 6_500, "d", "List apps"));
+    recorder.observe(done("bot", "t", 6_600, "d"));
+    const tools = recorder.liveTurns()[0]!.spans.filter(span => span.kind === "tool");
+    expect(tools.map(span => span.kind === "tool" && span.timedBy)).toEqual(["omb", "omb", "omb", "engine"]);
+    expect(tools[1]).toMatchObject({ status: "error", error: "No image" });
+    recorder.observe(completed("bot", "t", 7_000));
+    expect(recorder.settle("bot")).toMatchObject({ tools: 4, toolErrors: 1 });
+  });
+
   it("times the browser, computer and app calls OMB answers itself, and reads their failure from the answer", async () => {
     const recorder = createTraceRecorder({ dataDir: dataDir() });
     recorder.observe(event("bot", "t1", Date.now() - T0, { type: "turn.started" }));

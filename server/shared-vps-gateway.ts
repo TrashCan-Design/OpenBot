@@ -1,3 +1,4 @@
+import { listsComputerTool } from "./computer-tool-list.ts";
 import { randomUUID } from "node:crypto";
 import type { SharedVpsSeat } from "./shared-vps-seat.ts";
 import { SHARED_FRESH_OBSERVATION } from "./shared-vps.ts";
@@ -42,7 +43,8 @@ export class SharedVpsGateway {
     if (found) { this.touch(target, found); return found; }
     if (this.connections.size >= 32) throw new Error("Too many shared desktop connections");
     const backend = this.connect(target);
-    const entry = { key, backend, tools: backend.tools(AbortSignal.timeout(30_000)) };
+    const entry = { key, backend, tools: backend.tools(AbortSignal.timeout(30_000)).then(tools =>
+      tools.filter(tool => object(tool) && typeof tool.name === "string" && listsComputerTool(tool.name, false))) };
     this.connections.set(key, entry);
     this.touch(target, entry);
     void entry.tools.catch(() => this.retire(target, entry));
@@ -80,7 +82,7 @@ export class SharedVpsGateway {
       if (!object(result) || result.isError === true || !Array.isArray(result.content) ||
           !result.content.some(part => object(part) && part.type === "image" && typeof part.data === "string" && part.data.length > 0 && /^image\/(png|jpeg)$/.test(String(part.mimeType)))) throw new Error("The shared desktop observation returned no screen image");
       const frame = { result, at, epoch, owner };
-      this.cached.set(key, frame);
+      if (this.seat.version(target.alias) === epoch) this.cached.set(key, frame);
       return frame;
     })();
     this.captures.set(key, work);
@@ -93,10 +95,20 @@ export class SharedVpsGateway {
     if (this.readers >= 128) throw new Error("Too many desktop observers; try again shortly");
     this.readers++;
     try {
-      const frame = await this.capture(target);
+      let frame = await this.capture(target);
+      if (frame.epoch !== this.seat.version(target.alias)) {
+        if (caller && !caller.active()) throw new Error("This bot turn ended");
+        frame = await this.capture(target);
+        if (frame.epoch !== this.seat.version(target.alias)) throw new Error("Desktop control changed during capture. Observe again.");
+      }
       if (caller) {
         if (!caller.active()) throw new Error("This bot turn ended");
-        if (frame.owner === caller.owner) this.seat.note(target.alias, caller.owner, frame.epoch);
+        if (frame.owner === caller.owner) {
+          const handoff = this.seat.note(target.alias, caller.owner, frame.epoch);
+          if (handoff) return { ...frame, result: { ...frame.result, content: [
+            { type: "text", text: handoff }, ...frame.result.content as unknown[],
+          ] } };
+        }
       }
       return frame;
     } finally { this.readers--; }

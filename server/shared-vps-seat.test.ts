@@ -9,6 +9,17 @@ const resource = sharedVpsResource(alias);
 const person = "a".repeat(20);
 
 describe("shared VPS desktop ownership", () => {
+  it("only shares the name and ID of an active bot or waiter", () => {
+    const resources = new TurnResources();
+    const seat = new SharedVpsSeat(resources, new ComputerControl());
+    resources.claim(resource, { threadId: "active", generation: "one" });
+    resources.startWaiting(resource, { threadId: "next", generation: "two" });
+    const status = seat.snapshot(alias, owner => ({ id: owner.threadId, name: "Bot", privateField: "private" }));
+    expect(status.activeBot).toEqual({ id: "active", name: "Bot" });
+    expect(status.waitingQueue).toEqual([{ id: "next", name: "Bot" }]);
+    seat.close();
+  });
+
   it("a late viewer-close result cannot release a new person after recovery", async () => {
     let drained!: () => void;
     const resources = new TurnResources();
@@ -22,7 +33,7 @@ describe("shared VPS desktop ownership", () => {
     seat.close();
   });
 
-  it("recovers drain state even when viewer release rejects", async () => {
+  it("keeps the recovery barrier until a failed viewer drain is reconciled", async () => {
     const resources = new TurnResources();
     const seat = new SharedVpsSeat(resources, new ComputerControl(), () => Promise.reject(new Error("viewer failed")));
     await seat.take(alias, person);
@@ -30,6 +41,10 @@ describe("shared VPS desktop ownership", () => {
     seat.release(alias, person);
     await Promise.resolve();
     await Promise.resolve();
+    expect(seat.recovering(alias)).toBe(true);
+    expect(seat.unresolved(alias)).toHaveLength(1);
+    expect(resources.claim(resource, { threadId: "next", generation: "1" })).toBe(false);
+    await seat.recover(alias, async () => {});
     expect(seat.recovering(alias)).toBe(false);
     await expect(seat.take(alias, "another-person")).resolves.toMatchObject({ held: true, owned: true });
     seat.close();
@@ -57,6 +72,41 @@ describe("shared VPS desktop ownership", () => {
     expect(vpsDesktopOwnerId(beta, alias)).toBe(vpsDesktopOwnerId(alpha, alias));
     expect(vpsDesktopOwnerId(alpha, "another-host")).not.toBe(vpsDesktopOwnerId(alpha, alias));
     expect(vpsDesktopOwnerId({ id: "alpha" }, alias)).toBe("alpha");
+  });
+
+  it("prunes retired waiters and wakes on release without advancing the polling clock", async () => {
+    vi.useFakeTimers();
+    const resources = new TurnResources();
+    const seat = new SharedVpsSeat(resources, new ComputerControl());
+    try {
+      const bot = { threadId: "alpha", generation: "one" };
+      resources.claim(resource, bot);
+      let active = true;
+      resources.startWaiting(resource, { threadId: "stale", generation: "old" }, () => active);
+      const pending = seat.take(alias, person);
+      active = false;
+      resources.release(bot);
+      await Promise.resolve();
+      expect(seat.owns(alias, person)).toBe(true);
+      await expect(pending).resolves.toMatchObject({ acquired: true });
+      expect(resources.waiting(resource)).toHaveLength(0);
+    } finally { seat.close(); vi.useRealTimers(); }
+  });
+
+  it("withdraws an outstanding take on hand-back or session revocation", async () => {
+    const resources = new TurnResources();
+    const seat = new SharedVpsSeat(resources, new ComputerControl());
+    const bot = { threadId: "alpha", generation: "one" };
+    resources.claim(resource, bot);
+    const cancelled = seat.take(alias, person, undefined, "one");
+    const revoked = seat.take(alias, person, undefined, "two");
+    await seat.respond(alias, "release", person, "one", false, () => false, new AbortController().signal);
+    seat.releaseSession("two");
+    resources.release(bot);
+    await Promise.all([cancelled, revoked].map(take => expect(take).rejects.toThrow("cancelled")));
+    expect(resources.waiting(resource)).toHaveLength(0);
+    expect(resources.free(resource)).toBe(true);
+    seat.close();
   });
 
   it("queues a person behind an active bot and ahead of the next bot", async () => {

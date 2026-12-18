@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LocalizedPanelError } from "@/lib/computer-messages";
 import { productName } from "@/lib/brand";
+import { desktopRequest } from "@/lib/desktop-request";
 import { openNativeDesktopViewer } from "@/lib/remote-desktop";
 
 export interface TakeoverSnapshot {
@@ -101,7 +102,7 @@ export function useComputerTakeover({ botId, threadId, session, held, request, v
   /** A VPS keeps its viewer tunnel until told; the Local VM's viewer runs with the VM. */
   viewerClose: string | null;
   shared?: boolean;
-  check?: (lease: string) => Promise<TakeoverSnapshot>;
+  check?: (lease: string, signal?: AbortSignal) => Promise<TakeoverSnapshot>;
 }) {
   const [here, setHere] = useState(false);
   const [leaseId, setLeaseId] = useState<string | null>(null);
@@ -176,29 +177,32 @@ export function useComputerTakeover({ botId, threadId, session, held, request, v
   useEffect(() => {
     if (!here || !leaseId) return;
     let stopped = false, renewing = false;
+    const controller = new AbortController();
     const timer = window.setInterval(() => {
       const mine = lease.current;
       if (renewing || !mine || mine.id !== leaseId) return;
       renewing = true;
-      void request("renew", mine.id).then(snap => { if (!stopped && lease.current === mine && !snap.owned) leave(); }, () => { if (!stopped && lease.current === mine) leave(); }).finally(() => { renewing = false; });
+      void desktopRequest(signal => request("renew", mine.id, signal), controller.signal, 5_000).then(snap => { if (!stopped && lease.current === mine && !snap.owned) leave(); }, () => { if (!stopped && lease.current === mine) leave(); }).finally(() => { renewing = false; });
     }, 20_000);
-    return () => { stopped = true; window.clearInterval(timer); };
+    return () => { stopped = true; controller.abort(); window.clearInterval(timer); };
   }, [here, leaseId, request, leave]);
 
   useEffect(() => {
     if (!shared || (!here && !waiting)) return;
     let stopped = false, busy = false;
+    const controller = new AbortController();
     const timer = window.setInterval(() => {
       const mine = lease.current;
-      if (!mine || busy || !checkRef.current) return;
+      const check = checkRef.current;
+      if (!mine || busy || !check) return;
       busy = true;
-      void checkRef.current(mine.id).then(snap => {
+      void desktopRequest(signal => check(mine.id, signal), controller.signal, 5_000).then(snap => {
         if (stopped || lease.current?.id !== mine.id) return;
         setQueuePosition(snap.queuePosition ?? null);
         if (here && !snap.owned) leave();
       }).catch(() => { if (!stopped && here) leave(); }).finally(() => { busy = false; });
-    }, 2_000);
-    return () => { stopped = true; window.clearInterval(timer); };
+    }, 5_000);
+    return () => { stopped = true; controller.abort(); window.clearInterval(timer); };
   }, [shared, here, waiting, leave]);
 
   useEffect(() => leave, [session, leave]);

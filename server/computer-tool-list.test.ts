@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LENT_SCREEN_TOOLS } from "../electron/lent-screen-tools.mjs";
-import { listsComputerTool } from "./computer-tool-list.ts";
+import { isBrowserLookup, listsComputerTool } from "./computer-tool-list.ts";
 import { CUA_DRIVER_041_LINUX_TOOLS, CUA_DRIVER_041_MACOS_TOOLS, CUA_DRIVER_WINDOWS_TOOLS } from "./testing/cua-driver-tools.ts";
 
 const SCREEN_WORK = [
@@ -13,6 +13,14 @@ const DRIVER_BROWSER = ["page", "get_browser_state", "browser_prepare", "browser
   "browser_dialog", "browser_set_input_files", "browser_download", "browser_pointer"];
 
 describe("a turn's computer", () => {
+  it("recognizes web lookups without narrowing explicit desktop and mixed tasks", () => {
+    expect(isBrowserLookup("open wikipedia and search for worrld war 2")).toBe(true);
+    expect(isBrowserLookup("Please read https://example.org")).toBe(true);
+    for (const text of ["open Wikipedia in Firefox", "search the web and paste into an app", "list windows", "open terminal"]) {
+      expect(isBrowserLookup(text)).toBe(false);
+    }
+  });
+
   it("lists the screen work of Windows' 57 driver tools beside the built-in browser, and none of the driver's upkeep", () => {
     expect(CUA_DRIVER_WINDOWS_TOOLS).toHaveLength(57);
     expect(CUA_DRIVER_WINDOWS_TOOLS.filter((name) => listsComputerTool(name, true))).toEqual(SCREEN_WORK);

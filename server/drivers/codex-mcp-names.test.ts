@@ -31,6 +31,11 @@ trust_level = "trusted"
   it("returns nothing for a config without servers", () => {
     expect(mcpServerNamesInToml('model = "gpt-5"\n').size).toBe(0);
   });
+
+  it("finds inline tables and dotted assignments without treating strings as tables", () => {
+    expect([...mcpServerNamesInToml('mcp_servers = { computer = { url = "https://example.test" } }')]).toEqual(["computer"]);
+    expect([...mcpServerNamesInToml('mcp_servers.browser.command = "node"')]).toEqual(["browser"]);
+  });
 });
 
 describe("codexConfigMcpServerNames", () => {
@@ -63,6 +68,12 @@ describe("codexConfigRunsServer", () => {
     writeFileSync(join(home, "config.toml"), toml);
     return codexConfigMcp({ CODEX_HOME: home });
   };
+
+  it("reserves server names supplied as CLI config overrides", () => {
+    const config = codexConfigMcp({ CODEX_HOME: "/nonexistent-fixture" }, `codex -c 'mcp_servers.computer.url="https://example.test"' --config 'mcp_servers={browser={command="node"}}'`);
+    expect([...config.names]).toEqual(["computer", "browser"]);
+    expect(config.tables.computer).toEqual({ url: "https://example.test" });
+  });
 
   it("knows a server config.toml already starts, as one brought in from there, and nothing else", () => {
     const config = configFor([

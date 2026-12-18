@@ -94,11 +94,11 @@ interface DesktopTunnel {
   endpoints: Set<VpsDesktopBridge>; open(current: () => void): Promise<VpsPrivateStream>;
 }
 const desktopTunnels = new Map<string, DesktopTunnel>();
-const closingDesktopTunnels = new Set<VpsDesktopBridge>();
+const closingDesktopTunnels = new Map<VpsDesktopBridge, string>();
 const closingDesktopTasks = new Map<VpsDesktopBridge, Promise<void>>();
-function retireDesktopBridge(bridge: VpsDesktopBridge): Promise<void> {
+function retireDesktopBridge(bridge: VpsDesktopBridge, botId: string): Promise<void> {
   const pending = closingDesktopTasks.get(bridge); if (pending) return pending;
-  closingDesktopTunnels.add(bridge); const work = bridge.close(); closingDesktopTasks.set(bridge, work);
+  closingDesktopTunnels.set(bridge, botId); const work = bridge.close(); closingDesktopTasks.set(bridge, work);
   void work.then(() => { closingDesktopTasks.delete(bridge); closingDesktopTunnels.delete(bridge); }, () => closingDesktopTasks.delete(bridge));
   return work;
 }
@@ -207,8 +207,7 @@ export function stopDesktopTunnel(botId: string): boolean {
   if (!tunnel) return false;
   desktopTunnels.delete(botId);
   clearTimeout(tunnel.expiry);
-  for (const endpoint of tunnel.endpoints) void retireDesktopBridge(endpoint).catch(() => {});
-  void retireDesktopBridge(tunnel.bridge).catch(() => {});
+  for (const bridge of [...tunnel.endpoints, tunnel.bridge]) void retireDesktopBridge(bridge, botId).catch(() => {});
   return true;
 }
 
@@ -222,9 +221,10 @@ export function closeVpsDesktopTunnel(botId: string) {
   return { closed: stopDesktopTunnel(botId) };
 }
 
-export async function closeAllVpsDesktopTunnels(): Promise<void> {
-  for (const botId of desktopTunnels.keys()) stopDesktopTunnel(botId);
-  const results = await Promise.allSettled([...closingDesktopTunnels].map(retireDesktopBridge));
+export async function closeAllVpsDesktopTunnels(targetId?: string): Promise<void> {
+  for (const botId of desktopTunnels.keys()) if (targetId === undefined || targetId === botId) stopDesktopTunnel(botId);
+  const pending = [...closingDesktopTunnels].filter(([, id]) => targetId === undefined || id === targetId);
+  const results = await Promise.allSettled(pending.map(([bridge, id]) => retireDesktopBridge(bridge, id)));
   if (results.some(result => result.status === "rejected")) throw new Error("Private VPS viewer cleanup is uncertain.");
 }
 
@@ -236,7 +236,7 @@ export async function vpsDesktopConnection(botId: string, current: () => void = 
   const endpoint = await openVpsDesktopBridge({ current: check, open: async () => { check(); if (!retained) throw new Error("Private VPS viewer was not admitted."); return tunnel.open(check); } });
   try { check(); } catch (error) { await endpoint.close(); throw error; }
   tunnel.endpoints.add(endpoint);
-  const close = () => { tunnel.endpoints.delete(endpoint); void retireDesktopBridge(endpoint).catch(() => {}); };
+  const close = () => { tunnel.endpoints.delete(endpoint); void retireDesktopBridge(endpoint, botId).catch(() => {}); };
   const expiry = setTimeout(close, 10_000); expiry.unref();
   return {
     port: endpoint.port, password: tunnel.password,

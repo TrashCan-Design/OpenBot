@@ -366,7 +366,9 @@ export function killCliTree(child: ChildProcess, timeoutMs = 5_000): Promise<boo
   const run = stopCliTree(child, pid, Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : 5_000);
   stopping.set(child, run);
   // Remember success, so a delayed caller cannot signal a reused PID/group.
-  void run.then((stopped) => { if (!stopped) stopping.delete(child); });
+  void run.then((stopped) => {
+    if (!stopped && (process.platform !== "win32" || (child.exitCode === null && child.signalCode === null))) stopping.delete(child);
+  });
   return run;
 }
 
@@ -421,41 +423,41 @@ async function stopCliTree(child: ChildProcess, pid: number, timeoutMs: number):
   if (exited()) return true;
 
   return new Promise((resolve) => {
-    let timer: NodeJS.Timeout;
     let finished = false;
+    let treeStopped = false;
     const done = (stopped: boolean) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      child.off("close", closed);
       child.off("exit", closed);
       resolve(stopped);
     };
-    const closed = () => done(true);
-    child.once("close", closed);
-    timer = setTimeout(() => done(false), timeoutMs);
-    timer.unref?.();
-
-    execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, (err) => {
-      if (finished) return;
-      if (!err) {
-        // taskkill can finish before Node sees the exit, and callers may rename the executable at once: wait for both, not for inherited pipes.
+    const closed = () => { if (treeStopped) done(true); };
+    child.on("exit", closed);
+    const budget = Math.max(1_000, timeoutMs);
+    const timer = setTimeout(() => done(false), budget);
+    const executable = join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
+    try {
+      execFile(executable, ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: budget }, (err) => {
+        if (finished) return;
+        if (err) {
+          if (!exited()) { try { child.kill(); } catch {} }
+          done(false);
+          return;
+        }
+        treeStopped = true;
         if (exited()) done(true);
-        else child.once("exit", closed);
-        return;
-      }
-      if (exited()) {
-        done(true);
-        return;
-      }
-      try {
-        child.kill();
-      } catch {
-      }
-      if (exited()) done(true);
-      else child.once("exit", closed);
-    });
+      });
+    } catch { done(false); }
   });
+}
+
+export async function endCliTree(child: ChildProcess, graceMs = 1_000): Promise<boolean> {
+  captureCliTree(child);
+  // Windows taskkill needs a live root to find descendants; EOF can retire that root first.
+  if (process.platform !== "win32") child.stdin?.end();
+  await exitOrDelay(child, graceMs);
+  return killCliTree(child);
 }
 
 function exitOrDelay(child: ChildProcess, ms: number): Promise<void> {

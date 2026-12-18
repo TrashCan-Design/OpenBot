@@ -1,12 +1,14 @@
-import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 
 import { ReconnectingMcp, type McpProcess } from "./mcp-reconnect.ts";
 import { CONTROL_ACT_WITHIN_MS, CONTROL_UNCONFIRMED, CONTROL_WAITED, controlRefusal, createControlClient, type ControlState } from "./control-client.ts";
 import { augmentedPath, resolveCliSpawn } from "./env-path.ts";
 import { textOnlyErrorResultLine } from "./mcp-error-result.ts";
+import { listsComputerTool } from "./computer-tool-list.ts";
 import { createToolListNormalizer } from "./mcp-tool-schema.ts";
 import { createJournalTap, postJournal } from "./saved-steps/journal-tap.ts";
+import { endCliTree, killCliTree, spawnCli } from "./procs.ts";
 import { toolSchemaProfileFromEnv } from "./tool-schema-profile.ts";
 
 export const BRIDGE_INACTIVITY_MS = 45_000;
@@ -19,14 +21,15 @@ export interface BridgeLiveness {
 
 export function runLivenessProbe(probe: BridgeLiveness, timeoutMs = PROBE_TIMEOUT_MS, env?: NodeJS.ProcessEnv): Promise<boolean> {
   return new Promise((resolve) => {
-    const child = spawn(probe.command, probe.args, {
+    const child = spawnCli(probe.command, probe.args, {
       shell: false,
       env: env ?? { ...process.env, PATH: augmentedPath() },
       stdio: ["ignore", "ignore", "ignore"],
     });
+    let timedOut = false;
     const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      resolve(false);
+      timedOut = true;
+      void killCliTree(child, 0).then(() => resolve(false));
     }, timeoutMs);
     timer.unref?.();
     child.on("error", () => {
@@ -35,7 +38,7 @@ export function runLivenessProbe(probe: BridgeLiveness, timeoutMs = PROBE_TIMEOU
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      resolve(code === 0);
+      void killCliTree(child, 0).then((stopped) => resolve(!timedOut && stopped && code === 0));
     });
   });
 }
@@ -314,11 +317,21 @@ export function createChildCalls(write: (line: string) => void) {
 export function runMcpBridge(options: BridgeOptions): void {
   const env = options.env ?? { ...process.env, PATH: augmentedPath() };
   const { command, args } = resolveCliSpawn(options.command, options.args, env);
-  const child: McpProcess = options.reconnect ? new ReconnectingMcp(command, args, env) : spawn(command, args, {
+  const child: McpProcess = options.reconnect ? new ReconnectingMcp(command, args, env) : spawnCli(command, args, {
     shell: false,
     env,
     stdio: ["pipe", "pipe", "pipe"],
   });
+
+  let stopping: Promise<boolean> | undefined;
+  const stop = (ending = false, force = false): Promise<boolean> => {
+    if (stopping) return stopping;
+    stopping = child instanceof ReconnectingMcp
+      ? new Promise((resolve) => { child.on("close", () => resolve(true)); child.kill(); })
+      : ending ? endCliTree(child as ChildProcess) : killCliTree(child as ChildProcess, force ? 0 : 5_000);
+    stopping = stopping.then((stopped) => { if (!stopped) process.exitCode = 1; return stopped; });
+    return stopping;
+  };
 
   // docker may exit before it drains stdin; pipe() leaves this error unhandled.
   child.stdin.on("error", () => {});
@@ -333,7 +346,7 @@ export function runMcpBridge(options: BridgeOptions): void {
     : null;
   const reply = createReplyQueue(tap, (written) => process.stdout.write(written + "\n"));
   const answer = (line: string) => reply(line, line);
-  const toolLists = createToolListNormalizer(toolSchemaProfileFromEnv(), (line) => process.stderr.write(`${options.label}: ${line}\n`));
+  const toolLists = createToolListNormalizer(toolSchemaProfileFromEnv(), (line) => process.stderr.write(`${options.label}: ${line}\n`), [], name => listsComputerTool(name, false));
   // Injected responses must never land inside one of the child's half-written frames.
   const rewrite = options.rewriteResponse ?? ((line: string) => line);
   const respond = (line: string) => reply(line, textOnlyErrorResultLine(rewrite(toolLists.rewriteResponse(line))));
@@ -381,9 +394,10 @@ export function runMcpBridge(options: BridgeOptions): void {
   const onStdin = (chunk: Buffer) => inbound.push(chunk);
   process.stdin.on("data", onStdin);
   process.stdin.on("end", () => {
+    process.exitCode = process.exitCode ?? 0;
     inbound.flush();
     // A final tools/call may still await the gate: close the far end only after it is forwarded.
-    void pendingInput.finally(() => child.stdin.end());
+    void pendingInput.finally(() => { void stop(true); });
   });
 
   const outbound = createLineSplitter((line) => {
@@ -410,7 +424,7 @@ export function runMcpBridge(options: BridgeOptions): void {
         );
         process.exitCode = 1;
         detach();
-        child.kill("SIGKILL");
+        void stop(false, true);
         // A docker wedged on a dead ssh link may never deliver close; after 45 quiet seconds nothing is buffered to truncate.
         const failsafe = setTimeout(() => process.exit(1), 2_000);
         failsafe.unref?.();
@@ -422,6 +436,15 @@ export function runMcpBridge(options: BridgeOptions): void {
     child.stderr.on("data", touch);
   }
 
+  if (!(child instanceof ReconnectingMcp)) {
+    (child as ChildProcess).once("exit", () => {
+      watchdog?.stop();
+      children.close();
+      detach();
+      void stop();
+    });
+  }
+
   child.on("error", (error) => {
     process.stderr.write(`could not connect to ${options.label}: ${error.message}\n`);
     process.exitCode = 1;
@@ -430,6 +453,7 @@ export function runMcpBridge(options: BridgeOptions): void {
     detach();
   });
   child.on("close", (code, signal) => {
+    if (!(child instanceof ReconnectingMcp)) void killCliTree(child as ChildProcess);
     if (signal) process.stderr.write(`${options.label} connection ended with ${signal}\n`);
     // process.exit() here would discard buffered stdout mid-frame: set exitCode and let stdio drain.
     process.exitCode = process.exitCode ?? code ?? 1;
@@ -439,6 +463,6 @@ export function runMcpBridge(options: BridgeOptions): void {
   });
 
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
-    process.on(signal, () => child.kill(signal));
+    process.on(signal, () => { process.exitCode = process.exitCode ?? 0; detach(); watchdog?.stop(); void stop(); });
   }
 }

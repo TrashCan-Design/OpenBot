@@ -8,6 +8,7 @@ import { mkdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { assertCodexMcpRegistration, CODEX_COMPUTER_FAILED, mountMcpServer, resolveCodexMcpServer, type McpApprovalMode } from "./codex-mcp.ts";
 import { codexConfigMcp, codexConfigRunsServer, mountedMcpServerName } from "./codex-mcp-names.ts";
 
 import { DATA_DIR, stripWorkspaceCredentialEnv } from "../config.ts";
@@ -17,7 +18,7 @@ import { cloudHomeConfigured } from "../cloud-home.ts";
 import { serverVersion } from "../environment.ts";
 import { ChatGptPlanAuthController } from "./chatgpt-plan-auth.ts";
 import { captureCliTree, cliVersionReader, describeSpawnFailure, execCli, killCliTree, spawnCli, waitForExit } from "../procs.ts";
-import { codexLaunch, codexLaunchesStarting, codexLaunchSlot, codexRpcTimeoutMs, keepStopping, RELAUNCH_EXIT_WAIT_MS, spawnHoldingSlot, tomlInlineTable, tryCodexLaunchSlot } from "./codex-process.ts";
+import { codexLaunch, codexLaunchesStarting, codexLaunchSlot, codexRpcTimeoutMs, keepStopping, RELAUNCH_EXIT_WAIT_MS, spawnHoldingSlot, tryCodexLaunchSlot } from "./codex-process.ts";
 import { isReservedMcpEnvEntry } from "../mcp-registry.ts";
 
 import type {
@@ -426,34 +427,6 @@ export function codexNativeIncomingLogMessage(
   return withoutInlineImages(message);
 }
 
-/** Codex's default for one MCP server's tools (openai/codex#17843): "auto"
- * runs without asking only tools the server marks read-only, "approve" runs
- * every tool without asking, "prompt" asks for each call. */
-type McpApprovalMode = "approve" | "auto" | "prompt";
-
-function mountMcpServer(
-  appServerArgs: string[],
-  env: Record<string, string | undefined>,
-  name: string,
-  server: StdioMcpSpec,
-  approval: McpApprovalMode = "auto",
-  /** Written into the mount's own `env` table: its process gets them, Codex's command shell does not. */
-  literalEnv: Record<string, string> = {},
-  written: Set<string> = new Set(),
-): void {
-  const prefix = `mcp_servers.${name}`;
-  Object.assign(env, server.env);
-  for (const name of Object.keys(server.env)) written.add(name);
-  appServerArgs.push(
-    "-c", `${prefix}.command=${JSON.stringify(server.command)}`,
-    "-c", `${prefix}.args=${JSON.stringify(server.args)}`,
-    // argv carries names only, so credentials never appear in process listings.
-    "-c", `${prefix}.env_vars=${JSON.stringify(Object.keys(server.env))}`,
-  );
-  if (Object.keys(literalEnv).length) appServerArgs.push("-c", `${prefix}.env=${tomlInlineTable(literalEnv)}`);
-  if (approval !== "prompt") appServerArgs.push("-c", `${prefix}.default_tools_approval_mode="${approval}"`);
-}
-
 export const CodexDriver: ProviderDriver<CodexConfig> = {
   driverKind: DRIVER_KIND,
   metadata: { displayName: "Codex", supportsMultipleInstances: true },
@@ -675,6 +648,12 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // A guest-driven turn: no shell, no file reads (-c wins over config files).
           ...(turn.guestConfined ? GUEST_CONFINED_CODEX_ARGS : [])];
         const baseEnv = new Map(Object.entries(env).filter(([, value]) => value !== undefined));
+        const codexConfig = codexConfigMcp(env, config.cli), declaredInCodexConfig = codexConfig.names;
+        const takenMcpNames = new Set([...declaredInCodexConfig, ...Object.keys(turn.integrations?.custom ?? {})]);
+        const logicalMcpNames = new Map<string, string>();
+        let computerMount: string | undefined;
+        const computerStartupSeconds = 45;
+        let computerStartupFailed = false;
         const mountedNames = new Set<string>();
         const selectedMcp = new Map<string, StdioMcpSpec>();
         const selectedApprovals = new Map<string, McpApprovalMode>();
@@ -688,7 +667,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // servers use the proxy's tool directory.
           const directory = plan && "url" in server;
           const apps = appMountFor(name, turn);
-          if (turn.toolScope === undefined && !("url" in server) && !apps) return server;
+          if (turn.toolScope === undefined && !("url" in server) && !apps) return resolveCodexMcpServer(server, env);
           const hash = createHash("sha256").update(mountName).digest("hex");
           // Codex starts MCP children with only a few env names.
           const proxy = turn.toolScope === undefined && "url" in server
@@ -704,12 +683,19 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           }
           return { command: proxy.command, args: proxy.args ?? [], env: shared };
         };
-        const mountSelected = (name: string, mountName: string, server: McpServerSpec, approval: McpApprovalMode = "auto") => {
+        const mountSelected = (name: string, desiredName: string, server: McpServerSpec, approval: McpApprovalMode = "auto") => {
+          const mountName = mountedMcpServerName(desiredName, takenMcpNames);
           const selected = scopedServer(name, mountName, server);
           if (selected) {
+            takenMcpNames.add(mountName); logicalMcpNames.set(mountName, name);
             selectedMcp.set(mountName, selected);
             selectedApprovals.set(mountName, approval);
             mountMcpServer(appServerArgs, env, mountName, selected, approval, literalEnvs.get(mountName), mountedNames);
+            if (server === turn.integrations?.localComputer) {
+              computerMount = mountName;
+              appServerArgs.push("-c", `mcp_servers.${mountName}.startup_timeout_sec=${computerStartupSeconds}`);
+            }
+            if (server === turn.integrations?.agents) appServerArgs.push("-c", `mcp_servers.${mountName}.tool_timeout_sec=${AGENTS_TOOL_TIMEOUT_SECONDS}`);
             if (turn.toolScope !== undefined && approval === "prompt") appServerArgs.push("-c", `mcp_servers.${mountName}.default_tools_approval_mode="prompt"`);
           }
         };
@@ -717,7 +703,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (turn.integrations?.composioOwn) mountSelected(OWN_APPS_SERVER, `openmausbot_${OWN_APPS_SERVER}`, turn.integrations.composioOwn);
         if (turn.integrations?.agents) {
           // OpenBot's own coordination tools never ask: "auto" quiets only read-only tools.
-          mountSelected("agents", "agents", turn.integrations.agents, "approve"); if (selectedMcp.has("agents")) appServerArgs.push("-c", `mcp_servers.agents.tool_timeout_sec=${AGENTS_TOOL_TIMEOUT_SECONDS}`);
+          mountSelected("agents", "agents", turn.integrations.agents, "approve");
         }
         if (turn.integrations?.localComputer) {
           mountSelected("computer", "computer", turn.integrations.localComputer);
@@ -728,31 +714,17 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         for (const name of ["data", "highlevel", "device"] as const) if (turn.integrations?.[name]) mountSelected(name, name, turn.integrations[name]);
         // A `-c` override merges with a same-named server in config.toml, and stdio over url is
         // "invalid configuration" that kills the turn, so such a server mounts under its own name.
-        const codexConfig = codexConfigMcp(env), declaredInCodexConfig = codexConfig.names;
         if (turn.toolScope !== undefined) {
           for (const name of declaredInCodexConfig) appServerArgs.push("-c", `mcp_servers.${name}.enabled=false`);
         }
         for (const [name, server] of Object.entries(turn.integrations?.custom ?? {}).filter(([name, server]) => turn.toolScope !== undefined || !codexConfigRunsServer(codexConfig, name, server))) {
-          const mountName = mountedMcpServerName(name, declaredInCodexConfig);
+          takenMcpNames.delete(name);
+          if (declaredInCodexConfig.has(name) || selectedMcp.has(name)) takenMcpNames.add(name);
+          const mountName = mountedMcpServerName(name, takenMcpNames);
           if (mountName !== name) noteRenamedMcpServer(name, mountName);
           mountSelected(name, mountName, server, "prompt");
         }
-        if (turn.integrations?.phone) {
-          if (turn.toolScope !== undefined) {
-            mountSelected("phone", "openmausbot_phone", turn.integrations.phone);
-          } else {
-          const bridge = turn.integrations.phone;
-          Object.assign(env, bridge.env);
-          for (const name of Object.keys(bridge.env)) mountedNames.add(name);
-          const prefix = "mcp_servers.openmausbot_phone";
-          appServerArgs.push(
-            "-c", `${prefix}.command=${JSON.stringify(bridge.command)}`,
-            "-c", `${prefix}.args=${JSON.stringify(bridge.args)}`,
-            "-c", `${prefix}.env_vars=${JSON.stringify(Object.keys(bridge.env))}`,
-            "-c", `${prefix}.default_tools_approval_mode="auto"`,
-          );
-          }
-        }
+        if (turn.integrations?.phone) mountSelected("phone", "openmausbot_phone", turn.integrations.phone);
 
         // Codex gives MCP children their variables from the environment it runs shell commands in, so
         // every variable a mount writes is excluded from that shell (snapshots are off).
@@ -769,6 +741,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
 
         const selectionConfig: { config?: Record<string, unknown> } = turn.toolScope === undefined ? {} : { config: { mcp_servers: Object.fromEntries(
           [...selectedMcp].map(([name, server]) => [name, {
+            ...(name === computerMount ? { startup_timeout_sec: computerStartupSeconds } : {}),
             command: server.command, args: server.args, env_vars: Object.keys(server.env), env: {}, default_tools_approval_mode: selectedApprovals.get(name) ?? "prompt",
           }]),
         ) } };
@@ -1132,7 +1105,12 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const p = msg.params ?? {};
         // MCP servers start with the thread, before it has an id; this process serves this turn alone.
         if (msg.method === "mcpServer/startupStatus/updated") {
-          if (!teamToolsNoticed && teamToolsFailed(p)) {
+          if (!computerStartupFailed && computerMount && p.name === computerMount && p.status === "failed") {
+            computerStartupFailed = true;
+            emit({ ...base(threadId, turnId), type: "runtime.error", message: promptSubmitted ? "Codex lost this bot's computer tools. Check any actions already taken before retrying." : CODEX_COMPUTER_FAILED });
+            void settle(false, "mcp_startup_failed");
+          }
+          if (!teamToolsNoticed && teamToolsFailed({ ...p, name: logicalMcpNames.get(p.name) ?? p.name })) {
             teamToolsNoticed = true;
             emit({ ...base(threadId, turnId), type: "runtime.notice", message: TEAM_TOOLS_FAILED });
           }
@@ -1452,23 +1430,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           selectionConfig.config = { ...selectionConfig.config,
             ...extendShellExclusions((rawPolicy ?? {}) as Record<string, unknown>, [...(plan ? ["OPENMAUSBOT_CHATGPT_TOKEN"] : []), ...privateEnv]) };
         }
-        if (turn.toolScope !== undefined) {
-          const catalog = (effectiveConfig as { mcp_servers?: unknown } | null)?.mcp_servers;
-          if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) throw new Error("Codex could not confirm its selected MCP configuration. No prompt was sent.");
-          for (const [name, entry] of Object.entries(catalog)) {
-            if (entry && typeof entry === "object" && (entry as { enabled?: unknown }).enabled === false) continue;
-            const expected = selectedMcp.get(name);
-            const actual = entry as { command?: unknown; args?: unknown; env_vars?: unknown; env?: unknown; default_tools_approval_mode?: unknown; tools?: unknown } | null;
-            if (!expected || actual?.command !== expected.command
-              || JSON.stringify(actual?.args ?? []) !== JSON.stringify(expected.args ?? [])
-              || !Array.isArray(actual?.env_vars) || JSON.stringify([...actual.env_vars].sort()) !== JSON.stringify(Object.keys(expected.env).sort())
-              || actual.default_tools_approval_mode !== (selectedApprovals.get(name) ?? "prompt")
-              || (actual.env != null && (typeof actual.env !== "object" || Array.isArray(actual.env) || Object.keys(actual.env).length > 0))
-              || (actual.tools != null && (typeof actual.tools !== "object" || Array.isArray(actual.tools) || Object.keys(actual.tools).length > 0))) {
-              throw new Error("Codex has an MCP server outside the selected configuration. Disable native MCP entries for this account before using tool selection. No prompt was sent.");
-            }
-          }
-        }
+        assertCodexMcpRegistration(effectiveConfig, selectedMcp, selectedApprovals, turn.toolScope !== undefined, computerMount);
         // A Codex that did not take the overrides runs nothing for a guest.
         if (turn.guestConfined && !codexShellDisabled(effectiveConfig)) {
           throw new Error(`This Codex could not turn its shell off, so it can't run this turn. Update Codex, or switch this bot to Claude.${turn.confinedWhy ? ` ${turn.confinedWhy}` : ""}`);
@@ -1567,6 +1529,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           startedModel = started?.model ?? null;
         }
         if (!codexThreadId) throw new Error("Codex did not return a native thread id");
+        if (computerStartupFailed) throw new Error(CODEX_COMPUTER_FAILED);
         const { deliverVolatile, hadVolatile, commitVolatile } = await syncCodexInstructions(
           threadId,
           codexThreadId,
@@ -1589,6 +1552,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           ...await codexImageInputs(turn.images),
         ];
         const startTurn = () => {
+          if (computerStartupFailed) throw new Error(CODEX_COMPUTER_FAILED);
           promptSubmitted = true;
           startingNativeTurn = true;
           return request("turn/start", {

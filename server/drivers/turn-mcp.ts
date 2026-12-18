@@ -2,6 +2,7 @@
 // family and Muse Code so the owner's tool selection applies alike.
 import type { SendTurnInput } from "../contracts.ts";
 import { canUseMcpServer } from "../../shared/tool-scope.ts";
+import { DESKTOP_DISCOVERY } from "../computer-tool-list.ts";
 import { harnessMcpTokenEnv } from "../harness-mcp-token.ts";
 import { appMountFor, gateServer, mcpStdioServer, type AppMount } from "../mcp-gate-config.ts";
 import { AGENTS_ENV_HEADER, OWN_MCP_HTTP_PATH } from "../routes/own-mcp-http-path.ts";
@@ -21,7 +22,7 @@ export interface TurnStdioMcpServer {
 /** URL servers always go through OpenBot's remote proxy: agents' own MCP clients add capability
  * fields strict servers refuse. Under a schema profile OpenBot fits every tool list: its own proxies and gates read
  * the profile, and the person's stdio servers go through a gate. */
-export function turnStdioMcpServers(turn: SendTurnInput, options: { schemaProfile?: ToolSchemaProfileId; toolBudget?: number } = {}): TurnStdioMcpServer[] {
+export function turnStdioMcpServers(turn: SendTurnInput, options: { schemaProfile?: ToolSchemaProfileId; toolBudget?: number; browserLookup?: boolean } = {}): TurnStdioMcpServer[] {
   const { schemaProfile, toolBudget } = options;
   const servers: TurnStdioMcpServer[] = [];
   const observedCommands = new Map<string, AppMount>();
@@ -35,8 +36,14 @@ export function turnStdioMcpServers(turn: SendTurnInput, options: { schemaProfil
   add("data", turn.integrations?.data);
   add("highlevel", turn.integrations?.highlevel);
   add("device", turn.integrations?.device);
-  // Cua connections expose Cua Driver's own MCP server; a cloud turn runs on its boat, so none is mounted.
-  add("computer", turn.integrations?.localComputer);
+  const computer = turn.integrations?.localComputer;
+  if (computer && options.browserLookup && turn.integrations?.browser && !turn.toolScope) {
+    const gate = gateServer({ name: "computer", server: computer, threadId: turn.threadId, budget: 0,
+      nodeEnv: { ELECTRON_RUN_AS_NODE: "1" }, schemaProfile,
+      toolScope: { deny: [...DESKTOP_DISCOVERY].map(name => `mcp:computer:${name}`) } });
+    if (!gate) throw new Error("Browser tool selection requires an MCP gate.");
+    add("computer", gate);
+  } else add("computer", computer);
   // User servers after the built-ins: a residual name collision keeps the built-in.
   for (const [name, server] of Object.entries(turn.integrations?.custom ?? {})) {
     if (servers.some((existing) => existing.name === name)) continue;
@@ -113,7 +120,8 @@ export function ownMcpOverHttp(server: TurnStdioMcpServer): { url: string; heade
  * provider takes in all. */
 export function acpMcpServers(turn: SendTurnInput, options: { http?: boolean; engine?: string; toolBudget?: number } = {}): AcpMcpServer[] {
   const schemaProfile = toolSchemaProfileFor({ engine: options.engine })?.id;
-  return turnStdioMcpServers(turn, { schemaProfile, toolBudget: options.toolBudget }).map((server) => {
+  const browserLookup = options.engine === "antigravityAgent" && turn.browserLookup;
+  return turnStdioMcpServers(turn, { schemaProfile, toolBudget: options.toolBudget, browserLookup }).map((server) => {
     const own = options.http ? ownMcpOverHttp(server) : null;
     const pairs = (record: Record<string, string>) => Object.entries(record).map(([name, value]) => ({ name, value: String(value) }));
     return own ? { type: "http", name: server.name, url: own.url, headers: pairs(own.headers) } : { ...server, env: pairs(server.env) };

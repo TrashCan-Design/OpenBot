@@ -319,6 +319,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(first.body.container_name).toBe(vpsContainerName(sharedVpsOwnerId("production-vps")));
     expect(second.body.container_name).toBe(first.body.container_name);
     expect(first.body.sharedDesktop.mode).toBe("shared");
+    const recovery = `/api/bots/${alpha.id}/computer/recover`;
+    expect((await api("POST", recovery, {})).status).toBe(400);
+    expect((await api("POST", recovery, { confirmStop: true })).status).toBe(409);
     const unreachable = join(dirname(dockerLog), "unreachable.production-vps");
     writeFileSync(unreachable, "offline");
     try {
@@ -330,6 +333,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     const lease = "a".repeat(24);
     const takeover = await api("POST", `/api/bots/${alpha.id}/computer/control`, { action: "take", controlLeaseId: lease });
     expect(takeover.body).toMatchObject({ held: true, owned: true });
+    const renewal = await api("POST", `/api/bots/${alpha.id}/computer/control`, { action: "renew", controlLeaseId: lease });
+    expect(renewal.body).toMatchObject({ held: true, owned: true });
     expect((await api("GET", `/api/bots/${beta.id}/computer`)).body.sharedDesktop.controller).toBe("person");
     expect((await api("POST", `/api/bots/${beta.id}/computer/join`, {})).status).toBe(409);
     const joined = await api("POST", `/api/bots/${beta.id}/computer/join?controlLeaseId=${lease}`, {});

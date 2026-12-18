@@ -118,8 +118,9 @@ test("quit reaps a replacement whose health probe is pending", async (t) => {
   f.children[0].emit("exit", 1);
   await f.tick(10);
   assert.equal(f.supervisor.isCurrent(replacement), true);
-  await f.supervisor.shutdown();
+  const shutdown = f.supervisor.shutdown();
   finishBoot({ proc: replacement });
+  await shutdown;
   await f.tick(1000);
   assert.ok(f.events.some(([event, proc]) => event === "stop" && proc === replacement));
   assert.equal(f.events.filter(([event]) => event === "ready").length, 1);
@@ -210,13 +211,16 @@ test("shutdown during an in-flight restart stops the newly spawned child", async
   t.mock.timers.tick(10);
   await Promise.resolve();
 
-  await supervisor.shutdown();
+  let shutdownFinished = false;
+  const shutdown = supervisor.shutdown().then((result) => { shutdownFinished = true; return result; });
   assert.equal(stoppedProc, null);
+  assert.equal(shutdownFinished, false);
 
   resolveRestart({ proc: child });
   await Promise.resolve();
   await Promise.resolve();
 
+  assert.equal(await shutdown, true);
   assert.equal(stoppedProc, child, "the orphaned child spawned during restart must be stopped");
 });
 
@@ -470,4 +474,30 @@ test("boot reads the environment decision before the boot lease and never create
   assert.ok(decision > 0 && decision < lease, "the missing-dir decision must precede the boot lease");
   assert.match(boot, /activeId: LOCAL_ID/);
   assert.match(boot, /showErrorBox\(\s*"[^"]*missing[^"]*"/i);
+});
+
+test("shutdown waits for a late replacement's cleanup and reports its failure", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let finishRestart;
+  let finishStop;
+  let finished = false;
+  const replacement = new EventEmitter();
+  const supervisor = createServerSupervisor({
+    restart: () => new Promise((resolve) => { finishRestart = resolve; }),
+    stop: (proc) => proc ? new Promise((resolve) => { finishStop = resolve; }) : true,
+    onReady() {}, onUnavailable() {}, onExhausted() {}, retryDelaysMs: [1],
+  });
+  const first = new EventEmitter();
+  supervisor.watch(first);
+  supervisor.ready(first);
+  first.emit("exit", 1);
+  t.mock.timers.tick(1);
+  const shutdown = supervisor.shutdown().then((stopped) => { finished = true; return stopped; });
+  finishRestart({ proc: replacement });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(finished, false);
+  assert.equal(typeof finishStop, "function");
+  finishStop(false);
+  assert.equal(await shutdown, false);
 });
