@@ -17,16 +17,16 @@ import { ownTurnText } from "./testing/room-handoff-agent.ts";
 import { withAnswer } from "./testing/your-computer.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const RERUN_NOTE = "OpenMausBot restarted while your previous turn here was running";
+const RERUN_NOTE = "OpenBot restarted while your previous turn here was running";
 const RERUN_CHIP = "Resuming after a restart";
-const SECRET_PROVIDED = "OpenMausBot credential update: the user securely provided";
-const CONNECTED = "OpenMausBot connection update: the user securely connected";
+const SECRET_PROVIDED = "credential update: the user securely provided";
+const CONNECTED = "OpenBot connection update: the user securely connected";
 const STEP_CAP_CONTINUES = "stopped at the step limit";
 const SEAT_FREE = "the computer this conversation waited for is free again";
-const SIGNED_IN = "OpenMausBot sign-in update: the person finished signing in to";
-const INTERRUPTED_OUTWARD = "Interrupted by an OpenMausBot restart after it already";
+const SIGNED_IN = "OpenBot sign-in update: the person finished signing in to";
+const INTERRUPTED_OUTWARD = "Interrupted by an OpenBot restart after it already";
 const SETTLED = "Your downstream room requests have settled.";
-const REPORT_FROM_MIRA = "[OpenMausBot report from @Mira";
+const REPORT_FROM_MIRA = "[OpenBot report from @Mira";
 
 const jsonl = (path: string): any[] => existsSync(path)
   ? readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
@@ -186,6 +186,7 @@ async function scenario(test: (f: any) => Promise<void>, options: { env?: Record
       const env = JSON.parse(readFileSync(session.fixtureDumpPath, "utf8")).mcpConfig.mcpServers[server].env;
       return (server === "agents" ? env.OMB_COMMS_TOKEN : env.OMB_CONNECTOR_TOKEN) as string;
     };
+    const enginePid = () => JSON.parse(readFileSync(session.fixtureDumpPath, "utf8")).pid as number;
     const internal = async (path: string, body: unknown, bearer: string) => {
       const response = await fetch(`${url}${path}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` },
         body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
@@ -193,7 +194,7 @@ async function scenario(test: (f: any) => Promise<void>, options: { env?: Record
     };
     try {
       await test({ api, cli, clive, dataDir, script, say, db, roots, eventsOf, turns, turn, own, body, messages, chips, said, final, task,
-        gate, open, ready, settle, restart, token, internal });
+        gate, open, ready, settle, restart, token, internal, enginePid });
     } catch (error) {
       const summary = {
         turns: turns().map((record) => ({ planKey: record.planKey, unplanned: record.unplanned, threadId: record.threadId, own: own(record).slice(0, 700) })),
@@ -270,7 +271,9 @@ it("T2 parks the root on a credential card and runs it again with the provided l
   expect(f.eventsOf(parked.id)).toEqual(expect.arrayContaining(["parked", "answered", "started", "settled"]));
   expect(f.turns(f.clive.id).map((record: any) => record.planKey)).toEqual(["C0", "C-TYPED", "C1"]);
   const answered = f.body(f.turn("C1")).trimStart();
-  expect(answered.startsWith(SECRET_PROVIDED), answered.slice(0, 200)).toBe(true);
+  expect(answered.replace(/^\S+ /, "").startsWith(SECRET_PROVIDED), answered.slice(0, 200)).toBe(true);
+  expect(answered).toContain("Continue the task that paused for it. You do not receive the secret and must not ask them to paste it into chat.");
+  expect(JSON.stringify(f.turns())).not.toContain("xai-fixture-key");
   expect((await f.messages(job)).find((message: any) => message.id === card.id).secret).toMatchObject({ provided: true, resumed: true });
   const again = await f.api("POST", `/api/bots/${f.clive.id}/secret-cards/${card.id}/provided`, { threadId: job });
   expect(again.status).toBe(200);
@@ -351,7 +354,7 @@ it("T5 reruns a person's cut turn once after a restart, with the restart note fi
   expect(f.roots()[0]).toMatchObject({ id: cut.id, status: "completed", outcome: "done", restarts: 1, executions: 2, result: "T5-FINAL: migrated once." });
   expect(f.eventsOf(cut.id)).toContain("restart_reconciled");
   expect(await f.chips(job, RERUN_CHIP)).toHaveLength(1);
-  expect(await f.chips(job, "turn interrupted — OpenMausBot restarted")).toHaveLength(0);
+  expect(await f.chips(job, "turn interrupted — OpenBot restarted")).toHaveLength(0);
   await f.settle(500);
   expect(f.turns(f.clive.id).filter((record: any) => record.planKey === "C-RERUN")).toHaveLength(1);
 }), hostTimeout(90_000));
@@ -657,7 +660,7 @@ it("T10 parks a teammate's turn on its credential card, tells the Chief at once,
   const brief = "T10-BRIEF: set up the Grok model for the export; ask for the key you need.";
   f.script(f.clive.id,
     { key: "C0", match: ["T10-JOB"], steps: [{ arguments: { bot_ids: [mira.id], message: brief } }], reply: "C0: Mira is on it." },
-    { key: "C-WAITS", match: ["[OpenMausBot note from @Mira", "T10-JOB"], reply: "C-WAITS: Mira waits on the key; nothing else is open." },
+    { key: "C-WAITS", match: ["[OpenBot note from @Mira", "T10-JOB"], reply: "C-WAITS: Mira waits on the key; nothing else is open." },
     { key: "C1", match: [SETTLED, REPORT_FROM_MIRA, "T10-RESULT"], reply: "T10-FINAL: the export model is set up." });
   f.script(mira.id,
     { key: "M2", match: ["T10-BRIEF", SECRET_PROVIDED], reply: "T10-RESULT: the key is in and the export runs." },
@@ -689,6 +692,7 @@ it("T10 parks a teammate's turn on its credential card, tells the Chief at once,
   expect(f.eventsOf(child.id)).toEqual(expect.arrayContaining(["parked", "answered", "started", "settled"]));
   expect(f.turns(mira.id).map((record: any) => record.planKey)).toEqual(["M1", "M2"]);
   expect(f.own(f.turn("M2"))).toContain(SECRET_PROVIDED);
+  expect(JSON.stringify(f.turns())).not.toContain("xai-fixture-key");
   expect(f.roots()[0]).toMatchObject({ status: "completed", executions: 3 });
   expect((await f.messages(work)).find((message: any) => message.id === card.id).secret).toMatchObject({ provided: true, resumed: true });
   expect(await f.chips(job, "needs your input")).toHaveLength(1);
@@ -715,7 +719,7 @@ it("T11 does not rerun a cut turn that already pushed: the root ends with what i
       expect(line.tool.name.startsWith("error: ")).toBe(true);
       expect(line.tool.name).toContain("git push");
       expect(await f.chips(job, RERUN_CHIP)).toHaveLength(0);
-      expect(await f.chips(job, "turn interrupted — OpenMausBot restarted")).toHaveLength(0);
+      expect(await f.chips(job, "turn interrupted — OpenBot restarted")).toHaveLength(0);
       await f.settle(1_500);
       expect(f.roots()).toHaveLength(1);
       expect(f.roots()[0]).toMatchObject({ status: "failed", executions: 1 });
@@ -740,7 +744,8 @@ type StallFixture = {
   clive: { id: string };
   roots(): Array<{ status: string; outcome?: string; executions: number; cards?: string[] }>;
   messages(threadId: string): Promise<Array<{ id: string; kind: string; tool?: { name: string }; secret?: CardState; connector?: CardState; signIn?: CardState }>>;
-  turns(botId: string): Array<{ planKey?: string }>;
+  turns(botId: string): Array<{ planKey?: string; pid: number }>;
+  enginePid(): number;
   open(name: string): void;
   script(botId: string, ...entries: unknown[]): void;
   say(botId: string, threadId: string, text: string): Promise<unknown>;
@@ -748,6 +753,7 @@ type StallFixture = {
 };
 
 const stallOverCards = async (f: StallFixture, job: string, ids: string[]) => {
+  const originalPid = f.enginePid();
   const marker = join(f.dataDir, "stall-turns");
   writeFileSync(marker, "now");
   try { await expect.poll(() => f.roots()[0]?.status, { timeout: 20_000 }).not.toBe("running"); } finally { rmSync(marker, { force: true }); }
@@ -757,16 +763,24 @@ const stallOverCards = async (f: StallFixture, job: string, ids: string[]) => {
     .toEqual(["error: no activity for 20 minutes — the turn was stopped"]);
   const cards = (await f.messages(job)).filter((message) => ids.includes(message.id));
   expect(cards.map((message) => (message.secret ?? message.connector ?? message.signIn)?.stopped)).toEqual(ids.map(() => true));
+  return originalPid;
 };
 
-const answerStartsNothing = async (f: StallFixture, job: string) => {
+const answerStartsNothing = async (f: StallFixture, job: string, originalPid: number) => {
   f.open("c0");
   f.script(f.clive.id, { key: "C-AFTER", match: ["AFTER-ANSWER"], reply: "AFTER-ANSWER-DONE: hello back." });
   await f.say(f.clive.id, job, "AFTER-ANSWER: hello after the card was answered.");
   await expect.poll(() => f.roots().map((row) => row.status), { timeout: 30_000 }).toEqual(["failed", "completed"]);
   expect(f.roots().map((row) => [row.outcome, row.executions])).toEqual([["stalled", 1], ["done", 1]]);
   expect(await f.said(job, "AFTER-ANSWER-DONE")).toBe(1);
-  expect(f.turns(f.clive.id).map((record) => record.planKey)).toEqual(["C-AFTER"]);
+  const recorded = f.turns(f.clive.id);
+  const original = recorded.filter((record) => record.planKey === "C0");
+  expect(original.length).toBeLessThanOrEqual(1);
+  expect(original.every((record) => record.pid === originalPid)).toBe(true);
+  const fresh = recorded.filter((record) => record.planKey !== "C0");
+  expect(fresh.map((record) => record.planKey)).toEqual(["C-AFTER"]);
+  expect(fresh[0]!.pid).not.toBe(originalPid);
+  expect(await f.said(job, "-LATE: never shown.")).toBe(0);
 };
 
 it("T12 a turn the watchdog stops after it posted a credential card fails as stalled and stops the card", () => scenario(async (f) => {
@@ -776,12 +790,12 @@ it("T12 a turn the watchdog stops after it posted a credential card fails as sta
   await f.say(f.clive.id, job, "T12-JOB: set up the Grok model; ask me for the key you need.");
   await expect.poll(async () => (await f.messages(job)).find((message: { kind: string }) => message.kind === "secret")?.id, { timeout: 30_000 }).toBeTruthy();
   const card = (await f.messages(job)).find((message: { kind: string }) => message.kind === "secret");
-  await stallOverCards(f, job, [card.id]);
+  const originalPid = await stallOverCards(f, job, [card.id]);
   expect((await f.api("PUT", "/api/config", { xai: { key: "xai-fixture-key" } })).status).toBe(200);
   const provided = await f.api("POST", `/api/bots/${f.clive.id}/secret-cards/${card.id}/provided`, { threadId: job });
   expect(provided.status, JSON.stringify(provided.body)).toBe(200);
   expect(provided.body).toEqual({ provided: true, resumed: false });
-  await answerStartsNothing(f, job);
+  await answerStartsNothing(f, job, originalPid);
 }, { fake: STALL_CLOCK }), hostTimeout(60_000));
 
 it("T12 a turn the watchdog stops after it posted connector cards fails as stalled and stops the cards", async () => {
@@ -796,12 +810,12 @@ it("T12 a turn the watchdog stops after it posted connector cards fails as stall
       const requested = await f.internal("/api/internal/connectors/request", { botId: f.clive.id, threadId: job, resumeKey: "t12-resume-key-0001", items: ["gmail", "slack"] }, f.token("composio"));
       expect(requested.status, JSON.stringify(requested.body)).toBe(200);
       const [gmail, slack] = requested.body.messageIds as string[];
-      await stallOverCards(f, job, [gmail, slack]);
+      const originalPid = await stallOverCards(f, job, [gmail, slack]);
       composio.connect("gmail");
       composio.connect("slack");
       expect((await f.api("GET", `/api/bots/${f.clive.id}/connector-cards/${gmail}/status?threadId=${job}`)).body).toMatchObject({ connected: true });
       expect((await f.api("GET", `/api/bots/${f.clive.id}/connector-cards/${slack}/status?threadId=${job}`)).body).toMatchObject({ connected: true });
-      await answerStartsNothing(f, job);
+      await answerStartsNothing(f, job, originalPid);
       const cards = (await f.messages(job)).filter((message: { kind: string }) => message.kind === "connector").map((message: { connector: CardState }) => message.connector);
       expect(cards.map((connector: CardState) => [connector.status, connector.stopped, connector.resumed])).toEqual([["connected", true, undefined], ["connected", true, undefined]]);
     }, { env: composio.env, fake: STALL_CLOCK });
@@ -818,9 +832,9 @@ it("T12 a turn the watchdog stops after it posted a sign-in card fails as stalle
   await f.say(f.clive.id, job, "T12S-JOB: check my example.com dashboard.");
   await expect.poll(async () => (await f.messages(job)).find((message: { kind: string }) => message.kind === "signin")?.id, { timeout: 30_000 }).toBeTruthy();
   const card = (await f.messages(job)).find((message: { kind: string }) => message.kind === "signin");
-  await stallOverCards(f, job, [card.id]);
+  const originalPid = await stallOverCards(f, job, [card.id]);
   const done = await f.api("POST", `/api/bots/${f.clive.id}/sign-in-cards/${card.id}/done`, { threadId: job });
   expect(done.status, JSON.stringify(done.body)).toBe(200);
   expect(done.body).toEqual({ done: true, resumed: false });
-  await answerStartsNothing(f, job);
+  await answerStartsNothing(f, job, originalPid);
 }, { fake: STALL_CLOCK }), hostTimeout(60_000));

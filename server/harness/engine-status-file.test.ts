@@ -1,6 +1,6 @@
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 
 import { removeTempDir } from "../testing/cleanup.ts";
@@ -41,4 +41,33 @@ it("keeps the marks the welcome and the AI tests read: a ChatGPT plan and OpenCo
   const read = status.read((instanceId) => instanceId === "opencode" ? { driverKind: "opencodeGo", cli: "opencode" } : { driverKind: "codex", cli: "codex" });
   expect(read.get("opencode")).toEqual(free);
   expect(read.get("codex")).toEqual(plan);
+});
+
+it("strips unvalidated account from antigravityAgent seeds on both save and read", () => {
+  dir = mkdtempSync(join(tmpdir(), "omb-engine-status-"));
+  const file = join(dir, "providers", "engine-status.json");
+  const status = engineStatusFile(file);
+  const agy = { state: "available" as const, authenticated: true, account: { email: "stale@example.test", method: "login" as const } };
+  const codex = { state: "available" as const, authenticated: true, account: { email: "codex@example.test", method: "login" as const } };
+  status.save([
+    { instanceId: "agy", driverKind: "antigravityAgent", cli: "agy", snapshot: agy },
+    { instanceId: "codex", driverKind: "codex", cli: "codex", snapshot: codex },
+  ]);
+  flushEngineStatusFiles();
+  const saved = JSON.parse(readFileSync(file, "utf8")) as { engines: Array<{ instanceId: string; snapshot: Record<string, unknown> }> };
+  expect(saved.engines.find((row) => row.instanceId === "agy")?.snapshot.account).toBeUndefined();
+  expect(saved.engines.find((row) => row.instanceId === "codex")?.snapshot.account).toEqual(codex.account);
+  expect(agy.account).toEqual({ email: "stale@example.test", method: "login" });
+
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({
+    v: 1,
+    engines: [
+      { instanceId: "agy", driverKind: "antigravityAgent", cli: "agy", snapshot: agy },
+      { instanceId: "codex", driverKind: "codex", cli: "codex", snapshot: codex },
+    ],
+  }));
+  const loaded = status.read((id) => id === "agy" ? { driverKind: "antigravityAgent", cli: "agy" } : { driverKind: "codex", cli: "codex" });
+  expect(loaded.get("agy")).toEqual({ state: "available", authenticated: true });
+  expect(loaded.get("codex")).toEqual(codex);
 });

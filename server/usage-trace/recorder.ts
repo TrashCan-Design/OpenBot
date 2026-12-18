@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { RuntimeEvent } from "../../shared/runtime-events.ts";
 import { TOOL_NAMESPACE } from "../../shared/tool-surface.ts";
 import type { TraceParent, TraceStatus, TraceTokens, TraceUsageStatus } from "../../shared/usage-trace.ts";
+import { bridgedCallName, CATALOG_TOOL_NAMES } from "../agents-bridge-names.ts";
 import { onJsonBody, parsedBodyOf } from "../harness/http.ts";
 import { errorLine, pageTitle, toolDetail } from "./detail.ts";
 import { appendSpans, type SpanRecord, type StepSpan, type ToolSpan } from "./spans.ts";
@@ -97,7 +98,11 @@ const at = (event: RuntimeEvent): number => {
   const parsed = Date.parse(event.createdAt);
   return Number.isFinite(parsed) ? parsed : Date.now();
 };
-const bare = (name: string) => name.replace(TOOL_NAMESPACE, "");
+function receiptKey(name: string): string {
+  const label = name.trim().replace(/^running\s+/i, "").toLowerCase().replace(TOOL_NAMESPACE, "");
+  if (label.startsWith("agents_") && CATALOG_TOOL_NAMES.has(label.slice(7))) return label.slice(7);
+  return label.replace(/^(?:mcp_)?computer[.:_/ ]+|^(?:mcp_)?browser[.:_/ ]+(?=agent_browser_)/, "").replace(/\s+/g, "_");
+}
 const zero = (): TraceTokens => ({ input: 0, cachedInput: 0, output: 0 });
 
 function remember<K, V>(map: Map<K, V>, key: K, value: V): void {
@@ -189,13 +194,16 @@ export function createTraceRecorder(options: { dataDir: string; now?: () => numb
     const id = `${turn.threadId}:${turn.turnId}:${itemId}`;
     if (turn.tools.has(id) || turn.byItem.has(itemId)) return;
     const startedAt = at(event);
-    const name = event.title ?? "tool";
-    closeStep(turn, startedAt);
-    const receipt = turn.receipts.find((tool) => !tool.itemId && bare(tool.name) === bare(name) && Math.abs(tool.startedAt - startedAt) <= RECEIPT_SLACK_MS);
+    const name = bridgedCallName(event.title ?? "tool", event.input, { serverNamed: true });
+    const key = receiptKey(name);
+    const receipt = turn.receipts.filter(tool => !tool.itemId && receiptKey(tool.name) === key &&
+      startedAt >= tool.startedAt - RECEIPT_SLACK_MS && startedAt <= tool.endedAt! + RECEIPT_SLACK_MS)
+      .sort((a, b) => Math.abs(a.startedAt - startedAt) - Math.abs(b.startedAt - startedAt))[0];
     if (receipt) {
       receipt.itemId = itemId;
       turn.byItem.set(itemId, receipt);
     } else {
+      closeStep(turn, startedAt);
       const detail = toolDetail(name, event.input, event.summary);
       const tool: Tool = { kind: "tool", id, threadId: turn.threadId, turnId: turn.turnId, name, itemId, startedAt, status: "ok",
         timedBy: "engine", ...(detail ? { detail } : {}) };
@@ -337,7 +345,8 @@ export function createTraceRecorder(options: { dataDir: string; now?: () => numb
     if (served.startedAt < turn.startedAt - RECEIPT_SLACK_MS || served.endedAt > now() + RECEIPT_SLACK_MS) return;
     if (!turn.endedAt) turn.lastEventAt = Math.max(turn.lastEventAt, served.endedAt);
     const near = (tool: Tool) => tool.startedAt <= served.endedAt + RECEIPT_SLACK_MS && (tool.endedAt ?? Infinity) >= served.startedAt - RECEIPT_SLACK_MS;
-    const matches = [...turn.tools.values()].filter((tool) => tool.timedBy === "engine" && bare(tool.name) === served.name && near(tool));
+    const key = receiptKey(served.name);
+    const matches = [...turn.tools.values()].filter((tool) => tool.timedBy === "engine" && receiptKey(tool.name) === key && near(tool));
     const tool = matches.sort((a, b) => Math.abs(a.startedAt - served.startedAt) - Math.abs(b.startedAt - served.startedAt))[0];
     let span: Tool;
     if (tool) {

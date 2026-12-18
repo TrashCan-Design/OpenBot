@@ -1,7 +1,7 @@
 {
   "name": "openbot",
   "private": true,
-  "version": "0.1.136",
+  "version": "0.1.148",
   "description": "A local-first chat app for running a team of AI agents.",
   "homepage": "https://github.com/TrashCan-Design/OpenBot",
   "repository": {
@@ -16,6 +16,10 @@
   "desktopName": "com.openmausbot.app.desktop",
   "type": "module",
   "main": "electron/main.mjs",
+  "bin": {
+    "openbot": "server/openbot.ts",
+    "openmausbot": "server/openmausbot.ts"
+  },
   "engines": {
     "node": ">=24"
   },
@@ -31,8 +35,9 @@
     "docs:build": "pnpm --filter @openmausbot/docs build",
     "docs:preview": "pnpm --filter @openmausbot/docs preview",
     "companion": "node --experimental-strip-types companion/src/index.ts",
+    "openbot": "node --experimental-strip-types server/openbot.ts",
     "omb": "node --experimental-strip-types server/openmausbot.ts",
-    "pair": "node --experimental-strip-types server/openmausbot.ts pair",
+    "pair": "node --experimental-strip-types server/openbot.ts pair",
     "dev:server": "node --experimental-strip-types server/dev-server.ts",
     "mcp": "node --experimental-strip-types scripts/mcp-server.ts",
     "control:omb": "node --experimental-strip-types scripts/control-omb.ts",
@@ -41,6 +46,7 @@
     "build": "tsc -b && tsc -p tsconfig.server.json && vite build",
     "typecheck": "tsc -b && tsc -p tsconfig.server.json",
     "test": "vitest run && pnpm broker:test && pnpm test:electron && pnpm test:packaged-server",
+    "test:codespace-recovery": "node --test scripts/codespace-recover.test.mjs",
     "test:electron": "node --test \"electron/*.node-test.mjs\"",
     "bench:observation": "node --experimental-strip-types scripts/bench-observation.ts",
     "bench:persistence": "node --experimental-strip-types scripts/bench-persistence.ts",
@@ -54,7 +60,7 @@
     "gen:bodies": "node --experimental-strip-types scripts/gen-mascot-bodies.ts",
     "gen:halloween": "node --experimental-strip-types scripts/gen-halloween-bodies.ts",
     "build:server": "tsc -p tsconfig.server.build.json && node scripts/bundle-server.mjs",
-    "build:companion": "tsc -p tsconfig.companion.build.json && node scripts/mark-module-scope.mjs dist-companion",
+    "build:companion": "tsc -p tsconfig.companion.build.json && node scripts/prepare-companion.mjs && node scripts/mark-module-scope.mjs dist-companion",
     "build:speech": "node electron/build-speech-helper.mjs",
     "build:cua": "node scripts/prepare-cua.mjs",
     "build:cua:win": "node scripts/prepare-cua-win.mjs",
@@ -105,7 +111,7 @@
     "@novnc/novnc": "1.7.0",
     "@resvg/resvg-js": "2.6.2",
     "@tanstack/react-virtual": "^3.14.13",
-    "@trycua/cua-driver": "0.28.2",
+    "@trycua/cua-driver": "0.41.3",
     "ag-grid-community": "36.2.0",
     "ag-grid-react": "36.2.0",
     "ajv": "8.20.0",

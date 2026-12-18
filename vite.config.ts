@@ -36,7 +36,7 @@ export default defineConfig({
     environment: "node",
     include,
     // OMB_VITEST_E2E=host (CI's Windows and macOS shards) leaves the e2e files that run on Linux only.
-    exclude: [...configDefaults.exclude, ...(hostE2eOnly() ? portableE2eFiles(root, include) : [])],
+    exclude: [...configDefaults.exclude, "scripts/codespace-recover.test.mjs", ...(hostE2eOnly() ? portableE2eFiles(root, include) : [])],
     setupFiles: ["server/testing/setup.ts"],
     // the suite spawns fake provider CLIs and a real harness server;
     // parallel files introduce load-sensitive flakes for no win
@@ -70,6 +70,9 @@ export default defineConfig({
     proxy: {
       "/api": {
         ws: true,
+        target: `http://127.0.0.1:${process.env.OMB_PORT || process.env.OGB_PORT || 8799}`,
+      },
+      "/.well-known/openbot/environment": {
         target: `http://127.0.0.1:${process.env.OMB_PORT || process.env.OGB_PORT || 8799}`,
       },
       "/.well-known/openmausbot/environment": {

@@ -58,8 +58,8 @@ beforeEach(() => {
       if (init?.method === "POST") return Response.json({ code, expiresAt: Date.now() + 300_000, url: `${advertisedOrigin}/pair#code=${code}` });
       return Response.json({ pairings: [], publicUrl });
     }
-    if (url === `${local}/.well-known/openmausbot/environment`) return Response.json({ environmentId: workspaceId });
-    if ([advertisedOrigin, explicitOrigin].some((origin) => url === `${origin}/.well-known/openmausbot/environment`)) {
+    if (url === `${local}/.well-known/openbot/environment`) return Response.json({ environmentId: workspaceId });
+    if ([advertisedOrigin, explicitOrigin].some((origin) => url === `${origin}/.well-known/openbot/environment`)) {
       return Response.json({ environmentId: remoteWorkspaceId });
     }
     // No real network fallback is allowed, including stale saved addresses.
@@ -83,7 +83,7 @@ afterEach(async () => {
 function expectPhonePairing(origin: string): void {
   const probes = fetchMock.mock.calls.filter(([url]) => String(url).startsWith("https://"));
   expect(probes).toHaveLength(1);
-  expect(String(probes[0]![0])).toBe(`${origin}/.well-known/openmausbot/environment`);
+  expect(String(probes[0]![0])).toBe(`${origin}/.well-known/openbot/environment`);
   expect(probes[0]![1]).not.toHaveProperty("body");
   expect(probes[0]![1]).not.toHaveProperty("headers");
   const invitations = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
@@ -190,7 +190,7 @@ describe("the phone-app link `openmausbot pair` prints", () => {
     });
     expect(await runPair({ ...options, label: "Pixel", publicUrl: explicitOrigin })).toBe(0);
     expect(printed()).toContain(
-      `phone app:     openmausbot://pair?address=${encodeURIComponent(explicitOrigin)}&token=${credential}&name=Miguel's%20computer\n`,
+      `phone app:     openbot://pair?address=${encodeURIComponent(explicitOrigin)}&token=${credential}&name=Miguel's%20computer\n`,
     );
     expect(printed()).not.toContain(encodeURIComponent(advertisedOrigin));
   });
@@ -201,5 +201,22 @@ describe("the phone-app link `openmausbot pair` prints", () => {
     expect(await runPair({ ...options, label: "Pixel" })).toBe(0);
     expect(printed()).toContain(`https://proxy.example.test/omb/pair#code=${code}`);
     expect(printed()).not.toContain("phone app:");
+  });
+});
+
+describe("pair --ttl", () => {
+  it("asks the server to keep the code open that long, skips the phone questions, and prints the day it ends", async () => {
+    const day = Date.now() + 86_400_000;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/health")) return Response.json({ app: "openmausbot", pid: 12345 });
+      if (url.endsWith("/api/auth/pairing") && init?.method === "POST") return Response.json({ code, expiresAt: day, url: null, hint: "set OMB_PUBLIC_URL" });
+      throw new Error(`Unexpected fixture request: ${url}`);
+    });
+    expect(await runPair({ ...options, pairTtlMs: 86_400_000 })).toBe(0);
+    const posted = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(JSON.parse(String(posted![1]!.body))).toEqual({ ttlMs: 86_400_000 });
+    expect(mocks.ui.choose).not.toHaveBeenCalled();
+    expect(vi.mocked(console.log).mock.calls.map(([line]) => String(line)).join("\n")).toContain(`expires:       ${new Date(day).toLocaleString()} (single use)`);
   });
 });

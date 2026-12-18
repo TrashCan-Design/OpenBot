@@ -5,8 +5,12 @@ import { dirname } from "node:path";
 import { z } from "zod";
 import { writeFileAtomic } from "./atomic.ts";
 import { browserDaemonFile, browserProfilesRoot, closeBrowserSession, runningBrowserSessionNames } from "./browser-engine.ts";
+import { browserSocketEnvironments } from "./browser-sockets.ts";
 import { orphanedBrowsers, stopBrowserProcesses } from "./browser-processes.ts";
 import { browserRuntimeEnv } from "./browser-runtime.ts";
+
+import { dualBrowserIdleMs } from "./browser-dual-routing.ts";
+export { stopQutebrowser } from "./qutebrowser-lifecycle.ts";
 
 const BOT_ID = /^[A-Za-z0-9_-]{1,120}$/;
 const PROFILE_ID = /^[a-z0-9_-]{1,40}$/;
@@ -380,14 +384,17 @@ export class BrowserCleanupCoordinator {
 export const DEFAULT_BROWSER_IDLE_MINUTES = 10;
 export const CLOUD_HOME_BROWSER_IDLE_MINUTES = 3;
 
-export function browserIdleMs(cfg: { browserEngine?: { idleTimeoutMinutes?: number } }, { cloudHome = false }: { cloudHome?: boolean } = {}): number {
+export function browserIdleMs(cfg: { browserEngine?: { idleTimeoutMinutes?: number; engine?: string; dual?: { idleTtlMs?: number } } }, { cloudHome = false }: { cloudHome?: boolean } = {}): number {
+  if (cfg.browserEngine?.engine === "dual") return dualBrowserIdleMs(cfg.browserEngine.dual?.idleTtlMs ?? process.env.OPENBOT_BROWSER_IDLE_TTL_MS);
   return (cfg.browserEngine?.idleTimeoutMinutes ?? (cloudHome ? CLOUD_HOME_BROWSER_IDLE_MINUTES : DEFAULT_BROWSER_IDLE_MINUTES)) * 60_000;
 }
 
 /** agent-browser writes one `<session>.pid` per daemon, so with none there is nothing to ask about. */
 function daemonsMayRun(env: NodeJS.ProcessEnv): boolean {
-  try { return readdirSync(dirname(browserDaemonFile({ ...env, AGENT_BROWSER_SESSION: "" }, ".pid"))).some((name) => name.endsWith(".pid") && name !== "dashboard.pid"); }
-  catch { return false; }
+  return browserSocketEnvironments(env).some((candidate) => {
+    try { return readdirSync(dirname(browserDaemonFile({ ...candidate, AGENT_BROWSER_SESSION: "" }, ".pid"))).some((name) => name.endsWith(".pid") && name !== "dashboard.pid"); }
+    catch { return false; }
+  });
 }
 
 /** agent-browser detaches each daemon and its Chrome, so they outlive a crashed or killed server. A browser attached to the

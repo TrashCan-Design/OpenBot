@@ -32,6 +32,14 @@ describe("the server and the credential", () => {
     expect(() => readToken({ "token-file": join(dir, "missing") }, {})).toThrow("could not be read (ENOENT)");
   });
 
+  it("prefers primary environment settings and keeps legacy settings as fallbacks", () => {
+    expect(namedServer({}, { OPENBOT_URL: "https://primary.example", OPENMAUSBOT_URL: "https://legacy.example", OPENBOT_PORT: "9000" })).toEqual({ url: "https://primary.example" });
+    expect(namedServer({}, { OPENBOT_PORT: "9000", OMB_PORT: "8000" })).toEqual({ port: "9000" });
+    expect(namedServer({}, { OPENBOT_URL: "", OPENMAUSBOT_URL: "https://legacy.example", OPENBOT_PORT: "", OMB_PORT: "8000" })).toBeUndefined();
+    expect(readToken({}, { OPENBOT_TOKEN: " primary ", OPENMAUSBOT_TOKEN: "legacy" })).toBe("primary");
+    expect(readToken({}, { OPENBOT_TOKEN: "", OPENMAUSBOT_TOKEN: "legacy" })).toBeUndefined();
+  });
+
   it("sends the token with every call to a named server, and never while looking for one", async () => {
     const request = vi.fn(async () => ({ ok: true }));
     const client = await openClient({ url: "http://127.0.0.1:19990" }, { env: { OPENMAUSBOT_TOKEN: "omb_sess_abc" }, request }, false);
@@ -45,7 +53,7 @@ describe("the server and the credential", () => {
 
   it("refuses control-omb's changes on a server it merely found", async () => {
     await expect(openClient({}, { env: {}, requireExplicitForMutations: true }, true))
-      .rejects.toMatchObject({ message: "mutating commands require an explicit OpenMausBot instance", exitCode: 2 });
+      .rejects.toMatchObject({ message: "mutating commands require an explicit OpenBot instance", exitCode: 2 });
   });
 });
 
@@ -55,13 +63,13 @@ describe("explain", () => {
     expect(await explain(status(401))).toMatchObject({ exitCode: 5, hint: expect.stringContaining("--token-file") });
     expect(await explain(status(403, "admin scope required"))).toMatchObject({ exitCode: 5, message: "not allowed: admin scope required" });
     expect(await explain(status(409, "stop this bot's turn first"))).toMatchObject({ exitCode: 1, message: "stop this bot's turn first" });
-    expect(await explain(status(409, 'OpenMausBot API error (409): {"error":"stop this bot\'s turn first","code":"thread_busy"}')))
+    expect(await explain(status(409, 'OpenBot API error (409): {"error":"stop this bot\'s turn first","code":"thread_busy"}')))
       .toMatchObject({ exitCode: 1, message: "stop this bot's turn first" });
-    expect(await explain(status(403, 'OpenMausBot API error (403): {"error":"admin scope required"}'))).toMatchObject({ message: "not allowed: admin scope required" });
-    expect(await explain(status(502, "OpenMausBot API error (502): <html>Bad gateway</html>"))).toMatchObject({ message: "OpenMausBot API error (502): <html>Bad gateway</html>" });
-    expect(await explain(status(404, 'OpenMausBot API error (404): {"error":"no such bot"}'))).toMatchObject({ exitCode: 2, message: "no such bot" });
-    expect(await explain(status(404, "OpenMausBot API error (404): not found"))).toMatchObject({ exitCode: 1 });
-    expect(await explain(new TypeError("fetch failed"), "http://127.0.0.1:1")).toMatchObject({ exitCode: 5, message: "cannot reach OpenMausBot at http://127.0.0.1:1" });
+    expect(await explain(status(403, 'OpenBot API error (403): {"error":"admin scope required"}'))).toMatchObject({ message: "not allowed: admin scope required" });
+    expect(await explain(status(502, "OpenBot API error (502): <html>Bad gateway</html>"))).toMatchObject({ message: "OpenBot API error (502): <html>Bad gateway</html>" });
+    expect(await explain(status(404, 'OpenBot API error (404): {"error":"no such bot"}'))).toMatchObject({ exitCode: 2, message: "no such bot" });
+    expect(await explain(status(404, "OpenBot API error (404): not found"))).toMatchObject({ exitCode: 1 });
+    expect(await explain(new TypeError("fetch failed"), "http://127.0.0.1:1")).toMatchObject({ exitCode: 5, message: "cannot reach OpenBot at http://127.0.0.1:1" });
     expect(await explain(Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" }))).toMatchObject({ exitCode: 5 });
     const kept = new HeadlessError("as it was", 4, "hint");
     expect(await explain(kept)).toBe(kept);

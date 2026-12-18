@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { soulSystemPrompt } from "./bot-folder.ts";
 import { BUILT_IN_BROWSER_SYSTEM_PROMPT } from "./browser-engine.ts";
+import { CHROME_BROWSER_SYSTEM_PROMPT } from "./browser/prompt.ts";
 import {
   longCommandsPrompt,
   buildSystemPrompt,
@@ -24,6 +25,8 @@ import {
   WEBHOOK_PROMPT,
   AUTOMATION_REPLY_PROMPT,
   SANDBOX_DESKTOP_INPUT,
+  BROWSER_TOOL_EFFICIENCY_PROMPT,
+  DUAL_BROWSER_WORKFLOW_PROMPT,
   SIGN_IN_PROMPT,
   savedLoginsPrompt,
   type ComputerPromptKind,
@@ -38,6 +41,7 @@ describe("resolveComputerPromptKind", () => {
     [{ kind: "vm", vmPrivate: true }, "vm-private"],
     [{ kind: "box", vmPrivate: false }, "box"],
     [{ kind: "vps", vmPrivate: false }, "vps"],
+    [{ kind: "vps", vmPrivate: false, vpsShared: true }, "vps-shared"],
     [{ kind: "local", vmPrivate: false }, "local"],
     [{ kind: null, vmPrivate: true }, null],
   ] as const)("resolves %j to %s", (input, expected) => {
@@ -53,6 +57,7 @@ describe("computerPrompt", () => {
       "vm-shared": "shared, isolated Cua sandbox",
       box: "You control the assigned cloud computer",
       vps: "This is the user's own VPS",
+      "vps-shared": "Browser profiles are separate for each bot",
       local: "act on the user's computer",
     };
     for (const [kind, distinct] of Object.entries(paragraphs)) {
@@ -180,7 +185,7 @@ describe("computerPrompt", () => {
   it("distinguishes background window control from foreground desktop input", () => {
     const prompt = computerPrompt("local");
     expect(prompt).toContain("background delivery");
-    expect(prompt).toContain("do not bring OpenMausBot");
+    expect(prompt).toContain("do not bring OpenBot");
     expect(prompt).toContain("dedicated browser tools");
     expect(prompt).toContain("keeping the user's intended browser profile/account");
     expect(prompt).toContain("Do not silently retry a background refusal");
@@ -194,6 +199,14 @@ describe("computerPrompt", () => {
       expect(computerPrompt(kind).indexOf(SANDBOX_DESKTOP_INPUT)).toBeLessThan(computerPrompt(kind).indexOf(SIGN_IN_PROMPT));
     }
     expect(SANDBOX_DESKTOP_INPUT).toContain('delivery_mode "foreground" for keys, typing, scrolling and pixel clicks');
+    expect(SANDBOX_DESKTOP_INPUT).toContain("Obscura");
+    expect(SANDBOX_DESKTOP_INPUT).toContain("Qutebrowser");
+    expect(SANDBOX_DESKTOP_INPUT).toContain("agent_browser_*");
+    expect(SANDBOX_DESKTOP_INPUT).toContain("Qutebrowser first");
+    expect(SANDBOX_DESKTOP_INPUT).toContain("after three consecutive Qutebrowser infrastructure failures and then opens Firefox");
+    expect(SANDBOX_DESKTOP_INPUT).not.toContain("Firefox already open");
+    expect(SANDBOX_DESKTOP_INPUT).not.toContain('firefox "<url>"');
+    expect(SANDBOX_DESKTOP_INPUT).not.toContain("execute `firefox");
     expect(computerPrompt("local")).not.toContain(SANDBOX_DESKTOP_INPUT);
     expect(computerPrompt("box")).not.toContain(SANDBOX_DESKTOP_INPUT);
   });
@@ -201,11 +214,24 @@ describe("computerPrompt", () => {
     expect(computerPrompt(null)).toBe("");
   });
 
+  it("keeps browser tool efficiency, screenshot handling and role boundaries on every browser prompt", () => {
+    for (const prompt of [SANDBOX_DESKTOP_INPUT, BUILT_IN_BROWSER_SYSTEM_PROMPT, CHROME_BROWSER_SYSTEM_PROMPT]) {
+      expect(prompt).toContain(DUAL_BROWSER_WORKFLOW_PROMPT);
+      expect(prompt).toContain(BROWSER_TOOL_EFFICIENCY_PROMPT);
+      expect(prompt).toContain("never use view_file to read a screenshot or binary output");
+      expect(prompt).toContain("do not bypass a refusal through another tool");
+      expect(prompt).toContain("only this turn's assigned desktop and browser profile");
+    }
+    expect(computerPrompt("vps-shared")).toContain("After you gain control, take a fresh get_desktop_state");
+  });
+
   it("shares the authorized sign-in policy across every computer and browser surface", () => {
     expect(computerPrompt("vm-private")).toContain("your own isolated Cua sandbox");
     expect(computerPrompt("vm-shared")).toContain("a shared, isolated Cua sandbox");
     expect(computerPrompt("box")).toContain("You control the assigned cloud computer");
     expect(computerPrompt("vps")).toContain("self-hosted remote Linux computer");
+    expect(computerPrompt("vps")).toContain("This is the user's own VPS");
+    expect(computerPrompt("vps")).not.toMatch(/\bBoat\b/);
     expect(computerPrompt("local")).toContain("act on the user's computer");
     for (const kind of ["vm-private", "vm-shared", "box", "vps", "local"] as const) {
       expect(computerPrompt(kind).endsWith(SIGN_IN_PROMPT)).toBe(true);
@@ -244,7 +270,7 @@ describe("computerPrompt", () => {
   });
 
   it("prefers a saved login through fill_login, which submits the form, before asking the person", () => {
-    expect(SIGN_IN_PROMPT).toContain("When you have a saved login for the site, open its login page in your browser and call fill_login: OpenMausBot types the password and any one-time code itself and submits the form");
+    expect(SIGN_IN_PROMPT).toContain("When you have a saved login for the site, open its login page in your browser and call fill_login: OpenBot types the password and any one-time code itself and submits the form");
     expect(SIGN_IN_PROMPT.indexOf("fill_login")).toBeLessThan(SIGN_IN_PROMPT.indexOf("call request_sign_in"));
   });
 
@@ -307,7 +333,20 @@ describe("shared sentences", () => {
     expect(TRIGGER_PROMPT).toContain("give follow_up only when they asked for something to be done at that moment");
     expect(TRIGGER_PROMPT).not.toMatch(/pending|explicitly asks/);
     expect(CREDENTIAL_PROMPT).toContain("secure credential request");
+    expect(CREDENTIAL_PROMPT).toContain("select_computer");
+    expect(CREDENTIAL_PROMPT).not.toMatch(/\bBoat\b/);
     expect(CREDENTIAL_PROMPT).not.toContain("applied immediately");
+  });
+
+  it("describes dual-engine Obscura and Qutebrowser routing without automatic Chrome fallback in the browser prompt", () => {
+    expect(CHROME_BROWSER_SYSTEM_PROMPT.startsWith(" ")).toBe(true);
+    expect(CHROME_BROWSER_SYSTEM_PROMPT.endsWith(SIGN_IN_PROMPT)).toBe(true);
+    expect(CHROME_BROWSER_SYSTEM_PROMPT).not.toContain("a real Chrome");
+    expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain("Obscura");
+    expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain("Qutebrowser");
+    expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain(":hint all");
+    expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain("Use Chrome only when the user explicitly requests Chrome");
+    expect(computerPrompt("vps-shared")).toContain("call open_bot_browser even if a browser is already visible");
   });
 });
 
@@ -354,7 +393,7 @@ describe("cloudHomePrompt", () => {
   it("says the bot runs in the cloud, offers what works there, and never asks for a place that cannot exist", () => {
     for (const tools of [true, false]) {
       const text = cloudHomePrompt(tools);
-      expect(text).toMatch(/^ You run on the user's My Cloud, their always-on OpenMausBot in the cloud, not on their own computer\./);
+      expect(text).toMatch(/^ You run on the user's My Cloud, their always-on OpenBot in the cloud, not on their own computer\./);
       expect(text.startsWith(` You run on ${CLOUD_HOME_PLACE}.`)).toBe(true);
       expect(text).toContain("Offer what works here: the built-in browser and their cloud computer, a desktop in the cloud. Call it their cloud computer, as the app does.");
       expect(text).not.toMatch(/\bOMB\b|\bBoat\b|\bbox\b/);
@@ -365,7 +404,7 @@ describe("cloudHomePrompt", () => {
 
   it("points to a lent computer only when the turn has the shared-computer tools", () => {
     expect(cloudHomePrompt(true)).toContain("check list_shared_computers: a computer they share with the Cloud is reachable through shared_computer");
-    expect(cloudHomePrompt(true)).toContain("otherwise ask them to open OpenMausBot on that computer, signed in to MausBot Cloud: it shares that computer with you by itself");
+    expect(cloudHomePrompt(true)).toContain("otherwise ask them to open OpenBot on that computer, signed in to OpenBot Cloud: it shares that computer with you by itself");
     expect(cloudHomePrompt(true)).not.toContain("use-my-computer");
     expect(cloudHomePrompt(true)).not.toContain("Settings →");
     expect(cloudHomePrompt(true)).toContain("use its say field when it has one");
@@ -385,12 +424,12 @@ describe("cloudHomePrompt", () => {
   it("names the person's computer by its platform, never a Mac unless it is one, and the product by its name", () => {
     const pc = cloudHomePrompt(true, [], [{ name: "ASH-PC", platform: "win32" }]);
     expect(pc).toContain("If they ask for something on their PC (ASH-PC), check list_shared_computers");
-    expect(pc).toContain("otherwise ask them to open OpenMausBot on that PC, signed in to MausBot Cloud: it shares that PC with you by itself. It is a PC: call it that, never a Mac unless it is one.");
+    expect(pc).toContain("otherwise ask them to open OpenBot on that PC, signed in to OpenBot Cloud: it shares that PC with you by itself. It is a PC: call it that, never a Mac unless it is one.");
     const mac = cloudHomePrompt(false, [], [{ name: "Ash’s MacBook", platform: "darwin" }, { name: "ASH-PC", platform: "win32" }]);
     expect(mac).toContain("You cannot see or use their Mac (Ash’s MacBook), its screen or its files from here.");
     for (const text of [pc, mac, cloudHomePrompt(true), cloudHomePrompt(true, [], [{ name: "box", platform: "linux" }])]) {
-      expect(text).not.toMatch(/this Mac|OMB Cloud|OpenMausBot Cloud|Mac or PC/u);
-      if (text.includes("Settings →")) expect(text).toContain("Settings → MausBot Cloud");
+      expect(text).not.toMatch(/this Mac|OMB Cloud|MausBot Cloud|OpenMausBot Cloud|Mac or PC/u);
+      if (text.includes("Settings →")) expect(text).toContain("Settings → OpenBot Cloud");
     }
     expect(cloudHomePrompt(true, [], [{ name: "box", platform: "linux" }])).toContain("Call it their computer: never assume it is a Mac.");
     expect(cloudHomePrompt(true, [], [{ name: "evil\u202eNAME\nnext", platform: "win32" }])).not.toMatch(/[\u202e\n]/u);

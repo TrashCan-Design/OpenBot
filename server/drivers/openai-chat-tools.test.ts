@@ -15,12 +15,14 @@ import { recordEvents } from "../testing/events.ts";
 import { catalogServer, CUA_DRIVER_WINDOWS_TOOLS, syntheticToolNames } from "../testing/cua-driver-tools.ts";
 import { startFakeHttpMcp } from "../testing/fake-http-mcp-server.ts";
 import { whopLikeCatalog } from "../testing/whop-like-catalog.ts";
+import { GroqDriver } from "./groq.ts";
 import { GrokDriver } from "./grok.ts";
 import { CerebrasDriver } from "./cerebras.ts";
 import { MinimaxDriver } from "./minimax.ts";
 import { OpenAICompatDriver } from "./openai-compat.ts";
 
 interface ChatRequest {
+  model: string;
   messages: Array<{
     role: string;
     content: string | Array<{ type: string; text?: string; image_url?: { url: string } }> | null;
@@ -33,7 +35,7 @@ interface ChatRequest {
 }
 
 type Script = (body: ChatRequest, response: ServerResponse, round: number) => void;
-type Provider = "openai-compat" | "grok" | "minimax" | "cerebras";
+type Provider = "openai-compat" | "grok" | "groq" | "minimax" | "cerebras";
 const API_KEY_CANARY = "fixture-credential-cda00ee8d8384f54";
 
 function deferred<T = void>() {
@@ -121,6 +123,8 @@ async function fixture(script: Script, provider: Provider = "openai-compat", api
   const common = { instanceId: randomUUID(), displayName: "Tool contract fixture", enabled: true };
   const instance: ProviderInstance = provider === "minimax"
     ? await MinimaxDriver.create({ ...common, config: { url: `${origin}/v1` }, environment: { MINIMAX_API_KEY: apiKey } })
+    : provider === "groq"
+    ? await GroqDriver.create({ ...common, config: GroqDriver.decodeConfig({ url: `${origin}/v1` }), environment: { GROQ_API_KEY: apiKey } })
     : provider === "cerebras"
     ? await CerebrasDriver.create({ ...common, config: CerebrasDriver.decodeConfig({ url: `${origin}/v1` }), environment: { CEREBRAS_API_KEY: apiKey } })
     : await (provider === "grok" ? GrokDriver : OpenAICompatDriver).create({
@@ -130,9 +134,9 @@ async function fixture(script: Script, provider: Provider = "openai-compat", api
     });
   const recorder = recordEvents(instance.adapter);
   const threadId = randomUUID();
-  const integrations: SendTurnInput["integrations"] = {
+  const integrations = {
     custom: { audit: { command: process.execPath, args: [helper, directory, origin], env: {} } },
-  };
+  } satisfies SendTurnInput["integrations"];
   cleanups.push(async () => {
     recorder.stop();
     await instance.dispose();
@@ -241,7 +245,7 @@ describe("a searched MCP catalog", () => {
     });
     await f.start({ integrations: { custom: { whop: { type: "http", url: remote.url, headers: {} } } } });
     const opened = await f.recorder.until((event) => event.type === "request.opened");
-    expect(opened).toMatchObject({ requestType: "permission", tool: "whop_payments_list", summary: expect.stringContaining("biz_1") });
+    expect(opened).toMatchObject({ requestType: "permission", tool: "mcp__whop__payments_list", summary: expect.stringContaining("biz_1") });
     expect(remote.calls).toEqual([]);
     await f.instance.adapter.respondToRequest(f.threadId, opened.requestId!, { behavior: "allow" });
     expect(await f.completed()).toMatchObject({ ok: true });
@@ -256,7 +260,7 @@ describe("a searched MCP catalog", () => {
 });
 
 describe("approvals that follow the other engines", () => {
-  it("runs OpenMausBot's own agents tools without a card, while a configured server's tool still asks", async () => {
+  it("runs OpenBot's own agents tools without a card, while a configured server's tool still asks", async () => {
     const f = await fixture((_body, response, round) => {
       if (round === 1) sse(response, [chunk({ tool_calls: [toolCall("agents_write", '{"name":"peer","value":"sent"}', "call_agents")] }, "tool_calls")]);
       else if (round === 2) sse(response, [chunk({ tool_calls: [toolCall("audit_write", '{"name":"receipt","value":"done"}', "call_audit")] }, "tool_calls")]);
@@ -265,7 +269,7 @@ describe("approvals that follow the other engines", () => {
     const agents = f.integrations!.custom!.audit as NonNullable<SendTurnInput["integrations"]>["agents"];
     await f.start({ integrations: { ...f.integrations, agents } });
     const opened = await f.recorder.until((event) => event.type === "request.opened");
-    expect(opened).toMatchObject({ requestType: "permission", tool: "audit_write" });
+    expect(opened).toMatchObject({ requestType: "permission", tool: "mcp__audit__write" });
     expect(f.effects()).toEqual([{ name: "peer", value: "sent" }]);
     await f.instance.adapter.respondToRequest(f.threadId, opened.requestId!, { behavior: "allow" });
     expect(await f.completed()).toMatchObject({ ok: true });
@@ -288,7 +292,7 @@ describe("approvals that follow the other engines", () => {
     const opened = () => f.recorder.events.filter((event) => event.type === "request.opened");
     await f.start();
     const first = await f.recorder.until((event) => event.type === "request.opened");
-    expect(first).toMatchObject({ tool: "audit_write", allowSession: true });
+    expect(first).toMatchObject({ tool: "mcp__audit__write", allowSession: true });
     expect(await f.instance.adapter.respondToRequest(f.threadId, first.requestId!, { behavior: "allow", always: true })).toBe("allowed-once");
     expect(await f.completed()).toMatchObject({ ok: true });
     expect(opened()).toHaveLength(1);
@@ -297,7 +301,7 @@ describe("approvals that follow the other engines", () => {
     f.recorder.events.splice(0);
     await f.start();
     const other = await f.recorder.until((event) => event.type === "request.opened");
-    expect(other).toMatchObject({ tool: "audit_fail", allowSession: true });
+    expect(other).toMatchObject({ tool: "mcp__audit__fail", allowSession: true });
     expect(f.effects().map((effect) => effect.name)).toEqual(["one", "two", "three"]);
     await f.instance.adapter.respondToRequest(f.threadId, other.requestId!, { behavior: "deny" });
     await f.completed();
@@ -305,10 +309,10 @@ describe("approvals that follow the other engines", () => {
     f.recorder.events.splice(0);
     await f.start({ guestConfined: true });
     const guest = await f.recorder.until((event) => event.type === "request.opened");
-    expect(guest).toMatchObject({ tool: "audit_write", allowSession: false });
+    expect(guest).toMatchObject({ tool: "mcp__audit__write", allowSession: false });
     expect(await f.instance.adapter.respondToRequest(f.threadId, guest.requestId!, { behavior: "allow", always: true })).toBe("allowed-once");
     const again = await f.recorder.until((event) => event.type === "request.opened" && event.requestId !== guest.requestId);
-    expect(again).toMatchObject({ tool: "audit_write", allowSession: false });
+    expect(again).toMatchObject({ tool: "mcp__audit__write", allowSession: false });
     await f.instance.adapter.respondToRequest(f.threadId, again.requestId!, { behavior: "deny" });
     await f.completed();
     expect(f.effects().map((effect) => effect.name)).toEqual(["one", "two", "three", "guest"]);
@@ -316,7 +320,7 @@ describe("approvals that follow the other engines", () => {
     f.recorder.events.splice(0);
     await f.instance.adapter.sendTurn({ threadId: randomUUID(), text: "Store it here too.", model: "fixture-model", integrations: f.integrations });
     const elsewhere = await f.recorder.until((event) => event.type === "request.opened");
-    expect(elsewhere).toMatchObject({ tool: "audit_write" });
+    expect(elsewhere).toMatchObject({ tool: "mcp__audit__write" });
     await f.instance.adapter.respondToRequest(elsewhere.threadId, elsewhere.requestId!, { behavior: "deny" });
     await f.completed();
     expect(f.effects().map((effect) => effect.name)).toEqual(["one", "two", "three", "guest"]);
@@ -346,7 +350,7 @@ describe("whose allow \"Always allow this session\" keeps", () => {
     f.recorder.events.splice(0);
     await f.start({ botId: "clive" });
     const roommate = await f.recorder.until((event) => event.type === "request.opened");
-    expect(roommate).toMatchObject({ tool: "audit_write", allowSession: true });
+    expect(roommate).toMatchObject({ tool: "mcp__audit__write", allowSession: true });
     await f.instance.adapter.respondToRequest(f.threadId, roommate.requestId!, { behavior: "deny" });
     await f.completed();
 
@@ -360,7 +364,7 @@ describe("whose allow \"Always allow this session\" keeps", () => {
     f.recorder.events.splice(0);
     await f.start({ botId: "mira", integrations: { custom: { audit: { ...audit, env: { ...audit.env, AUDIT_PROFILE: "other" } } } } });
     const changed = await f.recorder.until((event) => event.type === "request.opened");
-    expect(changed).toMatchObject({ tool: "audit_write", allowSession: true });
+    expect(changed).toMatchObject({ tool: "mcp__audit__write", allowSession: true });
     await f.instance.adapter.respondToRequest(f.threadId, changed.requestId!, { behavior: "deny" });
     await f.completed();
     expect(f.effects().map((effect) => effect.name)).toEqual(["mira", "mira2"]);
@@ -436,7 +440,7 @@ describe("optional built-in question compatibility", () => {
   });
 
   it.each([
-    [401, unsupported], [403, unsupported], [429, unsupported], [500, unsupported],
+    [401, unsupported], [403, unsupported],
     [400, { error: { message: "Invalid API key; tools are not supported." } }],
     [400, { error: { message: "Invalid schema for tools[0].function.parameters." } }],
     [400, { error: { message: "Unsupported parameter: tools[0].function.parameters." } }],
@@ -451,21 +455,34 @@ describe("optional built-in question compatibility", () => {
     });
     await f.start({ integrations: undefined });
     expect(await f.completed()).toMatchObject({ ok: false });
-    expect(f.requests).toHaveLength(1);
-    expect(f.requests[0].tools?.map(tool => tool.function.name)).toEqual(["ask_user"]);
+    const attempts = status === 429 || status === 500 ? 3 : 1;
+    expect(f.requests).toHaveLength(attempts);
+    for (const request of f.requests) {
+      expect(request.tools?.map(tool => tool.function.name)).toEqual(["ask_user"]);
+      expect(request).toEqual(f.requests[0]);
+    }
+    expect(f.recorder.events.filter(event => event.type === "turn.retrying")).toHaveLength(attempts - 1);
+    expect(f.recorder.events.some(event => event.type === "request.opened")).toBe(false);
+    expect(f.effects()).toEqual([]);
   });
 
-  it("does not retry network failures or strip tools mounted by the person", async () => {
-    for (const network of [false, true]) {
+  it("bounds network retries without stripping tools and never downgrades tools mounted by the person", async () => {
+    for (const [network, mounted] of [[false, true], [true, false], [true, true]] as const) {
       const f = await fixture((_body, response) => {
         if (network) return response.destroy(new Error("tools are not supported"));
         response.writeHead(400, { "content-type": "application/json" });
         response.end(JSON.stringify(unsupported));
       });
-      await f.start(network ? { integrations: undefined } : {});
+      await f.start(mounted ? {} : { integrations: undefined });
       expect(await f.completed()).toMatchObject({ ok: false });
-      expect(f.requests).toHaveLength(1);
-      if (!network) expect(f.requests[0].tools?.some(tool => tool.function.name === "audit_write")).toBe(true);
+      expect(f.requests).toHaveLength(network ? 3 : 1);
+      for (const request of f.requests) {
+        expect(request).toEqual(f.requests[0]);
+        expect(request.tools?.map(tool => tool.function.name)).toEqual(mounted
+          ? ["audit_write", "audit_wait", "audit_fail", "ask_user"] : ["ask_user"]);
+      }
+      expect(f.recorder.events.filter(event => event.type === "turn.retrying")).toHaveLength(network ? 2 : 0);
+      expect(f.recorder.events.some(event => event.type === "request.opened")).toBe(false);
       expect(f.effects()).toEqual([]);
     }
   });
@@ -508,19 +525,22 @@ describe("optional built-in question compatibility", () => {
 
 describe("OpenAI-compatible computer images", () => {
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jBv0AAAAASUVORK5CYII=";
-  it.each(["localComputer", "browser"] as const)("delivers %s screenshots after tool results and preserves approval", async (source) => {
+  it.each([
+    ["openai-compat", "localComputer"], ["openai-compat", "browser"],
+    ["grok", "localComputer"], ["grok", "browser"],
+  ] as const)("%s delivers %s screenshots after tool results and preserves approval", async (provider, source) => {
     const prefix = source === "browser" ? "browser" : "computer";
     const f = await fixture((_body, response, round) => {
       if (round === 1) sse(response, [chunk({ tool_calls: [{ ...toolCall(), function: { ...toolCall().function, name: `${prefix}_write` } }] }, "tool_calls")]);
       else answer(response, "Inspected the fixture screenshot.");
-    });
+    }, provider);
     writeFileSync(join(f.directory, "mcp.mjs"), MCP_SCRIPT.replace(
       'text: "Stored " + args.name + "=" + args.value',
       `text: "Screenshot captured" }, { type: "image", mimeType: "image/png", data: ${JSON.stringify(png)}`,
     ));
     const imagePath = join(f.directory, "input.png");
     writeFileSync(imagePath, Buffer.from(png, "base64"));
-    await f.start({ integrations: { [source]: f.integrations!.custom!.audit }, images: [{ path: imagePath, mime: "image/png", bytes: Buffer.from(png, "base64").length }] });
+    await f.start({ model: provider === "grok" ? "grok-4.7" : "fixture-model", integrations: { [source]: f.integrations!.custom!.audit }, images: [{ path: imagePath, mime: "image/png", bytes: Buffer.from(png, "base64").length }] });
     await f.decide();
     expect(await f.completed()).toMatchObject({ ok: true });
     expect(f.effects()).toHaveLength(1);
@@ -538,12 +558,38 @@ describe("OpenAI-compatible computer images", () => {
   });
 
   it.each([
-    ["gpt-oss-120b", false],
-    ["qwen-3.8-27b", true],
-  ] as const)("Cerebras %s keeps the browser and receives screenshots only if it can see images", async (model, sees) => {
+    ["grok", "grok-3-mini", "browser"],
+    ["groq", "llama-3.3-70b-versatile", "browser"],
+    ["groq", "llama-3.3-70b-versatile", "localComputer"],
+  ] as const)("%s %s keeps %s text tools and omits attachments and returned screenshots", async (provider, model, source) => {
+    const f = await fixture((_body, response, round) => round === 1
+      ? sse(response, [chunk({ tool_calls: [toolCall(source === "browser" ? "browser_write" : "computer_write")] }, "tool_calls")])
+      : answer(response, "Stored the receipt using text tools."), provider);
+    writeFileSync(join(f.directory, "mcp.mjs"), MCP_SCRIPT.replace(
+      'text: "Stored " + args.name + "=" + args.value',
+      `text: "Stored receipt" }, { type: "image", mimeType: "image/png", data: ${JSON.stringify(png)}`,
+    ));
+    const imagePath = join(f.directory, "input.png");
+    writeFileSync(imagePath, Buffer.from(png, "base64"));
+    await f.start({ model, integrations: { [source]: f.integrations.custom.audit },
+      images: [{ path: imagePath, mime: "image/png", bytes: Buffer.from(png, "base64").length }] });
+    await f.decide();
+    expect(await f.completed()).toMatchObject({ ok: true });
+    expect(f.effects()).toHaveLength(1);
+    expect(f.requests).toHaveLength(2);
+    expect(f.requests[0].messages.at(-1)?.content).toContain("cannot see images");
+    expect(f.requests[1].messages.at(-1)?.content).toContain("cannot see images");
+    expect(JSON.stringify(f.requests)).not.toContain("image_url");
+    expect(JSON.stringify(f.requests)).not.toContain(png);
+  });
+
+  it.each(["gpt-oss-120b", "qwen-3.8-27b"])("Cerebras %s refuses unadvertised browser and computer calls without sending input images", async (model) => {
     const f = await fixture((_body, response, round) => {
-      if (round === 1) sse(response, [chunk({ tool_calls: [{ ...toolCall(), function: { ...toolCall().function, name: "browser_write" } }] }, "tool_calls")]);
-      else answer(response, "Read the page.");
+      if (round === 1) sse(response, [chunk({ tool_calls: [
+        toolCall("browser_write", undefined, "browser_call"),
+        { ...toolCall("computer_write", undefined, "computer_call"), index: 1 },
+      ] }, "tool_calls")]);
+      else answer(response, "The requested computer tools are unavailable.");
     }, "cerebras");
     writeFileSync(join(f.directory, "mcp.mjs"), MCP_SCRIPT.replace(
       'text: "Stored " + args.name + "=" + args.value',
@@ -551,20 +597,108 @@ describe("OpenAI-compatible computer images", () => {
     ));
     const imagePath = join(f.directory, "input.png");
     writeFileSync(imagePath, Buffer.from(png, "base64"));
-    const browser = f.integrations!.custom!.audit as { command: string; args: string[]; env: Record<string, string> };
-    await f.start({ model, integrations: { browser }, images: [{ path: imagePath, mime: "image/png", bytes: Buffer.from(png, "base64").length }] });
-    await f.decide();
-    expect(await f.completed()).toMatchObject({ ok: true });
-    expect(f.effects()).toHaveLength(1);
-    expect(f.instance.adapter.capabilities).toMatchObject({ browserMcp: true });
-    const sent = JSON.stringify(f.requests);
-    expect(sent.includes("image_url")).toBe(sees);
-    const toolMessage = f.requests[1].messages.find((message) => message.role === "tool");
-    expect(String(toolMessage?.content).includes("this model cannot see images")).toBe(!sees);
-    if (!sees) {
-      expect(f.requests[0].messages.at(-1)?.content).toContain("cannot see images");
-      expect(f.requests[1].messages.at(-1)).toMatchObject({ role: "tool" });
+    const computer = f.integrations!.custom!.audit as NonNullable<SendTurnInput["integrations"]>["browser"];
+    await f.start({ model, integrations: { browser: computer, localComputer: computer }, images: [{ path: imagePath, mime: "image/png", bytes: Buffer.from(png, "base64").length }] });
+    expect(await f.completed()).toMatchObject({ ok: false });
+    expect(f.requests).toHaveLength(2);
+    expect(f.effects()).toEqual([]);
+    expect(existsSync(join(f.directory, "pid"))).toBe(false);
+    expect(f.recorder.events.some(event => event.type === "request.opened")).toBe(false);
+    for (const capability of ["browserMcp", "computerMcp", "localComputerMcp", "nativeImageInput", "images"]) {
+      expect(f.instance.adapter.capabilities).not.toHaveProperty(capability);
     }
+    for (const request of f.requests) {
+      expect(request.model).toBe(model);
+      expect(request.tools?.map(tool => tool.function.name)).toEqual(["ask_user"]);
+      const sent = JSON.stringify(request);
+      expect(sent).not.toContain("image_url");
+      expect(sent).not.toContain(png);
+      expect(sent).not.toContain(imagePath);
+    }
+    expect(f.requests[0].messages.at(-1)).toEqual({ role: "user", content: "Store the synthetic receipt." });
+    expect(f.requests[1].messages.filter(message => message.role === "tool")).toEqual([
+      { role: "tool", tool_call_id: "browser_call", content: JSON.stringify({ ok: false, result: "The requested tool was not advertised for this turn" }) },
+      { role: "tool", tool_call_id: "computer_call", content: JSON.stringify({ ok: false, result: "The requested tool was not advertised for this turn" }) },
+    ]);
+    for (const itemId of ["browser_call", "computer_call"]) {
+      expect(f.recorder.events).toContainEqual(expect.objectContaining({ type: "item.completed", itemType: "tool", itemId, ok: false }));
+    }
+    expect(f.recorder.events).toContainEqual(expect.objectContaining({ type: "item.completed", itemType: "assistant_text", text: "The requested computer tools are unavailable." }));
+  });
+
+  it.each(["gpt-oss-120b", "qwen-3.8-27b"])("Cerebras %s omits screenshot content returned by a permitted custom MCP tool", async (model) => {
+    const f = await fixture((_body, response, round) => {
+      if (round === 1) sse(response, [chunk({ tool_calls: [toolCall()] }, "tool_calls")]);
+      else answer(response, "The receipt was stored; the image result is unavailable.");
+    }, "cerebras");
+    writeFileSync(join(f.directory, "mcp.mjs"), MCP_SCRIPT.replace(
+      'text: "Stored " + args.name + "=" + args.value',
+      `text: "Stored receipt=done" }, { type: "image", mimeType: "image/png", data: ${JSON.stringify(png)}`,
+    ));
+    await f.start({ model, approvalMode: "full" });
+    expect(await f.completed()).toMatchObject({ ok: false });
+    expect(f.requests).toHaveLength(2);
+    expect(f.effects()).toEqual([{ name: "receipt", value: "done" }]);
+    expect(f.recorder.events.some(event => event.type === "request.opened")).toBe(false);
+    for (const request of f.requests) {
+      expect(request.model).toBe(model);
+      expect(request.tools?.map(tool => tool.function.name)).toEqual(["audit_write", "audit_wait", "audit_fail", "ask_user"]);
+      expect(JSON.stringify(request)).not.toContain("image_url");
+      expect(JSON.stringify(request)).not.toContain(png);
+    }
+    const result = f.requests[1].messages.find(message => message.role === "tool");
+    expect(result).toMatchObject({ role: "tool", tool_call_id: "call_write" });
+    expect(JSON.parse(result!.content as string)).toEqual({
+      ok: false,
+      result: "[1 unsupported MCP content item(s) omitted. The operation may have taken effect, but its full result cannot be represented; inspect its state before retrying.]\nStored receipt=done",
+    });
+    expect(f.requests[1].messages.at(-1)).toBe(result);
+    expect(f.recorder.events).toContainEqual(expect.objectContaining({ type: "item.completed", itemType: "tool", itemId: "call_write", ok: false }));
+    expect(f.recorder.events).toContainEqual(expect.objectContaining({ type: "item.completed", itemType: "assistant_text", text: "The receipt was stored; the image result is unavailable." }));
+  });
+
+  describe.each(["gpt-oss-120b", "qwen-3.8-27b"])("Cerebras %s", (model) => {
+    async function withoutComputer(source: "browser" | "localComputer", script: Script) {
+      const f = await fixture(script, "cerebras");
+      const imagePath = join(f.directory, "input.png");
+      writeFileSync(imagePath, Buffer.from(png, "base64"));
+      await f.start({ model, integrations: { [source]: f.integrations!.custom!.audit },
+        images: [{ path: imagePath, mime: "image/png", bytes: Buffer.from(png, "base64").length }] });
+      return f;
+    }
+
+    function expectComputerDisabled(f: Awaited<ReturnType<typeof fixture>>) {
+      for (const capability of ["computerMcp", "localComputerMcp", "browserMcp", "nativeImageInput", "images"] as const) {
+        expect(f.instance.adapter.capabilities?.[capability]).toBeFalsy();
+      }
+      for (const request of f.requests) expect(request.tools?.map(tool => tool.function.name)).toEqual(["ask_user"]);
+      expect(f.requests[0].messages.at(-1)?.content).toBe("Store the synthetic receipt.");
+      expect(JSON.stringify(f.requests)).not.toContain("image_url");
+      expect(JSON.stringify(f.requests)).not.toContain(png);
+      expect(existsSync(join(f.directory, "pid"))).toBe(false);
+      expect(f.effects()).toEqual([]);
+      expect(f.recorder.events.filter(event => event.type === "request.opened")).toEqual([]);
+      expect(f.recorder.events.filter(event => event.type === "turn.completed")).toHaveLength(1);
+    }
+
+    it.each(["browser", "localComputer"] as const)("keeps %s tools and image input disabled for a text answer", async (source) => {
+      const f = await withoutComputer(source, (_body, response) => answer(response, "Text-only response."));
+      expect(await f.completed()).toMatchObject({ ok: true });
+      expect(f.requests).toHaveLength(1);
+      expectComputerDisabled(f);
+    });
+
+    it.each(["browser", "localComputer"] as const)("rejects a fabricated %s call without starting MCP or requesting approval", async (source) => {
+      const name = source === "browser" ? "browser_write" : "computer_write";
+      const f = await withoutComputer(source, (_body, response, round) => round === 1
+        ? sse(response, [chunk({ tool_calls: [toolCall(name)] }, "tool_calls")])
+        : answer(response, "The computer tool is unavailable."));
+      expect(await f.completed()).toMatchObject({ ok: false });
+      expect(f.requests).toHaveLength(2);
+      expectComputerDisabled(f);
+      expect(f.requests[1].messages.at(-1)).toMatchObject({ role: "tool", tool_call_id: "call_write", content: JSON.stringify({ ok: false, result: "The requested tool was not advertised for this turn" }) });
+      expect(f.recorder.events).toContainEqual(expect.objectContaining({ type: "item.completed", itemType: "tool", ok: false }));
+    });
   });
 
   it("resends a round the provider refuses as too large once, without the older screenshot and without running the tool again", async () => {
@@ -1346,8 +1480,8 @@ describe("a turn with the person's Windows computer, the built-in browser and th
     ...more,
   });
 
-  it("sends at most 128 tools, ask_user and every agents tool among them", async () => {
-    const f = await fixture((_body, response) => answer(response));
+  it.each(["openai-compat", "grok"] as const)("%s sends at most 128 tools, ask_user and every agents tool among them", async (provider) => {
+    const f = await fixture((_body, response) => answer(response), provider);
     await f.start({ integrations: integrations(42) });
     expect(await f.completed()).toMatchObject({ ok: true });
     const names = f.requests[0].tools!.map((tool) => tool.function.name);

@@ -65,10 +65,10 @@ function fakeChild(pid = 4242) {
   return child;
 }
 
-function healthyResponse() {
+function healthyResponse(app = "openbot") {
   return {
     ok: true,
-    text: async () => JSON.stringify({ app: "openmausbot" }),
+    text: async () => JSON.stringify({ app }),
   };
 }
 
@@ -207,7 +207,7 @@ describe("cloudflared binary resolution", () => {
 });
 
 describe("managed connector lifecycle", () => {
-  it("uses a private token file, sanitized environment, and advertises only after verification", async () => {
+  it.each(["openbot", "openmausbot"])("uses a private token file and advertises only after verifying %s", async (app) => {
     const runtimeRoot = path.join(temporaryDirectory(), "runtime");
     const child = fakeChild();
     let capturedToken;
@@ -250,7 +250,7 @@ describe("managed connector lifecycle", () => {
       spawnProcess,
       fetchImpl: vi.fn(async (_url, options) => {
         expect(options).toMatchObject({ redirect: "error" });
-        return healthyResponse();
+        return healthyResponse(app);
       }),
       onChange: (state) => states.push(state),
     });

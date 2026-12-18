@@ -10,11 +10,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { link, open, unlink } from "node:fs/promises";
-import { join, extname } from "node:path";
-import { FILE_MAX_BYTES } from "../shared/upload-limits.ts";
+import { basename, dirname, extname, join, resolve } from "node:path";
+import { FILE_MAX_BYTES, PREVIEW_MAX_BYTES } from "../shared/upload-limits.ts";
 import { DATA_DIR } from "./config.ts";
+import { dropKeptOriginals, keepUploadedOriginal } from "./attachment-originals.ts";
 
-export { FILE_MAX_BYTES } from "../shared/upload-limits.ts";
+export { FILE_MAX_BYTES, PREVIEW_MAX_BYTES } from "../shared/upload-limits.ts";
 export const ATTACHMENTS_DIR = join(DATA_DIR, "attachments");
 
 export const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
@@ -177,7 +178,11 @@ export function deleteAttachment(path: string): void {
     if (committedAttachmentBytes !== null) {
       committedAttachmentBytes = Math.max(0, committedAttachmentBytes - size);
     }
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+  }
+  if (resolve(dirname(path)) === resolve(ATTACHMENTS_DIR)) {
+    dropKeptOriginals([basename(path)]);
   }
 }
 
@@ -357,7 +362,7 @@ export async function saveFile(
   chunks: AsyncIterable<Uint8Array>,
   originalName: string,
   mime: string,
-  options: { uploadId?: string; expectedBytes?: number } = {},
+  options: { uploadId?: string; expectedBytes?: number; keepOriginal?: boolean } = {},
 ): Promise<SavedFile> {
   const normalized = normalizedMime(mime);
   if (!normalized || !extensionForFileMime(normalized)) {
@@ -444,6 +449,7 @@ export async function saveFile(
         }
         await unlink(partialPath);
       }
+      if (options.keepOriginal) await keepUploadedOriginal(path);
       return { path, name, mime: normalized, bytes };
     } catch (error) {
       if (file && !closed) await file.close().catch(() => undefined);
@@ -569,8 +575,8 @@ export function saveAudio(bytes: Buffer, mime: string): SavedAttachment {
     throw Object.assign(new Error("unsupported audio type"), { status: 400 });
   }
   if (bytes.byteLength === 0) throw Object.assign(new Error("empty audio"), { status: 400 });
-  if (bytes.byteLength > FILE_MAX_BYTES) {
-    throw Object.assign(new Error(`audio exceeds ${FILE_MAX_BYTES} bytes`), { status: 413 });
+  if (bytes.byteLength > PREVIEW_MAX_BYTES) {
+    throw Object.assign(new Error(`audio exceeds ${PREVIEW_MAX_BYTES} bytes`), { status: 413 });
   }
   ensureAttachmentsDir();
   const reservation = new AttachmentReservation();

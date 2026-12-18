@@ -30,6 +30,18 @@ test("returns ready when our own child answers with its identity", async () => {
   assert.equal(outcome.outcome, "ready");
 });
 
+test("accepts the primary identity while requiring the exact child PID and static UI", async () => {
+  for (const [body, expected] of [
+    [{ app: "openbot", pid: 4242, static: true }, "ready"],
+    [{ app: "openbot", pid: 4243, static: true }, "foreign-owner"],
+    [{ app: "openbot", pid: 4242, static: false }, "foreign-owner"],
+    [{ app: "openbot-other", pid: 4242, static: true }, "foreign-owner"],
+  ]) {
+    const outcome = await pollServerIdentity({ port: 8799, pid: () => 4242, bootTimeoutMs: 5_000, fetchImpl: okFetch({ body }) });
+    assert.equal(outcome.outcome, expected);
+  }
+});
+
 test("a never-completing /api/health cannot wedge the launcher past the boot budget", async () => {
   // Hangs until the probe aborts it, like a server that accepts the connection but never responds.
   const hangUntilAborted = async (_url, { signal }) =>
@@ -286,6 +298,11 @@ test("a child that says it is listening gets the grace before it times out", asy
 });
 
 test("the listening line is heard when stdout splits it across chunks", () => {
+  const primary = listeningSignal();
+  primary.hear("boot… openbot ser");
+  assert.equal(primary.heard(), false);
+  primary.hear("ver on http://127.0.0.1:8799\n");
+  assert.equal(primary.heard(), true);
   const listening = listeningSignal();
   listening.hear("boot… openmausbot ser");
   assert.equal(listening.heard(), false);

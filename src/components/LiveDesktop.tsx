@@ -2,16 +2,18 @@ import { useEffect, useRef, useState } from "react";
 import { Hand, Loader2, Minimize2, RefreshCw, Send } from "lucide-react";
 import type RFB from "@novnc/novnc";
 import { cn } from "@/lib/cn";
-import { connectDesktop, typeOnDesktop } from "@/lib/desktop-connection";
+import { connectDesktop, DesktopUnreachable, typeOnDesktop } from "@/lib/desktop-connection";
 import { t } from "@/lib/i18n";
+import { LocalizedPanelError, panelErrorText } from "@/lib/computer-messages";
 import { useCaptionChrome, useDesktopCapabilities } from "./DesktopCapabilities";
 
 type Connection = "connecting" | "connected" | "disconnected";
 
-/** The computer the person took control of, live and drivable where they were watching it. */
-export function LiveDesktop({ target, threadId, name, poster, expanded, onExpandedChange, onHandBack, handingBack, onUnreachable }: {
+export function LiveDesktop({ target, threadId, botId, controlLeaseId, name, poster, expanded, onExpandedChange, onHandBack, handingBack, onUnreachable }: {
   target: string;
   threadId: string;
+  botId: string;
+  controlLeaseId: string;
   name: string;
   /** The last watched frame, shown until the first live one arrives. */
   poster: string | null;
@@ -19,52 +21,73 @@ export function LiveDesktop({ target, threadId, name, poster, expanded, onExpand
   onExpandedChange: (expanded: boolean) => void;
   onHandBack: () => void;
   handingBack: boolean;
-  /** The desktop never came up, so the person cannot drive it. */
-  onUnreachable: () => void;
+  onUnreachable: (diagnostic: Error) => void;
 }) {
   const screen = useRef<HTMLDivElement>(null);
   const rfb = useRef<RFB | null>(null);
   const [connection, setConnection] = useState<Connection>("connecting");
-  const [attempt, setAttempt] = useState(0);
+  const identity = JSON.stringify([target, threadId, botId, controlLeaseId]);
+  const [retryState, setRetryState] = useState({ identity, attempt: 0 });
+  const attempt = retryState.identity === identity ? retryState.attempt : 0;
+  const reconnect = () => setRetryState({ identity, attempt: attempt + 1 });
+  const [failure, setFailure] = useState<{ stage: "join" | "metadata" | "stream" | "timeout"; status?: number } | null>(null);
   const [text, setText] = useState("");
-  const live = useRef(false);
+  const live = useRef<string | null>(null);
+  const context = useRef(identity);
   const { dragProps, noDragStyle } = useCaptionChrome();
   const macInset = useDesktopCapabilities().capabilities.windowChrome === "mac-inset";
   const unreachable = useRef(onUnreachable);
   unreachable.current = onUnreachable;
 
   useEffect(() => {
+    if (context.current !== identity) { context.current = identity; live.current = null; setText(""); }
     const controller = new AbortController();
     let client: RFB | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    const lost = () => {
+    let failed = false;
+    const lost = (cause?: unknown) => {
+      if (failed || controller.signal.aborted) return;
+      failed = true;
+      clearTimeout(deadline);
+      const detail = cause instanceof DOMException && cause.name === "TimeoutError" ? { stage: "timeout" as const }
+        : cause instanceof DesktopUnreachable ? { stage: cause.stage, status: cause.status } : { stage: "stream" as const };
+      controller.abort();
+      client?.disconnect();
+      if (rfb.current === client) rfb.current = null;
+      setFailure(detail);
       setConnection("disconnected");
-      if (!live.current) unreachable.current();
-      else if (attempt === 0) retry = setTimeout(() => setAttempt(1), 1_000);
+      if (attempt === 0) retry = setTimeout(() => setRetryState({ identity, attempt: 1 }), 1_000);
+      else if (live.current !== identity) retry = setTimeout(() => unreachable.current(desktopFailureError(detail)), 5_000);
     };
-    setConnection("connecting");
+    const deadline = setTimeout(() => lost(new DOMException("Desktop request timed out", "TimeoutError")), 45_000);
+    setConnection("connecting"); setFailure(null);
     void connectDesktop(screen.current!, target, {
       threadId,
+      botId, controlLeaseId,
       signal: controller.signal,
       events: {
         connected: () => {
-          live.current = true;
+          if (controller.signal.aborted || failed) return;
+          clearTimeout(deadline);
+          live.current = identity;
+          setFailure(null);
           setConnection("connected");
         },
-        disconnected: lost,
+        disconnected: () => lost(),
       },
     }).then((connected) => {
       if (controller.signal.aborted) return connected.disconnect();
       client = connected;
       rfb.current = connected;
-    }, () => { if (!controller.signal.aborted) lost(); });
+    }, cause => lost(cause));
     return () => {
       controller.abort();
+      clearTimeout(deadline);
       clearTimeout(retry);
       client?.disconnect();
       if (rfb.current === client) rfb.current = null;
     };
-  }, [target, threadId, attempt]);
+  }, [target, threadId, botId, controlLeaseId, identity, attempt]);
 
   useEffect(() => {
     if (connection === "connected") rfb.current?.focus({ preventScroll: true });
@@ -141,8 +164,8 @@ export function LiveDesktop({ target, threadId, name, poster, expanded, onExpand
         )}
         {connection === "disconnected" && (
           <div role="alert" className="absolute inset-x-0 bottom-0 flex flex-col items-center gap-2 bg-card/95 p-3 text-center text-[12px] text-ink-secondary">
-            <span>{t("desktopViewer.disconnected")}</span>
-            <button type="button" onClick={() => setAttempt((value) => value + 1)} className="flex items-center gap-1.5 rounded-md bg-control px-3 py-1.5 text-ink hover:bg-raised-hover">
+            <span>{failure ? panelErrorText(desktopFailureError(failure)) : t("desktopViewer.disconnected")}</span>
+            <button type="button" onClick={reconnect} className="flex items-center gap-1.5 rounded-md bg-control px-3 py-1.5 text-ink hover:bg-raised-hover">
               <RefreshCw size={13} aria-hidden="true" />
               {t("desktopViewer.reconnect")}
             </button>
@@ -151,4 +174,10 @@ export function LiveDesktop({ target, threadId, name, poster, expanded, onExpand
       </div>
     </div>
   );
+}
+
+function desktopFailureError(detail: { stage: "join" | "metadata" | "stream" | "timeout"; status?: number }): Error {
+  return new LocalizedPanelError("desktopViewer.connectionFailed", undefined, undefined, () => ({
+    stage: t(`desktopViewer.failureStage.${detail.stage}`), status: detail.status ? ` (HTTP ${detail.status})` : "",
+  }));
 }

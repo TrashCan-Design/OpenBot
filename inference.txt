@@ -1,0 +1,335 @@
+OpenBot | Release 0.1.146 | PR #21
+=================================
+
+Repository   https://github.com/TrashCan-Design/OpenBot
+Pull request https://github.com/TrashCan-Design/OpenBot/pull/21
+Source       release/0.1.146
+Target       codex/windows-installer
+
+Purpose
+-------
+
+Preserve the 0.1.146 release, incorporate the installer history containing the
+0.1.144 and 0.1.145 repairs, and publish the requested source, scripts and text
+files to the PR source branch. Resolve conflicts on the source branch. Leave
+the decision to merge the PR, tag a build or publish a release to the owner.
+
+The owner's latest request, verbatim
+
+  ok that PR worked your task is now as follow :
+  1) Push all the code to github including scripts and txt files to 146 branch
+  2) Create a inference.txt that contains total context as to what was done what are my instructions, banned Item list, how to make changes my prompts and instruction for how things should be done. Push this too
+  3) On PR 21 resolve all conflicts and when done say done. Further any bugs that were previosuly mitigated during 145 and 144 make those changes too 146 to the objective is to juct ensure there are no failures. Futher ensure that the objective of branch or the code its task is not modified. Further do not modify the code uncessarily. Do not optimize the code.
+
+How to read the project records
+-------------------------------
+
+* AGENTS.md and applicable directory notes explain the repo conventions.
+  final.txt is the earlier dual-browser, viewer, Android and Antigravity
+  implementation record. Its dated branch, version, approval and test status
+  statements belong to their checkpoints. Follow the latest explicit owner
+  instructions where they supersede an older note.
+* long.txt describes the intended unattended setup. A headless central server
+  owns conversations, schedules and waits independently of the paired Android
+  phone and Electron laptop. A separate Linux host can run the browser and
+  desktop over SSH. Treat proposed future features as proposals. PR #21 does
+  not authorize building those features.
+* problem.md records the initial interrupted review's 20 findings. Later
+  investigation added four items and a regression coverage audit. The old
+  "no fixes" status predates those changes. Check the actual code and tests
+  before acting on any of the old findings.
+* The request to include scripts and text covers the formerly local
+  scripts/codespace-recover.mjs, scripts/codespace-recover.test.mjs, long.txt,
+  problem.md and this file. Keep final.txt intact. Including recovery tools
+  does not authorize running recovery, retuning caches or changing the tools.
+  Keep credentials, private account data, dependency trees, generated bundles,
+  logs, temporary worktrees and machine-specific build outputs out of commits.
+
+Working agreement
+-----------------
+
+The owner's recurring instructions include these excerpts
+
+  "Do not run a astra reviewer."
+  "deploy atleast 3 at a time."
+  "Each agent solves a different problem or so."
+  "Do not do any modification blindly."
+  "Do not modify any code unnecessarily which is not required. Do not optimize."
+  "Do not monitor PR just modify and tell."
+  "just create a PR do not merge"
+  "Further do not silently pass that as true even when test has failed."
+  "If code accept zip then ensure test do not reject them they should accept too."
+
+1. Confirm the exact fork, remote branch heads, current checkout, existing work
+   and dependencies before editing. Use the installed toolchain where possible.
+   Separate the work by file ownership. The owner requested three concurrent
+   workers for independent tasks, with the coordinator responsible for scope,
+   integration and the final push. Report completed work briefly by agent and
+   affected files, with a status update after five minutes of silence. Avoid
+   unrelated investigations, repeated reviews and additional handoff documents.
+2. Ground each report in the code, caller, fixture, observed failure and actual
+   workflow trigger. Distinguish a reproduced defect from a likely cause. Check
+   whether a fix is already present before applying it. Preserve the feature
+   being tested. A stale assertion should be corrected when the intended contract
+   changed. A production defect needs a production correction. Keep rejection,
+   isolation, cleanup and authorization coverage.
+3. Make the narrowest required change. No opportunistic refactors, optimization,
+   dependency upgrades, formatting sweeps, new features or unrelated renames.
+   Keep comments limited to external constraints, public contracts, licensing,
+   security invariants, documented risks or issue links as directed in AGENTS.md.
+4. Do not start or resume Astra without a new explicit request. Upstream sync
+   with milind-soni/OpenMausBot remains deferred for this work as specified
+   in final.txt. Use the OpenBot fork alone. Do not change main, the installer
+   branch directly, older release branches, publication gates or repository
+   policies. Prior one-time hook bypass approval applied only to the named
+   0.1.143 commit. Normal hooks apply here.
+5. Keep push, PR creation, conflict resolution, merging the PR and release
+   publication distinct. Never assume a push produced a release. Do not alter
+   tags or drafts to fix a check without specific authorization. Verify the
+   pushed Git ref and stop. Do not monitor the PR unless asked. The owner
+   prefers "Done" on completion. Identify any blocker or unverified platform
+   plainly instead of declaring all CI green.
+
+How this branch was assembled
+-----------------------------
+
+These are historical reference points at the start of the PR #21 repair.
+Use live fork refs for later work. Commit IDs distinguish similar snapshots.
+
+* PR #15 merged 0.1.143 at 623c7ba49. PR #16 reverted it at 4da756f29.
+  Re-merging an ancestor alone could omit its reverted content. 318e88b34
+  reversed the revert and the installer incorporated 7fbf05166 at e99a89c53.
+  Preserve the resulting fixes and the installer workflow baseline.
+* PR #19 merged 0.1.144 at b7b60590a. Its release tip was 44e2cd5e0.
+  PR #20 merged 0.1.145 at b7be74603 after the final repair 727694080.
+  The installer then advanced to e8518e4c6 with version 0.1.145. The owner
+  confirmed PR #20 worked.
+* 0.1.145 and 0.1.146 originated from f31e328d6. The initial 0.1.146 bump
+  ffe52a8c6 was followed by 5acff5fe8, 54ad9855c, 57b11fe8f, 9c6645479
+  and 31c8938d9. These already carried early installer, process, watchdog,
+  delegation, documentation and test repairs. Starting from the older local
+  version-only checkout could drop them.
+* Comparing 31c8938d9 with the equivalent 0.1.145 repair checkpoint 70bf0c262
+  yields exactly four differing paths. Keep package.json at 0.1.146, preserve
+  the 146 trigger and job guard in .github/workflows/android-test.yml, retain
+  the installer and release triggers through 146 in .github/workflows/package-win.yml
+  and keep scripts/package-win-workflow.test.ts aligned. Retain existing
+  Android 145 coverage. Windows release publication stays restricted to the
+  installer push in this fork. Do not turn a release branch build into a publish.
+* The PR #21 source-branch merge 45c98b41d joins 31c8938d9 and e8518e4c6.
+  Comparing this merge with e8518e4c6 shows only the four release-specific
+  differences above, five added lines and four removed. The installer fixes
+  from #19 and #20 are included by ancestry. No application logic needed a
+  second implementation. The requested local files are a separate addition.
+  The three manual resolutions concerned package.json, package-win.yml and
+  package-win-workflow.test.ts. The Android trigger merged automatically.
+* Local checks on 45c98b41d passed 468 cases in 17 selected Vitest files,
+  20 Electron checks, the Gemini peer conversation and the lazy-claim-rejection
+  VM scenario. Twelve native Windows cases were skipped on Linux. The first
+  script and context import was e89e8380f. It added long.txt, problem.md
+  and the two Codespace recovery scripts.
+* The recovery suite imports node:test and needs the local Linux Codespace
+  catalog, ACL utilities and pinned tools. Vitest originally discovered the
+  file and reported no registered tests. 2b1207f9b registers it separately
+  with pnpm test:codespace-recovery. Both scripts retain their original bytes.
+  When the runtime directory was absent, 29 Node tests passed, one skipped
+  because disk space was adequate and one failed. The host status probe
+  runs pnpm --version, which created a Node compile cache under the runtime
+  directory. A pre-existing runtime can hide this. Do not infer a clean
+  result from a rerun with that directory already present.
+* The complete Electron Node suite passed 1,524 tests with 11 skips. All
+  344 Electron modules passed syntax checks. All 102 broker tests passed.
+  The final 204 CI scope, release workflow, sharding and ratchet checks
+  passed. These counts overlap the earlier focused runs.
+* Incorporate the actual installer ancestry into the source branch. Compare the
+  resolved files with both parents, including automatic merges. Do not use a
+  blanket ours/theirs strategy, invent a fresh root, replay superseded versions
+  of fixes or force-push over other work. Check for unresolved entries, conflict
+  markers, unexpected deletions, changed release triggers and lost coverage.
+
+Repairs to retain
+-----------------
+
+0.1.143 | Build and test foundations
+
+* Retain the installer's packaging permissions, strict Android SDK setup, test
+  report artifacts and real command exit codes. Handle the SDK license input's
+  SIGPIPE separately from sdkmanager failure. Run the GNU-specific shell
+  execution fixture on Linux. Keep cross-platform workflow assertions.
+* scripts/windows-release.mjs uses a 32 MiB buffer for gh. A large merge
+  response exceeded the old 1 MiB limit. Preserve the regression test and
+  verify tag ownership before publishing. Keep the Robolectric Google-hosted
+  Maven Central mirror in android/app/build.gradle.kts. Runtime downloads can
+  still fail independently of Kotlin compilation.
+* Retain the repaired request and upload validation, supported archive types,
+  server rendering, OpenAI retry boundaries, localization, isolated browser
+  sockets, native fixture paths, browser viewport and history checks, and
+  bounded Claude startup and handoff readiness checks. Keep test doubles
+  faithful to their protocols and remove reliance on disabled hosted services.
+
+0.1.144 | Platform and runtime contracts
+
+* Android pairing includes replacesToken. Keep five-argument pairing callbacks,
+  test adapters and compatible OkHttp client arguments. Preserve the 100 MB
+  total attachment policy and matching user-facing limit.
+* Build workflows use the openbot Compose service and "openbot serve" CLI
+  output. Retain the trusted-tunnel client identity and lockout smoke checks.
+  Keep test report uploads separate from APK artifacts.
+* Use canonical mcp__<server>__<tool> permission identities, the openbot-perm-
+  Windows pipe, matching grant and VPS identity fixtures and the intended key
+  catalog classification. Preserve Electron's synchronous process guard.
+* Older backups may contain bursts.db-wal and bursts.db-shm. Fold those
+  sidecars on restore while continuing to exclude them from new exports.
+  Keep all archive path and duplicate-entry validation.
+* Run synthetic Claude fixtures from trusted isolated locations via the Node
+  executable and wait for actual provider readiness. Keep the shared VM queue
+  exemption from the turn watchdog. Approval inheritance requires the actual
+  Chief of Staff chain, the recipient task and the recipient engine's limits.
+  A non-Chief's personal auto setting does not confer that access on a peer.
+* Retain Linux process-group verification after termination. A disappeared PID
+  and an unreadable live process are different outcomes. Fail closed when
+  retirement cannot be established.
+
+0.1.145 | Browser, desktop, Android and provider behavior
+
+* The work after 241b666d3 covered the 24 findings and removed-test audit.
+  Clean secret state before workspace data. Bound traversal and descriptor
+  use, surface a retained workspace and preserve its identity for recovery.
+  Forward the Dockerfile on stdin for a cold VPS build. Count physical VM
+  targets once, serialize provisioning, enforce capacity, register idle use
+  and recover named profiles at restart. Keep one 60-second readiness budget.
+* Route by the effective task surface. Distinguish loopback host control from
+  Companion claims on pooled/shared VMs. Select local VM or VPS joins and
+  screenshots correctly in paired Electron. Resolve omitted thread IDs and
+  check audience, assignment and lease again before returning data.
+* Keep the captured client, bot, task, viewer generation and control lease
+  together through sign-in, hand-back, cleanup and remounts. Preserve immediate
+  pagehide cleanup. Verification takes, renews and releases a real lease.
+  Stale events must not close a replacement viewer. Removing one bot must
+  preserve other members' shared profiles, desktops and credentials.
+* Keep Chrome session and transport retirement tied to the matching generation.
+  Preserve actor ownership checks during hydration and first navigation,
+  fresh references after actor switches, dialog control locking and prompt
+  guidance matching the actual engine. MCP server names can include underscores
+  and dots. A queued page probe cannot prevent an overdue wait from expiring.
+* Reconcile saved provider changes after reload failure. Keep stale engines
+  unavailable until reconciled. Cancel and await owned model probes before
+  deleting profiles, attempt all independent cleanup, retry unconfirmed stops
+  and refuse reuse while descendants may still be alive. Credentials and
+  cached account identity must refer to the same current private profile.
+* Antigravity uses its official agy CLI and ACP harness. Preserve isolated
+  profiles, realpath checks without accepting links, private ACLs and token
+  ownership, executable trust, bounded usage discovery and retirement checks.
+  Never borrow a signed-in ambient account or contact private Google endpoints
+  directly. Keep the explicit missing-CLI-token check for ACP-only profiles.
+* PR #20 aligned retired routes, UI wording, MCP goldens, OpenBot health checks,
+  viewer ready.backend, startup mocks and platform fixtures. Scope Linux-only
+  behavior to supported hosts. Preserve the Linux profile checks for real
+  browser owners while handling unrelated, inaccessible daemon descriptors.
+  Retain Windows native path resolution and explicit private fixture ownership.
+* e2a1ee706 and 137f05bd8 added bounded ACL requests and failure diagnostics.
+  b2bbf7cbc added the minimal-environment regression. The Windows logs showed
+  timeouts. The exact internal cache behavior was not proved. 2e53f80ad uses
+  .NET ACL and JSON operations without PowerShell module discovery. Preserve
+  each fresh ACL check, the JSON request/response contract, bounded redacted
+  diagnostics and fail-closed handling.
+* f6a9b962a uses platform-native paths in the Electron legacy data-directory
+  fixture. 727694080 atomically replaces the VM evaluation state during active
+  turns. Concurrent readers reproduced invalid JSON with the old writer.
+  The job's generic fetch failure alone could not prove why the child exited.
+
+Banned items and security boundaries
+------------------------------------
+
+Use final.txt Part 3 for the original list. Preserve these restrictions when
+resolving conflicts, including code brought in from older branches.
+
+* No Boat VMs or Boat Cloud, boat.dev, BOX_TOKEN, BOAT_CI=on or hosted
+  computer="cloud" provisioning. Keep retired /api/team-computers and
+  /api/computers/boxes routes disabled. An HTTP 410 response and migration
+  tests may still mention the retired product. Keep self-hosted VPS routing
+  and necessary legacy wire values functional.
+* No MausBot Cloud account login, Starter caps, SaaS billing, MausBot Relay,
+  serve --relay, relay2, encrypted phone relay routes, Hosted Admin Connector,
+  cloud-home deployment, guest meeting bots for Meet, Teams or Jitsi, ModelGo
+  or Kiro. No default managed Composio broker URL, SMTP email sign-in,
+  @devs report_bug telemetry, server-side gcloud or default-on PostHog.
+* No Ungoogled Chromium, Helium, Steel, browser-use, Playwright MCP, Chrome
+  DevTools MCP, browserless, Lightpanda, sharp or Python asyncio Qutebrowser
+  bridge daemon. Keep the existing CUA input route. No axstream, cliclick,
+  robotjs, nut.js, xdotool, /dev/uinput, Wayland gate bypass or removal of
+  Linux --no-overlay. Do not enable Groq/Cerebras free-tier vision for
+  computer or browser use.
+* Keep BATCH_RUNNERS exactly new Set(["run_steps", "run_script"]) and exclude
+  those runners from model tool lists. browser_batch stays deferred. Keep
+  oneOf, anyOf, allOf, const and format out of MCP tool inputSchema. Preserve
+  ask-user, explicit approval and outbound checks even in automatic modes.
+* Obscura handles supported reads. Route interactive work to Qutebrowser
+  before dispatch. Retain the guarded Chrome fallback. No wildcard
+  --remote-allow-origins=*, fixed Qutebrowser port 9223 or leading -- in
+  c.qt.args. Restrict container sandbox flags to the container. Allocate
+  guest loopback debugging ports dynamically. Keep the Chrome CDP policy
+  narrow, raw Qutebrowser CDP scoped to export and cookies origin-bound.
+  No unrestricted Cookie headers or page scripts to bypass engine limitations.
+  Keep session IDs within [A-Za-z0-9_.-] and 1–96 characters. Use
+  AGENT_BROWSER_NAMESPACE instead of a colon suffix.
+* Strip proxy bypass and Chrome-only launch settings on the Obscura path.
+  Block workspace and control secrets from bot-box and child environments,
+  retaining only explicit allowances such as OPENMAUSBOT_COMPANY_API_KEY.
+  No public central HTTP listener, public VNC/CDP ports, shell: true, secrets
+  in argv, unsafe SSH interpolation or relaxed SSRF checks. Keep SSH and
+  container transports private. Do not replay uncertain mutations.
+* Use the real viewer-close, control/release and internal browser MCP routes.
+  There is no /computer/leave endpoint. Preserve v1 backend/readOnly and
+  Obscura read-only behavior. Never put a paired bearer in an external URL,
+  browser Intent or arbitrary HTTP request. Keep authenticated HTTPS handoff
+  and strictly scoped local loopback access separate.
+* No COPY in managedImageDockerfile(), which builds from stdin. No runtime
+  binary self-updaters, MinGW rusty_v8 builds, Windows vendor rebuilds,
+  publisherName on unsigned Windows builds or committed dist-server output.
+  Preserve verified platform pins, license notices and the existing native
+  image layer unless a separate task authorizes changes.
+* Use OpenBot, openbot, OPENBOT_*, com.openbot.* and ~/.openbot as primary
+  names. Preserve existing installations, read-only migration fallbacks for
+  OMB_*/OPENMAUSBOT_* and legacy schemes, and stable package IDs
+  com.openmausbot.app and com.openmausbot.companion. Do not break signed
+  installations, persisted data or protocol compatibility with a global replace.
+* Keep the route and file-size ratchets. Do not grow listed files, introduce
+  new source files over 1,000 lines or exceed the 2,000-line hard cap. Retain
+  the 16 locale catalogs en, de, es, fr, hi, it, ja, ko, pl, pt-br, ru, tr,
+  uk, vi, zh and zh-tw.
+
+Verification and publication
+----------------------------
+
+* Run focused tests against the actual integrated source. Use pnpm and the
+  toolchain pinned in the repo. Avoid full-suite setup loops during a focused
+  change. Useful checks include
+
+    pnpm exec vitest run scripts/testing/file-size-ratchet.test.ts scripts/testing/index-route-ratchet.test.ts
+    pnpm lint
+    NODE_OPTIONS="--max-old-space-size=4096" pnpm typecheck
+    pnpm i18n:check
+    pnpm check:electron
+    pnpm broker:test
+    pnpm test:electron
+
+* Choose additional suites from the actual diff. For the late 145 failures,
+  exercise the accounts API, driver security, Gemini peer call, legacy data
+  migration and lazy-claim-rejection VM scenario. Do not silence a failed
+  command, remove an assertion simply to pass CI, or broaden a platform skip.
+* For server and conversation verification, follow docs/verification/README.md.
+  Start an isolated fixture with node --experimental-strip-types scripts/control-omb.ts launch
+  and use its printed URL. Never mutate the owner's live app or data.
+  Clean up only verified owned resources. Preserve uncertain state for safe
+  recovery. Never treat a synthetic sign-in or simulated platform as a real one.
+* Use JDK 17 for local Android core checks. Let the dedicated hosted workflow
+  run SDK 37 app tests, preview packaging and API 34 KVM instrumentation.
+  Do not install a local emulator for this work. No external VPS access was
+  supplied. Report unavailable native Windows, macOS, VPS or authenticated
+  CLI checks honestly. Existing admin-only Actions policy blocks belong with
+  the repository owner. A skipped publish step on a PR can be intentional.
+* Check the staged diff, git diff --check, final branch and commit identity.
+  Push the reviewed result to release/0.1.146 only. Compare the remote SHA
+  with the local commit. This file documents the release history and requested
+  workflow. It is not a certificate that PR #21 has passed every hosted check.

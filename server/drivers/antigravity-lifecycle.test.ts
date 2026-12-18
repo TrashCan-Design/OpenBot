@@ -357,4 +357,39 @@ describe("Antigravity validation shutdown", () => {
     expect(rm).toHaveBeenCalledWith(scratch[0], { recursive: true, force: true, maxRetries: 4, retryDelay: 250 });
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(`verification files ${scratch[0]}: cleanup EPERM`));
   });
+
+  it("retries stopGracefully with a single-flight attempt after an earlier closeAndWait resolved false", async () => {
+    const child = fakeChild(undefined, { exitsOnEof: false });
+    let releaseRetry!: () => void;
+    const retryGate = new Promise<void>((resolve) => { releaseRetry = resolve; });
+    vi.mocked(killCliTree)
+      .mockResolvedValueOnce(false)
+      .mockImplementationOnce(async () => {
+        await retryGate;
+        child.emit("close", 0);
+        return true;
+      });
+    const acp = client();
+    const first = acp.closeAndWait();
+    await afterExitGrace(child);
+    await expect(first).resolves.toBe(false);
+    expect(killCliTree).toHaveBeenCalledTimes(1);
+
+    const retryA = acp.closeAndWait();
+    const retryB = acp.closeAndWait();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(killCliTree).toHaveBeenCalledTimes(2);
+    releaseRetry();
+    await expect(Promise.all([retryA, retryB])).resolves.toEqual([true, true]);
+  });
+
+  it("sends OpenBot clientInfo on initialize", async () => {
+    const child = fakeChild();
+    const sent: Array<{ params?: { clientInfo?: { name?: string; version?: string } } }> = [];
+    child.stdin.on("data", (line) => { sent.push(JSON.parse(String(line))); });
+    const acp = client();
+    await acp.initialize();
+    expect(sent[0]?.params?.clientInfo).toEqual({ name: "openbot", version: "0.0.0" });
+    await acp.closeAndWait();
+  });
 });

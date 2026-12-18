@@ -211,7 +211,7 @@ export class LiveV1 {
       this.#startEvents(viewer);
       viewer.ready = true;
       clearTimeout(waiting);
-      this.#send(viewer, { type: "ready", viewerId: viewer.id });
+      this.#send(viewer, { type: "ready", backend: "chrome", viewerId: viewer.id });
       this.#controlAll(viewer.session);
       await core.refresh();
       viewer.heartbeat = setInterval(() => {

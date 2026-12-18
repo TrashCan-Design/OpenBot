@@ -61,6 +61,8 @@ export interface BrowserServiceOptions {
   /** How long a person's hold lasts without a hand-back; the standard limits when unset. */
   holdLimits?: HoldLimits;
   log?: (line: string) => void;
+  onClosing?(target: BrowserTarget): (() => void) | undefined;
+  onStarted?(target: BrowserTarget): void;
 }
 
 interface Running {
@@ -186,6 +188,7 @@ export class BrowserService {
   }
 
   async #start(profile: ProfileState, epoch: number): Promise<Running> {
+    if (profile.run?.closing) throw new Error("The browser close could not be confirmed; restart it before using it again.");
     await this.#capacity(profile);
     this.#stillWanted(profile, epoch);
     const opening = this.#open(profile, epoch);
@@ -246,10 +249,17 @@ export class BrowserService {
     } catch (error) {
       run.closing = true;
       for (const off of run.offs) off();
-      await opened.close().catch(() => undefined);
+      try { await opened.close(); }
+      catch (closeError) {
+        profile.run = run;
+        profile.control.uncertain = true;
+        profile.control.lostCall = null;
+        throw closeError;
+      }
       throw error;
     }
     profile.run = run;
+    this.#options.onStarted?.(profile);
     profile.lastUsed = Date.now();
     void opened.exited.then(() => this.#exited(profile, run));
     if (profile.reopened?.kind === "idle" || profile.reopened?.kind === "crash") {
@@ -285,6 +295,7 @@ export class BrowserService {
     profile.epoch++;
     const run = profile.run;
     const opening = profile.opening;
+    const onClosed = this.#options.onClosing?.(profile);
     const stopping = (async () => {
       profile.control.closing = true;
       profile.control.changed();
@@ -293,16 +304,22 @@ export class BrowserService {
           run.closing = true;
           for (const off of run.offs) off();
           profile.hub.stopped(reopened?.kind === "idle" ? "asleep" : "closed");
-          await run.opened.close().catch(() => undefined);
+          await run.opened.close();
         }
-        await opening?.catch(() => undefined);
-      } finally {
+        await opening?.catch(error => { if (profile.run?.closing) throw error; });
         if (profile.run === run) profile.run = null;
         profile.tabs.clear();
         if (reopened) profile.reopened = reopened;
         if (profile.temporary || erase) this.#erase(profile);
-        profile.control.closing = false;
         profile.control.settle();
+        onClosed?.();
+      } catch (error) {
+        profile.control.uncertain = true;
+        profile.control.lostCall = null;
+        throw error;
+      } finally {
+        profile.control.closing = false;
+        profile.control.changed();
       }
     })().finally(() => { if (profile.stopping === stopping) profile.stopping = null; });
     profile.stopping = stopping;
@@ -321,8 +338,8 @@ export class BrowserService {
   }
 
   #unused(profile: ProfileState, idleMs: number): boolean {
-    return profile.run !== null && !profile.starting && !profile.stopping && profile.calls === 0
-      && profile.control.owner === null && profile.control.agents === 0 && !this.#lanes.held(profile.key) && Date.now() - profile.lastUsed >= idleMs;
+    return profile.run !== null && !profile.run.closing && !profile.starting && !profile.stopping && profile.calls === 0
+      && profile.control.owner === null && !profile.control.closing && !profile.control.releasing && profile.control.agents === 0 && profile.control.humans === 0 && !this.#lanes.held(profile.key) && Date.now() - profile.lastUsed >= idleMs;
   }
 
   /** The least recently used unwatched idle browser makes room; with none, the call waits, then is told why it cannot start. */
@@ -343,7 +360,12 @@ export class BrowserService {
 
   runs(session: string): boolean {
     const profile = this.#bySession(session);
-    return Boolean(profile && (profile.run || profile.starting));
+    return Boolean(profile && ((profile.run && !profile.run.closing && profile.run.browser.connected) || profile.starting));
+  }
+
+  busy(target: BrowserTarget): boolean {
+    const profile = this.#profiles.get(target.key);
+    return Boolean(profile && profile.session === target.session && (profile.run || profile.starting || profile.opening || profile.stopping || profile.control.uncertain));
   }
 
   /** Closes a session's browser now unless a call, an agent or a person is using it. */
@@ -377,7 +399,10 @@ export class BrowserService {
     const profile = this.#profiles.get(key);
     if (profile) {
       await this.#stop(profile, null, { erase: true });
-      this.#profiles.delete(key);
+      const closedEpoch = profile.epoch;
+      if (this.#profiles.get(key) === profile && profile.epoch === closedEpoch && !profile.run && !profile.starting && !profile.opening) {
+        this.#profiles.delete(key);
+      }
       this.#holds.drop(profile.session);
     } else {
       this.#eraseFiles(key);

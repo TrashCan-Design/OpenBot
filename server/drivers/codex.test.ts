@@ -678,7 +678,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       const input = calls.find((c) => c.method === "turn/start")?.params?.input as Array<{ text?: string }> | undefined;
       return input?.[0]?.text;
     };
-    expect(turnText(first)).toBe("Context from OpenMausBot updated since this conversation started; it replaces any earlier copy:\n\nMemory: likes quiet hours.\n\nfirst");
+    expect(turnText(first)).toBe("Context from OpenBot updated since this conversation started; it replaces any earlier copy:\n\nMemory: likes quiet hours.\n\nfirst");
     expect(turnText(second)).toBe("second");
     expect(turnText(third)).toContain("Memory: moved to Toronto.");
     expect(turnText(third)).toContain("third");
@@ -1175,7 +1175,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     expect(argv).toContain("mcp_servers.notes.command");
   });
 
-  it("reaches a url server through OpenMausBot's connector on Codex's own login, header values off argv", async () => {
+  it("reaches a url server through OpenBot's connector on Codex's own login, header values off argv", async () => {
     await create();
     const dump = join(scratch, "remote-mcp.json");
     process.env.FAKE_CODEX_DUMP = dump;
@@ -1250,7 +1250,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true });
       const seen = JSON.parse(readFileSync(dump, "utf8"));
       expect(seen.mcpStartup.voluum).toEqual({ status: "ready", tools: ["report", "campaigns"] });
-      expect(strict.initializes).toEqual([{ protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "OpenMausBot tool proxy", version: "1" } }]);
+      expect(strict.initializes).toEqual([{ protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "OpenBot tool proxy", version: "1" } }]);
       expect(seen.argv.join(" ")).not.toContain("tok-voluum");
     });
 
@@ -1285,7 +1285,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true });
       const seen = JSON.parse(readFileSync(dump, "utf8"));
       expect(seen.mcpStartup.voluum).toEqual({ status: "ready", tools: ["report"] });
-      expect(strict.initializes).toEqual([{ protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "OpenMausBot tool proxy", version: "1" } }]);
+      expect(strict.initializes).toEqual([{ protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "OpenBot tool proxy", version: "1" } }]);
     });
   });
 
@@ -1388,7 +1388,9 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       expect(JSON.parse(settings.OMB_REMOTE_MCP_SERVER)).toEqual(whop);
       expect(JSON.parse(settings.OMB_REMOTE_MCP_DIRECTORY)).toEqual({ name: "whop" });
       expect(envVars("legacy")).toEqual(expect.arrayContaining(["ELECTRON_RUN_AS_NODE", record("legacy")]));
-      expect(seen.argv).toContain('mcp_servers.notes.command="npx"');
+      const notes = procs.resolveCli("npx", ["-y", "@x/notes-mcp"]);
+      expect(seen.argv).toContain(`mcp_servers.notes.command=${JSON.stringify(notes.command)}`);
+      expect(seen.argv).toContain(`mcp_servers.notes.args=${JSON.stringify(notes.args)}`);
       expect(seen.argv).toContain("features.shell_snapshot=false");
       const thread = seen.calls.find((call: { method: string }) => call.method === "thread/start");
       expect(thread.params.config["shell_environment_policy.exclude"]).toEqual(["OPENMAUSBOT_CHATGPT_TOKEN", "OMB_REMOTE_MCP_CONFIG_*", "ELECTRON_RUN_AS_NODE"]);
@@ -1697,6 +1699,56 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     expect(seen.env.OMB_VM_TOKEN).toBe("vm-secret");
   });
 
+  it.each([undefined, "existing-thread"])("stops before a prompt when the computer mount is absent on startup (%s)", async (resumeCursor) => {
+    const dump = join(scratch, "missing-computer.json"); process.env.FAKE_CODEX_DUMP = dump;
+    await create({ environment: { FAKE_CODEX_MCP_CONFIG: "{}" } });
+    await instance.adapter.sendTurn({ threadId: "missing-computer", text: "Use the desktop", resumeCursor,
+      integrations: { localComputer: { command: process.execPath, args: ["/fixture/computer.mjs"], env: {} } } });
+    expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(recorder.events).toContainEqual(expect.objectContaining({ type: "runtime.error", message: expect.stringContaining("did not register this bot's computer tools") }));
+    const seen = existsSync(dump) ? JSON.parse(readFileSync(dump, "utf8")) : { calls: [] };
+    expect(seen.calls.some((call: { method: string }) => call.method === "turn/start")).toBe(false);
+  });
+
+  it.each(["happy", "mcp-failure-hangs"])("reports computer MCP startup failure immediately before sending the prompt (%s)", async (mode) => {
+    const dump = join(scratch, "failed-computer.json"); process.env.FAKE_CODEX_DUMP = dump;
+    await create({ mode, environment: { FAKE_CODEX_MCP_FAILED: "computer" } });
+    await instance.adapter.sendTurn({ threadId: "failed-computer", text: "Use the desktop",
+      integrations: { localComputer: { command: process.execPath, args: ["/fixture/computer.mjs"], env: {} } } });
+    expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(recorder.events).toContainEqual(expect.objectContaining({ type: "runtime.error", message: expect.stringContaining("couldn't connect to this bot's computer tools") }));
+    expect(JSON.parse(readFileSync(dump, "utf8")).calls.some((call: { method: string }) => call.method === "turn/start")).toBe(false);
+  });
+
+  it("registers only selected computer tools through the real stdio gate", async () => {
+    const dump = join(scratch, "scoped-computer.json"); process.env.FAKE_CODEX_DUMP = dump;
+    const tools = join(scratch, "computer-tools.json");
+    writeFileSync(tools, JSON.stringify(["click", "type_text"].map(name => ({ name, inputSchema: { type: "object", properties: {} } }))));
+    await create({ environment: { FAKE_CODEX_MCP_START: "1", FAKE_CODEX_MCP_OVERRIDES: "1" } });
+    await instance.adapter.sendTurn({ threadId: "scoped-computer", text: "Use the desktop", toolScope: { allow: ["native:*", "mcp:computer:click"] },
+      integrations: { localComputer: { command: process.execPath, args: [join(dirname(FAKE_CLI), "fake-mcp-server.ts")], env: { FAKE_MCP_TOOLS_FILE: tools }, scope: "local-computer" } } });
+    expect(await recorder.until(event => event.type === "turn.completed"), JSON.stringify(recorder.events)).toMatchObject({ ok: true });
+    expect(JSON.parse(readFileSync(dump, "utf8")).mcpStartup.computer).toEqual({ status: "ready", tools: ["click"] });
+  });
+
+  it("avoids native inline and CLI MCP name collisions while retaining logical computer tool scope", async () => {
+    const dump = join(scratch, "colliding-computer.json"); process.env.FAKE_CODEX_DUMP = dump;
+    mkdirSync(join(scratch, ".codex"));
+    writeFileSync(join(scratch, ".codex/config.toml"), 'mcp_servers = { computer = { url = "https://native.example.test" } }');
+    await create({ cli: `${FAKE_CLI} -c 'mcp_servers.computer_openmausbot.url="https://cli.example.test"'`,
+      environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_OVERRIDES: "1" } });
+    await instance.adapter.sendTurn({ threadId: "colliding-computer", text: "Use the desktop", toolScope: { allow: ["native:*", "mcp:computer:click"] },
+      integrations: { localComputer: { command: process.execPath, args: ["/fixture/computer.mjs"], env: {} } } });
+    expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: true });
+    const seen = JSON.parse(readFileSync(dump, "utf8"));
+    expect(seen.argv).toContain("mcp_servers.computer_openmausbot2.startup_timeout_sec=45");
+    expect(seen.argv).toContain("mcp_servers.computer.enabled=false");
+    expect(seen.argv).toContain("mcp_servers.computer_openmausbot.enabled=false");
+    expect(seen.argv.some((arg: string) => arg.startsWith("mcp_servers.computer_openmausbot2.command="))).toBe(true);
+    const gate = Object.entries(seen.env).find(([name]) => name.startsWith("OMB_GATE_CONFIG_"));
+    expect(JSON.parse(String(gate?.[1]))).toMatchObject({ OMB_GATE_NAME: "computer", OMB_GATE_TOOL_SCOPE: JSON.stringify({ allow: ["native:*", "mcp:computer:click"] }) });
+  });
+
   it("sends the local provider when the picker id is custom-encoded", async () => {
     await create({ environment: { UNSLOTH_STUDIO_AUTH_TOKEN: "unsloth-secret" } });
     const dump = join(scratch, "dump.json");
@@ -1957,6 +2009,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
   });
 
   it("refuses ChatGPT sign-out when protocol interruption completes but process termination fails", async () => {
+    vi.stubEnv("FAKE_CODEX_STOP_RETRY_MS", "1");
     vi.spyOn(ChatGptPlanAuthController.prototype, "models").mockResolvedValue({ default: "gpt-6.1-sol", options: [{ id: "gpt-6.1-sol", label: "GPT-6.1 Sol" }] });
     vi.spyOn(ChatGptPlanAuthController.prototype, "accessToken").mockResolvedValue("synthetic-plan-token");
     const revoke = vi.spyOn(ChatGptPlanAuthController.prototype, "signOut").mockResolvedValue();
@@ -1974,18 +2027,24 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       expect(processIsAlive(seen.pid)).toBe(true);
       expect(instance.adapter.hasSession("plan-failed-stop")).toBe(true);
       expect(revoke).not.toHaveBeenCalled();
+      await recorder.until(event => event.type === "turn.completed");
+      expect(instance.adapter.hasSession("plan-failed-stop")).toBe(true);
+      await expect(instance.adapter.sendTurn({ threadId: "plan-failed-stop", text: "again", model: "gpt-6.1-sol" })).rejects.toThrow(/already running/);
+      await expect(instance.signOut!()).rejects.toThrow("could not stop safely");
+      expect(revoke).not.toHaveBeenCalled();
     } finally {
       stopping.mockRestore();
       await instance.adapter.interruptTurn("plan-failed-stop");
     }
     await recorder.until(event => event.type === "turn.completed");
     expect(instance.adapter.hasSession("plan-failed-stop")).toBe(false);
+    expect(recorder.events.filter(event => event.type === "turn.completed")).toHaveLength(1);
   });
 
   it("reports local ChatGPT sign-out with a warning when remote revocation is unconfirmed", async () => {
     vi.spyOn(ChatGptPlanAuthController.prototype, "models").mockResolvedValue({ default: "gpt-6.1-sol", options: [{ id: "gpt-6.1-sol", label: "GPT-6.1 Sol" }] });
     vi.spyOn(ChatGptPlanAuthController.prototype, "snapshot").mockResolvedValue({ authenticated: false });
-    const message = "Signed out locally, but remote revocation was not confirmed. Disconnect OpenMausBot in ChatGPT Settings → Usage to end access there.";
+    const message = "Signed out locally, but remote revocation was not confirmed. Disconnect OpenBot in ChatGPT Settings → Usage to end access there.";
     vi.spyOn(ChatGptPlanAuthController.prototype, "signOut").mockRejectedValue(Object.assign(new Error(message), { code: "chatgpt_revocation_unconfirmed" }));
     await create({ authMode: "chatgpt-plan" });
     await expect(instance.signOut!()).resolves.toBeUndefined();
@@ -2049,7 +2108,14 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     stopping.mockResolvedValue(false);
     await instance.adapter.sendTurn({ threadId: "t-stop-never", text: "hi" });
     await expect(recorder.until((e) => e.type === "turn.completed", 10_000)).resolves.toMatchObject({ ok: true });
+    expect(instance.adapter.hasSession("t-stop-never")).toBe(true);
+    await expect(instance.adapter.sendTurn({ threadId: "t-stop-never", text: "again" })).rejects.toThrow(/already running/);
+    await expect(instance.signOut!()).rejects.toThrow(/could not stop safely/);
+    await expect(instance.dispose()).rejects.toThrow(/could not stop safely/);
+    stopping.mockRestore();
+    await instance.adapter.interruptTurn("t-stop-never");
     expect(instance.adapter.hasSession("t-stop-never")).toBe(false);
+    expect(recorder.events.filter(event => event.type === "turn.completed")).toHaveLength(1);
   });
 
   it("relaunches after a transient startup failure even when the old process's stop is unconfirmed", async () => {
@@ -2299,7 +2365,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       if (index > 0) expect(threadCalls[0].method).toBe("thread/resume");
       const updates = calls.filter((call) => call.method === "thread/inject_items");
       expect(updates).toHaveLength(index === 2 || index === 3 ? 1 : 0);
-      if (updates.length) expect(JSON.stringify(updates[0].params)).toContain(system || "No OpenMausBot bot-specific instructions remain.");
+      if (updates.length) expect(JSON.stringify(updates[0].params)).toContain(system || "No OpenBot bot-specific instructions remain.");
       for (const call of calls.filter((call) => call.method === "turn/start")) {
         expect(call.params.input).toEqual([{ type: "text", text: `message-${index}` }]);
       }
@@ -2321,7 +2387,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       await expect(recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId)).resolves.toMatchObject({ ok: true });
       const calls = JSON.parse(readFileSync(dump, "utf8")).calls;
       const threadCall = calls.find((call: { method: string }) => call.method === (index ? "thread/resume" : "thread/start"));
-      expect(threadCall.params.developerInstructions).toBe(`${system || "No OpenMausBot bot-specific instructions remain."}\n\nPrivate native rules.`);
+      expect(threadCall.params.developerInstructions).toBe(`${system || "No OpenBot bot-specific instructions remain."}\n\nPrivate native rules.`);
       expect(calls.filter((call: { method: string }) => call.method === "thread/inject_items")).toHaveLength(index === 1 ? 1 : 0);
       expect(calls.find((call: { method: string }) => call.method === "turn/start").params.input).toEqual([{ type: "text", text: `message-${index}` }]);
     }
@@ -2550,14 +2616,14 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       requestType: "question",
       tool: "ask_user",
       summary: "Which source should I use?",
-      choices: ["Directly in OpenMausBot", "The official server in Executor"],
-      questions: [{ question: "Which source should I use?", options: [{ label: "Directly in OpenMausBot" }, { label: "The official server in Executor" }] }],
+      choices: ["Directly in OpenBot", "The official server in Executor"],
+      questions: [{ question: "Which source should I use?", options: [{ label: "Directly in OpenBot" }, { label: "The official server in Executor" }] }],
     });
     expect(recorder.events.find((e) => e.type === "item.completed" && e.itemType === "assistant_text")).toMatchObject({
-      text: "Which source should I use?\n- Directly in OpenMausBot\n- The official server in Executor",
+      text: "Which source should I use?\n- Directly in OpenBot\n- The official server in Executor",
     });
 
-    const answer = "The user answered your questions.\n\nQ: Which source should I use?\nA: Directly in OpenMausBot";
+    const answer = "The user answered your questions.\n\nQ: Which source should I use?\nA: Directly in OpenBot";
     await expect(instance.adapter.respondToRequest("t-async-question", opened.requestId!, { behavior: "answer", message: answer })).resolves.toBe("answered");
     expect(await recorder.until((e) => e.type === "request.resolved")).toMatchObject({ requestId: opened.requestId, behavior: "answer", source: "user" });
     expect(JSON.parse(readFileSync(dump, "utf8")).calls.find((c: any) => c.method === "turn/steer")?.params?.input).toEqual([{ type: "text", text: answer }]);
@@ -3306,7 +3372,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     const plus = "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at 5:23 PM.";
     const said = codexUserError(plus, "own");
     expect(said).toContain("ChatGPT");
-    expect(said).toContain("not your MausBot plan");
+    expect(said).toContain("not your OpenBot plan");
     expect(said).toMatch(/It resets at 5:23 PM \([^)]+\)\./);
     expect(said).not.toContain("Pro");
     expect(codexUserError("You've hit your usage limit for gpt-6.1-sol. Switch to another model now, or try again at Oct 17th, 2026 5:23 PM.", "own"))

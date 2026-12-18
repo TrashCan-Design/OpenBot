@@ -90,6 +90,23 @@ function harness(options: Partial<WaitManagerOptions> = {}) {
 }
 
 describe("WaitManager", () => {
+  it("stores no handed-on wait when the work ends while its first check is still running", async () => {
+    const h = harness();
+    let open!: () => void, running = true;
+    h.pageGate = new Promise((resolve) => { open = resolve; });
+    const pending = h.manager.create({ botId: "bot-1", threadId: "t-1", label: "the page", condition: { kind: "url_contains", url: "https://example.com/", text: "done" }, assignmentId: "a1", stillAllowed: () => (running ? null : "ended") });
+    await vi.waitFor(() => expect(h.pageCalls).toBe(1));
+    running = false;
+    open();
+    expect(await pending).toEqual({ state: "refused", status: 403, error: "ended" });
+    expect(h.manager.list("bot-1")).toEqual([]);
+    expect(h.showCard).not.toHaveBeenCalled();
+    h.pageGate = null;
+    const kept = await h.manager.create({ botId: "bot-1", threadId: "t-1", label: "the report", condition: { kind: "file_exists", path: "/r.txt" }, assignmentId: "a2", stillAllowed: () => null });
+    expect(kept).toMatchObject({ state: "created", wait: { assignmentId: "a2" } });
+    expect(h.waitOf((kept as { wait: WaitRecord }).wait.id)).not.toHaveProperty("stillAllowed");
+  });
+
   it("creates a wait with a 24-hour default and its first check due, and keeps it across a restart", async () => {
     const h = harness();
     const created = await h.manager.create({ botId: "bot-1", threadId: "t-1", label: "the report", condition: { kind: "file_exists", path: "/r.txt" } });
@@ -190,12 +207,40 @@ describe("WaitManager", () => {
     const storedAtFollowUp: number[] = [];
     h.followUp.mockImplementation(() => { storedAtFollowUp.push(JSON.parse(readFileSync(h.file, "utf8")).waits.length); });
     const reloaded = h.reload(); h.postOk = true; await reloaded.tick();
-    expect(storedAtFollowUp).toEqual([0]);
+    expect(storedAtFollowUp).toEqual([1]);
     expect(h.post).toHaveBeenCalledTimes(2);
     expect(h.posts).toHaveLength(1);
     expect(h.followUp).toHaveBeenCalledTimes(1);
     await reloaded.tick(); expect(h.post).toHaveBeenCalledTimes(2);
     expect(h.followUp).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a fired follow-up through queue rejection and restart without posting again", async () => {
+    const h = harness();
+    const failure = new Error("queue storage unavailable");
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const result = await h.create({ kind: "file_exists", path: "/r.txt" }, { followUp: "Deploy." });
+      expect(result.state).toBe("created");
+      h.followUp.mockImplementationOnce(() => { throw failure; });
+      h.stamp = { size: 1, mtimeMs: 1 };
+      h.advance(5_000);
+      await h.manager.tick();
+      const pending = h.manager.all()[0];
+      expect(pending).toMatchObject({ followUp: "Deploy.", ending: { status: "fired" }, noticePosted: true });
+      expect(h.settleCard).not.toHaveBeenCalled();
+      expect(h.manager.nextWakeAt()).toBe(h.now() + WAIT_WAKE_MS);
+      expect(error).toHaveBeenCalledWith(`wait ${pending.id}: could not queue follow-up`, failure);
+      h.stamp = null;
+      const probes = h.stampCalls;
+      await h.reload().tick();
+      expect(h.followUp.mock.calls.map(([wait]) => wait.id)).toEqual([pending.id, pending.id]);
+      expect(h.stampCalls).toBe(probes);
+      expect(h.posts).toHaveLength(1);
+      expect(h.settleCard).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: pending.id }), "fired");
+      expect(h.reload().all()).toEqual([]);
+      expect(h.manager.nextWakeAt()).toBeNull();
+    } finally { error.mockRestore(); }
   });
 
   it("expires after its hours with one last check, quietly and without a follow-up", async () => {
@@ -316,6 +361,30 @@ describe("WaitManager", () => {
     expect(h.pageMaxInFlight).toBe(1);
     h.pageDelayMs = 0; await h.manager.tick();
     expect(h.pageCalls).toBe(2);
+  });
+
+  it("expires a due page while another page's initial probe is pending", async () => {
+    const h = harness();
+    h.page = { ok: true, text: "building" };
+    await h.create({ kind: "url_contains", url: "https://a.test/", text: "shipped" }, { label: "the page", hours: 1, followUp: "Ship it" });
+    h.advance(3_600_000);
+    let open!: () => void;
+    h.pageGate = new Promise((resolve) => { open = resolve; });
+    const creating = h.create({ kind: "url_contains", url: "https://b.test/", text: "shipped" }, { label: "another page" });
+    await vi.waitFor(() => expect(h.pageInFlight).toBe(1), { interval: 1 });
+
+    await h.manager.tick();
+    expect(h.posts).toEqual([{ status: "expired", text: "Stopped waiting for the page after 1 hour." }]);
+    expect(h.manager.list("bot-1")).toEqual([]);
+    expect(h.pageCalls).toBe(2);
+    expect(h.followUp).not.toHaveBeenCalled();
+    expect(h.settleCard.mock.calls.map(([, how]) => how)).toEqual(["expired"]);
+
+    open();
+    await creating;
+    await h.manager.tick();
+    expect(h.posts).toHaveLength(1);
+    expect(h.manager.list("bot-1").map((wait) => wait.label)).toEqual(["another page"]);
   });
 
   it("reads a slow page outside the ticking window, and posts nothing it found once stopped until started again", async () => {

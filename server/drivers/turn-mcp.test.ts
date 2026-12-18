@@ -24,7 +24,23 @@ const turn = (extra: Partial<SendTurnInput> = {}): SendTurnInput => ({
   ...extra,
 } as SendTurnInput);
 
-describe("OpenMausBot's own MCP servers for an engine that reaches servers by URL", () => {
+describe("OpenBot's own MCP servers for an engine that reaches servers by URL", () => {
+  it("omits desktop enumeration for Antigravity browser lookups but keeps handoff tools and explicit selections", () => {
+    const computer = { command: process.execPath, args: ["computer.js"], env: {} };
+    const integrations = { ...turn().integrations, localComputer: computer };
+    const lookup = turn({ integrations, browserLookup: true });
+    const mounted = (input: SendTurnInput) => acpMcpServers(input, { engine: "antigravityAgent" }).find(server => server.name === "computer");
+    const scope = (input: SendTurnInput) => {
+      const server = mounted(input);
+      if (!server || !("env" in server)) throw new Error("Missing computer server");
+      return server.env.find(item => item.name === "OMB_GATE_TOOL_SCOPE")?.value;
+    };
+    expect(JSON.parse(scope(lookup)!)).toEqual({ deny: ["mcp:computer:list_apps", "mcp:computer:list_windows"] });
+    expect(scope({ ...lookup, toolScope: { allow: ["mcp:computer:list_apps"] } })).toBe(JSON.stringify({ allow: ["mcp:computer:list_apps"] }));
+    expect(scope({ ...lookup, browserLookup: false })).toBeUndefined();
+    expect(scope({ ...lookup, integrations: { localComputer: computer } })).toBeUndefined();
+  });
+
   it("turns each own proxy into this server's endpoint with the same capability, and leaves the person's servers as they are", () => {
     const servers = acpMcpServers(turn(), { http: true });
     expect(servers.map((server) => [server.name, "url" in server ? server.url : server.command])).toEqual([

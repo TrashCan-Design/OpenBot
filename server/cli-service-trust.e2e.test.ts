@@ -57,7 +57,7 @@ describe.skipIf(process.platform === "win32")("openmausbot serve under service l
   });
 
   it("prints a pairing code for the CLI that started the server and keeps running", async () => {
-    expect(output).toContain("local requests: service trust (OMB_LOOPBACK_TRUST)");
+    expect(output).toContain("local requests: service trust (OPENBOT_LOOPBACK_TRUST)");
     expect(output).toMatch(/pairing code: {2}[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}/);
     expect(output).not.toContain("no pairing code");
     expect(serve.exitCode).toBeNull();

@@ -13,9 +13,36 @@ export const BOX_ENV_NAMES: ReadonlySet<string> = new Set([
   "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
 ]);
 
+/** OpenBot's own variables a boxed process reads; no other OMB_ name passes into a bot's box. */
+export const BOX_ENV_OMB_NAMES: ReadonlySet<string> = new Set([
+  "OMB_HARNESS_URL", "OMB_BOT_ID", "OMB_THREAD_ID", "OMB_COMMS_TOKEN", "OMB_TURN_DEPTH", "OMB_EXTERNAL_RUNTIME",
+  "OMB_CHIEF_OF_STAFF", "OMB_MAUSBOT", "OMB_SKILL_AUTHORING_ENABLED", "OMB_MEMORY_ENABLED", "OMB_SHARED_COMPUTERS_ENABLED",
+  "OMB_VOICE_NOTES", "OMB_X_RESEARCH", "OMB_RESEARCH", "OMB_TEAM_PEOPLE", "OMB_COMPUTER_SELECTION", "OMB_ROOM",
+  "OMB_IMAGE_GENERATION", "OMB_MEETINGS", "OMB_AGENTS_TOOL_BRIDGE", "OMB_TOOL_LIMIT", "OMB_TOOL_SCHEMA_PROFILE",
+  "OMB_MCP_CONFIG", "OMB_MCP_RESTART", "OMB_MCP_RESULT_BUDGET",
+  "OMB_HOOK_URL", "OMB_HOOK_TOKEN_FILE", "OMB_HOOK_TIMEOUT_MS", "OMB_PERMISSION_TOOL_SCOPE",
+  "OMB_CONNECTOR_UPSTREAM_URL", "OMB_CONNECTOR_UPSTREAM_HEADERS", "OMB_CONNECTOR_TOKEN", "OMB_CONNECTOR_ALLOWED_TOOLS",
+  "OMB_CONNECTOR_SERVICE_SLUGS", "OMB_CONNECTOR_APP_TOOLS", "OMB_CONNECTOR_APP_TOOL_NAMES",
+  "OMB_GATE_NAME", "OMB_GATE_UPSTREAM", "OMB_GATE_BUDGET", "OMB_GATE_SPILL_DIR", "OMB_GATE_SPILL_HINT", "OMB_GATE_TOOL_SCOPE",
+  "OMB_GATE_DIRECTORY", "OMB_GATE_APPS", "OMB_REMOTE_MCP_SERVER", "OMB_REMOTE_MCP_DIRECTORY", "OMB_REMOTE_MCP_APPS",
+  "OMB_CONTROL_URL", "OMB_CONTROL_TOKEN", "OMB_COMPUTER_JOURNAL", "OMB_CUA_ARGS", "OMB_CUA_COMMAND", "OMB_CUA_PLATFORM",
+  "OMB_PHONE_TOKEN", "OMB_ADB_PATH", "OMB_RESOURCES_PATH", "OMB_CODEX_AUTH_SOCKET", "OMB_CODEX_AUTH_SECRET",
+  "OMB_COPILOT_MCP_CONFIG", "OMB_BROWSER_PROFILE", "OMB_BOX_PROBE", "OMB_EXTRA_PATH", "OMB_TEST_SEALED_PATH",
+]);
+export const BOX_ENV_OMB_PREFIXES: readonly string[] = ["OMB_MCP_TOKEN_", "OMB_GATE_CONFIG_", "OMB_REMOTE_MCP_CONFIG_"];
+
+/** OpenBot capabilities and executable locations deliberately supplied to child proxies. */
+export const BOX_ENV_OPENBOT_NAMES: ReadonlySet<string> = new Set([
+  "OPENBOT_HARNESS_URL", "OPENBOT_BOT_ID", "OPENBOT_THREAD_ID", "OPENBOT_COMMS_TOKEN",
+  "OPENBOT_MCP_CONFIG", "OPENBOT_RESOURCES_PATH", "OPENBOT_AGENT_BROWSER_PATH", "OPENBOT_ACP_SHARED_RECYCLE_MS",
+  "OPENBOT_CONNECTOR_UPSTREAM_URL", "OPENBOT_CONNECTOR_UPSTREAM_HEADERS", "OPENBOT_CONNECTOR_TOKEN",
+  "OPENBOT_CONNECTOR_ALLOWED_TOOLS", "OPENBOT_CONNECTOR_SERVICE_SLUGS", "OPENBOT_CONNECTOR_APP_TOOLS",
+  "OPENBOT_CONNECTOR_APP_TOOL_NAMES",
+]);
+
 /** Prefixes of the engines' own settings and keys (T0b replaces the keys with per-turn broker tokens). */
 export const BOX_ENV_PREFIXES: readonly string[] = [
-  "LC_", "OMB_", "OPENMAUSBOT_", "NPM_CONFIG_", "npm_config_",
+  "LC_", "NPM_CONFIG_", "npm_config_",
   "ANTHROPIC_", "CLAUDE_", "CODEX_", "OPENAI_", "OPENCODE_", "OPENROUTER_", "GEMINI_", "GOOGLE_", "GROK_", "XAI_",
   "MISTRAL_", "CEREBRAS_", "GROQ_", "GREENFERENCE_", "META_", "MINIMAX_", "KIMI_", "MOONSHOT_", "CURSOR_", "FACTORY_", "CLINE_", "HERMES_",
   "MUSE_", "PI_", "DWEB_", "UNSLOTH_", "FAKE_CLAUDE_", "MCP_", "ANTIGRAVITY_", "AGY_",
@@ -25,16 +52,26 @@ export const BOX_ENV_PREFIXES: readonly string[] = [
 export const BOX_ENV_NEVER: ReadonlySet<string> = new Set([
   "OMB_LICENSE_KEY", "OMB_INSTALLATION_CREDENTIAL", "OMB_LOOPBACK_TRUST", "OMB_CLOUD_SECRETS_FD",
   "OMB_DATA_DIR", "OMB_STATIC_DIR", "OMB_DUCKDB_DIR", "OMB_PORT", "OMB_WEBHOOK_PORT",
+  "OPENBOT_LICENSE_KEY", "OPENBOT_INSTALLATION_CREDENTIAL", "OPENBOT_LOOPBACK_TRUST", "OPENBOT_CLOUD_SECRETS_FD",
+  "OPENBOT_CONTROL_TOKEN", "OPENBOT_AUTH_VAULT_KEY", "OPENBOT_BROWSER_CONNECTION", "OPENBOT_BROWSER_IDLE_TTL_MS",
+  "OPENBOT_DATA_DIR", "OPENBOT_STATIC_DIR", "OPENBOT_DUCKDB_DIR", "OPENBOT_PORT", "OPENBOT_WEBHOOK_PORT",
+  "OPENBOT_PUBLIC_URL", "OPENBOT_TOKEN", "OPENBOT_URL", "OPENBOT_SIGNIN_EMAILS", "OPENBOT_CUA_SDK_LIBRARY",
+  "OPENMAUSBOT_TOKEN", "OPENMAUSBOT_URL", "OPENMAUSBOT_CUA_SDK_LIBRARY", "OPENMAUSBOT_CHATGPT_TOKEN",
+  "OPENMAUSBOT_INTERNAL_DATA_DIR_LEASE", "OPENMAUSBOT_TRIAL_CREDIT_KEY",
 ]);
-export const BOX_ENV_NEVER_PREFIXES: readonly string[] = ["OMB_CLOUD_"];
+export const BOX_ENV_NEVER_PREFIXES: readonly string[] = ["OMB_CLOUD_", "OPENBOT_CLOUD_"];
 
 /** `allow` is what one spawn vouches for: the keys the person saved for its engine, under whatever name that engine reads
  * (NANO_GPT_API_KEY, OPENCODE_API_KEY). Security: it lifts the allow-list and `deny` for that process only, and never for
- * a name of OpenBot's own (`OMB_`) or one on the never-list. */
+ * a name of OpenBot's own (`OMB_` / `OPENBOT_`) or one on the never-list. */
 export function boxEnvironmentAllows(name: string, deny: ReadonlySet<string> = new Set(), allow: ReadonlySet<string> = new Set()): boolean {
-  if (BOX_ENV_NEVER.has(name) || BOX_ENV_NEVER_PREFIXES.some((prefix) => name.startsWith(prefix))) return false;
-  if (allow.has(name) && !name.startsWith("OMB_")) return true;
-  if (deny.has(name)) return false;
+  const upper = name.toUpperCase();
+  if (BOX_ENV_NEVER.has(upper) || BOX_ENV_NEVER_PREFIXES.some((prefix) => upper.startsWith(prefix))) return false;
+  if (allow.has(name) && !upper.startsWith("OMB_") && !upper.startsWith("OPENBOT_")) return true;
+  if (deny.has(name) || [...deny].some((key) => key.toUpperCase() === upper)) return false;
+  if (upper.startsWith("OMB_")) return BOX_ENV_OMB_NAMES.has(upper) || BOX_ENV_OMB_PREFIXES.some((prefix) => upper.startsWith(prefix));
+  if (upper.startsWith("OPENBOT_")) return BOX_ENV_OPENBOT_NAMES.has(upper);
+  if (upper.startsWith("OPENMAUSBOT_")) return false;
   return BOX_ENV_NAMES.has(name) || BOX_ENV_PREFIXES.some((prefix) => name.startsWith(prefix));
 }
 

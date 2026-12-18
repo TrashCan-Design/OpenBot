@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { augmentedPath } from "../env-path.ts";
-import { ChatToolSessionError, mountChatTools, trimmedToolsNotice, type ChatToolSession } from "./chat-mcp-tools.ts";
+import { chatMcpEnvironment, ChatToolSessionError, mountChatTools, trimmedToolsNotice, type ChatToolSession } from "./chat-mcp-tools.ts";
 import type { ToolScope } from "../../shared/tool-scope.ts";
 import { catalogServer, CUA_DRIVER_WINDOWS_TOOLS, syntheticToolNames } from "../testing/cua-driver-tools.ts";
 import { startFakeHttpMcp } from "../testing/fake-http-mcp-server.ts";
@@ -12,24 +12,55 @@ import { whopLikeCatalog } from "../testing/whop-like-catalog.ts";
 import { wideSchema } from "../testing/oversized-tool-schema.ts";
 import { schemaBytes, toolSchemaProfile } from "../tool-schema-profile.ts";
 
-const killProbe = vi.hoisted(() => ({ override: false, stopped: false, budgets: [] as number[] }));
+const killProbe = vi.hoisted(() => ({ override: false, stopped: false, budgets: [] as number[], leafScripts: new Set<string>(), leafChildren: new WeakSet<object>() }));
 vi.mock("../procs.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../procs.ts")>();
   return {
     ...actual,
-    // Always runs the real kill for cleanup; the override only forces the verdict and records the budget.
+    spawnCli: (...args: Parameters<typeof actual.spawnCli>) => {
+      const child = actual.spawnCli(...args);
+      if (killProbe.leafScripts.has(args[0])) killProbe.leafChildren.add(child);
+      return child;
+    },
+    // Protocol fixtures marked leaf cannot spawn descendants. Production tree verification has a separate capability check.
     killCliTree: (child: Parameters<typeof actual.killCliTree>[0], budget = 5_000) => {
       killProbe.budgets.push(budget);
-      const run = actual.killCliTree(child, budget);
+      const run = killProbe.leafChildren.has(child) ? new Promise<boolean>(resolve => {
+        if (child.exitCode !== null || child.signalCode !== null) return resolve(true);
+        const timer = setTimeout(() => child.kill("SIGKILL"), 1_000);
+        const deadline = setTimeout(() => { clearTimeout(timer); resolve(false); }, 5_000);
+        child.once("close", () => { clearTimeout(timer); clearTimeout(deadline); resolve(true); });
+        child.kill("SIGTERM");
+      }) : actual.killCliTree(child, budget);
       return killProbe.override ? run.then(() => killProbe.stopped) : run;
     },
   };
 });
 
+const treeCleanupSupported = await (async () => {
+  const { spawnCli, killCliTree } = await import("../procs.ts");
+  const probe = spawnCli(process.execPath, ["-e", "process.exit(0)"], { stdio: ["pipe", "pipe", "pipe"] });
+  await new Promise(resolve => probe.once("close", resolve));
+  return killCliTree(probe, 100);
+})();
+
 const dirs: string[] = [];
 const sessions: ChatToolSession[] = [];
 const controllers: AbortController[] = [];
 const schema = { type: "object", properties: { value: { type: "string" } }, required: ["value"], additionalProperties: false };
+
+describe("configured MCP environment", () => {
+  it("keeps an npm cache that works and preserves an explicit override", () => {
+    const cache = mkdtempSync(join(tmpdir(), "openbot-npm-cache-"));
+    try {
+      const inherited = { npm_config_cache: cache, PATH: "/bin" };
+      expect(chatMcpEnvironment({}, inherited).npm_config_cache).toBe(cache);
+      expect(chatMcpEnvironment({ npm_config_cache: "/tmp/custom-npm-cache" }, inherited).npm_config_cache).toBe("/tmp/custom-npm-cache");
+    } finally {
+      rmSync(cache, { recursive: true, force: true });
+    }
+  });
+});
 
 function fixture(body = "", toolSchema: Record<string, unknown> = schema) {
   const dir = mkdtempSync(join(tmpdir(), "omb-chat-mcp-"));
@@ -62,6 +93,7 @@ function fixture(body = "", toolSchema: Record<string, unknown> = schema) {
     });
   `);
   chmodSync(script, 0o755);
+  if (!body.includes("spawn(")) killProbe.leafScripts.add(script);
   const controller = new AbortController();
   controllers.push(controller);
   const server: { command: string; args: string[]; env: Record<string, string> } = { command: script, args: [], env: { RECEIPT: receipt } };
@@ -112,6 +144,7 @@ describe("Chat MCP session", () => {
     const session = await mountChatTools({ data: f.server }, f.controller.signal, false, scope);
     sessions.push(session);
     expect(session.definitions).toEqual([{ type: "function", function: { name: "data_write", description: "Fixture write", parameters: schema } }]);
+    expect(f.read().calls.find((call) => call.method === "initialize")).toMatchObject({ params: { clientInfo: { name: "openbot-chat", version: "1" } } });
     await expect(session.execute("data_write", { value: "query receipt" }, f.controller.signal)).resolves.toEqual({ text: "recorded:query receipt", ok: true });
     expect(f.read().calls.at(-1)).toMatchObject({ method: "tools/call", params: { name: "write", arguments: { value: "query receipt" } } });
   });
@@ -193,6 +226,14 @@ describe("Chat MCP session", () => {
     expect(calls).toEqual([dropped ? {} : { url: " " }, { url: "https://example.com" }]);
   });
 
+  it("keeps fresh observations and browser tools while hiding redundant desktop enumeration on web lookups", async () => {
+    const computer = fixture(`if (message.method === "tools/list") { reply(message, {tools:["list_apps","list_windows","get_desktop_state","get_window_state"].map(name => ({name,inputSchema:schema}))}); continue; }`);
+    const browser = fixture(`if (message.method === "tools/list") { reply(message, {tools:[{name:"agent_browser_read",inputSchema:schema}]}); continue; }`);
+    const session = await mountChatTools({ localComputer: computer.server, browser: browser.server }, computer.controller.signal, true, undefined, undefined, undefined, true);
+    sessions.push(session);
+    expect(session.definitions.map(tool => tool.function.name)).toEqual(["computer_get_desktop_state", "computer_get_window_state", "browser_agent_browser_read"]);
+  });
+
   it("shows a model behind Moonshot each schema fitted to its limit, and still checks calls against the full one", async () => {
     const full = wideSchema(110);
     const f = fixture("", full);
@@ -204,7 +245,7 @@ describe("Chat MCP session", () => {
       sessions.push(session);
       const [definition] = session.definitions;
       expect(schemaBytes(definition!.function.parameters)).toBeLessThanOrEqual(12_000);
-      expect(definition!.function.description).toContain("OpenMausBot shortened this tool's parameters to fit Kimi's size limit");
+      expect(definition!.function.description).toContain("OpenBot shortened this tool's parameters to fit Kimi's size limit");
       expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^chat-mcp: audit: kept only the top-level fields of tool "write"'s parameters/));
       expect(() => session.validate("audit_write", { field_000: { label: 5 } })).toThrow("input schema");
       expect(() => session.validate("audit_write", { field_000: { label: "five" } })).not.toThrow();
@@ -401,7 +442,7 @@ describe("Chat MCP session", () => {
     expect(result.text).not.toContain("�");
   });
 
-  it.each(["initialize", "tools/list", "tools/call"])("cancels %s and awaits its owned process tree", async (method) => {
+  it.skipIf(!treeCleanupSupported).each(["initialize", "tools/list", "tools/call"])("cancels %s and awaits its owned process tree", async (method) => {
     const f = fixture(`if (message.method === ${JSON.stringify(method)}) {
       const helper = spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:"ignore"});
       helper.on("spawn",()=>writeFileSync(receipt,JSON.stringify({pid:process.pid,helper:helper.pid,calls})));
@@ -440,6 +481,14 @@ describe("Chat MCP shutdown verdict", () => {
       await expect(session.close()).resolves.toBeUndefined();
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("chat-mcp:"));
     } finally { warn.mockRestore(); }
+  });
+
+  it("retains uncertainty after a broken transport has rejected and cleared its pending calls", async () => {
+    const f = fixture(`if (message.method === "tools/call") { process.stdout.write("broken\\n"); continue; }`);
+    const session = await mountChatTools({ custom: { audit: f.server } }, f.controller.signal);
+    killProbe.override = true; killProbe.stopped = false;
+    await expect(session.execute("audit_write", { value: "sent" }, f.controller.signal)).rejects.toBeInstanceOf(ChatToolSessionError);
+    await expect(session.close()).rejects.toThrow("shutdown could not be confirmed");
   });
 
   it("an unconfirmed shutdown still fails close when a call was in flight", async () => {
@@ -493,7 +542,7 @@ describe("Chat MCP shutdown verdict", () => {
 const grantFor = (server: string, tool: string) => expect.stringMatching(new RegExp(`^\\["${server}","[0-9a-f]{64}","${tool}"\\]$`));
 
 describe("Chat MCP approvals by server", () => {
-  it("asks nothing for OpenMausBot's agents server, and grants no session-wide allow on the person's computer", async () => {
+  it("asks nothing for OpenBot's agents server, and grants no session-wide allow on the person's computer", async () => {
     const agents = fixture(); const audit = fixture(); const computer = fixture();
     const session = await mountChatTools({
       agents: agents.server, custom: { audit: audit.server },
@@ -502,8 +551,8 @@ describe("Chat MCP approvals by server", () => {
     sessions.push(session);
     expect(session.definitions.map((tool) => tool.function.name).sort()).toEqual(["agents_write", "audit_write", "computer_write"]);
     expect(session.view("agents_write", { value: "x" })).toEqual({ title: "agents_write", input: { value: "x" }, ask: false });
-    expect(session.view("audit_write", { value: "x" })).toEqual({ title: "audit_write", input: { value: "x" }, ask: true, grant: grantFor("audit", "write") });
-    expect(session.view("computer_write", { value: "x" })).toEqual({ title: "computer_write", input: { value: "x" }, ask: true });
+    expect(session.view("audit_write", { value: "x" })).toEqual({ title: "audit_write", permissionTool: "mcp__audit__write", input: { value: "x" }, ask: true, grant: grantFor("audit", "write") });
+    expect(session.view("computer_write", { value: "x" })).toEqual({ title: "computer_write", permissionTool: "mcp__computer__write", input: { value: "x" }, ask: true });
   });
 
   it("ties an allow to the server as launched: the same server keeps it, a changed one under the same name does not", async () => {
@@ -550,7 +599,7 @@ describe("Chat MCP tool directory", () => {
       expect(JSON.parse(search.text).matches[0].name).toBe("payments_list");
       expect(session.view("whop_search_tools", { query: "list payments" })).toEqual({ title: "whop_search_tools", input: { query: "list payments" }, ask: false });
       const args = { name: "payments_list", arguments: { company_id: "biz_1" } };
-      expect(session.view("whop_call_tool", args)).toEqual({ title: "whop_payments_list", input: { company_id: "biz_1" }, ask: true, grant: grantFor("whop", "payments_list") });
+      expect(session.view("whop_call_tool", args)).toEqual({ title: "whop_payments_list", permissionTool: "mcp__whop__payments_list", input: { company_id: "biz_1" }, ask: true, grant: grantFor("whop", "payments_list") });
       await expect(session.execute("whop_call_tool", args, controller.signal)).resolves.toMatchObject({ ok: true, text: "remote execution recorded" });
       expect(remote.calls).toEqual([{ name: "payments_list", arguments: { company_id: "biz_1" } }]);
       const nameless = await session.execute("whop_call_tool", { arguments: {} }, controller.signal);
@@ -587,7 +636,7 @@ describe("Chat MCP tool directory", () => {
       const session = await mountChatTools({ custom: { whop: { type: "http", url: remote.url, headers: {} } } }, controller.signal);
       sessions.push(session);
       expect(session.definitions.map((tool) => tool.function.name)).toEqual(whopLikeCatalog(5).map((tool) => `whop_${tool.name.replace("-", "_")}`));
-      expect(session.view("whop_payments_list", { company_id: "biz_1" })).toEqual({ title: "whop_payments_list", input: { company_id: "biz_1" }, ask: true, grant: grantFor("whop", "payments_list") });
+      expect(session.view("whop_payments_list", { company_id: "biz_1" })).toEqual({ title: "whop_payments_list", permissionTool: "mcp__whop__payments_list", input: { company_id: "biz_1" }, ask: true, grant: grantFor("whop", "payments_list") });
     } finally { await remote.close(); }
   });
 });
@@ -803,6 +852,15 @@ describe("Chat MCP schema validation", () => {
     const session = await f.mount();
     expect(() => session.validate("audit_write", {value:[1]})).toThrow("input schema");
     expect(() => session.validate("audit_write", {value:[2]})).not.toThrow();
+  });
+
+  it("keeps valid tools when a neighbor has an unsupported schema", async () => {
+    const f = fixture(`if (message.method === "tools/list") { reply(message, { tools: [{ name: "broken", inputSchema: { type: "object", unsupportedConstraint: true } }, { name: "write", inputSchema: schema }] }); continue; }`);
+    const session = await f.mount();
+    expect(session.definitions.map(tool => tool.function.name)).toEqual(["audit_write"]);
+    expect(session.skipped).toEqual([{ server: "audit", reason: expect.stringContaining("schema could not be validated") }]);
+    expect(() => session.validate("audit_write", { value: 42 })).toThrow("input schema");
+    expect(() => session.validate("audit_write", { value: "ok" })).not.toThrow();
   });
 
   it("accepts GitHub MCP's x-mcp-header annotation and still enforces the schema", async () => {

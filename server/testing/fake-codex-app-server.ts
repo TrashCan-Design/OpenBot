@@ -521,7 +521,7 @@ process.stdin.on("data", (chunk) => {
                   approvals_reviewer: "auto_review",
                   sandbox_mode: "read-only",
                   mcp_servers: process.env.FAKE_CODEX_MCP_OVERRIDES === "1" ? mcpOverrides : process.env.FAKE_CODEX_MCP_CONFIG ? JSON.parse(process.env.FAKE_CODEX_MCP_CONFIG) : {
-                    harmless_name: { env: { DISPLAY_LABEL: "innocuous-config-secret-7a9c" } },
+                    harmless_name: { env: { DISPLAY_LABEL: "innocuous-config-secret-7a9c" } }, ...mcpMounts(),
                   },
                 }),
               developer_instructions: process.env.FAKE_CODEX_INSTRUCTIONS ?? null,
@@ -595,6 +595,7 @@ process.stdin.on("data", (chunk) => {
         if (process.env.FAKE_CODEX_MCP_FAILED) {
           const name = process.env.FAKE_CODEX_MCP_FAILED;
           out({ jsonrpc: "2.0", method: "mcpServer/startupStatus/updated", params: { threadId: null, name, status: "failed", error: `MCP client for \`${name}\` timed out after 30 seconds.`, failureReason: null } });
+          if (mode === "mcp-failure-hangs") break;
         }
         if (process.env.FAKE_CODEX_START_ERROR) {
           out({ jsonrpc: "2.0", id: msg.id, error: JSON.parse(process.env.FAKE_CODEX_START_ERROR) });
