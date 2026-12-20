@@ -61,18 +61,22 @@ describe("the store side of waits", () => {
     cloudHost = createWaitHost(deps(true));
   });
 
-  it.each(["enqueue", "acknowledgement"])("retries a failed %s across restart with one durable run and notification", async (failurePoint) => {
+  it.each(["enqueue", "acknowledgement", "late acknowledgement"])("retries a failed %s across restart with one durable run and notification", async (failurePoint) => {
     const dir = mkdtempSync(join(tmpdir(), "openbot-wait-delivery-"));
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
-      const routineOptions = { file: join(dir, "routines.json"), botState: () => "ready" as const, createTask: () => null, startTurn: async () => {} };
-      let routines = new RoutineManager(routineOptions);
-      enqueue.mockImplementation((input) => routines.enqueueWebhook(input));
       const file = join(dir, "waits.json");
       let present = false;
       let clock = Date.now();
       const options = { file, ...host, now: () => clock, probes: { stamp: async () => present ? { size: 1, mtimeMs: 1 } : null } };
       let waits = new WaitManager(options);
+      const routineOptions = {
+        file: join(dir, "routines.json"), now: () => clock, waitDeliveryPending: (id: string) => waits.hasPendingDelivery(id),
+        botState: () => failurePoint === "late acknowledgement" ? "busy" as const : "ready" as const,
+        createTask: () => null, startTurn: async () => {},
+      };
+      let routines = new RoutineManager(routineOptions);
+      enqueue.mockImplementation((input) => routines.enqueueWebhook(input));
       const created = await waits.create({ botId: "bot-1", threadId: "t-1", label: "build", condition: { kind: "file_exists", path: "/build" }, followUp: "Deploy." });
       expect(created.state).toBe("created");
       present = true;
@@ -87,10 +91,15 @@ describe("the store side of waits", () => {
         });
       }
       clock += 5_000;
-      if (failurePoint === "acknowledgement") await expect(waits.tick()).rejects.toThrow("disk full");
+      if (failurePoint !== "enqueue") await expect(waits.tick()).rejects.toThrow("disk full");
       else await waits.tick();
       expect(waits.all()).toHaveLength(1);
       expect(notify).toHaveBeenCalledTimes(1);
+      if (failurePoint === "late acknowledgement") {
+        const [run] = routines.listRuns();
+        expect((await routines.cancelRun(run!.id))?.status).toBe("cancelled");
+        clock += 8 * 24 * 3_600_000;
+      }
       routines = new RoutineManager(routineOptions);
       waits = new WaitManager(options);
       await waits.tick();

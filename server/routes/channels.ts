@@ -10,11 +10,12 @@ import {
   resolveHeldReplyTarget,
   restoreHeldChannelQueue,
   settleHeldChannelQueueHead,
+  trackChannelDelivery,
 } from "../channel-queue.ts";
 import { join } from "node:path";
 import { DATA_DIR, type AppConfig } from "../config.ts";
 import type { ProviderInstance, SteerOutcome } from "../contracts.ts";
-import { cancelledChatFollowup } from "../message-db.ts";
+import { cancelledChatFollowup, settleChatFollowups } from "../message-db.ts";
 import { messageTextRefusal } from "../message-text.ts";
 import type { PhoneSecretSubmissionRegistry } from "../phone-secret.ts";
 import { promptWithReply, type PersonName } from "../replies.ts";
@@ -505,21 +506,22 @@ export function createChannelRoutes(deps: ChannelRouteDeps): RouteHandler {
         restoreHeldChannelQueue(held);
         throw error;
       }
-      const steered: SteerOutcome = instance?.adapter.steer
-        ? await (steerInput.images.length > 0
+      let steered: SteerOutcome = "refused";
+      if (instance?.adapter.steer) {
+        const finish = trackChannelDelivery(held);
+        try {
+          steered = await (steerInput.images.length > 0
             ? instance.adapter.steer(targetThreadId, foldedPrompt, steerInput.images)
-            : instance.adapter.steer(targetThreadId, foldedPrompt))
-            .catch((): SteerOutcome => "indeterminate")
-        : "refused";
-      // The steer awaited adapter work: re-read every ownership invariant before writing anything.
+            : instance.adapter.steer(targetThreadId, foldedPrompt));
+        } catch { steered = "indeterminate"; }
+        finally { finish(); }
+      }
       const after = store.group(current.id);
-      const afterSpeakerBotId = after
-        ? groupSpeakers.get(targetThreadId)?.botId ??
-          (targetThreadId === after.threadId ? after.busyBotId : undefined)
-        : undefined;
-      // "indeterminate" never restores: the words may already be in the live turn, and a replay would run them twice.
-      const delivered = steered !== "refused";
-      if (after && delivered && (steered === "indeterminate" || afterSpeakerBotId === speakerBotId)) {
+      if (!after || !(after.dm ? after.threadId === targetThreadId : store.groupTaskByThread(after.id, targetThreadId))) {
+        settleChatFollowups(held.items.map(item => item.id), null);
+        return json(res, 404, { error: "no such room or task" });
+      }
+      if (steered !== "refused") {
         const messages = headGroup.map((item) => store.appendMessage(targetThreadId, {
           role: "user",
           kind: "text",
@@ -533,6 +535,7 @@ export function createChannelRoutes(deps: ChannelRouteDeps): RouteHandler {
           sender: item.sender,
         }));
         settleHeldChannelQueueHead(held);
+        if (!groupThreadIsWorking(after.id, targetThreadId)) drainQueuedChannelSends();
         return json(res, 200, {
           ok: true,
           steered: true,
@@ -541,13 +544,8 @@ export function createChannelRoutes(deps: ChannelRouteDeps): RouteHandler {
           queueIds: headGroup.map((item) => item.id),
         });
       }
-      if (steered === "indeterminate" && !after) {
-        // Settle the head so a restart cannot replay words the dead turn may have run.
-        settleHeldChannelQueueHead(held);
-        return json(res, 404, { error: "no such room" });
-      }
       restoreHeldChannelQueue(held);
-      if (after && !groupThreadIsWorking(after.id, targetThreadId)) drainQueuedChannelSends();
+      if (!groupThreadIsWorking(after.id, targetThreadId)) drainQueuedChannelSends();
       return json(res, 200, { ok: true, queued: true, threadId: targetThreadId });
     }
     m = path.match(/^\/api\/groups\/([\w-]+)\/members\/([\w-]+)\/compact$/);

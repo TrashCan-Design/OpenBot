@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -90,6 +90,57 @@ function harness(options: Partial<WaitManagerOptions> = {}) {
 }
 
 describe("WaitManager", () => {
+  it.each(["{", '{"version":2,"waits":[]}', '{"version":1,"waits":[{}]}'])("preserves unreadable wait storage %s", async (data) => {
+    const h = harness();
+    writeFileSync(h.file, data);
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      h.reload();
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("waits.json"));
+      expect(h.manager.hasPendingDelivery("unconfirmed")).toBe(true);
+      expect(await h.create({ kind: "file_exists", path: "/r" })).toMatchObject({ state: "refused", status: 409 });
+      await h.manager.tick();
+      expect(readFileSync(h.file, "utf8")).toBe(data);
+    } finally { log.mockRestore(); }
+  });
+
+  it("refuses unreadable initial file probes and never fires on lost access", async () => {
+    const denied = Object.assign(new Error("access denied"), { code: "EACCES" });
+    const stamp = vi.fn(async (): Promise<FileStamp | null> => { throw denied; });
+    const h = harness({ probes: { stamp } });
+    for (const kind of ["file_missing", "file_changed", "file_exists"] as const) {
+      expect(await h.create({ kind, path: "/private" })).toMatchObject({ state: "refused", status: 400 });
+    }
+    stamp.mockResolvedValueOnce({ size: 1, mtimeMs: 2 });
+    expect(await h.create({ kind: "file_missing", path: "/r" }, { followUp: "Run." })).toMatchObject({ state: "created" });
+    h.advance(5_000); await h.manager.tick();
+    expect(h.posts).toEqual([]);
+    expect(h.followUp).not.toHaveBeenCalled();
+    stamp.mockResolvedValueOnce(null);
+    h.advance(5_000); await h.manager.tick();
+    expect(h.followUp).toHaveBeenCalledTimes(1);
+  });
+
+  it("settles local waits on the same tick and subsequent ticks while a page is blocked", async () => {
+    const h = harness();
+    await h.create({ kind: "url_contains", url: "https://a.test/", text: "ready" });
+    await h.create({ kind: "file_exists", path: "/r" }, { label: "first" });
+    let open!: () => void;
+    h.pageGate = new Promise(resolve => { open = resolve; });
+    h.stamp = { size: 1, mtimeMs: 2 };
+    h.advance(60_000);
+    const pending = h.manager.tick();
+    try {
+      await vi.waitFor(() => expect(h.posts).toHaveLength(1));
+      expect(h.pageInFlight).toBe(1);
+      await h.create({ kind: "file_missing", path: "/r" }, { label: "second" });
+      h.stamp = null;
+      h.advance(5_000); await h.manager.tick();
+      expect(h.posts.map(p => p.text)).toEqual(["first: done. /r is there now.", "second: done. /r is gone."]);
+      expect(h.pageCalls).toBe(2);
+    } finally { open(); await pending; }
+  });
+
   it("stores no handed-on wait when the work ends while its first check is still running", async () => {
     const h = harness();
     let open!: () => void, running = true;

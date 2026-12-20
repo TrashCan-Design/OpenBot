@@ -21,6 +21,17 @@ export class SharedVpsJournal {
   }
   private readonly file: string | undefined;
   list(alias?: string): DesktopOperation[] { return [...this.rows.values()].filter(row => alias === undefined || row.alias === alias); }
+  pinRecovery(alias: string, target: string): void {
+    if (!/^[0-9a-f]{64}$/.test(target)) throw new Error("Recovery requires a verified desktop identity");
+    if (this.list(alias).some(row => row.target && row.target !== target)) throw new Error("The unresolved operation names a different container");
+    const id = `recover:${alias}`, previous = this.rows.get(id);
+    if (!previous || previous.target || previous.alias !== alias || previous.owner !== "recovery") {
+      this.add({ id, alias, owner: "recovery", target });
+      return;
+    }
+    this.rows.set(id, { ...previous, target });
+    try { this.save(); } catch (error) { this.rows.set(id, previous); throw error; }
+  }
   add(row: DesktopOperation): boolean {
     const previous = this.rows.get(row.id);
     if (previous) {

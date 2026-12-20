@@ -107,8 +107,12 @@ for name in os.listdir('/proc'):
  if not start: continue
  if proxy: stop(pid,start)
  else:
-  ready(pid,start)
-  raise RuntimeError('existing browser window could not be verified')
+  until=time.monotonic()+2
+  while owner(pid)==start and time.monotonic()<until:
+   ready(pid,start)
+   time.sleep(.1)
+  print('{"failed":true}')
+  sys.exit()
 env=dict(HOME=home,USER='cua',DISPLAY=':1',XAUTHORITY='/home/cua/.Xauthority',PATH='/usr/local/bin:/usr/bin:/bin',XDG_CONFIG_HOME=home+'/config',XDG_CACHE_HOME=home+'/cache',XDG_DATA_HOME=home+'/data')
 if browser=='qutebrowser':
  env['QTWEBENGINE_DISABLE_SANDBOX']='1'

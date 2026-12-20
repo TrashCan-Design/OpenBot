@@ -6,6 +6,7 @@ export interface ComputerOption {
   ready: boolean;
   canStart: boolean;
   canCreate: boolean;
+  sharedDesktop?: { recovering: boolean };
 }
 
 /** `startsOnFirstCall`: the turn's first computer call creates or wakes it, so it is this turn's before it is up, and
@@ -18,7 +19,8 @@ export function pickComputer<T extends ComputerOption>(
 ): { option: T | undefined; current: boolean } {
   const isCurrent = (option: T) => option.surface === current && (option.ready || (startsOnFirstCall && option.available));
   const option = requested === "auto"
-    ? options.find(isCurrent)
+    ? options.find(candidate => candidate.surface === current && candidate.sharedDesktop?.recovering)
+      ?? options.find(isCurrent)
       ?? options.find((candidate) => candidate.ready && candidate.surface === "vm")
       ?? options.find((candidate) => candidate.ready)
       ?? options.find((candidate) => candidate.canStart)

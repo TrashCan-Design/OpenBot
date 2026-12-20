@@ -1304,15 +1304,7 @@ class Session(
 
     // MARK: - Actions
 
-    suspend fun send(text: String, to: Chat) {
-        perform {
-            val receipt = when (to) {
-                is Chat.BotChat -> it.sendToBot(to.bot.id, text, to.threadId)
-                is Chat.RoomChat -> it.sendToRoom(to.room.id, text, to.threadId)
-            }
-            record(receipt, text, to.threadId)
-        }
-    }
+    suspend fun send(text: String, to: Chat): Boolean = send(text, emptyList(), to)
 
     /**
      * A send the harness held rather than ran has to stay on screen, or the
@@ -1377,6 +1369,7 @@ class Session(
      * idempotent instead of sending the attachment twice.
      */
     private data class AttachmentDraftKey(
+        val connectionId: String?,
         val destination: MessageDestination,
         val text: String,
         val attachmentIds: List<String>,
@@ -1397,6 +1390,7 @@ class Session(
             return false
         }
         val connectionId = _connection.value?.id
+        fun current() = client === activeClient && _connection.value?.id == connectionId
         _actionError.value = null
         return try {
             AttachmentPolicy.validate(attachments)
@@ -1408,10 +1402,12 @@ class Session(
                 val capable = try {
                     activeClient.imageCapableInstanceIds()
                 } catch (error: APIError.Status) {
+                    if (!current()) return false
                     if (error.code != 404) throw error
                     _actionError.value = "Update OpenMausBot on this computer before sending images."
                     return false
                 }
+                if (!current()) return false
                 if (!imageSupported(to, capable)) {
                     _actionError.value = imageCompatibilityMessage(to)
                     return false
@@ -1421,12 +1417,13 @@ class Session(
                 is Chat.BotChat -> MessageDestination.Bot(to.bot.id, to.bot.threadId)
                 is Chat.RoomChat -> MessageDestination.Room(to.room.id, to.room.threadId)
             }
-            val key = AttachmentDraftKey(destination, text, attachments.map { it.id })
+            val key = AttachmentDraftKey(connectionId, destination, text, attachments.map { it.id })
             if (attachmentSendIds.size >= 20 && key !in attachmentSendIds) attachmentSendIds.clear()
             val sendId = attachmentSendIds.getOrPut(key) { UUID.randomUUID().toString() }
 
             val uploaded = attachments.map { attachment ->
                 currentCoroutineContext().ensureActive()
+                if (!current()) return false
                 val mime = AttachmentPolicy.normalizedMime(attachment.mime)
                 when (attachment.kind) {
                     PendingMessageAttachment.Kind.IMAGE -> SharedAttachmentReference(
@@ -1446,31 +1443,24 @@ class Session(
                 urls = emptyList(),
                 attachments = uploaded,
             )
+            if (!current()) return false
             val receipt = activeClient.send(message, destination, sendId)
-            // The row shows what was typed, not what was sent: `message`
-            // carries the <attached-file …> tags the harness reads, and a
-            // held message is a person's own words waiting, not transport.
-            // An attachment-only send has no words, so it falls back.
-            record(receipt, text.trim().ifEmpty { message }, to.threadId)
-            attachmentSendIds.remove(key)
-            _actionError.value = null
-            true
+            gate.withLock {
+                if (!current()) return false
+                record(receipt, text.trim().ifEmpty { message }, to.threadId)
+                attachmentSendIds.remove(key)
+                _actionError.value = null
+                true
+            }
         } catch (error: CancellationException) {
             throw error
-        } catch (error: APIError) {
-            if (error.isUnauthorized) {
-                gate.withLock {
-                    if (connectionId != null && _connection.value?.id == connectionId) {
-                        _status.value = Status.Unauthorized
-                    }
-                }
-            }
-            _actionError.value = error.message
-            false
         } catch (error: Throwable) {
-            if (error is CancellationException) throw error
-            _actionError.value = error.message
-            false
+            gate.withLock {
+                if (!current()) return false
+                if (error is APIError && error.isUnauthorized) _status.value = Status.Unauthorized
+                _actionError.value = error.message
+                false
+            }
         }
     }
 

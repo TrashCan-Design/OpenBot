@@ -31,7 +31,8 @@ export async function fileStamp(path: string): Promise<FileStamp | null> {
   try {
     const info = await stat(path);
     return { size: info.size, mtimeMs: info.mtimeMs };
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return null;
   }
 }

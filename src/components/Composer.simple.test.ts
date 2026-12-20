@@ -158,6 +158,21 @@ describe("the Simple composer in a bot chat", () => {
     expect(send.getAttribute("title")).toBe("Sends when Atlas is done");
   });
 
+  it("keeps both button groups bottom-aligned at the same height as a desktop draft grows", () => {
+    fixture.advanced = true;
+    render({ bot });
+    const groups = () => ["tools", "actions"].map(name => container.querySelector<HTMLElement>(`[data-composer-${name}]`)!);
+    const classes = groups().map(group => group.className);
+    for (const group of groups()) {
+      expect(group.classList.contains("flex-wrap")).toBe(false);
+      expect(group.className.split(" ")).toEqual(expect.arrayContaining(["shrink-0", "self-end", "h-8"]));
+    }
+    expect(groups()[1]!.lastElementChild?.getAttribute("aria-hidden")).toBe("true");
+    flushSync(() => restoreComposerDraft(`bot:${bot.id}:${bot.threadId}`, { text: "line 1\nline 2\nline 3", attachments: [] }));
+    expect(sendButton()).not.toBeNull();
+    expect(groups().map(group => group.className)).toEqual(classes);
+  });
+
   it("rounds its corners in from 22 to 18 once the message takes a second line", () => {
     restoreComposerDraft(`bot:${bot.id}:${bot.threadId}`, { text: "one\ntwo", attachments: [] });
     render({ bot });

@@ -2,7 +2,7 @@
 // to answer words it never saw.
 
 import { newId } from "./contracts.ts";
-import { chatFollowups, saveChatFollowup, settleChatFollowups } from "./message-db.ts";
+import { chatFollowups, saveChatFollowup, settleChatFollowups, transitionHeldFollowups } from "./message-db.ts";
 import { drainCoalesceHead, DRAIN_COALESCE_MAX_ITEMS } from "./admission.ts";
 import type { ResolvedSender } from "../shared/wire.ts";
 import type { UsageTrigger } from "./usage-ledger.ts";
@@ -26,6 +26,13 @@ interface ChannelQueueEntry {
 }
 
 const queues = new Map<string, ChannelQueueEntry>();
+
+const steering = new Map<string, HeldChannelQueue>();
+
+export function trackChannelDelivery(held: HeldChannelQueue): () => void {
+  steering.set(held.threadId, held);
+  return () => steering.delete(held.threadId);
+}
 
 export function restoreChannelMessages(): void {
   queues.clear();
@@ -89,9 +96,11 @@ export function queuedChannelMessage(
   threadId: string,
   sendId: string,
 ): ChannelQueueItem | null {
+  const held = steering.get(threadId);
   const entry = queues.get(threadId);
-  if (!entry || entry.groupId !== groupId) return null;
-  return entry.items.find((item) => item.sendId === sendId) ?? null;
+  return (held?.groupId === groupId ? held.items.find(item => item.sendId === sendId) : undefined)
+    ?? (entry?.groupId === groupId ? entry.items.find(item => item.sendId === sendId) : undefined)
+    ?? null;
 }
 
 export function cancelChannelMessage(groupId: string, queueId: string): boolean {
@@ -117,7 +126,8 @@ export interface HeldChannelQueue {
  * lifted, and the caller must either restore the held queue or settle its head group. */
 export function holdChannelQueue(groupId: string, threadId: string, queueId: string): HeldChannelQueue | null {
   const entry = queues.get(threadId);
-  if (!entry || entry.groupId !== groupId || entry.items[0]?.id !== queueId) return null;
+  if (steering.has(threadId) || !entry || entry.groupId !== groupId || entry.items[0]?.id !== queueId) return null;
+  transitionHeldFollowups(headChannelGroup(entry.items).map(item => item.id), "dispatching");
   queues.delete(threadId);
   return { groupId, threadId, items: entry.items };
 }
@@ -126,6 +136,7 @@ export function holdChannelQueue(groupId: string, threadId: string, queueId: str
 export function restoreHeldChannelQueue(held: HeldChannelQueue): void {
   const existing = queues.get(held.threadId);
   if (existing && existing.groupId !== held.groupId) throw new Error("queued task belongs to another channel");
+  transitionHeldFollowups(headChannelGroup(held.items).map(item => item.id), "pending");
   queues.set(held.threadId, {
     groupId: held.groupId,
     items: existing ? [...held.items, ...existing.items] : held.items,
@@ -167,7 +178,7 @@ export function drainChannelMessages(
   run: (input: { groupId: string; threadId: string; items: ChannelQueueItem[] }) => void | Promise<void>,
 ): void {
   for (const [threadId, entry] of queues) {
-    if (isWorking(entry.groupId, threadId)) continue;
+    if (steering.has(threadId) || isWorking(entry.groupId, threadId)) continue;
     if (entry.items.length === 0) {
       queues.delete(threadId);
       continue;
