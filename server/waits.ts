@@ -95,7 +95,7 @@ const recordSchema = z.object({
   ending: z.object({ status: z.enum(["fired", "expired", "stopped"]), text: z.string() }).optional(),
   noticePosted: z.literal(true).optional(),
 });
-const fileSchema = z.object({ version: z.literal(1), waits: z.array(z.unknown()) });
+const fileSchema = z.object({ version: z.literal(1), waits: z.array(recordSchema) });
 
 export function describeCondition(condition: NewWaitCondition | WaitCondition): string {
   switch (condition.kind) {
@@ -142,7 +142,7 @@ function cloneWait(wait: WaitRecord): WaitRecord {
   return structuredClone(wait);
 }
 
-type Verdict = { met: boolean; gone?: boolean; unlisted?: boolean; page?: { ok: true } | { ok: false; refused: boolean; error: string } };
+type Verdict = { met: boolean; unreadable?: boolean; gone?: boolean; unlisted?: boolean; page?: { ok: true } | { ok: false; refused: boolean; error: string } };
 
 export class WaitManager {
   private readonly file: string;
@@ -151,7 +151,9 @@ export class WaitManager {
   private readonly options: WaitManagerOptions;
   private waits: WaitRecord[] = [];
   private timer: ReturnType<typeof setInterval> | null = null;
-  private running = false;
+  private unreadable = false;
+  private checkingLocal = false;
+  private readonly checkingPages = new Set<WaitRecord>();
   private stopped = false;
   private ticking = false;
   private pageTail: Promise<unknown> = Promise.resolve();
@@ -168,23 +170,28 @@ export class WaitManager {
       ...options.probes,
     };
     try {
-      const parsed = fileSchema.safeParse(JSON.parse(readFileSync(this.file, "utf8")));
-      this.waits = parsed.success
-        ? parsed.data.waits.flatMap((candidate) => {
-            const record = recordSchema.safeParse(candidate);
-            return record.success ? [record.data as WaitRecord] : [];
-          })
-        : [];
-    } catch {
-      this.waits = [];
+      const { waits } = fileSchema.parse(JSON.parse(readFileSync(this.file, "utf8")));
+      if (new Set(waits.map(wait => wait.id)).size !== waits.length) throw new Error("Duplicate wait identity");
+      this.waits = waits;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        this.unreadable = true;
+        console.error("Wait storage could not be read. Repair waits.json and restart OpenBot to resume waits.");
+      }
     }
   }
 
+  hasPendingDelivery(id: string): boolean {
+    return this.unreadable || this.waits.some(wait => wait.id === id);
+  }
+
   async create(input: NewWait): Promise<CreateWaitResult> {
+    if (this.unreadable) return { state: "refused", status: 409, error: "Repair waits.json and restart OpenBot before creating waits." };
     const full = this.limitRefusal(input);
     if (full) return full;
     const condition = await this.startingCondition(input.condition);
-    const verdict = await this.probe(condition, undefined);
+    const verdict = condition ? await this.probe(condition, undefined) : undefined;
+    if (!condition || !verdict || verdict.unreadable) return { state: "refused", status: 400, error: "This computer cannot check that file. Check the path and access permissions." };
     if (verdict.gone) return { state: "refused", status: 400, error: `${(condition as { botName: string }).botName} no longer exists. Use a name or id from list_bots.` };
     if (verdict.unlisted) return { state: "refused", status: 400, error: NO_PROCESS_LIST };
     if (verdict.page && !verdict.page.ok && verdict.page.refused) return { state: "refused", status: 400, error: verdict.page.error };
@@ -242,9 +249,17 @@ export class WaitManager {
     return null;
   }
 
-  private async startingCondition(condition: NewWaitCondition): Promise<WaitCondition> {
+  private async readStamp(path: string): Promise<FileStamp | null | undefined> {
+    try { return await this.probes.stamp(path); }
+    catch { return undefined; }
+  }
+
+  private async startingCondition(condition: NewWaitCondition): Promise<WaitCondition | undefined> {
     switch (condition.kind) {
-      case "file_changed": return { ...condition, before: await this.probes.stamp(condition.path) };
+      case "file_changed": {
+        const before = await this.readStamp(condition.path);
+        return before === undefined ? undefined : { ...condition, before };
+      }
       case "file_exists":
       case "file_missing": return { kind: condition.kind, path: condition.path };
       case "bot_idle": return { ...condition, sawBusy: false };
@@ -318,38 +333,51 @@ export class WaitManager {
   }
 
   async tick(): Promise<void> {
-    if (this.running) return;
-    this.running = true;
+    if (this.checkingLocal || this.stopped || this.unreadable) return;
+    const alive = this.waits.filter((w) => this.options.sourceAlive(w.botId, w.threadId));
+    if (alive.length !== this.waits.length) this.commit(() => { this.waits = alive; });
+    const now = this.now();
+    const due = alive.filter((w) => !w.ending && now >= w.nextCheckAt);
+    const pages = this.pagesQueued || this.checkingPages.size ? [] : due.filter((w) => isPage(w.condition));
+    for (const wait of pages) this.checkingPages.add(wait);
+    const local = alive.filter((w) => !this.checkingPages.has(w));
+    this.checkingLocal = true;
+    await Promise.all([
+      this.checkLocal(now, local).finally(() => { this.checkingLocal = false; }),
+      this.checkPages(pages),
+    ]);
+  }
+
+  private async checkLocal(now: number, local: WaitRecord[]): Promise<void> {
+    let processes: Promise<ProcessEntry[]> | undefined;
+    const readProcesses = () => (processes ??= this.probes.processes());
+    const verdicts = new Map<WaitRecord, Verdict>();
+    const due = local.filter(w => !w.ending && now >= w.nextCheckAt && !isPage(w.condition));
+    await Promise.all(due.map(async w => { verdicts.set(w, await this.probe(w.condition, readProcesses)); }));
+    if (!this.stopped) this.settle(now, local, verdicts);
+  }
+
+  private async checkPages(pages: WaitRecord[]): Promise<void> {
     try {
-      const alive = this.waits.filter((w) => this.options.sourceAlive(w.botId, w.threadId));
-      if (alive.length !== this.waits.length) {
-        this.waits = alive;
-        this.save();
+      for (const wait of pages) {
+        if (this.stopped) return;
+        if (!this.waits.includes(wait)) continue;
+        const verdict = await this.probe(wait.condition, undefined);
+        if (this.stopped) return;
+        this.settle(this.now(), [wait], new Map([[wait, verdict]]));
+        this.checkingPages.delete(wait);
       }
-      const now = this.now();
-      const due = this.waits.filter((w) => !w.ending && now >= w.nextCheckAt);
-      const verdicts = new Map<WaitRecord, Verdict>();
-      let processes: Promise<ProcessEntry[]> | undefined;
-      const readProcesses = () => (processes ??= this.probes.processes());
-      const pages = this.pagesQueued > 0 ? [] : due.filter((w) => isPage(w.condition));
-      const chain = async () => {
-        for (const w of pages) verdicts.set(w, await this.probe(w.condition, readProcesses));
-      };
-      await Promise.all([
-        chain(),
-        ...due.filter((w) => !isPage(w.condition)).map(async (w) => { verdicts.set(w, await this.probe(w.condition, readProcesses)); }),
-      ]);
-      if (!this.stopped) this.settle(now, verdicts);
     } finally {
-      this.running = false;
+      for (const wait of pages) this.checkingPages.delete(wait);
     }
   }
 
-  private settle(now: number, verdicts: ReadonlyMap<WaitRecord, Verdict>): void {
+  private settle(now: number, candidates: WaitRecord[], verdicts: ReadonlyMap<WaitRecord, Verdict>): void {
+    const current = candidates.filter(wait => this.waits.includes(wait));
     this.ticking = true;
     try {
       let decided = false;
-      for (const wait of this.waits.slice()) {
+      for (const wait of current) {
         if (wait.ending) continue;
         const verdict = verdicts.get(wait);
         const expired = now >= wait.expiresAt;
@@ -373,7 +401,7 @@ export class WaitManager {
       }
       if (decided) this.save();
 
-      for (const wait of this.waits.slice()) {
+      for (const wait of current) {
         if (!wait.ending) continue;
         if (!wait.noticePosted) {
           let posted = false;
@@ -417,9 +445,14 @@ export class WaitManager {
         if (says) condition.sawText = true;
         return { met: condition.sawText && !says, page: { ok: true } };
       }
-      case "file_exists": return { met: (await this.probes.stamp(condition.path)) !== null };
-      case "file_missing": return { met: (await this.probes.stamp(condition.path)) === null };
-      case "file_changed": return { met: fileChanged(condition.before, await this.probes.stamp(condition.path)) };
+      case "file_exists":
+      case "file_missing":
+      case "file_changed": {
+        const stamp = await this.readStamp(condition.path);
+        if (stamp === undefined) return { met: false, unreadable: true };
+        if (condition.kind === "file_changed") return { met: fileChanged(condition.before, stamp) };
+        return { met: condition.kind === "file_missing" ? stamp === null : stamp !== null };
+      }
       case "process_running":
       case "process_gone": {
         try {
@@ -459,6 +492,7 @@ export class WaitManager {
   }
 
   private save(): void {
+    if (this.unreadable) throw new Error("Wait storage is unreadable.");
     mkdirSync(dirname(this.file), { recursive: true });
     writeFileAtomic(this.file, JSON.stringify({ version: 1, waits: this.waits }, null, 2), { mode: 0o600 });
   }

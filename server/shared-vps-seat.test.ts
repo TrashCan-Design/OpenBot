@@ -9,6 +9,41 @@ const resource = sharedVpsResource(alias);
 const person = "a".repeat(20);
 
 describe("shared VPS desktop ownership", () => {
+  it("waits for viewer disconnect at shutdown without requiring recovery on a clean handoff", async () => {
+    let disconnected!: () => void;
+    const seat = new SharedVpsSeat(new TurnResources(), new ComputerControl(), () => new Promise<void>(resolve => { disconnected = resolve; }));
+    await seat.take(alias, person);
+    const closed = seat.close();
+    await expect(seat.take(alias, "late-control-request")).rejects.toMatchObject({ status: 503 });
+    expect(seat.snapshot(alias, () => null)).toMatchObject({ recovering: true, needsRecovery: false });
+    expect(seat.unresolved(alias)).toHaveLength(1);
+    disconnected();
+    await closed;
+    expect(seat.unresolved(alias)).toEqual([]);
+    await expect(seat.take(alias, "late-control-request")).rejects.toMatchObject({ status: 503 });
+  });
+
+  it.each([true, false])("reports hand-back only after the viewer closes (confirmed %s)", async confirmed => {
+    let finish!: () => void;
+    const seat = new SharedVpsSeat(new TurnResources(), new ComputerControl(), () => new Promise<void>((resolve, reject) => {
+      finish = () => confirmed ? resolve() : reject(new Error("disconnect failed"));
+    }));
+    await seat.take(alias, person);
+    const release = () => seat.respond(alias, "release", person, "loopback", false, () => false, new AbortController().signal);
+    const done = vi.fn();
+    const replies = Promise.all([release(), release()]).then(result => { done(); return result; });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(done).not.toHaveBeenCalled();
+    expect(seat.unresolved(alias)).toHaveLength(1);
+    finish();
+    for (const reply of await replies) {
+      expect(reply).toMatchObject(confirmed ? { status: 200, body: { released: true } } : { status: 409, body: { error: expect.stringContaining("viewer") } });
+    }
+    expect(seat.unresolved(alias)).toHaveLength(confirmed ? 0 : 1);
+    expect(seat.snapshot(alias, () => null).recoveryCause).toBe(confirmed ? undefined : "viewer");
+    await seat.close();
+  });
+
   it("only shares the name and ID of an active bot or waiter", () => {
     const resources = new TurnResources();
     const seat = new SharedVpsSeat(resources, new ComputerControl());
@@ -26,7 +61,7 @@ describe("shared VPS desktop ownership", () => {
     const seat = new SharedVpsSeat(resources, new ComputerControl(), () => new Promise<void>(resolve => { drained = resolve; }));
     await seat.take(alias, person);
     seat.release(alias, person);
-    await seat.recover(alias, async () => {});
+    await seat.recover(alias, "a".repeat(64), async () => {});
     await seat.take(alias, "new-person-lease");
     drained(); await Promise.resolve();
     expect(seat.owns(alias, "new-person-lease")).toBe(true);
@@ -44,7 +79,7 @@ describe("shared VPS desktop ownership", () => {
     expect(seat.recovering(alias)).toBe(true);
     expect(seat.unresolved(alias)).toHaveLength(1);
     expect(resources.claim(resource, { threadId: "next", generation: "1" })).toBe(false);
-    await seat.recover(alias, async () => {});
+    await seat.recover(alias, "a".repeat(64), async () => {});
     expect(seat.recovering(alias)).toBe(false);
     await expect(seat.take(alias, "another-person")).resolves.toMatchObject({ held: true, owned: true });
     seat.close();
@@ -57,7 +92,7 @@ describe("shared VPS desktop ownership", () => {
     await seat.take(alias, person);
     expect(seat.owns(alias, person)).toBe(true);
     seat.block(alias);
-    await seat.recover(alias, async () => {});
+    await seat.recover(alias, "a".repeat(64), async () => {});
     expect(seat.owns(alias, person)).toBe(false);
     expect(control.snapshot(sharedVpsControlKey(alias)).held).toBe(false);
     await expect(seat.take(alias, "new-person-lease")).resolves.toMatchObject({ held: true, owned: true });
@@ -368,7 +403,7 @@ describe("shared VPS desktop ownership", () => {
       vi.advanceTimersByTime(45_000);
       // A timed-out reply is still an unknown outcome; only explicit recovery may clear its journal barrier.
       expect(seat.recovering(alias)).toBe(true);
-      await seat.recover(alias, async () => {});
+      await seat.recover(alias, "a".repeat(64), async () => {});
       expect(seat.recovering(alias)).toBe(false);
       resources.claim(resource, beta);
       expect(seat.admit(alias, "beta:two", "operation-beta")).toBe("stale");

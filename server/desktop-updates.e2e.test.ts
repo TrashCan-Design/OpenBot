@@ -330,6 +330,43 @@ describe.skipIf(process.platform === "win32")("a bot's old desktop after an app 
     for (const bot of bots) expect(saved.find((item: any) => item.id === bot.id)).toMatchObject({ computer: "cloud", cloudBackend: "vps", vpsDesktopMode: "shared" });
   }, 60_000);
 
+  it("recovers an interrupted loopback viewer and leaves no viewer lock on clean shutdown", async () => {
+    isolateFixture();
+    vm({ noContainers: true });
+    const name = vpsContainerName(sharedVpsOwnerId("shared-fixture")), id = "c".repeat(64);
+    const journal = join(data, "shared-vps-operations.json");
+    const operations = () => JSON.parse(readFileSync(journal, "utf8")).operations;
+    writeFileSync(join(fakeBin, "shared-vps.json"), JSON.stringify({ name, id, exists: true, image: true, current: true, running: true }));
+    await start();
+    await apiOk("PUT", "/api/config", { vps: { sshAlias: "shared-fixture" } });
+    const { bot } = await apiOk("POST", "/api/bots", { name: "Viewer fixture", browser: false });
+    await apiOk("PATCH", `/api/bots/${bot.id}`, { cloudBackend: "vps", vpsDesktopMode: "shared", computer: "cloud" });
+    const path = `/api/bots/${bot.id}/computer`;
+    const take = (controlLeaseId: string) => api("POST", `${path}/control`, { action: "take", controlLeaseId });
+    const first = "1".repeat(36), second = "2".repeat(36);
+    expect((await take(first)).body).toMatchObject({ owned: true });
+    expect(operations()).toMatchObject([{ owner: `shared-vps-person:shared-fixture:loopback:${first}`, target: "" }]);
+    await waitForExit(child!, { signal: "SIGKILL" });
+    child = null;
+    await start();
+    const status = await apiOk("GET", path);
+    expect(status.sharedDesktop).toMatchObject({ controller: null, recovering: true, needsRecovery: true, recoveryCause: "viewer" });
+    expect(JSON.stringify(status.sharedDesktop)).not.toContain(first);
+    expect((await take(second)).status).toBe(409);
+    expect((await api("POST", `${path}/recover`, {})).status).toBe(400);
+    expect(operations()).toHaveLength(1);
+    await apiOk("POST", `${path}/recover`, { confirmStop: true });
+    expect(operations()).toEqual([]);
+    expect(await apiOk("GET", path)).toMatchObject({ ready: true, container_id: id, sharedDesktop: { recovering: false } });
+    expect((await take(second)).body).toMatchObject({ owned: true });
+    await stop();
+    expect(operations()).toEqual([]);
+    const log = readFileSync(join(fakeBin, "docker.log"), "utf8").split("\n");
+    expect(log.filter(line => /^-H ssh:\/\/shared-fixture (rm|run|stop|start) /.test(line))).toEqual([
+      `-H ssh://shared-fixture stop ${id}`, `-H ssh://shared-fixture start ${id}`,
+    ]);
+  }, 60_000);
+
   it("refuses shared VPS replacement while an unresolved operation needs recovery", async () => {
     isolateFixture();
     vm({ noContainers: true });

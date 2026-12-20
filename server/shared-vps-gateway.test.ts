@@ -19,7 +19,7 @@ function fixture(call?: SharedVpsBackend["call"], file?: string) {
   const resources = new TurnResources(), seat = new SharedVpsSeat(resources, new ComputerControl(), () => {}, new SharedVpsJournal(file));
   const calls: string[] = [];
   const backend: SharedVpsBackend = {
-    tools: async () => [{ name: "click", inputSchema: { type: "object", additionalProperties: false } }, { name: "get_desktop_state", inputSchema: { type: "object", additionalProperties: false } }],
+    tools: async () => ["click", "get_desktop_state", "list_windows", "list_apps"].map(name => ({ name, inputSchema: { type: "object", additionalProperties: false } })),
     call: async (method, params, signal, timeout) => {
       calls.push((params as { name: string }).name);
       return call ? call(method, params, signal, timeout) : { content: [{ type: "image", data: "fixture", mimeType: "image/png" }] };
@@ -37,6 +37,72 @@ function fixture(call?: SharedVpsBackend["call"], file?: string) {
 }
 
 describe("server-owned shared desktop", () => {
+  it("lists status before the chat handshake expires even when driver discovery hangs", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture(), a = f.owner("a");
+      const gateway = new SharedVpsGateway(f.seat, () => ({ tools: () => new Promise(() => {}), call: vi.fn(), close: async () => {} }));
+      gateways.push(gateway);
+      const list = gateway.rpc(target, a.caller, { jsonrpc: "2.0", method: "tools/list", id: 1 });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(list).resolves.toMatchObject({ tools: [{ name: "get_shared_desktop_status" }] });
+      const status = await gateway.rpc(target, a.caller, { jsonrpc: "2.0", method: "tools/call", id: 2, params: { name: "get_shared_desktop_status" } });
+      expect(status).toMatchObject({ content: [{ text: expect.stringContaining("No desktop driver connection") }] });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("retains local diagnostics when the driver cannot list tools and restores tools after reconnect", async () => {
+    const f = fixture(), a = f.owner("a");
+    const claim = vi.spyOn(a.caller, "claim");
+    const tools = vi.fn().mockRejectedValueOnce(new Error("private transport details")).mockResolvedValue([{ name: "click" }]);
+    const gateway = new SharedVpsGateway(f.seat, () => ({ tools, call: vi.fn(), close: async () => {} }));
+    gateways.push(gateway);
+    const list = () => gateway.rpc(target, a.caller, { jsonrpc: "2.0", method: "tools/list", id: 1 });
+    await expect(list()).resolves.toMatchObject({ tools: [{ name: "get_shared_desktop_status" }] });
+    const status = () => gateway.rpc(target, a.caller, { jsonrpc: "2.0", method: "tools/call", id: 2, params: { name: "get_shared_desktop_status" } });
+    await expect(status()).resolves.toMatchObject({ content: [{ text: expect.stringContaining("No desktop driver connection") }] });
+    await expect(list()).resolves.toMatchObject({ tools: [{ name: "get_shared_desktop_status" }, { name: "click" }] });
+    await expect(status()).resolves.toMatchObject({ content: [{ text: expect.not.stringContaining("No desktop driver connection") }] });
+    expect(claim).not.toHaveBeenCalled();
+  });
+
+  it.each(["list_windows", "list_apps"])("serializes %s without persisting a crash barrier", async name => {
+    const dir = mkdtempSync(join(tmpdir(), "openbot-discovery-")); dirs.push(dir);
+    const file = join(dir, "ops.json");
+    let complete!: (value: unknown) => void;
+    const f = fixture(async (_, params) => (params as { name: string }).name === name
+      ? new Promise(resolve => { complete = resolve; }) : screen, file);
+    const a = f.owner("a"), b = f.owner("b");
+    await a.caller.claim();
+    expect(await f.rpc(a.caller, name)).toHaveProperty("isError", true);
+    await f.rpc(a.caller, "get_desktop_state");
+    const pending = f.rpc(a.caller, name);
+    await vi.waitFor(() => expect(f.calls).toContain(name));
+    expect(await f.rpc(a.caller, "click")).toHaveProperty("isError", true);
+    a.stop();
+    await expect(b.caller.claim()).rejects.toThrow("Busy");
+    expect(fixture(undefined, file).seat.recovering(target.alias)).toBe(false);
+    complete({ content: [] });
+    await expect(pending).rejects.toThrow("ended");
+    await expect(b.caller.claim()).resolves.toBeUndefined();
+  });
+
+  it.each([false, true])("pins interrupted viewer recovery to the verified container across restart (legacy retry %s)", async legacy => {
+    const dir = mkdtempSync(join(tmpdir(), "openbot-viewer-")); dirs.push(dir);
+    const file = join(dir, "ops.json"), journal = new SharedVpsJournal(file);
+    const alias = target.alias;
+    journal.add({ id: "viewer", alias, owner: `shared-vps-person:${alias}:loopback:fixture`, target: "" });
+    if (legacy) journal.add({ id: `recover:${alias}`, alias, owner: "recovery", target: "" });
+    const f = fixture(undefined, file);
+    await expect(f.gateway.recover(target, async () => { throw new Error("start failed"); })).rejects.toThrow("start failed");
+    const retry = fixture(undefined, file), stop = vi.fn(async () => {});
+    expect(retry.seat.unresolved(alias)).toContainEqual(expect.objectContaining({ owner: "recovery", target: target.container }));
+    await expect(retry.gateway.recover({ alias, container: "b".repeat(64) }, stop)).rejects.toThrow("different container");
+    expect(stop).not.toHaveBeenCalled();
+    await retry.gateway.recover(target, stop);
+    expect(retry.seat.recovering(alias)).toBe(false);
+  });
+
   it("keeps batch execution and driver upkeep out of the shared tool catalog", async () => {
     const seat = new SharedVpsSeat(new TurnResources(), new ComputerControl());
     const tools = ["click", "run_script", "run_steps", "get_config", "get_desktop_state"].map(name => ({ name }));
@@ -44,8 +110,58 @@ describe("server-owned shared desktop", () => {
     gateways.push(gateway);
     const caller = { owner: "bot:turn", active: () => true, claim: vi.fn() };
     await expect(gateway.rpc(target, caller, { jsonrpc: "2.0", method: "tools/list", id: 1 }))
-      .resolves.toEqual({ tools: [{ name: "click" }, { name: "get_desktop_state" }] });
+      .resolves.toEqual({ tools: [expect.objectContaining({ name: "get_shared_desktop_status" }), { name: "click" }, { name: "get_desktop_state" }] });
     expect(caller.claim).not.toHaveBeenCalled();
+  });
+
+  it.each(["list_windows", "list_apps"])("does not lock out other users when %s disconnects", async name => {
+    const f = fixture(async (_, params) => {
+      if ((params as { name: string }).name === name) throw new Error("channel closed");
+      return screen;
+    });
+    const a = f.owner("a"); await a.caller.claim(); await f.rpc(a.caller, "get_desktop_state");
+    expect(await f.rpc(a.caller, name)).toHaveProperty("isError", true);
+    expect(f.calls).toContain(name);
+    expect(f.seat.unresolved("gcp")).toEqual([]);
+    a.stop();
+    await expect(f.seat.take("gcp", "person-lease-for-testing")).resolves.toMatchObject({ owned: true });
+    await f.seat.close();
+  });
+
+  it("reports an uncertain action without claiming control, replaying it or queuing a person", async () => {
+    const f = fixture(async (_, params) => {
+      if ((params as { name: string }).name === "click") throw new Error("lost reply");
+      return screen;
+    });
+    const a = f.owner("a"); await a.caller.claim(); await f.rpc(a.caller, "get_desktop_state");
+    await expect(f.rpc(a.caller, "click")).rejects.toThrow("not be replayed");
+    a.stop();
+    const b = f.owner("b"), claim = vi.spyOn(b.caller, "claim");
+    const list = await f.gateway.rpc(target, b.caller, { jsonrpc: "2.0", method: "tools/list", id: 1 });
+    expect(list).toMatchObject({ tools: [{ name: "get_shared_desktop_status" }, { name: "get_desktop_state" }] });
+    expect(await f.rpc(b.caller, "get_shared_desktop_status")).toMatchObject({ content: [{ text: expect.stringContaining("desktop action not confirmed") }] });
+    expect(await f.rpc(b.caller, "click")).toHaveProperty("isError", true);
+    expect(claim).not.toHaveBeenCalled();
+    await expect(f.seat.take("gcp", "person-lease-for-testing")).rejects.toMatchObject({ status: 409 });
+    expect(f.calls).toEqual(["get_desktop_state", "click"]);
+    expect(f.seat.snapshot("gcp", () => null)).toMatchObject({ waitingQueue: [], needsRecovery: true });
+  });
+
+  it("replaces a closed cached channel before sending an action", async () => {
+    const f = fixture(), a = f.owner("a"); await a.caller.claim();
+    let closed = false, count = 0;
+    const calls: number[] = [];
+    const gateway = new SharedVpsGateway(f.seat, () => {
+      const index = count++;
+      return { isClosed: () => index === 0 && closed, tools: async () => [{ name: "click", inputSchema: { type: "object" } }],
+        call: async () => { calls.push(index); return screen; }, close: async () => {} };
+    });
+    gateways.push(gateway);
+    await gateway.rpc(target, a.caller, { jsonrpc: "2.0", method: "tools/list", id: 1 });
+    closed = true;
+    await gateway.observe(target, a.caller);
+    await gateway.rpc(target, a.caller, { jsonrpc: "2.0", method: "tools/call", id: 2, params: { name: "click" } });
+    expect(calls).toEqual([1, 2]);
   });
 
   it("isolates a failed observation transport from an active writer", async () => {

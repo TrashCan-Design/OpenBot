@@ -243,10 +243,15 @@ export function ComputerPanel({
     "join" | "sleep" | "provision" | "vps-replace" | "vm-start" | "vm-create" | "vm-recreate" | "vm-delete" | null
   >(null);
   const vpsReplacementPending = useRef<AbortController | null>(null);
+  const vpsActionRevision = useRef(0);
   useEffect(() => {
-    setPending(action => action === "vps-replace" ? null : action);
-    return () => { vpsReplacementPending.current?.abort(); vpsReplacementPending.current = null; };
-  }, [viewerConnectionKey, state.config?.vps?.sshAlias]);
+    setPending(action => action === "vps-replace" || action === "sleep" || action === "provision" ? null : action);
+    return () => {
+      ++vpsActionRevision.current;
+      vpsReplacementPending.current?.abort();
+      vpsReplacementPending.current = null;
+    };
+  }, [viewerConnectionKey, state.config?.vps?.sshAlias, bot.vpsAlias]);
   const [controlPending, setControlPending] = useState(false);
   const [viewerOpen, setViewerOpen] = useState(false);
   const [error, setError] = useState<Error | string | null>(null);
@@ -488,12 +493,17 @@ export function ComputerPanel({
             setPhase("vps-incompatible");
             return;
           }
+          if (status.sharedDesktop?.recovering) {
+            setPhase("vps-stopped");
+            return;
+          }
           if (canManageCloud) {
             setPhase("starting");
             return api(`/api/bots/${bot.id}/computer/provision`, { method: "POST" }).then((result) => {
               if (!alive) return;
 
               if (result.ready) {
+                setVpsStatus(result);
                 setResolvedComputerSelection({
                   botId: bot.id,
                   threadId: bot.threadId,
@@ -552,11 +562,16 @@ export function ComputerPanel({
   ]);
 
   const control = state.computerControl[bot.id] ?? { held: false, helpReason: null };
+  const controlRevision = useRef(0);
   const requestControl = useCallback(async (action: ComputerControlAction | "check" | "renew", controlLeaseId?: string, signal?: AbortSignal) => {
+    const transition = action === "take" || action === "release";
+    const revision = transition ? ++controlRevision.current : controlRevision.current;
     const snap = computerControlSnapshotSchema.parse(await api(threadPath("computer/control"), {
       method: "POST",
       body: JSON.stringify({ action, ...(controlLeaseId ? { controlLeaseId } : {}), ...(action === "check" ? { observe: true } : {}) }), signal,
     }));
+    if (signal?.aborted || revision !== controlRevision.current) return snap;
+    if (transition) ++controlRevision.current;
     dispatch({
       type: "computerControl",
       botId: bot.id,
@@ -570,8 +585,9 @@ export function ComputerPanel({
     : phase === "vm" && vmStatus?.viewer_url && vmStatus.target_key ? viewerTargetId({ key: vmStatus.target_key })
       : cloudPreviewReady && cloudBackend === "vps" ? `vps/${bot.id}` : null;
   const sharedVps = bot.computer === "cloud" && cloudBackend === "vps" && bot.vpsDesktopMode === "shared";
+  const inputPaused = sharedVps && vpsStatus?.sharedDesktop?.recovering === true;
   useEffect(() => {
-    if (sharedVps && computerStatusCurrent && vpsStatus?.ready && phase === "vps-incompatible") {
+    if (sharedVps && computerStatusCurrent && vpsStatus?.ready && (phase === "vps-incompatible" || phase === "vps-stopped" || phase === "error")) {
       setPhase("ready");
       setError(null);
     }
@@ -683,10 +699,10 @@ export function ComputerPanel({
   const signInHelp = control.help ?? null;
   const signInAsker = signInHelp ? state.bots.find((candidate) => candidate.id === signInHelp.botId)?.name ?? bot.name : bot.name;
   useEffect(() => {
-    let alive = true;
+    const revision = controlRevision.current;
     api(`/api/bots/${bot.id}/computer/control`)
       .then((raw) => {
-        if (!alive) return;
+        if (revision !== controlRevision.current) return;
         const snap = computerControlSnapshotSchema.parse(raw);
         dispatch({
           type: "computerControl",
@@ -697,11 +713,9 @@ export function ComputerPanel({
         });
       })
       .catch(() => {});
-    return () => {
-      alive = false;
-    };
+    return () => { ++controlRevision.current; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bot.id]);
+  }, [bot.id, viewerConnectionKey, bot.vpsAlias, state.config?.vps?.sshAlias]);
 
   const setNativeBrowserControl = useCallback(async (): Promise<boolean> => true, []);
 
@@ -766,6 +780,7 @@ export function ComputerPanel({
   };
 
   const takeControl = async (expand = false) => {
+    if (inputPaused) return;
     if (!liveTarget) return cloudPreviewReady ? openDesktop() : undefined;
     if (takeover.here) return takeover.setExpanded(expand || takeover.expanded);
     setControlPending(true);
@@ -791,12 +806,14 @@ export function ComputerPanel({
   };
 
   const run = (kind: "sleep" | "provision") => {
+    const revision = ++vpsActionRevision.current;
     setPending(kind);
     setError(null);
     api(`/api/bots/${bot.id}/computer/${kind}`, { method: "POST" })
       .then((result) => {
+        if (revision !== vpsActionRevision.current) return;
+        setVpsStatus(result);
         if (kind === "provision") {
-
           if (result.ready) {
             if (bot.computer === "cloud") {
               setResolvedComputerSelection({ botId: bot.id, threadId: bot.threadId, computer: bot.computer, cloudBackend });
@@ -809,15 +826,14 @@ export function ComputerPanel({
           }
         }
         if (kind === "sleep") {
-          setResolvedComputerSelection(null);
-
+          setPolledFrame(null);
           setPhase("vps-stopped");
         }
       })
       .catch((e) => {
-        setError(e.message);
+        if (revision === vpsActionRevision.current) setError(e.message);
       })
-      .finally(() => setPending(null));
+      .finally(() => { if (revision === vpsActionRevision.current) setPending(null); });
   };
 
   const runVmAction = async (action: "vm-start" | "vm-create" | "vm-recreate" | "vm-delete") => {
@@ -1172,7 +1188,7 @@ export function ComputerPanel({
             {phase === "vm" && !liveHere && <span className="text-[11px]">{t("vm.dest.vm")}</span>}
             {computerStatusCurrent && bot.computer === "cloud" && cloudBackend === "vps" && (phase === "ready" || phase === "starting") && !liveHere && <span className="text-[11px]">{t("computer.badge.vps")}</span>}
         </div>
-        <SharedVpsStatusLine<VpsComputerStatus> active={panelView === "computer" && sharedVps && computerStatusCurrent} ready={vpsStatus?.ready === true} outdated={vpsStatus?.managed && vpsStatus.imageMatches === false} botId={bot.id} desktop={vpsStatus?.sharedDesktop} memoryBytes={vpsStatus?.memoryBytes} memoryHostBytes={vpsStatus?.memoryHostBytes} memoryDeferred={vpsStatus?.memoryDeferred} session={viewerConnectionKey} refresh={(signal) => api(threadPath("computer"), { background: true, signal }) as Promise<VpsComputerStatus>} onStatus={setVpsStatus} control={{ owned: takeover.here, pending: takeover.waiting, position: takeover.queuePosition, take: () => void takeControl(), release: () => void handBack(), cancel: takeover.leave }} />
+        <SharedVpsStatusLine<VpsComputerStatus> active={panelView === "computer" && sharedVps && computerStatusCurrent && pending !== "sleep" && pending !== "provision"} ready={vpsStatus?.ready === true && !!liveTarget} outdated={vpsStatus?.managed && vpsStatus.imageMatches === false} botId={bot.id} desktop={vpsStatus?.sharedDesktop} memoryBytes={vpsStatus?.memoryBytes} memoryHostBytes={vpsStatus?.memoryHostBytes} memoryDeferred={vpsStatus?.memoryDeferred} session={`${viewerConnectionKey}:${state.config?.vps?.sshAlias ?? ""}`} refresh={(signal) => api(threadPath("computer"), { background: true, signal }) as Promise<VpsComputerStatus>} onStatus={setVpsStatus} control={{ owned: takeover.here, pending: takeover.waiting, position: takeover.queuePosition, take: () => void takeControl(), release: () => void handBack(), cancel: takeover.leave }} />
         <div className={cn("relative flex aspect-[16/10] w-full items-center justify-center overflow-hidden rounded-xl bg-card", liveHere && "ring-2 ring-accent")}>
           {liveHere && liveTarget && takeover.leaseId ? (
             <Suspense fallback={<Loader2 size={18} className="animate-spin text-ink-secondary" />}>
@@ -1194,7 +1210,7 @@ export function ComputerPanel({
               starting={phase === "starting"}
               opening={pending === "join"}
               disabled={controlPending}
-              expanded={observing} onExpandedChange={() => setObserveSession(null)} onTakeControl={() => void takeControl(true)}
+              expanded={observing} onExpandedChange={() => setObserveSession(null)} onTakeControl={inputPaused ? undefined : () => void takeControl(true)}
               onOpen={() => openPreview()}
               onRetry={(discardFrame) => {
                 lastLiveAt.current = 0;
@@ -1310,7 +1326,7 @@ export function ComputerPanel({
                   </button>
                 )
               )}
-              {!advanced && computerStatusCurrent && (phase === "vps-unconfigured" || phase === "vps-stopped" || phase === "vps-incompatible") && (
+              {!advanced && !inputPaused && computerStatusCurrent && (phase === "vps-unconfigured" || phase === "vps-stopped" || phase === "vps-incompatible") && (
                 <>
                   <p className="text-[12px]">{t("computer.simple.needsSetup", { name: bot.name })}</p>
                   <button
@@ -1334,7 +1350,7 @@ export function ComputerPanel({
                 canManageCloud && (
                 <button
                   onClick={() => run("provision")}
-                  disabled={pending === "provision"}
+                  disabled={inputPaused || pending === "provision"}
                   className="mt-1 rounded-lg bg-control px-3 py-1.5 text-[12px] text-ink hover:bg-raised-hover disabled:opacity-50"
                 >
                   {pending === "provision" && <Loader2 size={13} className="mr-1.5 inline animate-spin" />}
@@ -1392,10 +1408,10 @@ export function ComputerPanel({
             </button>
           )}
 
-        {signInHelp && signInHelp.place !== "browser" && signInBanner(bannerTakesControl && !control.held
+        {signInHelp && signInHelp.place !== "browser" && signInBanner(bannerTakesControl && !control.held && !inputPaused
           ? () => phase === "vm" || cloudPreviewReady ? void takeControl() : void controlAction("take")
           : undefined)}
-        {(cloudPreviewReady || phase === "vm") && control.held && (
+        {(cloudPreviewReady || phase === "vm") && (sharedVps ? takeover.here : control.held) && (
           <div className="mt-3 rounded-xl border border-accent/25 bg-accent/10 p-4">
             <div className="text-[13px] leading-relaxed text-ink">
               {t("computer.youHaveWheel")}
@@ -1435,7 +1451,7 @@ export function ComputerPanel({
         )}
         {!advanced && (cloudPreviewReady || phase === "vm") && (
           <div className="mt-3 flex gap-2" data-testid="computer-actions">
-            {!control.held && !bannerTakesControl && (
+            {!control.held && !bannerTakesControl && !sharedVps && (
               <button
                 type="button"
                 onClick={() => void takeControl()}
@@ -1461,7 +1477,7 @@ export function ComputerPanel({
               <button
                 type="button"
                 onClick={() => run("sleep")}
-                disabled={pending === "sleep" || profileBot.busy}
+                disabled={inputPaused || pending === "sleep" || profileBot.busy}
                 className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised-hover disabled:opacity-50"
                 title={t("computer.sleepTitle")}
               >
@@ -1473,7 +1489,7 @@ export function ComputerPanel({
         )}
         {advanced && cloudPreviewReady && (
           <div className="mt-3 flex gap-2">
-            {!control.held && !bannerTakesControl && (
+            {!control.held && !bannerTakesControl && !sharedVps && (
               <button
                 onClick={() => void takeControl()}
                 disabled={controlPending || pending === "join"}
@@ -1497,7 +1513,7 @@ export function ComputerPanel({
             {canManageCloud && cloudBackend === "vps" && (
               <button
                 onClick={() => run("sleep")}
-                disabled={pending === "sleep" || profileBot.busy}
+                disabled={inputPaused || pending === "sleep" || profileBot.busy}
                 className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised-hover disabled:opacity-50"
                 title={t("computer.sleepTitle")}
               >

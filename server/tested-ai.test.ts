@@ -313,6 +313,26 @@ describe("testing an AI with one tiny message before a new bot's default trusts 
     expect(sent("claude")).toBe(1);
   });
 
+  it("checks a new sign-in while the previous one is pending and ignores its late answer", async () => {
+    let identity = "first";
+    tested = make({ identity: () => identity, background: false });
+    const subject = instances[1]!;
+    const engine = { ...engineFor("claude"), snapshot: async () => subject.snapshot };
+    let finish!: (text: string) => void;
+    answers.claude = () => new Promise(resolve => { finish = resolve; });
+    const first = tested.check(engine);
+    await vi.waitFor(() => expect(sent("claude")).toBe(1));
+    identity = "second";
+    answers.claude = async () => { throw new Error("invalid api key"); };
+    const second = tested.check(engine);
+    await vi.waitFor(() => expect(sent("claude")).toBe(2));
+    expect(await second).toMatchObject({ ok: false });
+    finish("OK");
+    await first;
+    await settled();
+    expect(tested.state(subject)).toBe("failed");
+  });
+
   it("tests again when the engine's own settings change, as a new key would", async () => {
     let identity = "key-1";
     tested = make({ identity: () => identity });

@@ -1,3 +1,4 @@
+import { annotateSandboxInputResult, foregroundSandboxInput } from "./sandbox-desktop-input.ts";
 import { StringDecoder } from "node:string_decoder";
 
 /** The agent has only a turn capability; SSH and Cua lifecycle state remain in the server. */
@@ -5,7 +6,7 @@ export function runSharedVpsProxy(url: string, token: string): void {
   const pending = new Set<string>();
   const decoder = new StringDecoder("utf8");
   let active = 0, buffer = "", discarding = false;
-  const reply = (id: string | number, body: unknown) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, ...body as object }) + "\n");
+  const reply = (id: string | number, body: unknown) => process.stdout.write(annotateSandboxInputResult(JSON.stringify({ jsonrpc: "2.0", id, ...body as object })) + "\n");
   const dispatch = (line: string) => {
     let frame: { id?: string | number; jsonrpc?: string; method?: string };
     try { frame = JSON.parse(line); } catch { return; }
@@ -19,7 +20,7 @@ export function runSharedVpsProxy(url: string, token: string): void {
     void (async () => {
       try {
         const response = await fetch(url, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-          body: line, redirect: "error", signal: AbortSignal.timeout(330_000) });
+          body: foregroundSandboxInput(line), redirect: "error", signal: AbortSignal.timeout(330_000) });
         const body = await response.json() as { result?: unknown; error?: string };
         if (!response.ok) throw new Error(body.error ?? "Desktop request refused");
         if (id !== undefined) reply(id, { result: body.result });

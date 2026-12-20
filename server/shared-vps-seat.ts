@@ -8,7 +8,7 @@ import { TurnResources, type TurnOwner } from "./turn-resources.ts";
 const TAKE_TIMEOUT_MS = 120_000;
 const LEASE_IDLE_MS = 10 * 60_000;
 
-type Seat = { operationId: string; owner: TurnOwner; session: string; confirmed: boolean; renewed: boolean; timer: ReturnType<typeof setTimeout> };
+type Seat = { operationId: string; owner: TurnOwner; session: string; confirmed: boolean; renewed: boolean; timer: ReturnType<typeof setTimeout>; disconnect?: Promise<void> };
 
 /** Shared VPS person control participates in the same FIFO desktop queue as bot turns. */
 export class SharedVpsSeat {
@@ -16,6 +16,9 @@ export class SharedVpsSeat {
   private readonly waitRequests = new Map<string, { session: string; cancel: AbortController; count: number }>();
   private readonly responses = new Map<string, number>();
   private readonly journal: SharedVpsJournal;
+  private readonly discovery = new SharedVpsJournal();
+  private readonly blocked = new Set<string>();
+  private closing = false;
   private readonly draining = new Set<string>();
   private readonly epoch = new Map<string, number>();
   private readonly seen = new Map<string, Map<string, number>>();
@@ -30,7 +33,7 @@ export class SharedVpsSeat {
     this.onRelease = onRelease;
     resources.onRelease((resource, owner) => this.afterResourceRelease(resource, owner));
     resources.onClaim((resource) => { const alias = sharedAliasFromResource(resource); if (alias) this.advance(alias); });
-    for (const row of journal.list()) { this.draining.add(row.alias); resources.hold(sharedVpsResource(row.alias), this.recoveryOwner(row.alias)); }
+    for (const row of journal.list()) { this.block(row.alias); resources.hold(sharedVpsResource(row.alias), this.recoveryOwner(row.alias)); }
   }
 
   private owner(alias: string, lease: string, session: string): TurnOwner {
@@ -68,6 +71,7 @@ export class SharedVpsSeat {
   }
 
   async take(alias: string, lease: string, signal?: AbortSignal, session = "loopback", provisional = false): Promise<{ held: boolean; owned: boolean; acquired: boolean }> {
+    if (this.closing) throw Object.assign(new Error("The shared desktop server is shutting down."), { status: 503 });
     if (this.owns(alias, lease, session)) {
       if (!provisional) this.seats.get(alias)!.confirmed = true;
       this.touch(alias, lease);
@@ -90,6 +94,7 @@ export class SharedVpsSeat {
           if (!provisional) this.seats.get(alias)!.confirmed = true;
           return { held: true, owned: true, acquired: false };
         }
+        if (this.needsRecovery(alias)) throw Object.assign(new Error("Shared desktop input is paused. Open Screen and confirm recovery before taking control."), { status: 409 });
         const blocked = this.draining.has(alias) || this.pending(alias) > 0;
         if (!blocked && this.resources.claim(resource, owner)) {
           releaseClaim = true;
@@ -148,7 +153,14 @@ export class SharedVpsSeat {
     if (action === "release") {
       if (!lease) return { status: 400, body: { error: "Shared desktop release requires its control lease" } };
       this.waitRequests.get(this.requestKey(alias, lease, session))?.cancel.abort();
+      const seat = this.seats.get(alias);
       const released = this.release(alias, lease, session);
+      if (released && seat) {
+        await seat.disconnect;
+        if (this.seats.get(alias) === seat && this.needsRecovery(alias)) {
+          return { status: 409, body: { error: "OpenBot could not confirm the desktop viewer closed. Open Screen to recover the shared desktop." } };
+        }
+      }
       return { status: 200, body: { ...this.control.snapshot(key), released } };
     }
     if (action === "renew" && lease) {
@@ -186,17 +198,20 @@ export class SharedVpsSeat {
       if (this.seats.get(alias) !== seat || !this.journal.finish(seat.operationId, alias, `${seat.owner.threadId}:${seat.owner.generation}`)) return;
       if (this.pending(alias) === 0) this.finishDrain(alias);
     };
-    const closing = this.onRelease(alias);
-    if (closing && typeof closing.then === "function") void Promise.resolve(closing).then(finish).catch(() => { if (this.seats.get(alias) === seat) this.block(alias); });
-    else finish();
+    try {
+      const closing = this.onRelease(alias);
+      if (closing) {
+        seat.disconnect = closing.then(finish).catch(() => { if (this.seats.get(alias) === seat) this.block(alias); });
+      } else finish();
+    } catch { this.block(alias); }
     return true;
   }
 
-  /** A mutation was allowed onto the desktop. finish must name the same owner once that call's result is known. */
-  admit(alias: string, owner: string, id: string, target = ""): "ok" | "recovering" | "stale" {
+  admit(alias: string, owner: string, id: string, target = "", kind: "mutation" | "discovery" = "mutation"): "ok" | "recovering" | "stale" {
     if (this.recovering(alias) || this.currentOwner(alias) !== owner) return "recovering";
     if (this.seen.get(alias)?.get(owner) !== this.version(alias)) return "stale";
-    return this.journal.add({ id, alias, owner, target }) ? "ok" : "recovering";
+    const operations = kind === "discovery" ? this.discovery : this.journal;
+    return operations.add({ id, alias, owner, target }) ? "ok" : "recovering";
   }
 
   currentOwner(alias: string): string | null {
@@ -217,7 +232,9 @@ export class SharedVpsSeat {
   }
 
   finish(alias: string, owner: string, id: string): void {
-    if (!this.journal.finish(id, alias, owner) || this.pending(alias)) return;
+    if (!this.discovery.finish(id, alias, owner) && !this.journal.finish(id, alias, owner)) return;
+    if (this.pending(alias)) return;
+    this.blocked.delete(alias);
     const recovery = this.recoveryOwner(alias);
     if (this.resources.owns(sharedVpsResource(alias), recovery)) {
       this.draining.delete(alias);
@@ -227,12 +244,21 @@ export class SharedVpsSeat {
   }
 
   unresolved(alias: string) { return this.journal.list(alias); }
-  block(alias: string): void { this.draining.add(alias); }
+  block(alias: string): void { this.draining.add(alias); this.blocked.add(alias); }
+  needsRecovery(alias: string): boolean { return this.blocked.has(alias); }
 
-  async recover(alias: string, stop: () => Promise<void>): Promise<void> {
+  private recoveryCause(alias: string): "reconnect" | "action" | "viewer" | "unknown" {
+    const rows = this.unresolved(alias);
+    if (rows.some(row => row.owner === "recovery")) return "reconnect";
+    if (rows.some(row => row.target)) return "action";
+    if (rows.length && rows.every(row => row.owner.startsWith(`shared-vps-person:${alias}:`))) return "viewer";
+    return "unknown";
+  }
+
+  async recover(alias: string, target: string, stop: () => Promise<void>): Promise<void> {
     if (!this.recovering(alias)) throw new Error("The desktop is not awaiting recovery");
-    const target = this.journal.list(alias).find(row => row.target)?.target ?? "";
-    this.journal.add({ id: `recover:${alias}`, alias, owner: "recovery", target });
+    this.journal.pinRecovery(alias, target);
+    this.block(alias);
     await stop();
     for (const row of this.journal.list(alias)) this.finish(alias, row.owner, row.id);
     if (!this.pending(alias)) { this.draining.delete(alias); this.finishDrain(alias); }
@@ -252,7 +278,8 @@ export class SharedVpsSeat {
 
   snapshot(alias: string | null, botFor: (owner: TurnOwner) => { id: string; name: string } | null) {
     const resource = alias ? sharedVpsResource(alias) : "";
-    return describeSharedDesktop({
+    const recoveryCause = alias && this.needsRecovery(alias) ? this.recoveryCause(alias) : undefined;
+    return { needsRecovery: Boolean(recoveryCause), recoveryCause, ...describeSharedDesktop({
       alias,
       botFor: owner => {
         const bot = botFor(owner);
@@ -262,7 +289,7 @@ export class SharedVpsSeat {
       waiting: alias ? this.resources.waiting(resource) : [],
       personControls: alias ? this.control.snapshot(sharedVpsControlKey(alias)).held : false,
       recovering: alias ? this.recovering(alias) : false,
-    });
+    }) };
   }
 
   frame(alias: string): { epoch: number; inputPermitted: false; recovering: boolean; controller: "person" | "bot" | null } {
@@ -279,7 +306,7 @@ export class SharedVpsSeat {
   }
 
   private pending(alias: string): number {
-    return this.journal.list(alias).length;
+    return this.journal.list(alias).length + this.discovery.list(alias).length;
   }
 
   private recoveryOwner(alias: string): TurnOwner {
@@ -306,6 +333,7 @@ export class SharedVpsSeat {
   private finishDrain(alias: string): void {
     if (this.pending(alias) > 0) return;
     const seat = this.seats.get(alias);
+    this.blocked.delete(alias);
     this.seats.delete(alias);
     this.draining.delete(alias);
     if (seat) {
@@ -317,8 +345,12 @@ export class SharedVpsSeat {
     }
   }
 
-  close(): void {
+  async close(): Promise<void> {
+    this.closing = true;
     for (const request of this.waitRequests.values()) request.cancel.abort();
-    for (const alias of this.seats.keys()) this.release(alias);
+    await Promise.all([...this.seats].map(([alias, seat]) => {
+      this.release(alias);
+      return seat.disconnect;
+    }));
   }
 }

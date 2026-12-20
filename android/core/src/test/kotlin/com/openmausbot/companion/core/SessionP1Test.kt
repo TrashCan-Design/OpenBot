@@ -39,6 +39,38 @@ class SessionP1Test {
     }
 
     @Test
+    fun plainDraftSurvivesFailureAndRetriesWithOneSendId() = runTest {
+        val session = session { Fleet(emptyList(), emptyList()) }
+        val chat = Chat.BotChat(bot("b1", "task-a", "task-a"))
+        server.enqueue(json("""{"error":"temporary failure"}""", 503))
+        server.enqueue(json("""{"queued":true,"queueId":"q","threadId":"task-a"}"""))
+        assertEquals(false, session.send("retry me", chat))
+        assertTrue(session.send("retry me", chat))
+        val first = body(server.takeRequest())
+        assertEquals(first, body(server.takeRequest()))
+        assertTrue(!first["sendId"].isNullOrEmpty())
+        assertEquals("retry me", session.state.value.pendingQueued["task-a"]?.single()?.text)
+    }
+
+    @Test
+    fun switchingComputersDiscardsLateQueuedSendsAndErrors() = runTest {
+        for (code in listOf(200, 401)) {
+            val session = session(otherComputer = true) { Fleet(emptyList(), emptyList()) }
+            val chat = Chat.BotChat(bot("b1", "task-a", "task-a"))
+            val sending = async { session.send("old draft", chat) }
+            runCurrent()
+            assertEquals("/api/bots/b1/messages", server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS)?.path)
+            session.switchComputer("other")
+            runCurrent()
+            assertEquals("other", session.connection.value?.id)
+            server.enqueue(json("""{"queued":true,"queueId":"q","threadId":"task-a"}""", code))
+            assertEquals(false, sending.await())
+            assertTrue(session.state.value.pendingQueued.isEmpty())
+            assertNull(session.actionError)
+        }
+    }
+
+    @Test
     fun capturedTaskPinsPlainMessagesStopReadGrantsEditsAndQueueCancellation() = runTest {
         val captured = bot("b1", "task-a", "task-a", "task-b")
         val elsewhere = captured.copy(threadId = "task-b")

@@ -10,10 +10,14 @@ import { closeAllNativeDesktopViewers, closeNativeDesktopViewerForBot, nativeDes
 
 const fixture = vi.hoisted(() => ({
   held: false,
+  controlRead: null as Promise<void> | null,
+  stopReply: null as Promise<void> | null,
   answerReply: null as Promise<void> | null,
   /** Whether a take with a lease gets it: false plays a hold someone else already has. */
   owned: true,
   sharedStatus: false,
+  recoveryRequired: false,
+  stopped: false,
   vpsMismatch: false,
   replacement: null as Promise<void> | null,
   mutationBodies: [] as unknown[],
@@ -60,7 +64,11 @@ vi.mock("@/state/store", async (importOriginal) => ({
     if (init?.method === "POST") fixture.posts.push(route);
     if (route.includes("/sign-in/")) { await fixture.answerReply; return {}; }
     if (route === "/api/bots/scout/computer/control") {
-      if (init?.method !== "POST") return { held: fixture.held, helpReason: null };
+      if (init?.method !== "POST") {
+        const held = fixture.held;
+        await fixture.controlRead;
+        return { held, helpReason: null };
+      }
       const body = JSON.parse(String(init.body));
       fixture.controls.push(body);
       if (body.action === "take") {
@@ -80,13 +88,23 @@ vi.mock("@/state/store", async (importOriginal) => ({
       };
     }
     if (route === "/api/bots/scout/local-computer/screenshot") return { image: "data:image/png;base64,FRAME" };
+    if (route === "/api/bots/scout/computer/sleep") {
+      await fixture.stopReply;
+      return { configured: true, ready: false, managed: true, imageMatches: true, container: "stopped", problem: null };
+    }
     if (route === "/api/bots/scout/computer/replace" || route === "/api/bots/scout/computer/provision") {
-      fixture.mutationBodies.push(JSON.parse(String(init?.body)));
+      fixture.mutationBodies.push(JSON.parse(String(init?.body ?? "{}")));
       await fixture.replacement;
       fixture.vpsMismatch = false;
       return { configured: true, ready: true, managed: true, imageMatches: true, container: "running", problem: null, container_name: "openbot-shared", container_id: "b".repeat(64) };
     }
+    if (route === "/api/bots/scout/computer/recover") {
+      fixture.mutationBodies.push(JSON.parse(String(init?.body)));
+      fixture.recoveryRequired = false;
+      return { ok: true };
+    }
     if (route === "/api/bots/scout/computer") {
+      if (fixture.recoveryRequired) return { configured: true, ready: !fixture.stopped, managed: true, imageMatches: true, container: fixture.stopped ? "stopped" : "running", sharedDesktop: { mode: "shared", recovering: true, needsRecovery: true } };
       if (fixture.vpsMismatch) return { ...(fixture.sharedStatus ? { sharedDesktop: { mode: "shared", recovering: true } } : {}), configured: true, ready: false, managed: true, imageMatches: false, container: "running", problem: "Prepare the pinned OpenBot Cua image on the VPS (Driver 0.37.0)", container_name: "openbot-shared", container_id: "a".repeat(64) };
       fixture.statusReads++;
       return { configured: true, ready: true, managed: true, imageMatches: true, container: "running", problem: null, box: { state: "ready" },
@@ -181,9 +199,13 @@ beforeEach(() => {
     removeItem: (key: string) => void saved.delete(key),
   });
   fixture.held = false;
+  fixture.controlRead = null;
+  fixture.stopReply = null;
   fixture.answerReply = null;
   fixture.owned = true;
   fixture.sharedStatus = false;
+  fixture.recoveryRequired = false;
+  fixture.stopped = false;
   fixture.vpsMismatch = false;
   fixture.replacement = null;
   fixture.mutationBodies = [];
@@ -315,6 +337,47 @@ describe("taking control of a Local VM", () => {
 });
 
 describe("taking control of other computers", () => {
+  it("ignores a delayed initial status after a successful takeover", async () => {
+    let finish!: () => void;
+    fixture.controlRead = new Promise(resolve => { finish = resolve; });
+    await open(makeBot({ computer: "cloud", vpsDesktopMode: "shared" }));
+    await press("Take control");
+    await shownLive();
+    finish();
+    await settle();
+    expect(state.computerControl.scout?.held).toBe(true);
+    expect(liveDesktop()).not.toBeNull();
+    await press("Hand control back");
+    expect(state.computerControl.scout?.held).toBe(false);
+  });
+
+  it.each(["per-bot", "shared"] as const)("keeps Start available after sleeping a %s VPS", async vpsDesktopMode => {
+    fixture.advanced = true;
+    fixture.sharedStatus = vpsDesktopMode === "shared";
+    await open(makeBot({ computer: "cloud", busy: false, vpsDesktopMode }));
+    await press("Sleep");
+    expect(button("Sleep")).toBeUndefined();
+    expect(fixture.posts).not.toContain("/api/bots/scout/computer/provision");
+    await press("Start the desktop on your VPS");
+    expect(fixture.posts.filter(path => path.endsWith("/provision"))).toHaveLength(1);
+    expect(button("Sleep")).toBeDefined();
+  });
+
+  it("ignores a late Sleep response after switching to a different desktop", async () => {
+    let finish!: () => void;
+    fixture.stopReply = new Promise(resolve => { finish = resolve; });
+    fixture.advanced = true;
+    await open(makeBot({ computer: "cloud", busy: false, vpsDesktopMode: "shared" }));
+    await press("Sleep");
+    shown = makeBot({ computer: "cloud", busy: false, vpsDesktopMode: "per-bot" });
+    draw();
+    await settle();
+    finish();
+    await settle();
+    expect(button("Sleep")?.disabled).toBe(false);
+    expect(button("Start the desktop on your VPS")).toBeUndefined();
+  });
+
   it("waits for the saved VPS mode before checking the new desktop", async () => {
     fixture.advanced = true;
     await open(makeBot({ computer: "cloud", cloudBackend: "vps", busy: false }));
@@ -328,6 +391,23 @@ describe("taking control of other computers", () => {
     finish(shown);
     await settle();
     expect(fixture.statusReads).toBe(reads + 1);
+  });
+
+  it.each([[true, false], [false, false], [true, true]])("requires confirmation and reconnects before taking control (advanced %s, stopped %s)", async (advanced, stopped) => {
+    fixture.stopped = stopped;
+    fixture.sharedStatus = true;
+    fixture.recoveryRequired = true;
+    fixture.advanced = advanced;
+    await open(makeBot({ computer: "cloud", cloudBackend: "vps", vpsDesktopMode: "shared", busy: false }));
+    expect(button("Take control")).toBeUndefined();
+    const reconnect = button("Reconnect and take control")!;
+    expect(reconnect.disabled).toBe(true);
+    expect(fixture.controls).toEqual([]);
+    flushSync(() => reconnect.parentElement!.parentElement!.querySelector("input")!.click());
+    await press("Reconnect and take control");
+    await shownLive();
+    expect(fixture.mutationBodies).toEqual([{ confirmStop: true }]);
+    expect(fixture.controls.map(control => control.action)).toEqual(["take"]);
   });
 
   it("shows the shared desktop holder and queue while preserving Take Control", async () => {

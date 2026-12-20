@@ -5169,6 +5169,7 @@
   "computer.preview.stale": "Showing the last screen while it refreshes.",
   "computer.shared.statusUnavailable": "Could not refresh desktop status. Check the VPS connection; retrying automatically.",
   "computer.shared.recoveryFailed": "Recovery could not be confirmed. Check the VPS connection and retry; input remains blocked.",
+  "computer.shared.viewerUnconfirmed": "OpenBot couldn’t confirm that the previous viewer disconnected after someone took control. Input is paused for everyone.",
   "desktopViewer.connectionFailed": "Live desktop {stage} failed{status}. Check the VPS connection and retry. Private connection details were omitted.",
   "desktopViewer.failureStage.join": "tunnel setup",
   "desktopViewer.failureStage.metadata": "viewer setup",

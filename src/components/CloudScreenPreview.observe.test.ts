@@ -28,6 +28,14 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); document.body.innerHTML = ""; vi.unstubAllGlobals(); });
 
+it("keeps an expanded preview read-only when input is paused", () => {
+  draw({ expanded: true, onTakeControl: undefined });
+  expect(document.body.textContent).not.toContain("Take control");
+  expect(document.querySelector("img")).not.toBeNull();
+  click("Exit fullscreen");
+  expect(props.onExpandedChange).toHaveBeenCalledWith(false);
+});
+
 it("expands the existing read-only preview and acquires authority only through the explicit action", () => {
   const image = document.querySelector("img")!;
   draw({ expanded: true });

@@ -18,7 +18,7 @@ export function createSharedVpsGateway(seat: SharedVpsSeat): SharedVpsGateway {
   return new SharedVpsGateway(seat, target => {
     const ssh = prepareVpsSsh(DATA_DIR, augmentedPath());
     const client = new ChatMcpClient({ command: "docker", args: vps.vpsContainerMcpArgs(target.alias, target.container), env: { PATH: ssh.path } }, true);
-    return { tools: signal => client.tools(signal, undefined, 30_000), call: client.call.bind(client), close: () => client.close() };
+    return { isClosed: () => client.isClosed(), tools: signal => client.tools(signal, undefined, 30_000), call: client.call.bind(client), close: () => client.close() };
   });
 }
 

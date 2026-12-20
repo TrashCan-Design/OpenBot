@@ -93,6 +93,31 @@ describe("shared desktop control cancellation", () => {
     expect(JSON.parse(state.api.mock.calls[0]?.[1].body)).toEqual({ confirmStop: true });
   });
 
+  it("explains an unconfirmed viewer disconnect without starting recovery", () => {
+    const { props, draw } = render(true);
+    Object.assign(props.desktop, { recoveryCause: "viewer", controller: null });
+    draw();
+    expect(container.textContent).toContain("previous viewer disconnected");
+    expect(container.textContent).not.toContain("Take control");
+    click("Stop and reconnect desktop");
+    expect(state.api).not.toHaveBeenCalled();
+  });
+
+  it("waits past thirty seconds for a confirmed reconnect and skips polling until it finishes", async () => {
+    vi.useFakeTimers();
+    let finish!: () => void;
+    state.api.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+    const { props } = render(true);
+    act(() => container.querySelector("input")!.click());
+    click("Stop and reconnect desktop");
+    await act(async () => { await vi.advanceTimersByTimeAsync(65_000); });
+    expect(state.api.mock.calls[0]![1].signal.aborted).toBe(false);
+    expect(props.refresh).not.toHaveBeenCalled();
+    await act(async () => { finish(); await vi.advanceTimersByTimeAsync(0); });
+    expect(props.onStatus).toHaveBeenCalledWith({ ready: true });
+    expect(requests("take")).toHaveLength(0);
+  });
+
   it("aborts recovery on a conversation change and never refreshes the replacement", async () => {
     let finish!: (value: unknown) => void;
     state.api.mockImplementation(() => new Promise(resolve => { finish = resolve; }));

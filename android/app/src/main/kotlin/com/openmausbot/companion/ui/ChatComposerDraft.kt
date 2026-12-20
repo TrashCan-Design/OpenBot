@@ -85,7 +85,6 @@ class ChatComposerDraft(
         publish(merged, Dictation.afterDictation(current))
     }
 
-    /** Send of non-empty text: clear before `session.send`. */
     fun onSend() {
         publish("", Dictation.afterClear())
     }

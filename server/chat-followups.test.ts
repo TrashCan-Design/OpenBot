@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import * as journal from "./message-db.ts";
 import { DATA_DIR } from "./config.ts";
-import { cancelChannelMessage, drainChannelMessages, queuedChannelMessage, queueChannelMessage, restoreChannelMessages } from "./channel-queue.ts";
+import { cancelChannelMessage, drainChannelMessages, holdChannelQueue, queuedChannelMessage, queueChannelMessage, restoreChannelMessages } from "./channel-queue.ts";
 import { cancelSteeredMessage, drainSteeredMessages, holdSteeredQueue, queuedSteerSnapshot, queueSteeredMessage, restoreHeldSteeredQueue, restoreSteeredMessages, type SteerStore } from "./steer-queue.ts";
 import type { BotRecord, Message } from "./store.ts";
 
@@ -176,6 +176,38 @@ describe("durable accepted follow-ups", () => {
     journal.closeMessageDb();
     restoreSteeredMessages();
     expect(queuedSteerSnapshot(() => true)).toEqual(expected);
+  });
+
+  it("claims only the channel head group, leaving a different sender's work pending on restart", () => {
+    const first = queueChannelMessage("group", "channel", "first");
+    const second = queueChannelMessage("group", "channel", "second");
+    const other = queueChannelMessage("group", "channel", "third", { sender: { name: "Sam" } });
+    expect(holdChannelQueue("group", "channel", first.id)).not.toBeNull();
+    journal.closeMessageDb();
+    restoreChannelMessages();
+    expect(journal.chatFollowups()).toMatchObject([
+      { id: first.id, status: "dispatching" }, { id: second.id, status: "dispatching" }, { id: other.id, status: "pending" },
+    ]);
+    const run = vi.fn();
+    drainChannelMessages(() => false, run);
+    expect(run.mock.calls[0]?.[0].items.map((item: { id: string }) => item.id)).toEqual([other.id]);
+  });
+
+  it("leaves the entire queue pending in memory and SQLite if the dispatch claim fails", () => {
+    const first = queueSteeredMessage("bot", "thread", "first");
+    queueSteeredMessage("bot", "thread", "second");
+    const before = journal.chatFollowups();
+    const memory = queuedSteerSnapshot(() => true);
+    const db = new DatabaseSync(join(DATA_DIR, "messages.db"));
+    try {
+      db.exec("CREATE TRIGGER reject_claim BEFORE UPDATE OF status ON chat_followups WHEN json_extract(OLD.payload, '$.text') = 'second' BEGIN SELECT RAISE(ABORT, 'claim failed'); END");
+      expect(() => holdSteeredQueue("bot", "thread", first.id)).toThrow("claim failed");
+      expect(queuedSteerSnapshot(() => true)).toEqual(memory);
+      expect(journal.chatFollowups()).toEqual(before);
+    } finally {
+      db.exec("DROP TRIGGER IF EXISTS reject_claim");
+      db.close();
+    }
   });
 
   it("rolls back enqueue and ordering together when a position write fails", () => {

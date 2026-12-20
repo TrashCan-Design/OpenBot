@@ -5754,13 +5754,15 @@ async function mountBotVps(
 ) {
   assertProfileDesktopAudience(cfg, bot, teamHost.browserAudience(owner.threadId));
   const botVpsConfig = vpsConfigForBot(cfg, bot);
-  const desktopId = vpsDesktopOwnerId(bot, vpsSshAliasForBot(cfg, bot));
+  const alias = vpsSshAliasForBot(cfg, bot);
+  const desktopId = vpsDesktopOwnerId(bot, alias);
   if ((usesSharedVpsDesktop(bot) || nativeProfileForBot(cfg, bot)) && computerLifecycleBusyBots.has(desktopId)) {
     throw new Error("The shared VPS desktop is being changed; retry after setup finishes");
   }
-  const vpsResource = `computer:vps:${vpsSshAliasForBot(cfg, bot)}:${desktopId}`;
+  const vpsResource = `computer:vps:${alias}:${desktopId}`;
   if (opts.start && nativeProfileForBot(cfg, bot)) { await bindTurnComputer(owner, vpsResource, true); await prepareProfileDesktop(bot, owner.threadId, () => { if (activeInternalGenerationByThread.get(owner.threadId) !== owner.generation || !turnResources.owns(vpsResource, owner)) throw new Error("The profile desktop turn changed."); }); }
-  const remote = await (opts.start && !nativeProfileForBot(cfg, bot) ? vps.vpsComputerAction("provision", botVpsConfig, desktopId) : vps.inspectVpsForAuto(botVpsConfig, desktopId));
+  const paused = usesSharedVpsDesktop(bot) && alias && sharedVpsSeat.recovering(alias);
+  const remote = await (opts.start && !paused && !nativeProfileForBot(cfg, bot) ? vps.vpsComputerAction("provision", botVpsConfig, desktopId) : vps.inspectVpsForAuto(botVpsConfig, desktopId));
   if (!remote?.ready || !remote.sshAlias) return { problem: remote?.problem ?? null, reachable: remote?.daemonUp === true, outdated: vpsDesktopOutdated(remote) };
   const targetCfg = { ...cfg, vps: { ...cfg.vps, sshAlias: remote.sshAlias } };
   const vpsMcp = vps.vpsComputerMcp(targetCfg, desktopId, remote.container_id ?? undefined, usesSharedVpsDesktop(bot));
@@ -5898,6 +5900,7 @@ async function selectableComputers(bot: BotRecord) {
     let ready = false;
     let canStart = false;
     let canCreate = false;
+    let sharedDesktop: ReturnType<typeof sharedVpsGateway.inputStatus> | undefined;
     let reason = CLOUD_HOME && surface === "cloud"
       ? "The cloud desktop is not set up or running. Open the Screen panel to set it up."
       : "This computer is not configured or running. Open the Screen panel to set it up.";
@@ -5906,7 +5909,9 @@ async function selectableComputers(bot: BotRecord) {
       else if (toolsLeaveOut && surface !== "browser") reason = toolsLeaveOut;
       else if (surface === "cloud") {
         if (bot.cloudBackend === "vps") {
-          const status = canWorkOnCloud(cloudEngine(instance)) ? await vps.vpsComputerStatus(vpsConfigForBot(cfg, bot), vpsDesktopOwnerId(bot, vpsSshAliasForBot(cfg, bot))) : null;
+          const alias = vpsSshAliasForBot(cfg, bot);
+          const status = canWorkOnCloud(cloudEngine(instance)) ? await vps.vpsComputerStatus(vpsConfigForBot(cfg, bot), vpsDesktopOwnerId(bot, alias)) : null;
+          if (status && alias && usesSharedVpsDesktop(bot)) sharedDesktop = sharedVpsGateway.inputStatus(alias);
           ready = status?.ready === true;
           canStart = Boolean(status?.daemonUp && status.managed && status.container === "stopped" &&
             status.image && status.imageMatches && status.network === "private" && status.mounts === "none" && status.security === "hardened");
@@ -5937,8 +5942,12 @@ async function selectableComputers(bot: BotRecord) {
     const kind = surface === "local" ? "thisComputer" : surface === "vm" ? "localVm" : surface === "cloud" ? (bot.cloudBackend === "vps" ? "vps" : "box") : undefined;
     const managed = kind && managedPolicy.computerRefusal(kind);
     if (managed) return { surface, label: surfaceLabel(surface), available: false, ready: false, canStart: false, canCreate: false, reason: managed };
+    if (sharedDesktop?.recovering) return {
+      surface, label: surfaceLabel(surface), available: false, ready: false, canStart: false, canCreate: false,
+      sharedDesktop, reason: sharedDesktop.reason,
+    };
     const available = ready || canStart || canCreate;
-    return { surface, label: surfaceLabel(surface), available, ready, canStart, canCreate, ...(!available ? { reason } : {}) };
+    return { surface, label: surfaceLabel(surface), available, ready, canStart, canCreate, sharedDesktop, ...(!available ? { reason } : {}) };
   })), ownDesktopAwaitsUpdate);
 }
 
@@ -7194,6 +7203,7 @@ async function acceptDirectSend(
         const steerInput = extractTurnImages(text);
         const carriesImages = steerInput.images.length > 0;
         const steerTarget = handoffs.current(threadId);
+        const generation = activeInternalGenerationByThread.get(threadId);
         const busyAdmission = admit("direct-busy", {
           carriesImages,
           engineCanSteerImages: engineSteersImages(instance),
@@ -7215,14 +7225,9 @@ async function acceptDirectSend(
         }
         const delivered = steered !== "refused";
         if (delivered) {
-          if (steered === "steered" && !current.busy) {
-            throw Object.assign(
-              new Error("the running turn ended before the steered message could be recorded"),
-              { status: 409 },
-            );
-          }
           // "indeterminate" is recorded too: the words may already be in a turn, and a resend could run them twice.
-          if (personPresent) clearUnattended(threadId);
+          const sameTurn = current.busy && activeInternalGenerationByThread.get(threadId) === generation && handoffs.current(threadId) === steerTarget;
+          if (sameTurn && personPresent) clearUnattended(threadId);
           const message = store.appendMessage(threadId, {
             role: "user",
             kind: "text",
@@ -7236,8 +7241,8 @@ async function acceptDirectSend(
           });
           store.setTaskAskedAt(botId, threadId, message.at);
           handoffs.steered(threadId, steerTarget, instance?.instanceId, message.id);
-          signInSettle.answerInChat(botId, threadId);
-          if (personsOwn) personFirst.wait(threadId, { requeue: (note) => void queueSteeredMessage(current.id, threadId, text, { prompt: note ? `${queuedPrompt}\n\n${note}` : queuedPrompt, rowId: message.id, first: true, queuedAt: message.at, replyToId: replyTo?.id, dataContext, sender, trigger, via, callId }) });
+          if (sameTurn) signInSettle.answerInChat(botId, threadId);
+          if (personsOwn && sameTurn) personFirst.wait(threadId, { requeue: (note) => void queueSteeredMessage(current.id, threadId, text, { prompt: note ? `${queuedPrompt}\n\n${note}` : queuedPrompt, rowId: message.id, first: true, queuedAt: message.at, replyToId: replyTo?.id, dataContext, sender, trigger, via, callId }) });
           return { ok: true as const, steered: true as const, threadId, message };
         }
         if (!current.busy) {
@@ -8668,7 +8673,7 @@ routines = new RoutineManager({
   skipStartupRuns: Boolean(CLOUD_HOME) && wokeFromSleep(DATA_DIR), // a Cloud home waking from a sleep it was stopped for
   hasPendingDelegations: runtimeWorkPending, handedOffWorkLive: (threadId) => coordinator.outstandingFor(threadId).length > 0,
   routineTurn: (threadId) => directRequestOwners.get(threadId)?.automation !== undefined,
-  botState: unattendedDispatchState,
+  botState: unattendedDispatchState, waitDeliveryPending: id => botWaits.hasPendingDelivery(id),
   goalState: (groupId, coordinatorBotId) => {
     if (!groupId) return unattendedDispatchState(coordinatorBotId);
     const group = store.group(groupId);
@@ -15393,7 +15398,7 @@ const gracefulShutdown = createGracefulShutdown({
       sharedComputers.close(); deviceLinks.close();
       phones.close();
       sharedComputerControl.close();
-      sharedVpsSeat.close(); await sharedVpsGateway.close();
+      await Promise.all([sharedVpsSeat.close(), sharedVpsGateway.close()]);
       browserLive.closeAll();
       desktopViewer.closeAll();
       upgrades.close();

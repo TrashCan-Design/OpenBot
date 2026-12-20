@@ -325,8 +325,15 @@ function writeChatFollowupOrder(connection: DatabaseSync, ids: readonly string[]
   ids.forEach((id, position) => update.run(position, id));
 }
 
-export function orderChatFollowups(ids: readonly string[]): void {
-  writeFollowups((connection) => writeChatFollowupOrder(connection, ids));
+export function transitionHeldFollowups(ids: readonly string[], status: "pending" | "dispatching", order?: readonly string[]): void {
+  const expected = status === "pending" ? "dispatching" : "pending";
+  writeFollowups((connection) => {
+    const update = connection.prepare("UPDATE chat_followups SET status = ? WHERE id = ? AND status = ?");
+    for (const id of ids) {
+      if (update.run(status, id, expected).changes !== 1) throw new Error("The queued message changed before delivery");
+    }
+    if (order) writeChatFollowupOrder(connection, order);
+  });
 }
 
 /** Cancellation tombstones remain so a retried sendId cannot resurrect a dispatch. */

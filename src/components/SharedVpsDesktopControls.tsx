@@ -10,6 +10,8 @@ export interface SharedDesktopState {
   mode: "shared" | "per-bot";
   controller?: "bot" | "person" | null;
   recovering?: boolean;
+  needsRecovery?: boolean;
+  recoveryCause?: "viewer" | "action" | "reconnect" | "unknown";
   activeBot?: { id: string; name: string } | null;
   waitingQueue?: Array<{ id: string; name: string }>;
 }
@@ -31,25 +33,30 @@ export function SharedVpsStatusLine<T extends { ready: boolean; sharedDesktop?: 
   const [note, setNote] = useState<LocaleKey | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
   const [recovering, setRecovering] = useState(false);
+  const takeAfterRecovery = useRef(false);
+  const pollRevision = useRef(0);
   const revision = useRef(0);
   const visible = usePageVisible();
   const recovery = useRef<AbortController | null>(null);
   useEffect(() => {
     const generation = ++revision.current;
     const controller = new AbortController();
+    takeAfterRecovery.current = false;
     setNote(null); setConfirmStop(false); setRecovering(false);
     if (!props.active || !visible) return;
     const refresh = props.refresh, onStatus = props.onStatus;
     let checking = false;
     const tick = async () => {
-      if (checking) return;
+      if (checking || recovery.current) return;
+      const poll = pollRevision.current;
       checking = true;
       try {
         const status = await desktopRequest(refresh, controller.signal, 10_000);
-        if (revision.current !== generation || controller.signal.aborted) return;
-        onStatus(status); setNote(null);
+        if (revision.current !== generation || controller.signal.aborted || poll !== pollRevision.current) return;
+        onStatus(status);
+        setNote(previous => status.sharedDesktop?.recovering && previous === "computer.shared.recoveryFailed" ? previous : null);
       } catch {
-        if (revision.current === generation && !controller.signal.aborted) setNote("computer.shared.statusUnavailable");
+        if (revision.current === generation && !controller.signal.aborted && poll === pollRevision.current) setNote("computer.shared.statusUnavailable");
       } finally { checking = false; }
     };
     const interval = window.setInterval(() => void tick(), 5_000);
@@ -57,18 +64,28 @@ export function SharedVpsStatusLine<T extends { ready: boolean; sharedDesktop?: 
       ++revision.current; controller.abort(); window.clearInterval(interval); recovery.current?.abort();
     };
   }, [props.active, props.botId, props.session, visible]);
-  const recover = () => {
+  useEffect(() => {
+    if (!props.desktop?.recovering) setConfirmStop(false);
+    if (takeAfterRecovery.current && props.ready && !props.desktop?.recovering && !recovering) {
+      takeAfterRecovery.current = false;
+      props.control.take();
+    }
+  }, [props.desktop?.recovering, props.ready, recovering, props.control]);
+  const recover = (take: boolean) => {
     if (!confirmStop || recovery.current) return;
     const controller = new AbortController(), generation = revision.current;
     const refresh = props.refresh, onStatus = props.onStatus;
+    ++pollRevision.current;
     recovery.current = controller;
     setRecovering(true); setNote(null);
-    void desktopRequest(signal => api(`/api/bots/${props.botId}/computer/recover`, { method: "POST", body: JSON.stringify({ confirmStop: true }), signal }), controller.signal, 30_000)
+    void desktopRequest(signal => api(`/api/bots/${props.botId}/computer/recover`, { method: "POST", body: JSON.stringify({ confirmStop: true }), signal }), controller.signal, 120_000)
       .then(async () => {
         if (controller.signal.aborted || revision.current !== generation) return;
         setConfirmStop(false);
         const status = await desktopRequest(refresh, controller.signal, 10_000);
-        if (!controller.signal.aborted && revision.current === generation) onStatus(status);
+        if (controller.signal.aborted || revision.current !== generation) return;
+        takeAfterRecovery.current = take && status.ready && status.sharedDesktop?.mode === "shared" && !status.sharedDesktop.recovering;
+        onStatus(status);
       })
       .catch(() => { if (!controller.signal.aborted && revision.current === generation) setNote("computer.shared.recoveryFailed"); })
       .finally(() => { if (recovery.current === controller) { recovery.current = null; if (revision.current === generation) setRecovering(false); } });
@@ -76,8 +93,9 @@ export function SharedVpsStatusLine<T extends { ready: boolean; sharedDesktop?: 
   if (!props.active) return null;
   const waiting = props.desktop?.waitingQueue ?? [];
   const waitingForControl = props.control.pending, position = props.control.position;
-  const owns = props.control.owned && props.desktop?.controller === "person" && !props.desktop?.recovering;
-  const availability = props.desktop?.recovering ? "Recovery required" : !props.ready ? "Offline" : owns ? "You have control" : props.desktop?.controller === "person" ? "A person has control" : props.desktop?.activeBot ? `${props.desktop.activeBot.name} is using it` : "Ready";
+  const owns = props.control.owned && !props.desktop?.recovering;
+  const needsRecovery = props.desktop?.recovering && props.desktop.needsRecovery !== false;
+  const availability = recovering ? "Reconnecting…" : needsRecovery ? "Recovery required" : props.desktop?.recovering ? "Finishing handoff…" : !props.ready ? "Offline" : owns ? "You have control" : props.desktop?.controller === "person" ? "A person has control" : props.desktop?.activeBot ? `${props.desktop.activeBot.name} is using it` : "Ready";
   return (
     <div className="mb-2 rounded-lg bg-card px-3 py-2 text-[12px] text-ink-secondary" aria-live="polite">
       <span className="font-medium text-ink">Shared VPS Desktop</span>
@@ -91,7 +109,21 @@ export function SharedVpsStatusLine<T extends { ready: boolean; sharedDesktop?: 
         {waitingForControl && <button type="button" className="rounded-lg bg-control px-3 py-2 text-ink" onClick={props.control.cancel}>Cancel request</button>}
         {owns && <button type="button" className="rounded-lg bg-control px-3 py-2 text-ink" onClick={props.control.release}>Release control</button>}
       </div>
-      {props.desktop?.recovering && <div className="mt-2"><label><input type="checkbox" checked={confirmStop} onChange={event => setConfirmStop(event.target.checked)} /> Stop running work and unsaved app state; keep the existing container and files.</label><button type="button" disabled={!confirmStop || recovering} onClick={recover}>{props.outdated ? t("vm.safety.stop") : "Stop and reconnect desktop"}</button></div>}
+      {needsRecovery && <div className="mt-2 space-y-2">
+        {props.desktop?.activeBot ? <p>Stop {props.desktop.activeBot.name}’s current turn before reconnecting.</p> : <>
+          <p>{props.desktop?.recoveryCause === "viewer"
+            ? t("computer.shared.viewerUnconfirmed")
+            : "Input is paused for everyone because a previous action or disconnect could not be confirmed."}</p>
+          <label className="flex items-start gap-2">
+            <input type="checkbox" className="mt-0.5" checked={confirmStop} disabled={recovering} onChange={event => setConfirmStop(event.target.checked)} />
+            I understand that stopping this desktop ends running work and loses unsaved changes. Saved files stay in the same container.
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="rounded-lg bg-control px-3 py-2 text-ink disabled:opacity-50" disabled={!confirmStop || recovering} onClick={() => recover(false)}>{props.outdated ? t("vm.safety.stop") : "Stop and reconnect desktop"}</button>
+            {!props.outdated && <button type="button" className="rounded-lg bg-accent px-3 py-2 text-accent-ink disabled:opacity-50" disabled={!confirmStop || recovering || waitingForControl} onClick={() => recover(true)}>Reconnect and take control</button>}
+          </div>
+        </>}
+      </div>}
       {note && <div className="mt-1">{t(note)}</div>}
     </div>
   );

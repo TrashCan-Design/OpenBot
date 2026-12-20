@@ -26,8 +26,10 @@ export function foregroundSandboxInput(line: string): string {
   if (frame.method !== "tools/call" || typeof name !== "string" || (!KEY_TOOLS.has(name) && !POINTER_TOOLS.has(name))) return line;
   if (frame.id !== undefined && frame.id !== null) {
     if (inputCalls.size > 200) inputCalls.clear();
-    inputCalls.add(String(frame.id));
+    inputCalls.add(JSON.stringify(frame.id));
   }
+  const current = frame.params?.arguments;
+  if (current !== undefined && (!current || typeof current !== "object" || Array.isArray(current))) return line;
   const args = argumentsOf(frame.params);
   if (!targetsPixels(name, args) || args.delivery_mode === "foreground") return line;
   args.delivery_mode = "foreground";
@@ -43,7 +45,7 @@ export function annotateSandboxInputResult(line: string): string {
   } catch {
     return line;
   }
-  if (frame.id === undefined || frame.id === null || !inputCalls.delete(String(frame.id))) return line;
+  if (frame.id === undefined || frame.id === null || !inputCalls.delete(JSON.stringify(frame.id))) return line;
   const content = frame.result?.content;
   if (!Array.isArray(content)) return line;
   const text = content.filter((part) => part?.type === "text" && typeof part.text === "string").map((part) => part.text).join("\n");

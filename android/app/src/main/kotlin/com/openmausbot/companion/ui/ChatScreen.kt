@@ -773,88 +773,45 @@ private fun LoadedChat(
         // microphone after the message has already been sent.
         dictation.stop()
         val text = (explicitText ?: draft).trim()
-        // With attachments waiting, the message is the attachments plus
-        // whatever was typed; the draft is cleared only once they are sent.
-        if (attachments.isNotEmpty()) {
-            if (preparingAttachments || sendingMessage) return
-            val outgoing = attachments.toList()
-            val draftAtSend = draft
-            sendingMessage = true
-            attachmentError = null
-            showingPlus = false
-            scope.launch {
-                val sent = try {
-                    session.send(text, outgoing, chat)
-                } finally {
-                    sendingMessage = false
+        if (preparingAttachments || sendingMessage || (text.isEmpty() && attachments.isEmpty())) return
+        val question = composerQuestion.takeIf { explicitText == null && attachments.isEmpty() }
+        val connectionId = session.connection.value?.id
+        val outgoing = attachments.toList()
+        val draftAtSend = draft
+        sendingMessage = true
+        attachmentError = null
+        showingPlus = false
+        scope.launch {
+            try {
+                if (session.connection.value?.id != connectionId) return@launch
+                val answer = question?.let { session.answerInWords(chat, it.card, it.answer(text)) }
+                if (session.connection.value?.id != connectionId) return@launch
+                when (answer) {
+                    TypedAnswerResult.Answered -> Unit
+                    is TypedAnswerResult.Failed -> {
+                        attachmentError = answer.message
+                        return@launch
+                    }
+                    TypedAnswerResult.Gone, null -> {
+                        val sent = session.send(text, outgoing, chat)
+                        if (session.connection.value?.id != connectionId) return@launch
+                        if (!sent) {
+                            attachmentError = session.actionError ?: "Couldn't send this message. Try again."
+                            session.actionError = null
+                            return@launch
+                        }
+                    }
                 }
-                if (!sent) {
-                    attachmentError = session.actionError ?: "Couldn't send this message. Try again."
-                    session.actionError = null
-                    return@launch
-                }
-                // Compare with what was in the field at tap time, so a newer
-                // edit made while uploading survives the clear.
                 if (composer.text == draftAtSend) {
                     composer.onSend()
                     publishFrom(composer)
                 }
                 if (attachments.map { it.id } == outgoing.map { it.id }) attachments.clear()
                 haptics.play(HapticCue.SEND)
+            } finally {
+                sendingMessage = false
             }
-            return
         }
-        if (text.isEmpty()) return
-        // Only the typed line answers; a chip or a command is its own ask.
-        val question = composerQuestion.takeIf { explicitText == null }
-        if (question != null) {
-            if (sendingMessage) return
-            val target = composer
-            sendingMessage = true
-            attachmentError = null
-            composer.onSend()
-            publishFrom(composer)
-            haptics.play(HapticCue.SEND)
-            scope.launch {
-                val result = try {
-                    session.answerInWords(chat, question.card, question.answer(text))
-                } finally {
-                    sendingMessage = false
-                }
-                when (result) {
-                    TypedAnswerResult.Answered -> Unit
-                    // The question closed before the line reached it: say it
-                    // as an ordinary message rather than lose it.
-                    TypedAnswerResult.Gone -> {
-                        if (!session.send(text, emptyList(), chat) && target.text.isBlank()) {
-                            target.onTypedChange(text)
-                            publishFrom(target)
-                        }
-                    }
-                    // Hand the words back, with the reason under them.
-                    is TypedAnswerResult.Failed -> {
-                        if (target.text.isBlank()) {
-                            target.onTypedChange(text)
-                            publishFrom(target)
-                        }
-                        attachmentError = result.message
-                    }
-                }
-            }
-            return
-        }
-        composer.onSend()
-        // Clearing the draft closes the HUD through the rule above, which is
-        // how iOS's `showCommandHUD = false` on submit happens as well.
-        publishFrom(composer)
-        // Where iOS plays `SoundEffects.playSent()` and a medium impact. The
-        // motor only: the sound there is an Apple system id with no counterpart
-        // here, and the keyboard already owns that job on this platform.
-        haptics.play(HapticCue.SEND)
-        // Deliberately not disabled while the bot is busy: the harness answers
-        // 409 and Session surfaces "The bot is busy — stop it first." That is a
-        // clearer answer than a dead button.
-        scope.launch { session.send(text, chat) }
     }
 
     fun selectCommand(command: SlashCommand) {

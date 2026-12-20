@@ -27,6 +27,7 @@ import { migrateWorkspaceCredentials, workspaceCredentialEnv } from "./workspace
 import { evictStartupCacheOnce } from "./startup-cache-eviction.mjs";
 import { activateExistingWindow, releaseSingleInstanceLock } from "./single-instance.mjs";
 import { bootFailureMessage, listeningSignal, pollServerIdentity, SERVER_BOOT_TIMEOUT_MS, SERVER_LISTENING_GRACE_MS } from "./server-boot-probe.mjs";
+import { flushBotEdits } from "./flush-bot-edits.mjs";
 import { createServerSupervisor } from "./server-supervisor.mjs";
 import { serverChildLaunch } from "./server-child-launch.mjs";
 import { packageUrlFromCommandLine, packageUrlFromDeepLink } from "./package-link.mjs";
@@ -2000,11 +2001,25 @@ function createWindow({ deferNavigation = false } = {}) {
   mainWindow = win; hiddenStart = false; chromeRail.attach(win);
   win.on("show", () => desktopTray?.windowShown(win));
   win.on("focus", () => { if (cloudAccount?.checkoutPending()) void cloudAccount.refresh().catch(() => {}); });
+  let flushingClose = false;
+  let closeReady = false;
   win.on("close", (event) => {
     if (process.platform === "win32" && !desktopShutdownStarted && desktopTray) {
       event.preventDefault();
       desktopTray.hide(win);
+      return;
     }
+    if (desktopShutdownStarted || closeReady) return;
+    event.preventDefault();
+    if (flushingClose) return;
+    flushingClose = true;
+    void flushBotEdits(win).then(flushed => {
+      flushingClose = false;
+      if (win.isDestroyed() || desktopShutdownStarted) return;
+      if (!flushed) slog("Could not confirm pending bot settings finished saving before close");
+      closeReady = true;
+      try { win.close(); } finally { closeReady = false; }
+    });
   });
   const title = () => workspaceWindowTitle(environmentsState, desktopRemoteAccess, homeWindow.cloudOrigin());
   win.setTitle(title());
@@ -3132,6 +3147,7 @@ const allWindowsClosedQuit = createAllWindowsClosedQuit({
 // The embedded CUA daemon's async cleanup cannot run after the host exits, so the first quit waits for it (capped).
 const CUA_STOP_TIMEOUT_MS = 2500;
 let cuaCleanedUp = false;
+let cleanupPending = false;
 let signalQuitRequested = false;
 
 // Linux package managers and watchdogs stop apps with SIGTERM/SIGINT: the first becomes a normal quit,
@@ -3158,8 +3174,13 @@ app.on("before-quit", (e) => {
   lendingTray?.destroy();
   if (cuaCleanedUp) return;
   e.preventDefault();
-  // Cancel a scheduled recovery before yielding.
-  const stoppingServer = serverSupervisor.shutdown();
+  if (cleanupPending) return;
+  cleanupPending = true;
+  serverSupervisor.pause();
+  const stoppingServer = flushBotEdits(mainWindow).then(flushed => {
+    if (!flushed) slog("Could not confirm pending bot settings finished saving before quit");
+    return serverSupervisor.shutdown();
+  });
   syncCompanionKeepAwake(false, false);
   routineWake.stop();
   try {

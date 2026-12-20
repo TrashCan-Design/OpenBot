@@ -821,7 +821,7 @@ export function Composer({
             }}
           />
           {!locked && !singleRow && (
-            <div className={cn("flex items-center gap-1", simpleDock ? "shrink-0" : "flex-wrap")}>
+            <div data-composer-tools className={cn("flex shrink-0 self-end items-center gap-1", simpleDock ? "h-7" : "h-8")}>
               {simpleDock && <ComposerPlusMenu onAttach={() => fileInput.current?.click()} goal={goal} teach={canLearn ? teachTask : undefined} />}
               {advanced && <button
                 type="button"
@@ -930,8 +930,7 @@ export function Composer({
             }
             if (e.key === "Escape" && recording) stopDictation();
           }}
-          // Not disabled during an upload: a disabled element drops keyboard focus for good. send() refuses while one
-          // is pending.
+          // Disabling a textarea during an upload drops keyboard focus.
           disabled={blocking || locked}
           aria-busy={bot?.awaitingThreadSnapshot || undefined}
           placeholder={composerPlaceholder({
@@ -947,7 +946,7 @@ export function Composer({
               simpleDock ? "min-h-7 px-0.5 py-1 text-[14px] leading-5" : "min-h-6 py-1 leading-6",
             )}
           />
-          <div data-composer-actions className={cn("flex items-center", simpleDock ? "gap-2" : "gap-1", !singleRow && !simpleDock && "@max-[30rem]/composer:ml-auto")}>
+          <div data-composer-actions className={cn("flex shrink-0 self-end items-center", simpleDock ? "h-7 gap-2" : "h-8 gap-1", !singleRow && !simpleDock && "@max-[30rem]/composer:ml-auto")}>
           {(simpleDock ? stoppable : busy) && !locked && (
           <button
             onClick={interruptTurn}
@@ -983,6 +982,7 @@ export function Composer({
         )}
         {callShown && bot && !group && <CallButton bot={bot} placement="composer" fill={advanced || singleRow ? undefined : slot.fill} ink={slot.ink} inverse={singleRow} />}
         {callShown && group && !advanced && <GroupCallButton group={group} members={members ?? []} placement="composer" fill={slot.fill} ink={slot.ink} />}
+        {advanced && !singleRow && !locked && !hasContent && <span aria-hidden="true" className="size-8 shrink-0" />}
         {hasContent && !locked && (
           <button
             onClick={send}

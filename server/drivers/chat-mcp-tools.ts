@@ -107,6 +107,8 @@ export class ChatMcpClient {
     this.child.stdin.on("error", () => this.fail(new Error("MCP server input closed")));
   }
 
+  isClosed(): boolean { return this.closed; }
+
   private fail(error: Error): void {
     if (this.closed) return;
     this.uncertain ||= this.pending.size > 0;

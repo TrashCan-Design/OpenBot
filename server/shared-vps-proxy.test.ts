@@ -30,12 +30,13 @@ describe("shared desktop production stdio proxy", () => {
     writeFileSync(script, `import { runSharedVpsProxy } from ${JSON.stringify(pathToFileURL(join(process.cwd(), "server/shared-vps-proxy.ts")).href)}; runSharedVpsProxy(${JSON.stringify(`http://127.0.0.1:${address.port}/mcp`)}, "fixture-turn-capability");`);
     child = spawn(process.execPath, ["--experimental-strip-types", script], { stdio: ["pipe", "pipe", "pipe"] });
     let output = ""; child.stdout.on("data", chunk => { output += chunk; }); child.stderr.resume();
-    for (const frame of [{ id: 1, method: "ping" }, { id: "1", method: "ping" }, { id: 2, method: "fail" }]) child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
-    await vi.waitFor(() => expect(output.trim().split("\n")).toHaveLength(3), { timeout: 10_000 });
+    for (const frame of [{ id: 1, method: "ping" }, { id: "1", method: "ping" }, { id: 2, method: "fail" }, { id: 3, method: "tools/call", params: { name: "type_text", arguments: { text: "test" } } }]) child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
+    await vi.waitFor(() => expect(output.trim().split("\n")).toHaveLength(4), { timeout: 10_000 });
     const replies = output.trim().split("\n").map(line => JSON.parse(line));
     expect(replies.find(frame => frame.id === 1).result).toEqual({ echo: 1 });
     expect(replies.find(frame => frame.id === "1").result).toEqual({ echo: "1" });
     expect(replies.find(frame => frame.id === 2).error.message).toBe("Recovery required");
-    expect(requests).toHaveLength(3);
+    expect(requests).toHaveLength(4);
+    expect(requests.find(frame => frame.id === 3)).toMatchObject({ params: { arguments: { text: "test", delivery_mode: "foreground" } } });
   });
 });

@@ -15,6 +15,13 @@ describe("which computer select_computer picks", () => {
   // cloud computer is missing or asleep, and the built-in browser is ready.
   const offered = (cloud: "asleep" | "missing") => [option("cloud", cloud), option("vm", "off"), option("browser", "ready")];
 
+  it("keeps Auto from moving work off the current shared desktop during recovery", () => {
+    const paused = { ...option("cloud", "off"), sharedDesktop: { recovering: true } };
+    const options = [paused, option("local", "ready"), option("browser", "ready")];
+    expect(pickComputer(options, "auto", "cloud", true).option).toBe(paused);
+    expect(pickComputer(options, "browser", "cloud", false).option?.surface).toBe("browser");
+  });
+
   it("keeps the cloud computer this turn starts on its first call: asking for it or for Auto never moves the request", () => {
     for (const cloud of ["asleep", "missing"] as const) {
       for (const requested of ["cloud", "auto"] as const) {

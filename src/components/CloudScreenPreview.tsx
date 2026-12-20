@@ -41,7 +41,7 @@ export function CloudScreenPreview({ src, name, error, starting, opening, disabl
     <div data-observe-expanded={expanded || undefined} className={expanded ? "fixed inset-0 z-[65] flex flex-col bg-app" : "relative h-full w-full"}>
       {expanded && <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline/40 bg-panel px-3 py-2 text-[12px] text-ink">
         <span>{t("computer.screenOf", { name })}</span><span>{t("computer.watchOnly")}</span>
-        <button type="button" disabled={disabled || opening} onClick={onTakeControl} className="ml-auto flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-accent-ink disabled:opacity-50"><Hand size={14} />{t("computer.takeControl")}</button>
+        {onTakeControl && <button type="button" disabled={disabled || opening} onClick={onTakeControl} className="ml-auto flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-accent-ink disabled:opacity-50"><Hand size={14} />{t("computer.takeControl")}</button>}
         <button type="button" onClick={() => onExpandedChange?.(false)} className="flex items-center gap-1.5 rounded-lg bg-control px-3 py-2"><Minimize2 size={14} />{t("desktopViewer.exitFullscreen")}</button>
       </header>}
       <div className="relative h-full min-h-0 w-full flex-1" aria-busy={!problem && (!visible || opening || refreshing)}>

@@ -72,7 +72,7 @@ posixOnly("mid-turn steering e2e", () => {
     chmodSync(FAKE_ACP, 0o755);
     chmodSync(FAKE_CODEX, 0o755);
     home = mkdtempSync(join(tmpdir(), "omb-steer-"));
-    mkdirSync(join(home, ".openmausbot"), { recursive: true });
+    mkdirSync(join(home, ".openmausbot"), { recursive: true, mode: 0o700 });
     steerGate = join(home, "delayed-steer.gate");
     steerFinishGate = join(home, "finish-steered-turn.gate");
     lateSteerFinishGate = join(home, "finish-late-steered-turn.gate");
@@ -480,7 +480,8 @@ posixOnly("mid-turn steering e2e", () => {
     expect(textBlock).not.toContain("<attached-image");
   }, 40_000);
 
-  it("rejects a delayed steer acknowledgement after the bot is deleted", async () => {
+  it.each([true, false])("handles a delayed steer acknowledgement after settlement (deleted=%s)", async deleted => {
+    rmSync(steerGate, { force: true });
     const created = (await api("POST", "/api/bots")).body.bot;
     await api("PATCH", `/api/bots/${created.id}`, {
       modelSelection: { instanceId: "claudeRace", model: "claude-fake" },
@@ -494,10 +495,8 @@ posixOnly("mid-turn steering e2e", () => {
     );
 
     // The fake paused stdin after the first prompt; this exceeds a pipe's buffer, so the steer cannot acknowledge until the gate opens.
-    const delayed = api("POST", `/api/bots/${created.id}/messages`, {
-      text: `delayed ownership check ${"x".repeat(900_000)}`,
-      threadId: created.threadId,
-    });
+    const body = { text: `delayed ownership check ${"x".repeat(900_000)}`, threadId: created.threadId, sendId: "late-steer-retry" };
+    const delayed = api("POST", `/api/bots/${created.id}/messages`, body);
     const prematurelySettled = await Promise.race([
       delayed.then(() => true),
       new Promise<false>((resolve) => setTimeout(() => resolve(false), 100)),
@@ -505,9 +504,20 @@ posixOnly("mid-turn steering e2e", () => {
     expect(prematurelySettled).toBe(false);
 
     await waitFor(async () => (await getBot(created.id))?.busy === false, "the original race turn to settle");
-    expect((await api("DELETE", `/api/bots/${created.id}`)).status).toBe(200);
+    if (deleted) {
+      const removed = await api("DELETE", `/api/bots/${created.id}`);
+      expect(removed.status, JSON.stringify(removed.body)).toBe(200);
+    }
     writeFileSync(steerGate, "open");
-
+    if (!deleted) {
+      const accepted = await delayed;
+      expect(accepted.status).toBe(202);
+      expect(accepted.body.steered).toBe(true);
+      const retry = await api("POST", `/api/bots/${created.id}/messages`, body);
+      expect(retry.body.message.id).toBe(accepted.body.message.id);
+      expect((await getBot(created.id)).messages.filter((m: any) => m.sendId === body.sendId)).toHaveLength(1);
+      return;
+    }
     const rejected = await delayed;
     expect(rejected.status).toBe(404);
     expect(rejected.body.error).toMatch(/no such bot/i);

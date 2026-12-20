@@ -114,6 +114,7 @@ case "$*" in
   *" exec -u cua "*" -I -c "*" qutebrowser "*) echo '{"failed":true}' ;;
   *" exec -u cua "*" -I -c "*" firefox "*) echo '{"pid":325,"start":"123","window":284,"profileDevice":1,"profileInode":2}' ;;
   *" run "*) rm -f "$FAKE_DOCKER_DIR/container-missing" ;;
+  *" stop "*) sed 's/"Running":true/"Running":false/' "$FAKE_DOCKER_DIR/container.json.tpl" > "$FAKE_DOCKER_DIR/container.next"; mv "$FAKE_DOCKER_DIR/container.next" "$FAKE_DOCKER_DIR/container.json.tpl" ;;
   *" start "*) sed 's/"Running":false/"Running":true/' "$FAKE_DOCKER_DIR/container.json.tpl" > "$FAKE_DOCKER_DIR/container.next"; mv "$FAKE_DOCKER_DIR/container.next" "$FAKE_DOCKER_DIR/container.json.tpl" ;;
   *" container ls "*)
     alias=$(printf '%s' "$2" | sed 's|ssh://||')
@@ -213,7 +214,7 @@ createServer(socket => socket.end()).listen(port, '127.0.0.1');
 `, { mode: 0o755 });
     writeFileSync(join(fakeBin, "cua-mcp.mjs"), `
 import { createInterface } from "node:readline";
-import { readFileSync, appendFileSync } from "node:fs";
+import { readFileSync, appendFileSync, existsSync } from "node:fs";
 for await (const line of createInterface({ input: process.stdin })) {
   const frame = JSON.parse(line);
   if (frame.id === undefined) continue;
@@ -222,6 +223,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (frame.method === "tools/list") result = { tools: ["get_desktop_state", "click"].map(name => ({ name, inputSchema: { type: "object", additionalProperties: false } })) };
   if (frame.method === "tools/call") {
     appendFileSync(process.env.FAKE_DOCKER_LOG, "cua-tool:" + frame.params.name + "\\n");
+    if (frame.params.name === "click" && existsSync(process.env.FAKE_DOCKER_DIR + "/lose-click")) process.exit(1);
     result = frame.params.name === "get_desktop_state" ? { content: [{ type: "image", mimeType: "image/png", data: readFileSync(process.env.FAKE_DOCKER_DIR + "/screenshot.b64", "utf8").trim() }] } : { content: [] };
   }
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result }) + "\\n");
@@ -361,6 +363,83 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(readFileSync(dockerLog, "utf8").slice(offset)).not.toMatch(/ rm -f /);
     expect((await api("GET", `/api/bots/${beta.id}/computer`)).body.container_name).toBe(second.body.container_name);
   }, 30_000);
+
+  it("recovers a shared desktop after a lost action reply and restores human and bot input", async () => {
+    await api("PATCH", "/api/config", { vps: { sshAlias: "production-vps" } });
+    const bot = (await api("POST", "/api/bots")).body.bot;
+    const base = `/api/bots/${bot.id}`;
+    expect((await api("PATCH", base, { computer: "cloud", cloudBackend: "vps", vpsDesktopMode: "shared", modelSelection: { instanceId: "vps", model: "fake-model" } })).status).toBe(200);
+    const marker = join(dirname(dockerLog), "lose-click"), dump = `${acpDump}.mcp.json`;
+    const offset = readFileSync(dockerLog, "utf8").length;
+    const control = (action: string) => api("POST", `${base}/computer/control`, { action, controlLeaseId: "recovery-person-lease-1234" });
+    const cloudChoice = async () => {
+      const mounts = JSON.parse(readFileSync(dump, "utf8"));
+      const agents = mounts.find((mount: { name: string }) => mount.name === "agents");
+      const token = agents.env.find((entry: { name: string }) => entry.name === "OMB_COMMS_TOKEN").value;
+      const response = await fetch(`${BASE}/api/internal/computer/select`, { headers: { authorization: `Bearer ${token}` } });
+      expect(response.status).toBe(200);
+      const choices = await response.json() as { options: Array<{ surface: string }> };
+      return choices.options.find(option => option.surface === "cloud");
+    };
+    let threadId: string;
+    const start = async () => {
+      for (const file of [gateFile, dump]) rmSync(file, { force: true });
+      threadId = (await api("POST", `${base}/tasks`, { title: "Shared input" })).body.task.threadId;
+      await api("POST", `${base}/messages`, { threadId, text: "Use the shared desktop" });
+      await until(async () => existsSync(dump), "shared desktop mount");
+      const computer = JSON.parse(readFileSync(dump, "utf8")).find((mount: { name: string }) => mount.name === "computer");
+      const value = (key: string) => computer.env.find((item: { name: string }) => item.name === key).value as string;
+      const url = value("OMB_CONTROL_URL").replace("/computer-control", "/shared-vps/mcp");
+      return async (name: string) => {
+        const response = await fetch(url, { method: "POST", headers: { authorization: `Bearer ${value("OMB_CONTROL_TOKEN")}`, "content-type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } }) });
+        return await response.json() as { result?: unknown; error?: string };
+      };
+    };
+    const stop = async () => {
+      writeFileSync(gateFile, "open");
+      await api("POST", `${base}/interrupt`, { threadId });
+      await until(async () => !(await botById(bot.id))?.busy, "shared turn to finish");
+    };
+    try {
+      const rpc = await start();
+      expect((await rpc("click")).result).toHaveProperty("isError", true);
+      expect((await rpc("get_desktop_state")).result).toHaveProperty("content");
+      writeFileSync(marker, "1");
+      expect((await rpc("click")).error).toContain("not be replayed");
+      expect((await rpc("get_shared_desktop_status")).result).toMatchObject({ content: [{ text: expect.stringContaining("desktop action not confirmed") }] });
+      await stop();
+      rmSync(marker);
+      const diagnose = await start();
+      const blocked = await cloudChoice();
+      expect(blocked).toMatchObject({
+        available: false, ready: false, canStart: false, canCreate: false,
+        reason: expect.stringContaining("desktop action not confirmed"),
+        sharedDesktop: { controller: null, waiting: 0, needsRecovery: true, recovering: true },
+      });
+      expect(JSON.stringify(blocked)).not.toContain("production-vps");
+      expect((await diagnose("get_shared_desktop_status")).result).toMatchObject({ content: [{ text: expect.stringContaining("Waiting: 0") }] });
+      expect((await api("GET", `${base}/computer`)).body.sharedDesktop.activeBot).toBeNull();
+      await stop();
+      expect((await control("take")).status).toBe(409);
+      expect((await api("GET", `${base}/computer`)).body.sharedDesktop.needsRecovery).toBe(true);
+      const recovered = await api("POST", `${base}/computer/recover`, { confirmStop: true });
+      expect(recovered.status, JSON.stringify(recovered.body)).toBe(200);
+      expect((await control("take")).body).toMatchObject({ owned: true });
+      expect((await control("release")).body.released).toBe(true);
+      const next = await start();
+      expect(await cloudChoice()).toMatchObject({ available: true, ready: true, sharedDesktop: { needsRecovery: false, recovering: false } });
+      expect((await next("click")).result).toHaveProperty("isError", true);
+      expect((await next("get_desktop_state")).result).toHaveProperty("content");
+      expect((await next("click")).result).toEqual({ content: [] });
+      const log = readFileSync(dockerLog, "utf8").slice(offset);
+      expect(log.match(/cua-tool:click/g)).toHaveLength(2);
+      expect(log).not.toContain(" rm -f ");
+    } finally {
+      rmSync(marker, { force: true });
+      await stop();
+    }
+  }, 45_000);
 
   it("queues distinct shared bots, cancels a person waiting, and hands the desktop to the next bot", async () => {
     expect((await api("PATCH", "/api/config", { browserEngine: { engine: "dual" }, vps: { sshAlias: "production-vps" } })).status).toBe(200);
