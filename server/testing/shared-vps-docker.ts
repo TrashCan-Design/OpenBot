@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { BASE_IMAGE_DIGEST, BASE_IMAGE_LABEL, CUA_DRIVER_VERSION, DRIVER_LABEL, IMAGE_LAYER_LABEL, IMAGE_LAYER_VERSION, MANAGED_LABEL } from "../container-computer.ts";
 import { PIDS_LIMIT, SHARED_DESKTOP_MEMORY_BYTES } from "../container-limits.ts";
@@ -13,6 +14,7 @@ const labels = {
   [MANAGED_LABEL]: "1", [DRIVER_LABEL]: CUA_DRIVER_VERSION,
   [BASE_IMAGE_LABEL]: BASE_IMAGE_DIGEST, [IMAGE_LAYER_LABEL]: IMAGE_LAYER_VERSION,
 };
+const imageDetail = { Id: image, Config: { Labels: labels } };
 const out = (value: unknown) => process.stdout.write(typeof value === "string" ? value : JSON.stringify(value));
 const save = () => writeFileSync(file, JSON.stringify(state));
 const missing = () => { process.stderr.write("Error: No such object: fixture\n"); process.exit(1); };
@@ -28,10 +30,11 @@ const detail = () => ({
 });
 if (command === "image") {
   if (!state.image) missing();
-  out([{ Id: image, Config: { Labels: labels } }]);
+  out([imageDetail]);
 } else if (command === "inspect" || command === "container" && args[1] === "inspect") {
   if (!state.exists || ![state.name, state.id].includes(args.at(-1))) missing();
-  out([detail()]);
+  if (args[1] === VPS_IMAGE && !state.image) missing();
+  out(args[1] === VPS_IMAGE ? [imageDetail, detail()] : [detail()]);
 } else if (command === "container" && args[1] === "ls") {
   if (state.exists) out(`${state.id}\n`);
 } else if (command === "info") {
@@ -49,6 +52,18 @@ if (command === "image") {
   state.id = "e".repeat(64); state.name = args[args.indexOf("--name") + 1]; save(); out(state.id);
 } else if (command === "stop" || command === "start") {
   state.running = command === "start"; save();
+} else if (command === "exec" && args.includes("/usr/bin/socat")) {
+  if (!state.running || !args.includes(state.id) || args.at(-1) !== "TCP4:127.0.0.1:6901") missing();
+  let request = "";
+  for await (const chunk of process.stdin) {
+    request += chunk.toString();
+    if (!request.includes("\r\n\r\n")) continue;
+    const key = /^Sec-WebSocket-Key: (.+)$/im.exec(request)?.[1];
+    if (!key || !request.startsWith("GET /websockify ")) throw new Error("Invalid viewer handshake");
+    const accept = createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+    out(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    request = "";
+  }
 } else if (command === "exec") {
   if (args.at(-1) === "--version") out(`cua-driver ${CUA_DRIVER_VERSION}`);
   else if (args.includes("health_report")) out({ schema_version: "1", overall: "ok", checks: [] });
