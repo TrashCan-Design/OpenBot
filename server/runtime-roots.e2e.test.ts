@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 
 import { launchVerificationServer, runControlOmb, verificationServerArgs, verificationServerEnvironment } from "../scripts/control-omb.ts";
+import { processAlive } from "./browser-processes.ts";
 import { createControlClient } from "./control-client.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
@@ -754,6 +755,7 @@ type StallFixture = {
 
 const stallOverCards = async (f: StallFixture, job: string, ids: string[]) => {
   const originalPid = f.enginePid();
+  expect(processAlive(originalPid)).toBe(true);
   const marker = join(f.dataDir, "stall-turns");
   writeFileSync(marker, "now");
   try { await expect.poll(() => f.roots()[0]?.status, { timeout: 20_000 }).not.toBe("running"); } finally { rmSync(marker, { force: true }); }
@@ -767,9 +769,11 @@ const stallOverCards = async (f: StallFixture, job: string, ids: string[]) => {
 };
 
 const answerStartsNothing = async (f: StallFixture, job: string, originalPid: number) => {
-  f.open("c0");
   f.script(f.clive.id, { key: "C-AFTER", match: ["AFTER-ANSWER"], reply: "AFTER-ANSWER-DONE: hello back." });
   await f.say(f.clive.id, job, "AFTER-ANSWER: hello after the card was answered.");
+  // Releasing the live fake engine also stops its MCP child, racing taskkill /T on Windows.
+  await expect.poll(() => processAlive(originalPid), { timeout: 15_000 }).toBe(false);
+  f.open("c0");
   await expect.poll(() => f.roots().map((row) => row.status), { timeout: 30_000 }).toEqual(["failed", "completed"]);
   expect(f.roots().map((row) => [row.outcome, row.executions])).toEqual([["stalled", 1], ["done", 1]]);
   expect(await f.said(job, "AFTER-ANSWER-DONE")).toBe(1);
