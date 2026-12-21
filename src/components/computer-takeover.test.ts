@@ -88,6 +88,33 @@ describe("a provider desktop's own tab", () => {
 });
 
 describe("mounted desktop control renewal", () => {
+  it("keeps shared control despite an old panel snapshot and releases only its own lease on exit", async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response("{}")); vi.stubGlobal("fetch", fetch);
+    const request = vi.fn(async () => ({ held: true, owned: true }));
+    const check = vi.fn(async () => ({ held: true, owned: true }));
+    let control!: ReturnType<typeof useComputerTakeover>;
+    function Fixture() {
+      control = useComputerTakeover({ botId: "scout", threadId: "actual-thread", session: "fixture",
+        held: false, shared: true, request, check, viewerClose: "/viewer-close" });
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    let id: string | null;
+    try {
+      await act(async () => root.render(createElement(Fixture)));
+      await act(async () => { await control.take(); });
+      id = control.leaseId;
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(check).toHaveBeenCalledWith(id, expect.any(AbortSignal));
+      expect(control.here).toBe(true);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally { await act(async () => root.unmount()); }
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith("/api/bots/scout/computer/control?threadId=actual-thread", expect.objectContaining({
+      body: JSON.stringify({ action: "release", controlLeaseId: id }),
+    }));
+  });
+
   it("renews only its captured lease and leaves an expired hold without taking it again", async () => {
     const fetch = vi.fn().mockResolvedValue(new Response("{}")); vi.stubGlobal("fetch", fetch);
     let owned = true, control!: ReturnType<typeof useComputerTakeover>;

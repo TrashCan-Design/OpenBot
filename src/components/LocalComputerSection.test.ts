@@ -333,7 +333,8 @@ describe("Settings → Computers on an OMB Cloud home", () => {
   const cards = () => [...renderToStaticMarkup(createElement(LocalComputerSection)).matchAll(/<div class="text-\[16px\] font-semibold text-ink[^"]*">([^<]+)<\/div>/g)].map((match) => match[1]);
 
   it("sets up a Local VM on a desktop or self-hosted server", () => {
-    expect(cards()).toEqual(expect.arrayContaining(["Private desktops", "Setup"]));
+    expect(cards()).toContain("Private desktops");
+    expect(cards()).not.toContain("Setup");
   });
 
   it("shows no Local VM, and no steps to install one, where it cannot exist", () => {

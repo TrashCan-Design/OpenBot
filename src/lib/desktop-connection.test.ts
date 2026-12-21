@@ -141,3 +141,37 @@ describe("connecting to a desktop", () => {
     expect(sent).toEqual([0x61, 0xff0d, 0xff09, 0x0100041f]);
   });
 });
+
+it.each([false, true])("enables shared input and tracks activity only after a live frame (standalone %s)", async standalone => {
+  const screen = document.createElement("div"), canvas = document.createElement("canvas");
+  const draw = vi.fn(), context = { drawImage: draw };
+  Object.defineProperty(canvas, "getContext", { value: () => context });
+  screen.append(canvas);
+  const on = events(), controller = new AbortController();
+  const lease = "active-lease-0123456789";
+  const fetch = vi.fn(async (_path: string, _init?: RequestInit) => new Response(JSON.stringify({ shared: true, password: "test" })));
+  vi.stubGlobal("fetch", fetch);
+  const client = await connectDesktop(screen, "vps/scout", { signal: controller.signal, events: on, waitForFrame: !standalone,
+    botId: "scout", threadId: "thread", controlLeaseId: lease, renewLease: standalone });
+  fetch.mockClear();
+  const move = () => (standalone ? document : screen).dispatchEvent(new Event("pointermove", { bubbles: true }));
+  clients[0]!.emit("connect");
+  expect(client.viewOnly).toBe(true);
+  expect(on.connected).not.toHaveBeenCalled();
+  move();
+  expect(fetch).not.toHaveBeenCalled();
+  context.drawImage(canvas, 0, 0);
+  expect(context.drawImage).toBe(draw);
+  await vi.waitFor(() => expect(on.connected).toHaveBeenCalledOnce());
+  expect(client.viewOnly).toBe(!standalone);
+  client.viewOnly = false;
+  move(); move();
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(fetch).toHaveBeenCalledWith("/api/bots/scout/computer/control?threadId=thread", expect.objectContaining({
+    body: JSON.stringify({ action: "activity", controlLeaseId: lease }),
+  }));
+  controller.abort();
+  move();
+  expect(fetch).toHaveBeenCalledOnce();
+  client.disconnect();
+});

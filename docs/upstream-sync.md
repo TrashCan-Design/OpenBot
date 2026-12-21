@@ -97,3 +97,10 @@ Banned upstream features skipped per fork policy:
 - MausBot Relay tunnels (`serve --relay`, `#5353`, `#5357`).
 - External guest meeting bots (Google Meet / Teams / Jitsi).
 - Runtime engine binary auto-updates and vendor engine additions (ModelGo, Kiro).
+
+## Device link test — 21 December 2026 (UTC)
+
+Compared upstream `a227aaf37` with OpenBot `cbc237aee` for the Windows
+device link failure. Adapted the test split from `b400065ae`. The loopback
+WebSocket checks sign-in and address refusal. A separate test advances a
+mock clock past the opening deadline. Production timeouts are unchanged.

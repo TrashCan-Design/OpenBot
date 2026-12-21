@@ -285,7 +285,7 @@ export function profileDesktopViewers(deps: {
   held(key: string): boolean;
   owns(key: string, lease: string): boolean;
   threadExists(botId: string, threadId: string): boolean;
-  shared: { allows(alias: string, session: string): boolean; owns(alias: string, lease: string): boolean; touchCurrent(alias: string): void };
+  shared: { allows(alias: string, session: string): boolean; owns(alias: string, lease: string): boolean; touchCurrent(alias: string): void; beginViewer(alias: string): (() => void) | void };
 }) {
   const usesVpsFor = (bot: BotRecord | null | undefined, threadId?: string) =>
     Boolean(bot && effectiveSurface(deps.config, bot, threadId) === "cloud" && bot.cloudBackend === "vps");
@@ -293,7 +293,10 @@ export function profileDesktopViewers(deps: {
     !nativeProfileForBot(deps.config, bot) && usesVpsFor(bot, threadId) && bot.vpsDesktopMode === "shared" ? vpsSshAliasForBot(deps.config, bot) : null;
   return {
     requiresLease(id: string): boolean {
-      if (id.startsWith("vps/")) return Boolean(nativeProfileForBot(deps.config, deps.bot(id.slice(4))));
+      if (id.startsWith("vps/")) {
+        const bot = deps.bot(id.slice(4));
+        return Boolean(bot && (nativeProfileForBot(deps.config, bot) || sharedAlias(bot)));
+      }
       return deps.targets().some(target => viewerTargetId(target) === id && deps.config.browserProfiles?.some(profile => {
         const scoped = profileDesktop(deps.config, deps.dataDir, { id: "profile-viewer", browserProfile: profile.id });
         return scoped?.target.key === target.key;
@@ -316,7 +319,13 @@ export function profileDesktopViewers(deps: {
           current(); const connection = await vpsDesktopConnection(owner, current);
           if (!connection) throw Object.assign(new Error("VPS viewer is not open"), { status: 409 });
           const shared = sharedAlias(bot!, threadId);
-          return shared ? { ...connection, touch: () => deps.shared.touchCurrent(shared), live: () => connection.live() && deps.held(key) } : connection;
+          return shared ? { ...connection, shared: true, retain: () => {
+            const detach = deps.shared.beginViewer(shared);
+            try {
+              const release = connection.retain();
+              return () => { try { release(); } finally { detach?.(); } };
+            } catch (error) { detach?.(); throw error; }
+          }, touch: () => deps.shared.touchCurrent(shared), live: () => connection.live() && deps.held(key) } : connection;
         } };
       }
       const target = deps.targets().find(target => viewerTargetId(target) === id);

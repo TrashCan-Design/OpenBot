@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SharedVpsStatusLine } from "./SharedVpsDesktopControls";
+import { SharedVpsRecoverySettings, SharedVpsStatusLine } from "./SharedVpsDesktopControls";
 import { useComputerTakeover } from "./computer-takeover";
 import { api } from "@/state/store";
 const state = vi.hoisted(() => ({ api: vi.fn() }));
@@ -18,7 +18,9 @@ function render(recovering = false) {
     const path = "/api/bots/alpha/computer/control";
     const request = (action: string, id?: string, signal?: AbortSignal) => api(path, { method: "POST", body: JSON.stringify({ action, controlLeaseId: id }), signal });
     const takeover = useComputerTakeover({ botId: "alpha", session: "test", held: true, shared: true, viewerClose: null, request, check: (id, signal) => request("check", id, signal) });
-    return createElement(SharedVpsStatusLine, { ...props, control: { owned: takeover.here, pending: takeover.waiting, position: takeover.queuePosition, take: () => { void takeover.take(); }, release: () => { void takeover.handBack(); }, cancel: takeover.leave } });
+    return createElement("div", { "data-paused": takeover.uncertain },
+      createElement(SharedVpsStatusLine, { ...props, control: { owned: takeover.here, pending: takeover.waiting, position: takeover.queuePosition } }),
+      createElement("button", { onClick: takeover.waiting ? takeover.leave : () => void takeover.take() }, takeover.waiting ? "Cancel request" : "Take control"));
   }
   const draw = () => act(() => { flushSync(() => root!.render(createElement(Panel))); });
   draw(); return { props, draw };
@@ -34,7 +36,7 @@ describe("shared desktop control cancellation", () => {
     click("Cancel request"); expect(take.signal.aborted).toBe(true);
     grant({ held: true, owned: true });
     await vi.waitFor(() => expect(requests("release").length).toBeGreaterThan(0));
-    expect(container.textContent).toContain("Input is off");
+    expect(container.textContent).not.toContain("You have control");
     expect(requests("release").every(([, init]) => JSON.parse(init.body).controlLeaseId === JSON.parse(take.body).controlLeaseId)).toBe(true);
   });
   it("aborts a queued request when the panel unmounts and releases its exact lease", async () => {
@@ -48,9 +50,9 @@ describe("shared desktop control cancellation", () => {
     vi.useFakeTimers();
     state.api.mockImplementation(async (_path, init) => JSON.parse(init.body).action === "take" ? { held: true, owned: true } : { held: false, owned: false });
     render(); click("Take control"); await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-    expect(container.textContent).toContain("Input is on");
+    expect(container.textContent).toContain("You have control");
     await act(async () => { await vi.advanceTimersByTimeAsync(5_001); });
-    expect(container.textContent).toContain("Input is off");
+    expect(container.textContent).not.toContain("You have control");
     expect(container.textContent).not.toContain("You have control");
   });
   it("keeps status and queue without a second preview or screenshot request", () => {
@@ -79,61 +81,62 @@ describe("shared desktop control cancellation", () => {
     await act(async () => { finish({ ready: true }); await Promise.resolve(); });
     expect(props.onStatus).not.toHaveBeenCalled();
   });
-  it("offers confirmed stop without promising a restart on an outdated desktop", async () => {
-    const { props, draw } = render(true);
-    props.ready = false; props.outdated = true; draw();
-    expect(container.textContent).toContain("Recovery required");
-    expect(container.textContent).not.toContain("reconnect");
-    click("Stop");
-    expect(state.api).not.toHaveBeenCalled();
-    act(() => container.querySelector("input")!.click());
-    click("Stop");
-    await act(async () => { await Promise.resolve(); });
-    expect(state.api.mock.calls[0]?.[0]).toBe("/api/bots/alpha/computer/recover");
-    expect(JSON.parse(state.api.mock.calls[0]?.[1].body)).toEqual({ confirmStop: true });
+  it("never shows recovery controls on the Screen panel", () => {
+    render(true);
+    expect(container.querySelector("input")).toBeNull();
+    expect(container.textContent).not.toContain("Reset desktop");
   });
 
-  it("explains an unconfirmed viewer disconnect without starting recovery", () => {
-    const { props, draw } = render(true);
-    Object.assign(props.desktop, { recoveryCause: "viewer", controller: null });
-    draw();
-    expect(container.textContent).toContain("previous viewer disconnected");
-    expect(container.textContent).not.toContain("Take control");
-    click("Stop and reconnect desktop");
-    expect(state.api).not.toHaveBeenCalled();
-  });
-
-  it("waits past thirty seconds for a confirmed reconnect and skips polling until it finishes", async () => {
+  it.each([false, true])("requires confirmation in Settings and never retakes control (outdated %s)", async outdated => {
     vi.useFakeTimers();
     let finish!: () => void;
-    state.api.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
-    const { props } = render(true);
+    state.api.mockResolvedValueOnce({ sharedDesktop: { mode: "shared", recovering: true, needsRecovery: true, recoveryCause: "viewer" }, managed: true, imageMatches: !outdated })
+      .mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; })).mockResolvedValue({ sharedDesktop: { mode: "shared", recovering: false } });
+    container = document.createElement("div"); root = createRoot(container);
+    await act(async () => { root!.render(createElement(SharedVpsRecoverySettings, { botId: "alpha" })); });
+    expect(container.textContent).toContain("previous viewer");
+    const action = outdated ? "Stop" : "Reset desktop";
+    click(action);
+    expect(state.api).toHaveBeenCalledTimes(1);
     act(() => container.querySelector("input")!.click());
-    click("Stop and reconnect desktop");
+    click(action);
     await act(async () => { await vi.advanceTimersByTimeAsync(65_000); });
-    expect(state.api.mock.calls[0]![1].signal.aborted).toBe(false);
-    expect(props.refresh).not.toHaveBeenCalled();
+    expect(state.api.mock.calls[1]![0]).toBe("/api/bots/alpha/computer/recover");
+    expect(JSON.parse(state.api.mock.calls[1]![1].body)).toEqual({ confirmStop: true });
+    expect(state.api.mock.calls[1]![1].signal.aborted).toBe(false);
     await act(async () => { finish(); await vi.advanceTimersByTimeAsync(0); });
-    expect(props.onStatus).toHaveBeenCalledWith({ ready: true });
+    expect(container.textContent).toBe("");
     expect(requests("take")).toHaveLength(0);
   });
 
-  it("aborts recovery on a conversation change and never refreshes the replacement", async () => {
+  it("aborts a pending settings check on a target change", async () => {
     let finish!: (value: unknown) => void;
-    state.api.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
-    const { props, draw } = render(true);
-    act(() => container.querySelector("input")!.click());
-    click("Stop and reconnect desktop");
-    await act(async () => { await Promise.resolve(); });
+    state.api.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValue({});
+    container = document.createElement("div"); root = createRoot(container);
+    const draw = async (botId: string) => act(async () => { root!.render(createElement(SharedVpsRecoverySettings, { botId })); });
+    await draw("one");
     const signal = state.api.mock.calls[0]![1].signal as AbortSignal;
-    props.botId = "replacement"; draw();
+    await draw("two");
     expect(signal.aborted).toBe(true);
-    await act(async () => { finish({ ready: true }); });
-    expect(props.refresh).not.toHaveBeenCalled();
-    expect(props.onStatus).not.toHaveBeenCalled();
+    await act(async () => { finish({ sharedDesktop: { mode: "shared", recovering: true } }); });
+    expect(container.textContent).toBe("");
   });
 
-  it("bounds a stalled ownership check and removes input authority", async () => {
+  it("restores input after a transient error without releasing or retaking", async () => {
+    vi.useFakeTimers();
+    state.api.mockResolvedValue({ held: true, owned: true });
+    render(); click("Take control");
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    state.api.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(container.firstElementChild?.getAttribute("data-paused")).toBe("true");
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(container.firstElementChild?.getAttribute("data-paused")).toBe("false");
+    expect(requests("take")).toHaveLength(1);
+    expect(requests("release")).toHaveLength(0);
+  });
+
+  it("pauses on one missed ownership check and relinquishes control on a second", async () => {
     vi.useFakeTimers();
     state.api.mockImplementation(async (_path, init) => {
       const action = JSON.parse(init.body).action;
@@ -142,12 +145,15 @@ describe("shared desktop control cancellation", () => {
     render(); click("Take control");
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-    expect(container.textContent).toContain("Input is on");
+    expect(container.textContent).toContain("You have control");
     const signal = requests("check")[0]![1].signal as AbortSignal;
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(signal.aborted).toBe(true);
-    expect(container.textContent).toContain("Input is off");
-    expect(requests("check")).toHaveLength(1);
+    expect(container.firstElementChild?.getAttribute("data-paused")).toBe("true");
+    expect(requests("release")).toHaveLength(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_001); });
+    expect(container.textContent).not.toContain("You have control");
+    expect(requests("release")).toHaveLength(1);
   });
 
 });

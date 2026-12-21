@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 
 import { launchVerificationServer, runControlOmb, verificationServerArgs, verificationServerEnvironment } from "../scripts/control-omb.ts";
+import { processAlive } from "./browser-processes.ts";
 import { createControlClient } from "./control-client.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
@@ -496,17 +497,15 @@ itHost("T7 queues a root on the computer seat at the wait ceiling and continues 
     writeFileSync(finishFile, "finish");
     await until(() => taskOf(holder.id, held.threadId), (task) => task?.busy === false);
     const continued = await until(() => roots().find((row) => row.id === root.id), (row) => row?.status === "completed", 45_000);
-    expect(continued).toMatchObject({ status: "completed", outcome: "done", executions: 2 });
+    expect(continued).toMatchObject({ status: "completed", outcome: "done", executions: 2, result: expect.stringContaining(SEAT_FREE) });
     expect(eventsOf(root.id)).toEqual(expect.arrayContaining(["started", "continued", "started", "settled"]));
     const continued2 = await until(() => roots().find((row) => row.id === root2.id), (row) => row?.status === "completed", 45_000);
-    expect(continued2).toMatchObject({ status: "completed", outcome: "done" });
+    expect(continued2).toMatchObject({ status: "completed", outcome: "done", result: expect.stringContaining(SEAT_FREE) });
     const events = readRuntimeDb(data).events;
     const secondStart = (id: string) => events.findIndex((event, index) => event.assignmentId === id && event.kind === "started"
       && events.slice(0, index).some((prior) => prior.assignmentId === id && prior.kind === "started"));
     expect(secondStart(root.id)).toBeGreaterThan(-1);
     expect(secondStart(root.id)).toBeLessThan(secondStart(root2.id));
-    const resumed = await dumpFor(second.id);
-    expect(JSON.stringify(resumed.prompt)).toContain(SEAT_FREE);
     const after = (await api("GET", `/api/threads/${wait.threadId}/messages?limit=100`)).body.messages as any[];
     expect(after.filter((message) => chipText(message).includes("Parked — it continues automatically")).length).toBe(1);
     await until(() => taskOf(waiter.id, wait.threadId), (task) => task?.busy === false && task.activity === "idle");
@@ -754,6 +753,7 @@ type StallFixture = {
 
 const stallOverCards = async (f: StallFixture, job: string, ids: string[]) => {
   const originalPid = f.enginePid();
+  expect(processAlive(originalPid)).toBe(true);
   const marker = join(f.dataDir, "stall-turns");
   writeFileSync(marker, "now");
   try { await expect.poll(() => f.roots()[0]?.status, { timeout: 20_000 }).not.toBe("running"); } finally { rmSync(marker, { force: true }); }
@@ -767,9 +767,11 @@ const stallOverCards = async (f: StallFixture, job: string, ids: string[]) => {
 };
 
 const answerStartsNothing = async (f: StallFixture, job: string, originalPid: number) => {
-  f.open("c0");
   f.script(f.clive.id, { key: "C-AFTER", match: ["AFTER-ANSWER"], reply: "AFTER-ANSWER-DONE: hello back." });
   await f.say(f.clive.id, job, "AFTER-ANSWER: hello after the card was answered.");
+  // Releasing the live fake engine also stops its MCP child, racing taskkill /T on Windows.
+  await expect.poll(() => processAlive(originalPid), { timeout: 15_000 }).toBe(false);
+  f.open("c0");
   await expect.poll(() => f.roots().map((row) => row.status), { timeout: 30_000 }).toEqual(["failed", "completed"]);
   expect(f.roots().map((row) => [row.outcome, row.executions])).toEqual([["stalled", 1], ["done", 1]]);
   expect(await f.said(job, "AFTER-ANSWER-DONE")).toBe(1);

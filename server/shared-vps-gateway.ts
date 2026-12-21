@@ -28,7 +28,7 @@ const statusTool = {
   description: "Read the shared desktop input lock, queue and recovery steps without claiming control or capturing the screen.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
 };
-const recoveryHelp = "Shared desktop input is paused. Ask the person to open Screen, stop any active bot turn, and confirm Stop and reconnect desktop if it is safe to lose unsaved work. Do not retry the previous action.";
+const recoveryHelp = "Shared desktop input is paused. Ask the person to stop any active bot turn and confirm Reset desktop in Settings → Bot desktops if it is safe to lose unsaved work. Do not retry the previous action.";
 const recoveryReasons = {
   viewer: "viewer disconnect not confirmed",
   action: "desktop action not confirmed",
@@ -44,7 +44,7 @@ export class SharedVpsGateway {
   private readonly captures = new Map<string, Promise<Frame>>();
   private readonly cached = new Map<string, Frame>();
   private readonly recovery = new Set<string>();
-  private readonly writing = new Set<string>();
+  private readonly writing = new Map<string, string>();
   private activeCalls = 0;
   private readers = 0;
   private closed = false;
@@ -61,9 +61,9 @@ export class SharedVpsGateway {
   }
 
   private key(target: SharedVpsTarget): string { return JSON.stringify([target.alias, target.container]); }
-  private connection(target: SharedVpsTarget, observing = false): Connection {
+  private connection(target: SharedVpsTarget, observing = false, discovery = false): Connection {
     if (this.closed) throw new Error("Shared desktop gateway is stopping");
-    const key = this.key(target) + (observing ? ":observe" : ":control");
+    const key = this.key(target) + (observing ? ":observe" : discovery ? ":discovery" : ":control");
     const found = this.connections.get(key);
     if (found && !found.backend.isClosed?.()) { this.touch(target, found); return found; }
     if (found) void this.retire(target, found);
@@ -183,11 +183,12 @@ export class SharedVpsGateway {
     if (this.recovery.has(target.alias) || this.seat.recovering(target.alias)) return failure(this.inputStatus(target.alias).reason ?? recoveryHelp);
     if (this.activeCalls >= 32) return failure("Too many shared desktop requests. Retry after current work settles.");
     this.activeCalls += 1;
-    let writing = false;
+    let writing: string | undefined;
+    const discovery = DESKTOP_DISCOVERY.has(name);
     try {
       await caller.claim();
       if (!caller.active()) throw new Error("This bot turn ended");
-      const entry = this.connection(target);
+      const entry = this.connection(target, false, discovery);
       const tools = await entry.tools;
       if (!caller.active()) throw new Error("This bot turn ended");
       const openBrowser = name === desktopBrowserTool.name && target.openBrowser;
@@ -203,14 +204,24 @@ export class SharedVpsGateway {
       const id = randomUUID();
       const admitted = this.seat.admit(target.alias, caller.owner, id, target.container, DESKTOP_DISCOVERY.has(name) ? "discovery" : "mutation");
       if (admitted !== "ok") return failure(admitted === "stale" ? SHARED_FRESH_OBSERVATION : "The shared desktop is recovering.");
-      this.writing.add(target.alias); writing = true;
+      writing = id;
+      this.writing.set(target.alias, id);
+      const interrupt = discovery ? this.seat.discoverySignal(target.alias, caller.owner, id) : undefined;
+      interrupt?.addEventListener("abort", () => {
+        if (this.writing.get(target.alias) === id) this.writing.delete(target.alias);
+        void this.retire(target, entry);
+      }, { once: true });
       let result: unknown;
       try {
+        const timeout = discovery ? 15_000 : 105_000;
+        const deadline = AbortSignal.timeout(timeout);
+        const signal = interrupt ? AbortSignal.any([interrupt, deadline]) : deadline;
         result = openBrowser
-          ? await openBrowser(() => caller.active() && this.seat.currentOwner(target.alias) === caller.owner && !this.seat.recovering(target.alias))
-          : await entry.backend.call("tools/call", { name, arguments: args }, AbortSignal.timeout(300_000), 300_000);
+          ? await openBrowser(() => caller.active() && !deadline.aborted && !this.seat.requested(target.alias) && this.seat.currentOwner(target.alias) === caller.owner && !this.seat.recovering(target.alias))
+          : await entry.backend.call("tools/call", { name, arguments: args }, signal, timeout);
+        if (interrupt?.aborted) return failure("Desktop discovery interrupted by handover. Refresh desktop state before continuing.");
         if (!object(result) || !Array.isArray(result.content)) throw new Error("Invalid desktop action result");
-        this.seat.finish(target.alias, caller.owner, id);
+        this.seat.finish(target.alias, caller.owner, id, result.isError ? undefined : name);
         this.cached.delete(this.key(target));
         this.captures.delete(this.key(target));
       } catch (error) {
@@ -225,7 +236,7 @@ export class SharedVpsGateway {
       }
       if (!caller.active()) throw new Error("This bot turn ended after its action completed");
       return result;
-    } finally { this.activeCalls -= 1; if (writing) this.writing.delete(target.alias); }
+    } finally { this.activeCalls -= 1; if (writing && this.writing.get(target.alias) === writing) this.writing.delete(target.alias); }
   }
   async recover(target: SharedVpsTarget, stopAndStart: () => Promise<void>): Promise<void> {
     if (this.recovery.has(target.alias)) throw new Error("Recovery is already running");

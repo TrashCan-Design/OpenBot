@@ -788,9 +788,9 @@ export function Composer({
             data-composer-backdrop
             className={cn("pointer-events-none absolute -left-5 -right-5 bg-app", advanced ? "-bottom-3 top-1/2" : cn("top-0", simpleDock ? "-bottom-4" : "-bottom-3"))}
           />
-        <div ref={shellRef} data-tour="composer" data-multiline={multiline ? "" : undefined} className={cn("@container/composer relative z-[1]", singleRow ? "flex items-end gap-2" : simpleDock ? cn(SIMPLE_COMPOSER, multiline ? "rounded-[18px]" : "rounded-[22px]") : cn("rounded-2xl px-2 py-1.5", ELEVATED_FLOAT))}>
+        <div ref={shellRef} data-tour="composer" data-multiline={multiline ? "" : undefined} className={cn("@container/composer relative z-[1]", singleRow && "flex items-end gap-2")}>
         {singleRow && !locked && (
-          <div className="flex shrink-0 items-center">
+          <div className={cn("flex h-11 shrink-0 items-center rounded-full px-1.5", ELEVATED_FLOAT)}>
             <PhonePlus
               onAttach={() => fileInput.current?.click()}
               goal={goal}
@@ -806,9 +806,9 @@ export function Composer({
             />
           </div>
         )}
-        <div className={singleRow ? cn("min-w-0 flex-1 rounded-[26px] px-3 py-1.5", ELEVATED_FLOAT) : "contents"}>
+        <div className={singleRow ? "min-w-0 flex-1" : "contents"}>
         {replyTo && <ComposerReplyStrip message={replyTo} fallbackName={bot?.name} onClear={onClearReply} />}
-        <div data-composer-row className={cn("flex items-end", simpleDock ? "gap-1.5" : "gap-1", !singleRow && !simpleDock && "@max-[30rem]/composer:flex-wrap")}>
+        <div data-composer-row className={cn("flex items-end gap-2", !singleRow && !simpleDock && "@max-[30rem]/composer:flex-wrap")}>
           <input
             ref={fileInput}
             type="file"
@@ -821,7 +821,7 @@ export function Composer({
             }}
           />
           {!locked && !singleRow && (
-            <div data-composer-tools className={cn("flex shrink-0 self-end items-center gap-1", simpleDock ? "h-7" : "h-8")}>
+            <div data-composer-tools className={cn("flex h-11 shrink-0 self-end items-center gap-1 rounded-2xl px-1.5", ELEVATED_FLOAT)}>
               {simpleDock && <ComposerPlusMenu onAttach={() => fileInput.current?.click()} goal={goal} teach={canLearn ? teachTask : undefined} />}
               {advanced && <button
                 type="button"
@@ -848,7 +848,7 @@ export function Composer({
             </div>
           )}
           <MentionTextarea
-          wrapperClassName={singleRow || simpleDock ? undefined : "@max-[30rem]/composer:order-first @max-[30rem]/composer:basis-full"}
+          wrapperClassName={cn(simpleDock ? cn(SIMPLE_COMPOSER, multiline ? "rounded-[18px]" : "rounded-[22px]") : cn("rounded-2xl", ELEVATED_FLOAT), advanced && !singleRow && "@max-[30rem]/composer:order-first @max-[30rem]/composer:basis-full")}
           inputRef={inputRef}
           peers={[...(group ? members ?? [] : state.bots.filter((member) => member.id !== bot?.id)), ...teammates.peers]}
           everyone={Boolean(group && !group.dm)}
@@ -942,11 +942,11 @@ export function Composer({
           aria-label={t("composer.placeholder.bot", { name: group ? group.name : (bot?.name ?? "") })}
             className={cn(
               "block max-h-[9rem] w-full resize-none overflow-y-auto bg-transparent placeholder:text-ink-tertiary focus:outline-none",
-              !simpleDock && "px-1 text-[15px]",
-              simpleDock ? "min-h-7 px-0.5 py-1 text-[14px] leading-5" : "min-h-6 py-1 leading-6",
+              "min-h-11 px-3",
+              simpleDock ? "py-3 text-[14px] leading-5" : "py-2.5 text-[15px] leading-6",
             )}
           />
-          <div data-composer-actions className={cn("flex shrink-0 self-end items-center", simpleDock ? "h-7 gap-2" : "h-8 gap-1", !singleRow && !simpleDock && "@max-[30rem]/composer:ml-auto")}>
+          <div data-composer-actions className={cn("flex h-11 shrink-0 self-end items-center rounded-2xl px-1.5", ELEVATED_FLOAT, simpleDock ? "gap-2" : "gap-1", !singleRow && !simpleDock && "@max-[30rem]/composer:ml-auto")}>
           {(simpleDock ? stoppable : busy) && !locked && (
           <button
             onClick={interruptTurn}
@@ -982,21 +982,20 @@ export function Composer({
         )}
         {callShown && bot && !group && <CallButton bot={bot} placement="composer" fill={advanced || singleRow ? undefined : slot.fill} ink={slot.ink} inverse={singleRow} />}
         {callShown && group && !advanced && <GroupCallButton group={group} members={members ?? []} placement="composer" fill={slot.fill} ink={slot.ink} />}
-        {advanced && !singleRow && !locked && !hasContent && <span aria-hidden="true" className="size-8 shrink-0" />}
-        {hasContent && !locked && (
+        {!locked && (
           <button
             onClick={send}
-            disabled={attachmentPending}
+            disabled={!hasContent || attachmentPending}
             aria-label={sendNames.label}
             title={sendNames.title}
-            style={busy && !canSteer ? undefined : slot.button.style}
+            style={!hasContent || busy && !canSteer ? undefined : slot.button.style}
             className={cn(
               "flex shrink-0 items-center justify-center rounded-full disabled:cursor-default",
               simpleDock ? "size-7 animate-[slot-fade-in_120ms_ease-out]" : "size-8",
-              busy && !canSteer ? "bg-raised text-ink-secondary hover:bg-raised-hover" : slot.button.className,
+              !hasContent ? "bg-control text-ink-tertiary" : busy && !canSteer ? "bg-raised text-ink-secondary hover:bg-raised-hover" : slot.button.className,
             )}
           >
-            {busy && !canSteer ? <Clock size={simpleDock ? 14 : 15} /> : <ArrowUp size={16} strokeWidth={1.75} absoluteStrokeWidth />}
+            {hasContent && busy && !canSteer ? <Clock size={simpleDock ? 14 : 15} /> : <ArrowUp size={16} strokeWidth={1.75} absoluteStrokeWidth />}
           </button>
           )}
           </div>

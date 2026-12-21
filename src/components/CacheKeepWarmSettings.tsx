@@ -37,7 +37,7 @@ export function CacheKeepWarmSettings() {
   const windows: number[] = KEEP_WARM_WINDOWS.includes(current.windowMinutes as typeof KEEP_WARM_WINDOWS[number])
     ? [...KEEP_WARM_WINDOWS] : [...KEEP_WARM_WINDOWS, current.windowMinutes].sort((a, b) => a - b);
   return (
-    <Card title={t("settings.keepWarm.title")} subtitle={t("settings.keepWarm.subtitle")}>
+    <Card title={t("settings.keepWarm.title")}>
       <div className="mt-3 flex items-center justify-between gap-4">
         <label htmlFor="cache-keepwarm-enabled" className="text-[13px] font-medium text-ink">{t("settings.keepWarm.enable")}</label>
         <Switch id="cache-keepwarm-enabled" checked={current.enabled} disabled={saving}

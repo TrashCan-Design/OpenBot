@@ -797,7 +797,7 @@
   "settings.section.appearance": "外觀",
   "settings.section.experimental": "實驗性功能",
   "settings.section.connections": "API 金鑰",
-  "settings.section.decisionModel": "判斷與擷取",
+  "settings.section.decisionModel": "擷取",
   "settings.section.engines": "模型供應商",
   "settings.section.companion": "遠端存取",
   "settings.section.computer": "機器人桌面",

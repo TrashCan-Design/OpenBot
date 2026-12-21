@@ -465,7 +465,7 @@
   "cloudWelcome.bring.freshChief": "Commencez avec votre assistant. Il fait appel à des spécialistes quand une tâche en a besoin.",
   "settings.section.experimental": "Expérimental",
   "settings.section.connections": "Clés API",
-  "settings.section.decisionModel": "Décisions et extraction",
+  "settings.section.decisionModel": "Extraction",
   "settings.section.engines": "Fournisseurs de modèles",
   "settings.section.companion": "Accès à distance",
   "settings.section.computer": "Bureaux des bots",

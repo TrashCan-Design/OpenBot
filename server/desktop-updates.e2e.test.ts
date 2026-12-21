@@ -2,11 +2,13 @@
 // docker standing in for a VPS: a bot's old desktop is never swapped for the person's own computer, an old Local VM updates
 // itself while nothing uses it and keeps its sign-ins, and a turn that needs that desktop waits for it.
 import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import WebSocket from "ws";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { HOST_WHILE_UPDATING, LOCAL_VM_UPDATING, LOCAL_VM_UPDATING_PROBLEM, VPS_OUTDATED_HINT } from "./desktop-updates.ts";
@@ -21,10 +23,11 @@ const OLD_DESKTOP = { containers: ["shared"], outdated: ["shared"], imageMissing
 // Two VPS hosts that answer like Docker over SSH: neither has the image for this release, old-vps holds a bot's container on
 // the previous one and new-vps none. The sealed server gives its children no system folder on PATH, and sed lives there.
 const FAKE_DOCKER = `#!/bin/sh
-PATH="/usr/bin:/bin:$PATH"
-printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
+PATH="$PATH:/usr/bin:/bin"
+FAKE_DOCKER_DIR=\${0%/*}
+printf '%s\\n' "$*" >> "$FAKE_DOCKER_DIR/docker.log"
 case "$*" in
-  "-H ssh://shared-fixture "*) shift 2; exec "$FAKE_NODE" "$FAKE_DOCKER_ROOT/server/testing/shared-vps-docker.ts" "$@" ;;
+  "-H ssh://shared-fixture "*) shift 2; FAKE_SHARED_VPS_STATE="$FAKE_DOCKER_DIR/shared-vps.json" exec node server/testing/shared-vps-docker.ts "$@" ;;
   *" image inspect "*) echo "Error response from daemon: No such image: openmausbot" >&2; exit 1 ;;
   *" container ls "*) ;;
   "-H ssh://old-vps inspect "*) for arg in "$@"; do name="$arg"; done; sed "s|__NAME__|$name|g" "$FAKE_DOCKER_DIR/vps-container.json" ;;
@@ -111,8 +114,7 @@ describe.skipIf(process.platform === "win32")("a bot's old desktop after an app 
         TEMP: home, TMP: home, TMPDIR: home,
         OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1), OMB_STATIC_DIR: join(home, "static"), OMB_TEST_VM_STATE: stateFile,
         OMB_TEST_DESKTOP_CUA_CONNECTION: join(home, "user-data", "cua-connection.json"), OMB_EXTRA_PATH: fakeBin,
-        FAKE_DOCKER_DIR: fakeBin, FAKE_DOCKER_LOG: join(fakeBin, "docker.log"), OMB_TEST_SEALED_PATH: "1",
-        FAKE_NODE: process.execPath, FAKE_DOCKER_ROOT: ROOT, FAKE_SHARED_VPS_STATE: join(fakeBin, "shared-vps.json"),
+        OMB_TEST_SEALED_PATH: "1",
       }, stdio: ["ignore", "pipe", "pipe"],
     });
     child = proc;
@@ -343,11 +345,20 @@ describe.skipIf(process.platform === "win32")("a bot's old desktop after an app 
     await apiOk("PATCH", `/api/bots/${bot.id}`, { cloudBackend: "vps", vpsDesktopMode: "shared", computer: "cloud" });
     const path = `/api/bots/${bot.id}/computer`;
     const take = (controlLeaseId: string) => api("POST", `${path}/control`, { action: "take", controlLeaseId });
+    const attach = async (controlLeaseId: string) => {
+      const { socketPath } = await apiOk("POST", `${path}/join?controlLeaseId=${controlLeaseId}`, {});
+      const viewer = new WebSocket(`${base.replace(/^http/, "ws")}/${socketPath}`, { handshakeTimeout: 10_000 });
+      await once(viewer, "open");
+      expect(operations()).toMatchObject([{ owner: `shared-vps-person:shared-fixture:loopback:${controlLeaseId}`, target: "" }]);
+      return viewer;
+    };
     const first = "1".repeat(36), second = "2".repeat(36);
     expect((await take(first)).body).toMatchObject({ owned: true });
-    expect(operations()).toMatchObject([{ owner: `shared-vps-person:shared-fixture:loopback:${first}`, target: "" }]);
-    await waitForExit(child!, { signal: "SIGKILL" });
+    expect(existsSync(journal)).toBe(false);
+    const interrupted = await attach(first);
+    await Promise.all([once(interrupted, "close", { signal: AbortSignal.timeout(10_000) }), waitForExit(child!, { signal: "SIGKILL" })]);
     child = null;
+    expect(operations()).toHaveLength(1);
     await start();
     const status = await apiOk("GET", path);
     expect(status.sharedDesktop).toMatchObject({ controller: null, recovering: true, needsRecovery: true, recoveryCause: "viewer" });
@@ -359,7 +370,9 @@ describe.skipIf(process.platform === "win32")("a bot's old desktop after an app 
     expect(operations()).toEqual([]);
     expect(await apiOk("GET", path)).toMatchObject({ ready: true, container_id: id, sharedDesktop: { recovering: false } });
     expect((await take(second)).body).toMatchObject({ owned: true });
-    await stop();
+    expect(operations()).toEqual([]);
+    const clean = await attach(second);
+    await Promise.all([once(clean, "close", { signal: AbortSignal.timeout(10_000) }), stop()]);
     expect(operations()).toEqual([]);
     const log = readFileSync(join(fakeBin, "docker.log"), "utf8").split("\n");
     expect(log.filter(line => /^-H ssh:\/\/shared-fixture (rm|run|stop|start) /.test(line))).toEqual([

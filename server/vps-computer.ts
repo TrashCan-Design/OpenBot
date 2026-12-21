@@ -29,10 +29,11 @@ import { DATA_DIR, isValidSshAlias, vpsSshAlias, type AppConfig } from "./config
 import { augmentedPath } from "./env-path.ts";
 import { sharedVpsOwnerId } from "./shared-vps.ts";
 
+import { VpsViewerTransport, viewerEnvironment } from "./vps-viewer-transport.ts";
 import { prepareVpsSsh, type VpsSshSetup } from "./vps-ssh.ts";
 import { loadEnvironmentId } from "./environment.ts";
 import { SPAWNED_PROXIES } from "./proxy-paths.ts";
-import { privateDockerIpv4, runVpsCommand, openVpsDesktopBridge, openVpsExecStream, type VpsDesktopBridge, type VpsPrivateStream } from "./vps-tunnel.ts";
+import { privateDockerIpv4, runVpsCommand, openVpsDesktopBridge, type VpsDesktopBridge, type VpsPrivateStream } from "./vps-tunnel.ts";
 import { prepareVpsBrowserProfile, vpsBrowserProfileMount } from "./vps-browser-profile.ts";
 export { vpsSshTunnelArgs } from "./vps-tunnel.ts";
 
@@ -73,8 +74,8 @@ function snapshotVpsConfig(cfg: AppConfig): AppConfig {
   return sshAlias ? { vps: { sshAlias, ...(cfg.vps?.browserDataDir ? { browserDataDir: cfg.vps.browserDataDir } : {}) }, ...(cfg.browserEngine?.engine ? { browserEngine: { engine: cfg.browserEngine.engine } } : {}) } : {};
 }
 
-export function vpsLifecycleBusy(): boolean {
-  return lifecycleLocks.size > 0;
+export function vpsLifecycleBusy(alias?: string): boolean {
+  return alias ? lifecycleLocks.has(`${alias}:${vpsContainerName(sharedVpsOwnerId(alias))}`) : lifecycleLocks.size > 0;
 }
 const LOCK_ACQUIRE_TIMEOUT_MS = 5_000;
 const STATUS_CACHE_TTL_MS = 10_000;
@@ -86,7 +87,7 @@ const SCREENSHOT_CLEANUP_BUDGET_MS = 10_000;
 const PREPARATION_LOCK_TIMEOUT_MS = SCREENSHOT_BUDGET_MS + LOCK_ACQUIRE_TIMEOUT_MS;
 type VpsScreenshot = { png: string; format: "png" | "jpeg" };
 const pendingScreenshots = new Map<string, Promise<VpsScreenshot>>();
-const viewerConnections = new Map<string, { privateIp: string; password: string }>();
+const viewerConnections = new WeakMap<VpsComputerStatus, { privateIp: string; password: string }>();
 const REMOTE_VIEWER_GRACE_MS = 30_000;
 const NATIVE_VIEWER_LIFETIME_MS = 8 * 60 * 60_000;
 interface DesktopTunnel {
@@ -94,6 +95,7 @@ interface DesktopTunnel {
   joinUrl: string; expiry: ReturnType<typeof setTimeout>; viewers: number; localViewer: boolean;
   endpoints: Set<VpsDesktopBridge>; open(current: () => void): Promise<VpsPrivateStream>;
 }
+const transport = new VpsViewerTransport();
 const desktopTunnels = new Map<string, DesktopTunnel>();
 const closingDesktopTunnels = new Map<VpsDesktopBridge, string>();
 const closingDesktopTasks = new Map<VpsDesktopBridge, Promise<void>>();
@@ -105,6 +107,7 @@ function retireDesktopBridge(bridge: VpsDesktopBridge, botId: string): Promise<v
 }
 
 function invalidateVpsStatus(key: string): void {
+  transport.discard(key);
   statusCache.delete(key);
   // An inspection begun before a mutation must not be joined or republish its result after it.
   pendingStatuses.delete(key);
@@ -223,6 +226,7 @@ export function closeVpsDesktopTunnel(botId: string) {
 }
 
 export async function closeAllVpsDesktopTunnels(targetId?: string): Promise<void> {
+  if (!targetId) transport.discard();
   for (const botId of desktopTunnels.keys()) if (targetId === undefined || targetId === botId) stopDesktopTunnel(botId);
   const pending = [...closingDesktopTunnels].filter(([, id]) => targetId === undefined || id === targetId);
   const results = await Promise.allSettled(pending.map(([bridge, id]) => retireDesktopBridge(bridge, id)));
@@ -355,11 +359,11 @@ async function computeVpsComputerStatus(
   cfg: AppConfig,
   botId: string,
   runner: VpsCommandRunner,
+  viewerOnly = false,
 ): Promise<VpsComputerStatus> {
   const alias = vpsSshAlias(cfg);
   const status = emptyStatus(botId, alias);
   if (!alias) return status;
-  viewerConnections.delete(`${alias}:${status.container_name}`);
   const run = (args: string[], timeoutMs = 10_000, input?: string) =>
     runner(vpsDockerArgs(alias, args), { timeoutMs, input });
   // Retry only read-only inspections, never an exec or mutation whose outcome a lost connection hides.
@@ -373,8 +377,10 @@ async function computeVpsComputerStatus(
   };
 
   let inspectedImageId: string | null = null;
+  let combined: unknown[] | undefined;
   try {
-    const inspected = JSON.parse((await inspect(["image", "inspect", VPS_IMAGE])).stdout) as Array<{
+    if (viewerOnly) combined = JSON.parse((await inspect(["inspect", VPS_IMAGE, status.container_name])).stdout);
+    const inspected = (combined ?? JSON.parse((await inspect(["image", "inspect", VPS_IMAGE])).stdout)) as Array<{
       Id?: string;
       id?: string;
       Config?: { Labels?: Record<string, string> };
@@ -398,7 +404,7 @@ async function computeVpsComputerStatus(
   }
 
   try {
-    const inspected = JSON.parse((await inspect(["inspect", status.container_name])).stdout) as Array<{
+    const inspected = (combined?.slice(1) ?? JSON.parse((await inspect(["inspect", status.container_name])).stdout)) as Array<{
       Config?: { Image?: string; Labels?: Record<string, string>; Env?: string[] };
       HostConfig?: DockerHardeningConfig & {
         Binds?: string[] | null;
@@ -434,22 +440,19 @@ async function computeVpsComputerStatus(
       isManaged &&
       containerLabel === status.container_name &&
       (environmentLabel === undefined || environmentLabel === vpsEnvironmentId());
-    if (status.managed && status.container_id) raisePidsLimit(status.container_id, detail?.HostConfig?.PidsLimit, run);
+    if (!viewerOnly && status.managed && status.container_id) raisePidsLimit(status.container_id, detail?.HostConfig?.PidsLimit, run);
     const memoryLock = vpsLockKey(cfg, botId);
-    if (status.managed && botId.startsWith("openbot-shared-desktop:") && !(memoryLock && lifecycleLocks.has(memoryLock))) await considerSharedDesktopMemory(status, run, detail?.State?.StartedAt);
+    if (!viewerOnly && status.managed && botId.startsWith("openbot-shared-desktop:") && !(memoryLock && lifecycleLocks.has(memoryLock))) await considerSharedDesktopMemory(status, run, detail?.State?.StartedAt);
     status.network = hasNoPublishedPorts(detail?.HostConfig, detail?.NetworkSettings?.Networks, detail?.NetworkSettings?.Ports) ? "private" : "unsafe";
     status.mounts = hasNoHostMounts(detail ?? {}, botId, cfg) ? "none" : "unsafe";
     status.security = dockerSecurityIsHardened(detail?.HostConfig, { restartPolicy: "any" })
       ? "hardened"
       : "unsafe";
 
-    const connectionKey = `${alias}:${status.container_name}`;
     const privateIp = Object.values(detail?.NetworkSettings?.Networks ?? {})[0]?.IPAddress;
     const password = viewerPassword(detail?.Config?.Env);
     if (status.managed && privateIp && privateDockerIpv4(privateIp) && password) {
-      viewerConnections.set(connectionKey, { privateIp, password });
-    } else {
-      viewerConnections.delete(connectionKey);
+      viewerConnections.set(status, { privateIp, password });
     }
 
     const containerRef = status.container_id;
@@ -461,6 +464,11 @@ async function computeVpsComputerStatus(
       status.network === "private" &&
       status.mounts === "none" &&
       status.security === "hardened";
+    if (viewerOnly && canProbe && containerRef) {
+      // RFB verifies viewer readiness. Keep this inspection out of the Cua health cache.
+      status.ready = viewerConnections.has(status);
+      return status;
+    }
     if (canProbe && containerRef) {
       try {
         const version = await run(cuaExecArgs(["--version"], { container: containerRef }));
@@ -955,7 +963,6 @@ export async function removeManagedVpsComputer(
       );
     }
     invalidateVpsStatus(key);
-    viewerConnections.delete(key);
     if (instance.ownerBotId) stopDesktopTunnel(instance.ownerBotId);
     return { removed: true, name: instance.name };
   });
@@ -1031,7 +1038,6 @@ export async function replaceSharedVpsComputer(
       if (!latest.image || latest.image_id !== imageId) throw conflict("The prepared VPS image changed — retry the update");
       current();
       await runner(vpsDockerArgs(alias, ["rm", "-f", containerId]), { timeoutMs: 2 * 60_000 });
-      viewerConnections.delete(key);
       // Once removal succeeds, finish the authorized creation even if the requesting client disconnects.
       const created = await runner(vpsDockerArgs(alias, vpsContainerRunArgs(latest.container_name, imageId, undefined, memory)), { timeoutMs: 2 * 60_000 });
       const replacementId = created.stdout.trim();
@@ -1159,6 +1165,18 @@ function reuseLiveTunnel(botId: string, existing: DesktopTunnel | undefined, rem
   return { joinUrl: existing.joinUrl, state: "running" };
 }
 
+function viewerExec(alias: string, id: string) {
+  return vpsDockerArgs(alias, ["exec", "-i", "-u", "cua", id]);
+}
+
+export function prepareSharedViewer(alias: string, status: VpsComputerStatus) {
+  if (process.platform !== "win32" || !status.ready || !status.container_id || status.sshAlias !== alias || !viewerConnections.has(status)) return;
+  const owner = sharedVpsOwnerId(alias);
+  if (status.container_name !== vpsContainerName(owner) || desktopTunnels.has(owner) || vpsLifecycleBusy(alias)) return;
+  try { transport.prepare(`${alias}:${status.container_name}:${status.container_id}`, viewerExec(alias, status.container_id), viewerEnvironment(augmentedPath())); }
+  catch { transport.discard(); }
+}
+
 /** The loopback URL carries the container password in its fragment, which is never sent over HTTP. */
 export async function vpsComputerJoin(cfg: AppConfig, botId: string, runner: VpsCommandRunner = defaultRunner, remoteViewer = false, current: () => void = () => {}, physicalCurrent: () => void = () => {}): Promise<{ joinUrl: string; state: "running" }> {
   const configured = cfg; cfg = snapshotVpsConfig(cfg);
@@ -1166,9 +1184,15 @@ export async function vpsComputerJoin(cfg: AppConfig, botId: string, runner: Vps
   if (!alias) throw Object.assign(new Error("VPS is not configured"), { status: 409 });
   const physical = () => { physicalCurrent(); if (vpsSshAlias(configured) !== alias) throw new Error("The VPS alias changed."); };
   const guard = () => { current(); physical(); };
-  guard(); const status = await computeVpsComputerStatus(cfg, botId, runner); guard();
+  const shared = botId.startsWith("openbot-shared-desktop:");
+  if (shared && !remoteViewer) throw new Error("A shared desktop requires a leased viewer.");
+  guard();
+  const cached = shared && runner === defaultRunner ? statusCache.get(`${alias}:${vpsContainerName(botId)}`) : undefined;
+  const status = cached && cached.expiresAt > Date.now() && cached.status.ready && viewerConnections.has(cached.status)
+    ? cached.status : await computeVpsComputerStatus(cfg, botId, runner, shared);
+  guard();
   if (!status.ready || !status.container_id || !status.image_id) throw Object.assign(new Error(status.problem ?? "The VPS computer is not ready"), { status: 409 });
-  const connection = viewerConnections.get(`${alias}:${status.container_name}`);
+  const connection = viewerConnections.get(status);
   if (!connection) throw Object.assign(new Error("The VPS computer has no verified private viewer password."), { status: 409 });
   const matches = (entry: DesktopTunnel) => entry.alias === alias && entry.containerId === status.container_id && entry.imageId === status.image_id && entry.password === connection.password;
   const existing = desktopTunnels.get(botId);
@@ -1179,13 +1203,19 @@ export async function vpsComputerJoin(cfg: AppConfig, botId: string, runner: Vps
   const check = () => { physical(); if (tunnel && desktopTunnels.get(botId) !== tunnel) throw new Error("The VPS viewer generation changed."); };
   const open = async (authorized: () => void) => {
     const live = () => { check(); authorized(); }; live();
-    const next = await computeVpsComputerStatus(cfg, botId, (args, options) => runner(args, { ...options, timeoutMs: Math.min(options?.timeoutMs ?? 2000, 2000), termGraceMs: 250 })); live();
-    if (!next.ready || next.container_id !== status.container_id || next.image_id !== status.image_id) throw new Error("The VPS viewer guest was replaced.");
-    const latest = viewerConnections.get(`${alias}:${next.container_name}`);
-    if (!latest || latest.password !== connection.password) throw new Error("The VPS viewer credential changed.");
-    return openVpsExecStream("docker", vpsDockerArgs(alias, ["exec", "-i", "-u", "cua", status.container_id!, "/usr/bin/socat", "STDIO", "TCP4:127.0.0.1:6901"]), { PATH: ssh.path, ...(process.env.HOME ? { HOME: process.env.HOME } : {}), ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}) }, live);
+    const next = await computeVpsComputerStatus(cfg, botId, (args, options) => runner(args, { ...options, timeoutMs: Math.min(options?.timeoutMs ?? 2000, 2000), termGraceMs: 250 }), shared); live();
+    const latest = viewerConnections.get(next);
+    const replaced = !next.ready || next.container_id !== status.container_id || next.image_id !== status.image_id;
+    if (replaced || !latest || latest.password !== connection.password) {
+      invalidateVpsStatus(`${alias}:${status.container_name}`);
+      throw new Error(replaced ? "The VPS viewer guest was replaced." : "The VPS viewer credential changed.");
+    }
+    return transport.connect(`${alias}:${status.container_name}:${status.container_id}`, viewerExec(alias, status.container_id!), viewerEnvironment(ssh.path), live);
   };
-  const bridge = await openVpsDesktopBridge({ current: check, open: () => open(check) });
+  const bridge = await openVpsDesktopBridge({ current: check, open: () => {
+    if (shared) throw new Error("A shared desktop requires a leased viewer.");
+    return open(check);
+  } });
   try {
     guard(); const raced = desktopTunnels.get(botId);
     if (raced && matches(raced)) { const reused = reuseLiveTunnel(botId, raced, remoteViewer); if (reused) { await bridge.close(); return reused; } }

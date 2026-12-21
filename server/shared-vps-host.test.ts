@@ -7,7 +7,7 @@ import { SharedVpsSeat } from "./shared-vps-seat.ts";
 import { SharedVpsGateway } from "./shared-vps-gateway.ts";
 import type { BotRecord } from "./store.ts";
 import { sharedVpsOwnerId } from "./shared-vps.ts";
-import { drainSharedVpsViewers, recoverSharedVps } from "./shared-vps-host.ts";
+import { drainSharedVpsViewers, noSharedViewerConnected, recoverSharedVps } from "./shared-vps-host.ts";
 const fake = vi.hoisted(() => ({ close: vi.fn(), status: vi.fn(), action: vi.fn(), runner: vi.fn() }));
 vi.mock("./vps-computer.ts", async importOriginal => ({ ...await importOriginal<typeof import("./vps-computer.ts")>(), closeAllVpsDesktopTunnels: fake.close, vpsComputerStatus: fake.status, vpsComputerAction: fake.action, defaultRunner: fake.runner }));
 const container = "a".repeat(64), alias = "gcp";
@@ -42,6 +42,15 @@ describe("shared desktop recovery lifecycle", () => {
     expect(viewer.drainForTarget.mock.calls).toEqual([["vps/one"], ["vps/two"]]);
     expect(fake.close.mock.calls).toEqual([[sharedVpsOwnerId(alias)]]);
   });
+  it.each([true, false])("retries an uncertain tunnel close once and requires confirmation (closed %s)", async closed => {
+    fake.close.mockRejectedValueOnce(new Error("uncertain"));
+    if (closed) fake.close.mockResolvedValueOnce(undefined);
+    else fake.close.mockRejectedValueOnce(new Error("still uncertain"));
+    const result = drainSharedVpsViewers(alias, [], () => alias, { drainForTarget: vi.fn() });
+    if (closed) await expect(result).resolves.toBeUndefined();
+    else await expect(result).rejects.toThrow("disconnect");
+    expect(fake.close.mock.calls).toEqual([[sharedVpsOwnerId(alias)], [sharedVpsOwnerId(alias)]]);
+  });
   it("retains the recovery barrier when the stopped desktop fails to restart", async () => {
     const f = fixture();
     fake.runner.mockResolvedValueOnce({ stdout: "", stderr: "" }).mockRejectedValueOnce(new Error("restart failed"));
@@ -65,4 +74,15 @@ describe("shared desktop recovery lifecycle", () => {
     await expect(recoverSharedVps(f.gateway, f.seat, config, alias)).rejects.toThrow("identity changed");
     expect(fake.runner).not.toHaveBeenCalled(); expect(f.seat.recovering(alias)).toBe(true);
   });
+});
+
+it("reconciles only on a positive idle response from the verified managed guest", async () => {
+  expect(await noSharedViewerConnected("other", config)).toBe(false);
+  expect(await noSharedViewerConnected(alias, config)).toBe(false);
+  expect(fake.runner).not.toHaveBeenCalled();
+  fake.status.mockResolvedValue({ container_id: container, ready: true, managed: true, imageMatches: true });
+  expect(await noSharedViewerConnected(alias, config)).toBe(false);
+  fake.runner.mockResolvedValue({ stdout: "idle\n" });
+  expect(await noSharedViewerConnected(alias, config)).toBe(true);
+  expect(fake.runner).toHaveBeenCalledWith(["-H", "ssh://gcp", "exec", "-u", "cua", container, "/opt/venv/bin/python", "-I", "-c", expect.stringContaining("/proc/net")], { timeoutMs: 5_000 });
 });

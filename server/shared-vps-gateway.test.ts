@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ComputerControl } from "./computer-control.ts";
 import { TurnResources } from "./turn-resources.ts";
+import { SharedVpsCheckpoints } from "./shared-vps-checkpoints.ts";
 import { SharedVpsSeat } from "./shared-vps-seat.ts";
 import { SharedVpsJournal } from "./shared-vps-journal.ts";
 import { SharedVpsGateway, type SharedVpsBackend } from "./shared-vps-gateway.ts";
@@ -311,4 +312,65 @@ describe("server-owned shared desktop", () => {
     expect(f.seat.recovering("gcp")).toBe(true); expect(f.seat.unresolved("gcp")).toHaveLength(1);
     f.seat.finish("gcp", a.caller.owner, "two"); expect(f.seat.unresolved("gcp")).toHaveLength(0);
   });
+});
+
+it.each(["list_apps", "list_windows"])("interrupts %s even if discovery ignores cancellation", async name => {
+  let done!: (value: unknown) => void, signal!: AbortSignal;
+  const f = fixture(async (_method, params, cancel, timeout) => {
+    if ((params as { name: string }).name !== name) return screen;
+    expect(timeout).toBe(15_000);
+    signal = cancel;
+    return new Promise(resolve => { done = resolve; });
+  });
+  const bot = f.owner("first");
+  await bot.caller.claim();
+  await f.rpc(bot.caller, "get_desktop_state");
+  const pending = f.rpc(bot.caller, name);
+  await vi.waitFor(() => expect(done).toBeDefined());
+  expect((await f.seat.take(target.alias, "human")).owned).toBe(true);
+  expect(signal.aborted).toBe(true);
+  done({ content: [] });
+  await expect(pending).resolves.toMatchObject({ isError: true });
+  expect(f.seat.recovering(target.alias)).toBe(false);
+  await f.seat.close();
+});
+
+it("rechecks the guest before clearing a viewer from a previous process and preserves uncertain mutations", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "handover-")); dirs.push(dir);
+  const file = join(dir, "journal.json");
+  new SharedVpsJournal(file).add({ id: "viewer", alias: "gcp", owner: "shared-vps-person:gcp:loopback:lease", target: "" });
+  const { seat } = fixture(undefined, file);
+  expect(await seat.reconcileViewers("gcp", async () => false)).toBe(false);
+  expect(seat.needsRecovery("gcp")).toBe(true);
+  expect(await seat.reconcileViewers("gcp", async () => true)).toBe(true);
+  expect(new SharedVpsJournal(file).list()).toEqual([]);
+  new SharedVpsJournal(file).add({ id: "write", alias: "gcp", owner: "first:turn", target: target.container });
+  const restored = fixture(undefined, file).seat;
+  expect(await restored.reconcileViewers("gcp", async () => true)).toBe(false);
+  expect(restored.needsRecovery("gcp")).toBe(true);
+});
+
+it("waits for a dispatched mutation then preserves the last confirmed tool across an ended turn and restart", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "handover-")); dirs.push(dir);
+  const file = join(dir, "checkpoint.json");
+  const resources = new TurnResources();
+  const seat = new SharedVpsSeat(resources, new ComputerControl(), undefined, undefined, new SharedVpsCheckpoints(file));
+  const bot = { threadId: "first", generation: "old" };
+  resources.claim(resource, bot);
+  seat.note("gcp", "first:old");
+  expect(seat.admit("gcp", "first:old", "action", target.container)).toBe("ok");
+  const grant = seat.take("gcp", "human");
+  expect(seat.owns("gcp", "human")).toBe(false);
+  seat.finish("gcp", "first:old", "action", "click");
+  await grant;
+  resources.release(bot);
+  seat.release("gcp", "human");
+  const saved = new SharedVpsCheckpoints(file);
+  expect(saved.forThread("gcp", "second")).toBeUndefined();
+  expect(saved.forThread("gcp", "first")?.lastTool).toBe("click");
+  const next = new TurnResources(), restart = new SharedVpsSeat(next, new ComputerControl(), undefined, undefined, saved);
+  next.claim(resource, { ...bot, generation: "new" });
+  expect(restart.admit("gcp", "first:new", "stale")).toBe("stale");
+  expect(restart.note("gcp", "first:new")).toContain("Last confirmed tool: click");
+  expect(new SharedVpsCheckpoints(file).forThread("gcp", "first")).toBeUndefined();
 });

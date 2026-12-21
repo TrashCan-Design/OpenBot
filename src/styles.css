@@ -1645,12 +1645,23 @@ body {
   }
 }
 
-/* Keep focus visible after components clear the browser outline. These
-   unlayered rules outrank Tailwind utilities without needing !important. */
 select {
   color-scheme: var(--code-color-scheme);
 }
 
+select option,
+select optgroup {
+  background-color: var(--color-menu);
+  color: var(--color-ink);
+}
+
+select option:disabled,
+select optgroup:disabled {
+  color: var(--color-ink-secondary);
+}
+
+/* Keep focus visible after components clear the browser outline. These
+   unlayered rules outrank Tailwind utilities without needing !important. */
 :focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;

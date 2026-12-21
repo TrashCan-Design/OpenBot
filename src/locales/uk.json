@@ -557,7 +557,7 @@
   "settings.section.appearance": "Вигляд",
   "settings.section.experimental": "Експериментальні",
   "settings.section.connections": "API-ключі",
-  "settings.section.decisionModel": "Рішення та видобування",
+  "settings.section.decisionModel": "Видобування",
   "settings.section.engines": "Провайдери моделей",
   "settings.section.companion": "Віддалений доступ",
   "settings.section.computer": "Робочі столи ботів",

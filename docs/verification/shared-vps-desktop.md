@@ -6,7 +6,11 @@ In a bot's Computer panel, select Cloud Computer → Self-hosted VPS, then choos
 
 The container keeps its writable filesystem, browser profile, and installed applications while it is stopped or while OpenBot restarts. Docker's existing `unless-stopped` policy starts it again after a VPS reboot unless it was deliberately stopped. Removing or replacing the container erases its writable filesystem. Keep irreplaceable files in durable storage. The existing managed image limits the container to 4 GiB of the 8 GiB VM and 2 CPUs.
 
-Bot computer calls claim a single turn resource. Waiting turns use the existing FIFO queue, cancellation and wait timeout; unrelated work on other bots does not claim that desktop. A person's **Take Control** joins the same queue and holds a session-bound lease. Duplicate requests share their queue position, while cancellation removes only the cancelling request's registration. A closed retry cannot release a confirmed seat. Handing back control closes and drains the viewer before releasing the person's seat; a viewer heartbeat refreshes the lease, and an abandoned seat expires after ten minutes without a viewer/check. Viewer WebSockets and the SSH tunnel close on release.
+Only one person or bot can control the desktop at a time. **Take control** beside **Sleep** interrupts app and window discovery immediately. An action already sent to the desktop must finish first. Selecting **Take control** again from the same signed-in session replaces its earlier request or viewer. A different session waits its turn.
+
+**Cancel** or closing the panel withdraws a pending request. An unused grant expires after 30 seconds. The viewer enables input after the first live frame. **Hand back** releases control manually. The desktop also returns to the bots after five minutes without keyboard, pointer, wheel or touch input. Screenshots and connection checks do not count as input. When the viewer disconnects it has 15 seconds to reconnect. Handoff closes the viewer and its SSH tunnel before the next owner can act.
+
+If the interrupted bot turn is still active it gets the next bot slot. Other bots keep their order. If the turn ended, use **Resume interrupted task** in its conversation. OpenBot retains a resume point with the last confirmed tool name for up to 24 hours. It saves no tool arguments or desktop image in that record. The bot must inspect the screen again before acting.
 
 Shared-mode MCP actions are dispatched and acknowledged by the local server.
 Dropped read connections are recreated on the next request. An interrupted write
@@ -53,15 +57,23 @@ an observation timeout from closing an active write transport. Idle transports
 expire after ten minutes; connection and write admission counts are bounded.
 Concurrent writes from the same owner are refused while one is still running.
 
-The status line and live viewer use one control lease. Unmount, Cancel, page
-close and stale grants release that exact lease; a lease check removes stale
-input authority. Queue position is specific to that request, and other people
+The status line and live viewer use one control lease. Closing the panel,
+cancelling or leaving the page releases that exact lease. A missed ownership
+check pauses input while the panel retries. A second failure or confirmed loss
+of control ends the takeover. Queue position is specific to that request, and other people
 are labeled Person. Shared loopback joins also use the authenticated viewer
-proxy. Handoff waits for both viewer proxy sockets to close before releasing
+proxy. The server records a viewer operation only when attaching the viewer.
+Handoff waits for both viewer proxy sockets to close before releasing
 the persistent person barrier. This is connection closure, not proof that all
 application work caused by an earlier input has finished.
 
-Explicit recovery stops and starts the same inspected, managed container. It
+For an unresolved viewer disconnect, OpenBot retries local closure and checks
+the managed guest for a listening viewer with no active clients. Only a positive
+result clears a viewer record automatically. Uncertain desktop actions and
+interrupted resets still require recovery.
+
+For a genuinely unresolved operation, use **Settings → Bot desktops → Reset desktop**.
+This stops and starts the same inspected, managed container. It
 never removes/recreates it. Recovery is serialized with lifecycle operations,
 and fails closed if identity changes, SSH fails, stop is unconfirmed, or startup
 is not ready. Stop the active bot turn first. The confirmation explains that
@@ -75,9 +87,11 @@ these isolated checks before the full shard matrix. Reproduce it with the exact
 fixtures are `server/drivers/chat-mcp-tools.test.ts` and the same-folder cases
 in `server/drivers/acp/shared-process.test.ts`.
 
-All results here are fixtures. There is no GCP SSH configuration or Docker CLI
-in this workspace and no Windows desktop was exercised. No Windows EXE was
-built. Real browser session/file persistence, Windows SSH/process cleanup, Cua
+The timing fixture measures the local grant and metadata response with simulated
+Docker and SSH. A Windows-to-VPS timing run should also measure the first
+rendered frame. The Windows client can prepare an authenticated Docker exec
+while the Screen panel is open. It waits for authorization and a fresh guest
+identity check before connecting to the viewer. Real browser session/file persistence, Windows SSH/process cleanup, Cua
 read/write concurrency and physical VM interruption/restart remain unverified.
 The lock coordinates one local OpenBot installation using its configured SSH
 alias. Other installations, direct SSH, manual VM access and arbitrary commands

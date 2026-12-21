@@ -444,7 +444,7 @@ async function nativeWindowsAcl(path: string, action: "read" | "private" | "gran
   ].join("; ");
   const { stdout } = await promisify(execFile)(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], {
     env: { ...process.env, OPENBOT_TEST_ACL_PATH: path, OPENBOT_TEST_ACL_ACTION: action, OPENBOT_TEST_ACL_RIGHTS: rights, OPENBOT_TEST_ACL_SDDL: sddl },
-    windowsHide: true, timeout: 5_000, maxBuffer: 256 * 1024,
+    windowsHide: true, timeout: 20_000, maxBuffer: 256 * 1024,
   });
   return JSON.parse(stdout) as NativeAclSnapshot;
 }

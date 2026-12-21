@@ -105,6 +105,8 @@ export function useComputerTakeover({ botId, threadId, session, held, request, v
   check?: (lease: string, signal?: AbortSignal) => Promise<TakeoverSnapshot>;
 }) {
   const [here, setHere] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
+  const [ready, setReady] = useState(false);
   const [leaseId, setLeaseId] = useState<string | null>(null);
   const [waiting, setWaiting] = useState(false);
   const [queuePosition, setQueuePosition] = useState<number | null>(null);
@@ -114,11 +116,13 @@ export function useComputerTakeover({ botId, threadId, session, held, request, v
   const [handingBack, setHandingBack] = useState(false);
   const lease = useRef<{ id: string; viewerClose: string | null } | null>(null);
   const closeRef = useRef(viewerClose);
-  closeRef.current = viewerClose;
+  closeRef.current = shared ? null : viewerClose;
   const controlPath = `/api/bots/${botId}/computer/control${threadId ? `?${new URLSearchParams({ threadId })}` : ""}`;
 
   const end = useCallback(() => {
     setHere(false);
+    setUncertain(false);
+    setReady(false);
     setLeaseId(null);
     setExpanded(false);
     setWaiting(false);
@@ -173,9 +177,10 @@ export function useComputerTakeover({ botId, threadId, session, held, request, v
     }
   }, [end, request, shared]);
 
+  const requestRef = useRef(request); requestRef.current = request;
   const checkRef = useRef(check); checkRef.current = check;
   useEffect(() => {
-    if (!here || !leaseId) return;
+    if (shared || !here || !leaseId) return;
     let stopped = false, renewing = false;
     const controller = new AbortController();
     const timer = window.setInterval(() => {
@@ -185,25 +190,33 @@ export function useComputerTakeover({ botId, threadId, session, held, request, v
       void desktopRequest(signal => request("renew", mine.id, signal), controller.signal, 5_000).then(snap => { if (!stopped && lease.current === mine && !snap.owned) leave(); }, () => { if (!stopped && lease.current === mine) leave(); }).finally(() => { renewing = false; });
     }, 20_000);
     return () => { stopped = true; controller.abort(); window.clearInterval(timer); };
-  }, [here, leaseId, request, leave]);
+  }, [shared, here, leaseId, request, leave]);
 
   useEffect(() => {
     if (!shared || (!here && !waiting)) return;
-    let stopped = false, busy = false;
+    let stopped = false, busy = false, renewed = Date.now(), failures = 0;
     const controller = new AbortController();
     const timer = window.setInterval(() => {
       const mine = lease.current;
       const check = checkRef.current;
       if (!mine || busy || !check) return;
       busy = true;
-      void desktopRequest(signal => check(mine.id, signal), controller.signal, 5_000).then(snap => {
+      const renew = here && Date.now() - renewed >= 20_000;
+      void desktopRequest(signal => renew ? requestRef.current("renew", mine.id, signal) : check(mine.id, signal), controller.signal, 5_000).then(snap => {
         if (stopped || lease.current?.id !== mine.id) return;
+        if (renew) renewed = Date.now();
+        failures = 0;
+        setUncertain(false);
         setQueuePosition(snap.queuePosition ?? null);
         if (here && !snap.owned) leave();
-      }).catch(() => { if (!stopped && here) leave(); }).finally(() => { busy = false; });
+      }).catch(() => {
+        if (stopped || !here || lease.current !== mine) return;
+        if (++failures >= 2) leave();
+        else setUncertain(true);
+      }).finally(() => { busy = false; });
     }, 5_000);
     return () => { stopped = true; controller.abort(); window.clearInterval(timer); };
-  }, [shared, here, waiting, leave]);
+  }, [shared, here, waiting, leave, leaseId]);
 
   useEffect(() => leave, [session, leave]);
   useEffect(() => {
@@ -211,13 +224,13 @@ export function useComputerTakeover({ botId, threadId, session, held, request, v
     return () => window.removeEventListener("pagehide", leave);
   }, [leave]);
   useEffect(() => {
-    if (!here || held) return;
+    if (shared || !here || held) return;
     const timer = setTimeout(() => {
       lease.current = null;
       end();
     }, RELEASE_SETTLE_MS);
     return () => clearTimeout(timer);
-  }, [here, held, end]);
+  }, [shared, here, held, end]);
 
-  return { here, leaseId, waiting, queuePosition, expanded, setExpanded, handingBack, take, handBack, leave };
+  return { here, ready, setReady, uncertain, leaseId, waiting, queuePosition, expanded, setExpanded, handingBack, take, handBack, leave };
 }

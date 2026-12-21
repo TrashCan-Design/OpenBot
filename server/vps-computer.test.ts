@@ -1523,3 +1523,20 @@ describe("explicit shared VPS image replacement", () => {
     expect(fake.calls.filter(({ args }) => args[2] === "run")).toHaveLength(1);
   });
 });
+
+it.each([false, true])("inspects shared viewer identity in one call and rejects exposed ports (public %s)", async publicPorts => {
+  const botId = "openbot-shared-desktop:production-vps";
+  const fake = fixture({ botId, publicPorts });
+  const runner = vi.fn<VpsCommandRunner>(async args => {
+    expect(args.slice(2)).toEqual(["inspect", VPS_IMAGE, vpsContainerName(botId)]);
+    const image = await fake.runner([...args.slice(0, 2), "image", "inspect", VPS_IMAGE]);
+    const container = await fake.runner([...args.slice(0, 2), "inspect", vpsContainerName(botId)]);
+    return { stdout: JSON.stringify([...JSON.parse(image.stdout), ...JSON.parse(container.stdout)]), stderr: "" };
+  });
+  try {
+    const join = vpsComputerJoin(CONFIG, botId, runner, true);
+    if (publicPorts) await expect(join).rejects.toThrow(/network|ports/);
+    else await expect(join).resolves.toMatchObject({ state: "running" });
+    expect(runner).toHaveBeenCalledTimes(1);
+  } finally { await closeAllVpsDesktopTunnels(botId); }
+});
