@@ -5,7 +5,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-type Events = { connected(): void; disconnected(): void };
+type Events = { connected(): void; disconnected(): void; stage(stage: string): void };
 const fixture = vi.hoisted(() => ({
   attempts: [] as Array<{ target: string; events: Events; client: { focus: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> } }>,
   refuse: false,
@@ -102,6 +102,25 @@ describe("the live desktop", () => {
     expect(document.body.textContent).not.toMatch(/fixture-secret|private:secret|https:/);
   });
 
+  it.each([
+    ["socket", "open the live viewer connection"],
+    ["greeting", "VNC service didn’t answer"],
+    ["negotiation", "VNC service answered"],
+    ["authentication", "rejected the viewer’s sign-in"],
+    ["frame", "first live image"],
+  ])("reports the shared viewer failure at %s after retry", async (stage, message) => {
+    draw({ shared: true, target: "vps/scout" });
+    await settle();
+    flushSync(() => fixture.attempts.at(-1)!.events.disconnected());
+    await advance(1_000);
+    await settle();
+    const retry = fixture.attempts.at(-1)!;
+    retry.events.stage(stage);
+    flushSync(() => retry.events.disconnected());
+    const { panelErrorText } = await import("@/lib/computer-messages");
+    expect(panelErrorText(vi.mocked(props.onUnreachable).mock.calls[0]![0])).toContain(message);
+  });
+
   it("ignores old callbacks and pending retries after changing conversation", async () => {
     const old = fixture.attempts[0]!;
     flushSync(() => old.events.disconnected());
@@ -172,12 +191,13 @@ it("ends a shared takeover when the automatic reconnect fails after a live frame
   draw({ suspended: false });
   expect(first.client).toMatchObject({ viewOnly: false });
   flushSync(() => first.events.disconnected());
+  expect(state()).toBe("connecting");
+  expect(document.querySelector('[role="alert"]')).toBeNull();
   await advance(1_200);
   await settle();
   const retry = fixture.attempts.at(-1)!;
   expect(retry).not.toBe(first);
   flushSync(() => retry.events.disconnected());
-  await advance(5_000);
   expect(props.onUnreachable).toHaveBeenCalledOnce();
   expect(onReady).toHaveBeenLastCalledWith(false);
 });

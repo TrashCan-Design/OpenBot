@@ -27,7 +27,7 @@ const fixture = vi.hoisted(() => ({
   controls: [] as Array<{ action?: string; controlLeaseId?: string }>,
   posts: [] as string[],
   beacons: [] as Array<{ url: string; body: Record<string, unknown>; keepalive: boolean }>,
-  live: null as null | { target: string; expanded: boolean; onUnreachable: (diagnostic: Error) => void },
+  live: null as null | { target: string; expanded: boolean; onReady: (ready: boolean) => void; onUnreachable: (diagnostic: Error) => void },
 }));
 vi.mock("./DesktopCapabilities", async (importOriginal) => ({
   ...await importOriginal<typeof import("./DesktopCapabilities")>(),
@@ -49,7 +49,7 @@ vi.mock("./CloudScreenPreview", () => ({
     createElement("button", { onClick: onOpen }, "preview"), expanded && createElement("button", { onClick: onTakeControl }, "Take control from preview")),
 }));
 vi.mock("./LiveDesktop", () => ({
-  LiveDesktop: (props: { target: string; expanded: boolean; onUnreachable: (diagnostic: Error) => void }) => {
+  LiveDesktop: (props: NonNullable<typeof fixture.live>) => {
     fixture.live = props;
     return createElement("div", { "data-live-desktop": "", "data-target": props.target, "data-expanded": String(props.expanded) });
   },
@@ -340,6 +340,26 @@ describe("taking control of a Local VM", () => {
 });
 
 describe("taking control of other computers", () => {
+  it("only claims shared control with a live frame and refreshes the holder after a failed stream", async () => {
+    fixture.sharedStatus = true;
+    await open(makeBot({ computer: "cloud", cloudBackend: "vps", vpsDesktopMode: "shared" }));
+    await press("Take control");
+    await shownLive();
+    expect(document.body.textContent).not.toContain("You're in control");
+    flushSync(() => fixture.live!.onReady(true));
+    expect(document.body.textContent).toContain("You're in control");
+    flushSync(() => fixture.live!.onReady(false));
+    expect(document.body.textContent).not.toContain("You're in control");
+    const reads = fixture.statusReads;
+    flushSync(() => fixture.live!.onUnreachable(new Error("Screen connection failed.")));
+    await settle();
+    expect(fixture.controls).toContainEqual({ action: "release", controlLeaseId: fixture.controls[0]!.controlLeaseId });
+    expect(state.computerControl.scout?.held).toBe(false);
+    expect(fixture.statusReads).toBeGreaterThan(reads);
+    expect(document.body.textContent).toContain("Screen connection failed.");
+    expect(button("Take control")?.disabled).toBe(false);
+  });
+
   it("ignores a delayed initial status after a successful takeover", async () => {
     let finish!: () => void;
     fixture.controlRead = new Promise(resolve => { finish = resolve; });

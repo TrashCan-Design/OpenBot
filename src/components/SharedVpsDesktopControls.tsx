@@ -28,12 +28,16 @@ export function SharedVpsStatusLine<T extends { ready: boolean; sharedDesktop?: 
   session?: string;
   refresh: (signal: AbortSignal) => Promise<T>;
   onStatus: (status: T) => void;
-  control: { owned: boolean; connecting?: boolean; pending: boolean; position: number | null };
+  control: { owned: boolean; connecting?: boolean; releasing?: boolean; pending: boolean; position: number | null };
 }) {
   const [note, setNote] = useState<LocaleKey | null>(null);
   const revision = useRef(0);
   const visible = usePageVisible();
+  const localSession = Boolean(props.control.owned || props.control.connecting || props.control.releasing);
+  const previousSession = useRef(false);
   useEffect(() => {
+    const ended = previousSession.current && !localSession;
+    previousSession.current = localSession;
     const generation = ++revision.current;
     const controller = new AbortController();
     setNote(null);
@@ -52,17 +56,18 @@ export function SharedVpsStatusLine<T extends { ready: boolean; sharedDesktop?: 
         if (revision.current === generation && !controller.signal.aborted) setNote("computer.shared.statusUnavailable");
       } finally { checking = false; }
     };
+    if (ended) void tick();
     const interval = window.setInterval(() => void tick(), 5_000);
     return () => {
       ++revision.current; controller.abort(); window.clearInterval(interval);
     };
-  }, [props.active, props.botId, props.session, visible]);
+  }, [props.active, props.botId, props.session, visible, localSession]);
   if (!props.active) return null;
   const waiting = props.desktop?.waitingQueue ?? [];
   const waitingForControl = props.control.pending, position = props.control.position;
   const owns = props.control.owned && !props.desktop?.recovering;
   const needsRecovery = props.desktop?.recovering && props.desktop.needsRecovery !== false;
-  const availability = needsRecovery ? t("computer.shared.paused") : props.desktop?.recovering ? "Finishing handoff…" : !props.ready ? "Offline" : props.control.connecting ? t("desktopViewer.connecting") : owns ? "You have control" : props.desktop?.controller === "person" ? "A person has control" : props.desktop?.activeBot ? `${props.desktop.activeBot.name} is using it` : "Ready";
+  const availability = needsRecovery ? t("computer.shared.paused") : props.desktop?.recovering || props.control.releasing ? "Finishing handoff…" : !props.ready ? "Offline" : props.control.connecting ? t("desktopViewer.connecting") : owns ? "You have control" : props.desktop?.controller === "person" ? "A person has control" : props.desktop?.activeBot ? `${props.desktop.activeBot.name} is using it` : "Ready";
   return (
     <div className="mb-2 text-[12px] text-ink-secondary" aria-live="polite">
       <span className="font-medium text-ink">Shared VPS Desktop</span>

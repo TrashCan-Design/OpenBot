@@ -89,6 +89,7 @@ type VpsScreenshot = { png: string; format: "png" | "jpeg" };
 const pendingScreenshots = new Map<string, Promise<VpsScreenshot>>();
 const viewerConnections = new WeakMap<VpsComputerStatus, { privateIp: string; password: string }>();
 const REMOTE_VIEWER_GRACE_MS = 30_000;
+const SHARED_VIEWER_INSPECTION_MS = 6_000;
 const NATIVE_VIEWER_LIFETIME_MS = 8 * 60 * 60_000;
 interface DesktopTunnel {
   bridge: VpsDesktopBridge; alias: string; containerId: string; imageId: string; password: string;
@@ -1203,7 +1204,14 @@ export async function vpsComputerJoin(cfg: AppConfig, botId: string, runner: Vps
   const check = () => { physical(); if (tunnel && desktopTunnels.get(botId) !== tunnel) throw new Error("The VPS viewer generation changed."); };
   const open = async (authorized: () => void) => {
     const live = () => { check(); authorized(); }; live();
-    const next = await computeVpsComputerStatus(cfg, botId, (args, options) => runner(args, { ...options, timeoutMs: Math.min(options?.timeoutMs ?? 2000, 2000), termGraceMs: 250 }), shared); live();
+    const deadline = Date.now() + SHARED_VIEWER_INSPECTION_MS;
+    const next = await computeVpsComputerStatus(cfg, botId, (args, options) => {
+      live();
+      const remaining = shared ? deadline - Date.now() : 2_000;
+      if (remaining <= 0) throw new Error("VPS viewer inspection timed out");
+      return runner(args, { ...options, timeoutMs: Math.min(options?.timeoutMs ?? remaining, remaining), termGraceMs: 250 });
+    }, shared);
+    live();
     const latest = viewerConnections.get(next);
     const replaced = !next.ready || next.container_id !== status.container_id || next.image_id !== status.image_id;
     if (replaced || !latest || latest.password !== connection.password) {

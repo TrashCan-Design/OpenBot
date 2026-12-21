@@ -568,6 +568,7 @@ export function ComputerPanel({
     const revision = transition ? ++controlRevision.current : controlRevision.current;
     const snap = computerControlSnapshotSchema.parse(await api(threadPath("computer/control"), {
       method: "POST",
+      timeoutMs: action === "release" && bot.computer === "cloud" && bot.vpsDesktopMode === "shared" ? 15_000 : undefined,
       body: JSON.stringify({ action, ...(action === "take" && bot.vpsDesktopMode === "shared" && controlLeaseId ? { reclaim: true } : {}), ...(controlLeaseId ? { controlLeaseId } : {}), ...(action === "check" ? { observe: true } : {}) }), signal,
     }));
     if (signal?.aborted || revision !== controlRevision.current) return snap;
@@ -580,7 +581,7 @@ export function ComputerPanel({
       help: snap.help,
     });
     return snap;
-  }, [bot.id, bot.vpsDesktopMode, dispatch, threadPath]);
+  }, [bot.id, bot.computer, bot.vpsDesktopMode, dispatch, threadPath]);
   const liveTarget = !computerStatusCurrent ? null
     : phase === "vm" && vmStatus?.viewer_url && vmStatus.target_key ? viewerTargetId({ key: vmStatus.target_key })
       : cloudPreviewReady && cloudBackend === "vps" ? `vps/${bot.id}` : null;
@@ -1204,11 +1205,11 @@ export function ComputerPanel({
           <div className="mb-1.5 mt-2 flex items-center justify-between text-[13px] text-ink-secondary">
             <span>{t("computer.screenOf", { name: bot.name })}</span>
             {phase === "local" && <span className="text-[11px]">{t("computer.badge.local")}</span>}
-            {liveHere && <span className="flex items-center gap-1.5 text-[11px] font-medium text-ink"><span className="size-1.5 rounded-full bg-success" />{t("computer.inControl")}</span>}
+            {liveHere && (!sharedVps || takeover.ready) && <span className="flex items-center gap-1.5 text-[11px] font-medium text-ink"><span className="size-1.5 rounded-full bg-success" />{t("computer.inControl")}</span>}
             {phase === "vm" && !liveHere && <span className="text-[11px]">{t("vm.dest.vm")}</span>}
             {computerStatusCurrent && bot.computer === "cloud" && cloudBackend === "vps" && (phase === "ready" || phase === "starting") && !liveHere && <span className="text-[11px]">{t("computer.badge.vps")}</span>}
         </div>
-        <SharedVpsStatusLine<VpsComputerStatus> active={panelView === "computer" && sharedVps && computerStatusCurrent && pending !== "sleep" && pending !== "provision"} ready={vpsStatus?.ready === true && !!liveTarget} botId={bot.id} desktop={vpsStatus?.sharedDesktop} memoryBytes={vpsStatus?.memoryBytes} memoryHostBytes={vpsStatus?.memoryHostBytes} memoryDeferred={vpsStatus?.memoryDeferred} session={`${viewerConnectionKey}:${state.config?.vps?.sshAlias ?? ""}`} refresh={(signal) => api(threadPath("computer"), { background: true, signal }) as Promise<VpsComputerStatus>} onStatus={setVpsStatus} control={{ owned: takeover.ready, connecting: takeover.here && !takeover.ready, pending: takeover.waiting, position: takeover.queuePosition }} />
+        <SharedVpsStatusLine<VpsComputerStatus> active={panelView === "computer" && sharedVps && computerStatusCurrent && pending !== "sleep" && pending !== "provision"} ready={vpsStatus?.ready === true && !!liveTarget} botId={bot.id} desktop={vpsStatus?.sharedDesktop} memoryBytes={vpsStatus?.memoryBytes} memoryHostBytes={vpsStatus?.memoryHostBytes} memoryDeferred={vpsStatus?.memoryDeferred} session={`${viewerConnectionKey}:${state.config?.vps?.sshAlias ?? ""}`} refresh={(signal) => api(threadPath("computer"), { background: true, signal }) as Promise<VpsComputerStatus>} onStatus={setVpsStatus} control={{ owned: takeover.ready, releasing: takeover.handingBack, connecting: takeover.here && !takeover.ready, pending: takeover.waiting, position: takeover.queuePosition }} />
         <div className={cn("relative flex aspect-[16/10] w-full items-center justify-center overflow-hidden rounded-xl bg-card", liveHere && "ring-2 ring-accent")}>
           {liveHere && liveTarget && takeover.leaseId ? (
             <Suspense fallback={<Loader2 size={18} className="animate-spin text-ink-secondary" />}>
@@ -1217,7 +1218,11 @@ export function ComputerPanel({
                 shared={sharedVps} suspended={takeover.uncertain} onReady={takeover.setReady}
                 expanded={takeover.expanded} onExpandedChange={takeover.setExpanded}
                 onHandBack={() => void handBack()} handingBack={takeover.handingBack}
-                onUnreachable={(diagnostic) => { takeover.leave(); setError(diagnostic); }}
+                onUnreachable={(diagnostic) => {
+                  if (sharedVps) void handBack();
+                  else takeover.leave();
+                  setError(diagnostic);
+                }}
               />
             </Suspense>
           ) : cloudPreviewReady || (bot.computer === "cloud" && phase === "starting") ? (

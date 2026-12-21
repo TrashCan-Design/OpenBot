@@ -52,13 +52,14 @@ describe.skipIf(process.platform === "win32")("a bot's old desktop after an app 
   let output = "";
   let child: ChildProcess | null = null;
   let base = "";
+  let ownerHeaders: Record<string, string> = {};
   let restoreFixture: (() => void) | undefined;
 
   const vm = (state: Record<string, unknown>) => writeFileAtomic(stateFile, JSON.stringify(state));
   const readVm = () => JSON.parse(readFileSync(stateFile, "utf8"));
   const api = async (method: string, path: string, body?: unknown) => {
     const response = await fetch(base + path, {
-      method, headers: { "content-type": "application/json" },
+      method, headers: { "content-type": "application/json", ...ownerHeaders },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     return { status: response.status, body: await response.json() as any };
@@ -100,9 +101,10 @@ describe.skipIf(process.platform === "win32")("a bot's old desktop after an app 
   };
   const actions = () => (readVm().actions ?? []).map((entry: { action: string }) => entry.action) as string[];
 
-  async function start() {
+  async function start(ownerToken?: string) {
     const port = await freePortBlock([0, 1]);
     base = `http://127.0.0.1:${port}`;
+    ownerHeaders = ownerToken ? { "x-openmausbot-desktop-owner": ownerToken, origin: base } : {};
     output = "";
     // Started as the desktop app starts its own server, so this computer really is on offer and must still be withheld.
     const proc = spawn(process.execPath, ["--import", pathToFileURL(join(ROOT, "server/testing/group-local-vm-hooks.mjs")).href,
@@ -112,6 +114,7 @@ describe.skipIf(process.platform === "win32")("a bot's old desktop after an app 
         HOME: home, USERPROFILE: home, OMB_DATA_DIR: data,
         APPDATA: join(home, "appdata"), LOCALAPPDATA: join(home, "localappdata"),
         TEMP: home, TMP: home, TMPDIR: home,
+        ...(ownerToken ? { OMB_DESKTOP_PARENT: "1", OMB_TEST_DESKTOP_OWNER_TOKEN: ownerToken } : {}),
         OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1), OMB_STATIC_DIR: join(home, "static"), OMB_TEST_VM_STATE: stateFile,
         OMB_TEST_DESKTOP_CUA_CONNECTION: join(home, "user-data", "cua-connection.json"), OMB_EXTRA_PATH: fakeBin,
         OMB_TEST_SEALED_PATH: "1",
@@ -331,6 +334,34 @@ describe.skipIf(process.platform === "win32")("a bot's old desktop after an app 
     const saved = (await apiOk("GET", "/api/bots?messages=0")).bots;
     for (const bot of bots) expect(saved.find((item: any) => item.id === bot.id)).toMatchObject({ computer: "cloud", cloudBackend: "vps", vpsDesktopMode: "shared" });
   }, 60_000);
+
+  it("opens the live screen when a healthy desktop's fresh Docker inspection takes over two seconds", async () => {
+    isolateFixture();
+    vm({ noContainers: true });
+    const guest = { name: vpsContainerName(sharedVpsOwnerId("shared-fixture")), id: "c".repeat(64), exists: true, image: true, current: true, running: true };
+    const state = join(fakeBin, "shared-vps.json");
+    writeFileSync(state, JSON.stringify(guest));
+    await start("x".repeat(43));
+    await apiOk("PUT", "/api/config", { vps: { sshAlias: "shared-fixture" } });
+    const { bot } = await apiOk("POST", "/api/bots", { name: "Slow viewer", browser: false });
+    await apiOk("PATCH", `/api/bots/${bot.id}`, { cloudBackend: "vps", vpsDesktopMode: "shared", computer: "cloud" });
+    const path = `/api/bots/${bot.id}/computer`;
+    expect(await apiOk("GET", path)).toMatchObject({ ready: true, imageMatches: true });
+    const controlLeaseId = "3".repeat(36);
+    await apiOk("POST", `${path}/control`, { action: "take", controlLeaseId });
+    const { socketPath } = await apiOk("POST", `${path}/join?controlLeaseId=${controlLeaseId}`, {});
+    expect(await apiOk("GET", "/" + socketPath.replace("/websockify", ""))).toMatchObject({ shared: true });
+    writeFileSync(state, JSON.stringify({ ...guest, viewerDelayMs: 2_300 }));
+    const viewer = new WebSocket(`${base.replace(/^http/, "ws")}/${socketPath}`, { headers: ownerHeaders, handshakeTimeout: 10_000 });
+    try {
+      const [greeting] = await once(viewer, "message", { signal: AbortSignal.timeout(10_000) });
+      expect(greeting.toString()).toBe("RFB 003.008\n");
+      const closed = once(viewer, "close");
+      expect(await apiOk("POST", `${path}/control`, { action: "release", controlLeaseId })).toMatchObject({ released: true, held: false });
+      await closed;
+      expect(await apiOk("GET", path)).toMatchObject({ container_id: guest.id, sharedDesktop: { controller: null, recovering: false } });
+    } finally { viewer.terminate(); }
+  }, 45_000);
 
   it("recovers an interrupted loopback viewer and leaves no viewer lock on clean shutdown", async () => {
     isolateFixture();
