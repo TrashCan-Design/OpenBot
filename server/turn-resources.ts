@@ -27,7 +27,7 @@ export class TurnResources {
     return () => { this.releaseListeners.delete(listener); };
   }
 
-  startWaiting(resource: string, owner: TurnOwner, current?: () => boolean): number {
+  startWaiting(resource: string, owner: TurnOwner, current?: () => boolean, before?: (other: TurnOwner) => boolean): number {
     const queue = this.waiters.get(resource);
     const waiter = current ? { ...owner, current } : owner;
     if (!queue) {
@@ -36,6 +36,11 @@ export class TurnResources {
     }
     const index = queue.findIndex(waiting => sameOwner(waiting, owner));
     if (index >= 0) return index + 1;
+    const insert = before ? queue.findIndex(before) : -1;
+    if (insert >= 0) {
+      queue.splice(insert, 0, waiter);
+      return insert + 1;
+    }
     queue.push(waiter);
     return queue.length;
   }
@@ -114,6 +119,7 @@ export class TurnResources {
     if (queue?.length && !sameOwner(queue[0]!, owner)) return false;
     if (queue?.length) {
       queue.shift();
+      while (queue.length && queue[0]!.current?.() === false) queue.shift();
       if (!queue.length) this.waiters.delete(resource);
     }
     this.owners.set(resource, owner);

@@ -668,7 +668,7 @@
   "settings.section.appearance": "外观",
   "settings.section.experimental": "实验功能",
   "settings.section.connections": "API 密钥",
-  "settings.section.decisionModel": "判断与提取",
+  "settings.section.decisionModel": "提取",
   "settings.section.engines": "模型提供方",
   "settings.section.companion": "远程访问",
   "settings.section.computer": "机器人桌面",

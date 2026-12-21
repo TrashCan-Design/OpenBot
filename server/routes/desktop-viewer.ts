@@ -20,6 +20,7 @@ export interface DesktopConnection {
   password: string | null;
   live?: () => boolean;
   touch?: () => void;
+  shared?: boolean;
   /** Acquired only by WebSockets; release must not close other viewers. */
   retain?: () => () => void;
   close?: () => void | Promise<void>;
@@ -72,7 +73,6 @@ export function createDesktopViewer(deps: {
       return json(res, 400, { error: "botId, threadId or controlLeaseId is not valid" });
     }
     if (botId === null && threadId !== undefined) return json(res, 400, { error: "threadId needs botId and controlLeaseId" });
-    if (botId === null && deps.requiresLease?.(match[1])) return json(res, 409, { error: "Take control of this shared browser desktop before opening its viewer." });
     const isCompanion = req.headers["x-openbot-companion"] === "1" || req.headers["x-openmausbot-companion"] === "1" || auth.kind !== "loopback";
     // A saved or constructed socket URL must not bypass the join refusal: a bot's lease does not exclude other users of a shared desktop.
     if (isCompanion && botId !== null && (match[1] === "local/shared" || match[1].startsWith("local/pool-"))) {
@@ -83,6 +83,7 @@ export function createDesktopViewer(deps: {
     const selectedThread = bound?.threadId ?? threadId;
     const authorized = () => deps.authorize?.(match[1], auth, selectedThread) ?? true;
     if (!authorized()) return json(res, 403, { error: "forbidden" });
+    if (botId === null && deps.requiresLease?.(match[1])) return json(res, 409, { error: "Take control of this shared desktop before opening its viewer." });
     const holds = () => bound?.() ?? true;
     const target = deps.target(match[1], selectedThread);
     if (!target) return json(res, 404, { error: "Desktop not found" });
@@ -128,7 +129,7 @@ export function createDesktopViewer(deps: {
       const password = connection.password;
       await dispose();
       if (!deps.live(auth) || !authorized() || deps.target(match[1], selectedThread)?.key !== target.key || !holds()) return json(res, 409, { error: "Viewer access expired" });
-      return json(res, 200, { password });
+      return json(res, 200, { password, ...(connection.shared ? { shared: true } : {}) });
     }
     if (!upgrade || !pending) { await dispose(); return json(res, 426, { error: "WebSocket upgrade required" }); }
     const key = req.headers["sec-websocket-key"];
@@ -138,6 +139,9 @@ export function createDesktopViewer(deps: {
       return json(res, 400, { error: "Invalid WebSocket handshake" });
     }
     // Fixed host and path, port from an inspected managed container. Never forward cookies, bearer tokens, query parameters or forwarded headers.
+    let release: (() => void) | undefined;
+    try { release = connection.retain?.(); }
+    catch { await dispose(); return json(res, 409, { error: "Could not start desktop input." }); }
     const upstream = request({
       hostname: "127.0.0.1", port: connection.port, path: "/websockify",
       headers: { Upgrade: "websocket", Connection: "Upgrade", "Sec-WebSocket-Key": key, "Sec-WebSocket-Version": "13" },
@@ -145,7 +149,6 @@ export function createDesktopViewer(deps: {
     const { socket } = upgrade;
     let peer: Duplex | undefined;
     let recheck: ReturnType<typeof setInterval> | undefined;
-    const release = connection.retain?.();
     let closed = false;
     const timeout = setTimeout(() => fail(), HANDSHAKE_MS);
     timeout.unref();

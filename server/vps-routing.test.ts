@@ -151,7 +151,10 @@ case "$*" in
     for arg in "$@"; do name="$arg"; done
     alias=$(printf '%s' "$2" | sed 's|ssh://||')
     if [ -f "$FAKE_DOCKER_DIR/container.name.$alias" ]; then printf '%s' "$name" > "$FAKE_DOCKER_DIR/container.name.$alias"; else printf '%s' "$name" > "$FAKE_DOCKER_DIR/container.name"; fi
-    sed "s|__NAME__|$name|g" "$FAKE_DOCKER_DIR/container.json.tpl" ;;
+    if [ "$4" = "${VPS_IMAGE}" ] && [ -n "$5" ]; then
+      sed 's/]$//g' "$FAKE_DOCKER_DIR/image.json"
+      sed "s|^\\[|,|;s|__NAME__|$name|g" "$FAKE_DOCKER_DIR/container.json.tpl"
+    else sed "s|__NAME__|$name|g" "$FAKE_DOCKER_DIR/container.json.tpl"; fi ;;
   *) echo "unexpected docker invocation: $*" >&2; exit 64 ;;
 esac
 `;
@@ -356,7 +359,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect((await api("POST", `/api/bots/${beta.id}/computer/remove`, {})).status).toBe(409);
     expect((await api("POST", `/api/bots/${alpha.id}/computer/control`, { action: "release", controlLeaseId: lease })).body.released).toBe(true);
     expect((await queuedPerson).body).toMatchObject({ held: true, owned: true });
-    expect((await api("POST", `/api/bots/${beta.id}/computer/control`, { action: "release", controlLeaseId: secondLease })).body.released).toBe(true);
+    expect((await api("GET", `/api/desktop-viewer/vps/${beta.id}`)).status).toBe(409);
+    const replace = "c".repeat(24), path = `/api/bots/${beta.id}/computer/control`;
+    expect((await api("POST", path, { action: "take", controlLeaseId: replace, reclaim: true })).body.owned).toBe(true);
+    expect((await api("POST", path, { action: "release", controlLeaseId: secondLease })).body.released).toBe(false);
+    expect((await api("POST", path, { action: "check", controlLeaseId: replace })).body.owned).toBe(true);
+    expect((await api("POST", path, { action: "release", controlLeaseId: replace })).body.released).toBe(true);
     expect((await api("GET", `/api/desktop-viewer/vps/${beta.id}`)).status).toBe(403);
     const offset = readFileSync(dockerLog, "utf8").length;
     expect((await api("DELETE", `/api/bots/${alpha.id}`)).status).toBe(200);
@@ -489,11 +497,33 @@ for await (const line of createInterface({ input: process.stdin })) {
       const queued = (await api("GET", `/api/bots/${beta.id}/computer`)).body.sharedDesktop;
       expect(queued.activeBot.id).toBe(alpha.id);
       expect(queued.waitingQueue.map((entry: any) => entry.id)).toContain(beta.id);
+      const controlPath = `/api/bots/${alpha.id}/computer/control`;
+      const controlLeaseId = "immediate-person-lease-1234";
+      const start = performance.now();
+      const granted = await api("POST", controlPath, { action: "take", controlLeaseId });
+      const elapsed = performance.now() - start;
+      expect(granted.body).toMatchObject({ held: true, owned: true });
+      expect(elapsed).toBeLessThan(1000);
+      const scope = new URLSearchParams({ botId: alpha.id, threadId: first.threadId, controlLeaseId });
+      const joined = await api("POST", `/api/bots/${alpha.id}/computer/join?${scope}`, {});
+      expect(joined.status, JSON.stringify(joined.body)).toBe(200);
+      expect(joined.body.socketPath).toContain(`vps/${alpha.id}/websockify?`);
+      const metadata = await api("GET", `/api/desktop-viewer/vps/${alpha.id}?${scope}`);
+      expect(metadata.status).toBe(200);
+      expect(metadata.body.password).toBe("test-viewer-secret");
+      expect(metadata.body.shared).toBe(true);
+      console.info(`Shared takeover with two active bot turns granted in ${elapsed.toFixed(1)} ms, viewer metadata ready in ${(performance.now() - start).toFixed(1)} ms`);
+      expect((await api("GET", `/api/bots/${beta.id}/computer`)).body.sharedDesktop.controller).toBe("person");
       const cancel = new AbortController();
       const person = fetch(`${BASE}/api/bots/${alpha.id}/computer/control`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "take", controlLeaseId: "queued-person-lease-1234" }), signal: cancel.signal }).catch(() => null);
       await until(async () => (await api("GET", `/api/bots/${beta.id}/computer`)).body.sharedDesktop.waitingQueue.some((entry: any) => entry.id === "person"), "the person's queued control request");
       cancel.abort(); await person;
       await until(async () => !(await api("GET", `/api/bots/${beta.id}/computer`)).body.sharedDesktop.waitingQueue.some((entry: any) => entry.id === "person"), "cancelled person leaving the queue");
+      expect((await api("POST", controlPath, { action: "release", controlLeaseId })).body.released).toBe(true);
+      expect((await api("GET", `/api/bots/${alpha.id}/computer`)).body.sharedDesktop.activeBot.id).toBe(alpha.id);
+      expect(await rpc("click")).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("fresh get_desktop_state") }] });
+      await rpc("get_desktop_state");
+      expect(await rpc("click")).toEqual({ content: [] });
       await api("POST", `/api/bots/${alpha.id}/interrupt`, { threadId: first.threadId });
       await until(async () => (await api("GET", `/api/bots/${beta.id}/computer`)).body.sharedDesktop.activeBot?.id === beta.id, "the next shared bot acquiring the desktop");
       const resumed = await secondControl.state(true);

@@ -281,7 +281,7 @@ it("resolves VM over stale cloudBackend=vps in profileDesktop, viewer leases, an
       held: key => f.controls.snapshot(key).held,
       owns: (key, candidate) => f.controls.ownsLease(key, candidate),
       threadExists: (botId, threadId) => f.threads.get(botId)?.has(threadId) === true,
-      shared: { allows: () => false, owns: () => false, touchCurrent: () => {} },
+      shared: { beginViewer() {}, allows: () => false, owns: () => false, touchCurrent: () => {} },
     });
     expect(viewers.target(`vps/${bot.id}`)).toBeUndefined();
     expect(viewers.lease(`vps/${bot.id}`, bot.id, lease)).toBeUndefined();
@@ -363,7 +363,7 @@ it("binds VM and VPS task viewers to the projected surface and revokes an old ta
   const viewers = profileDesktopViewers({ config: f.cfg, dataDir: f.dataDir, bot: projected, targets: () => [physical.target], targetFor: () => physical.target,
     local: target => ({ key: target.key, resolve: async () => ({ port: 1, password: null }) }), owner: member => member.id,
     controlKey: member => profileDesktop(f.cfg, f.dataDir, member)!.controlKey, held: key => f.controls.snapshot(key).held, owns: (key, id) => f.controls.ownsLease(key, id),
-    threadExists: (_id, thread) => authorized.has(thread), shared: { allows: () => false, owns: () => false, touchCurrent() {} },
+    threadExists: (_id, thread) => authorized.has(thread), shared: { beginViewer() {}, allows: () => false, owns: () => false, touchCurrent() {} },
   });
   try {
     expect(() => assertProfileDesktopMembers(f.cfg, f.dataDir, bot, [bot], vmThread)).not.toThrow();

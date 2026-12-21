@@ -465,7 +465,7 @@
   "cloudWelcome.bring.freshChief": "अपने असिस्टेंट से शुरू करें। जब किसी काम को ज़रूरत होगी, वह विशेषज्ञ खुद जोड़ लेगा।",
   "settings.section.experimental": "प्रयोगात्मक",
   "settings.section.connections": "API कुंजियाँ",
-  "settings.section.decisionModel": "फ़ैसले और जानकारी निकालना",
+  "settings.section.decisionModel": "जानकारी निकालना",
   "settings.section.engines": "मॉडल प्रदाता",
   "settings.section.companion": "रिमोट एक्सेस",
   "settings.section.computer": "बॉट डेस्कटॉप",

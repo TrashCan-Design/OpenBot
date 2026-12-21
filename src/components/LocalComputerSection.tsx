@@ -13,7 +13,8 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
-import { Card, CommandLine } from "./SettingsPrimitives";
+import { Card } from "./SettingsPrimitives";
+import { SharedVpsRecoverySettings } from "./SharedVpsDesktopControls";
 import { MacLocalControl } from "./MacLocalControl";
 import { Select } from "./Select";
 import { cn } from "@/lib/cn";
@@ -367,25 +368,6 @@ export function LocalVmInventoryCard({
   );
 }
 
-function Step({ n, title, done, children }: { n: number; title: string; done: boolean; children?: React.ReactNode }) {
-  return (
-    <div className="flex gap-3">
-      <div
-        className={cn(
-          "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full text-[11px]",
-          done ? "bg-success/20 text-success" : "border border-hairline/50 text-ink-secondary",
-        )}
-      >
-        {done ? <Check size={12} /> : n}
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className={cn("text-[14px]", done ? "text-ink-secondary line-through" : "text-ink")}>{title}</div>
-        {!done && children && <div className="mt-2 flex flex-col items-start gap-2 [&>*]:max-w-full">{children}</div>}
-      </div>
-    </div>
-  );
-}
-
 function ActionButton({
   action,
   pending,
@@ -513,7 +495,11 @@ export function LocalVmIdleTimeoutSetting({
 }
 
 export function LocalComputerSection() {
-  const cloudHome = useStore().state.config?.cloudHome === true;
+  const { state } = useStore();
+  const cloudHome = state.config?.cloudHome === true;
+  const shared = state.bots?.find(bot => bot.cloudBackend === "vps" && bot.vpsDesktopMode === "shared" &&
+    !(bot.browser !== false && bot.browserProfile && bot.browserProfile !== "guest" && state.config?.browserEngine?.engine === "dual" &&
+      state.config.browserProfiles?.some(profile => profile.id === bot.browserProfile && profile.browser !== "chrome")));
   const [status, setStatus] = useState<Status | null>(null);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState<Action | null>(null);
@@ -792,7 +778,7 @@ export function LocalComputerSection() {
 
   const c = status?.commands;
   const ready = status?.ready === true;
-  const existing = status?.container !== "missing";
+  const existing = Boolean(status && status.container !== "missing");
   const needsRecreate = Boolean(
     existing &&
       (!status?.imageMatches ||
@@ -810,6 +796,7 @@ export function LocalComputerSection() {
   return (
     <>
       <p role="status" aria-live="polite" aria-atomic="true" className="sr-only">{announcement}</p>
+      {shared && <SharedVpsRecoverySettings key={`${shared.id}:${state.config?.vps?.sshAlias ?? ""}`} botId={shared.id} />}
       <VpsComputersCard
         instances={vpsInventory}
         configured={vpsConfigured}
@@ -863,6 +850,18 @@ export function LocalComputerSection() {
           >
             <RefreshCw size={12} /> {t("vm.main.recheck")}
           </button>
+          {status?.daemonUp && !status.image && (
+            <ActionButton action="pull" pending={pending} onClick={() => void act("pull")}>{t("vm.setup.prepare")}</ActionButton>
+          )}
+          {status?.daemonUp && status.image && !ready && !perBot && (
+            needsRecreate ? (
+              <ActionButton action="recreate" pending={pending} onClick={() => void act("recreate")} danger>
+                <RotateCcw size={13} /> {t("vm.setup.recreate")}
+              </ActionButton>
+            ) : status.container !== "running" && (
+              <ActionButton action={existing ? "start" : "run"} pending={pending} onClick={() => void act(existing ? "start" : "run")}>{t("vm.setup.start")}</ActionButton>
+            )
+          )}
           {ready && !perBot && (
             <a
               href={status?.viewer_url ?? c?.view}
@@ -922,93 +921,6 @@ export function LocalComputerSection() {
         {policyPending && <div className="mt-2 flex items-center gap-1.5 text-[12px] text-ink-secondary"><Loader2 size={12} className="animate-spin" /> {t("vm.saving")}</div>}
       </Card>
 
-      <Card title={t("vm.setup.title")} subtitle={t("vm.setup.subtitle")}>
-        <div className="flex flex-col gap-4">
-          <Step n={1} title={t("vm.setup.step1")} done={Boolean(status?.runtime)}>
-            <div className="text-[13px] leading-relaxed text-ink-secondary">
-              {t("vm.setup.step1Detail")}
-            </div>
-            {c?.install ? (
-              <CommandLine command={c.install} />
-            ) : (
-              <a href="https://podman.io/docs/installation" target="_blank" rel="noreferrer" className="text-[13px] text-accent hover:underline">
-                {t("vm.setup.podmanGuide")}
-              </a>
-            )}
-          </Step>
-
-          <Step
-            n={2}
-            title={
-              status?.runtime && !status.daemonUp
-                ? t("vm.setup.step2Open", { runtime: status.runtime })
-                : t("vm.setup.step2")
-            }
-            done={Boolean(status?.daemonUp)}
-          >
-            {!status?.runtime ? null : c?.runtimeStart ? (
-              <CommandLine command={c.runtimeStart} />
-            ) : (
-              <div className="text-[13px] text-ink-secondary">{t("vm.setup.step2Detail")}</div>
-            )}
-          </Step>
-
-          <Step n={3} title={t("vm.setup.step3")} done={Boolean(status?.image)}>
-            {status?.daemonUp && (
-              <ActionButton action="pull" pending={pending} onClick={() => void act("pull")}>{t("vm.setup.prepare")}</ActionButton>
-            )}
-            {c?.pull && <details className="text-[12px] text-ink-secondary"><summary className="cursor-pointer">{t("vm.setup.showPull")}</summary><div className="mt-2"><CommandLine command={c.pull} /></div></details>}
-          </Step>
-
-          <Step
-            n={4}
-            title={
-              perBot
-                ? t("vm.setup.step4PerBot")
-                : needsRecreate
-                  ? t("vm.setup.step4Recreate")
-                  : t("vm.setup.step4")
-            }
-            done={!perBot && ready}
-          >
-            {perBot ? (
-              <div className="text-[13px] leading-relaxed text-ink-secondary">
-                {perBotRuntimeUnsupported
-                  ? t("vm.setup.applePort")
-                  : t("vm.setup.perBotHint")}
-              </div>
-            ) : needsRecreate ? (
-              <>
-                <div className="flex gap-2 text-[13px] text-warning">
-                  <AlertTriangle size={15} className="mt-0.5 shrink-0" />
-                  <span>{status?.problem}</span>
-                </div>
-                {status?.image ? (
-                  <ActionButton action="recreate" pending={pending} onClick={() => void act("recreate")} danger>
-                    <RotateCcw size={13} /> {t("vm.setup.recreate")}
-                  </ActionButton>
-                ) : (
-                  <div className="text-[13px] text-ink-secondary">{t("vm.setup.prepareFirst")}</div>
-                )}
-              </>
-            ) : status?.container === "stopped" ? (
-              <>
-                <p className="text-[13px] text-ink-secondary">{t(status.stop_reason === "idle" ? "vm.stopped.idle" : "vm.stopped.detail")}</p>
-                <ActionButton action="start" pending={pending} onClick={() => void act("start")}>{t("vm.setup.start")}</ActionButton>
-              </>
-            ) : status?.container === "running" ? (
-              <div className="flex items-center gap-2 text-[13px] text-ink-secondary"><Loader2 size={13} className="animate-spin" /> {t("vm.setup.waiting")}</div>
-            ) : status?.image ? (
-              <>
-                <ActionButton action="run" pending={pending} onClick={() => void act("run")}>{t("vm.setup.start")}</ActionButton>
-                <p className="text-[13px] leading-relaxed text-ink-secondary">{t("vm.setup.idleHint")}</p>
-              </>
-            ) : null}
-            {c?.run && <details className="text-[12px] text-ink-secondary"><summary className="cursor-pointer">{t("vm.setup.showCommand")}</summary><div className="mt-2"><CommandLine command={c.run} /></div></details>}
-          </Step>
-        </div>
-      </Card>
-
       {perBot && (
         <LocalVmInventoryCard
           instances={inventory}
@@ -1051,14 +963,6 @@ export function LocalComputerSection() {
             </ActionButton>
           </div>
         )}
-        <div className="mt-3 break-all text-[11px] text-ink-secondary">
-          {t("vm.safety.workspace", {
-            path: status?.workspace_path ?? t("vm.safety.notCreated"),
-            driver: status?.driver_version ?? "0.37.0",
-            image: status?.image_ref ?? t("vm.safety.notPrepared"),
-          })}
-          {status?.base_image_ref ? <> · {t("vm.safety.baseImage", { image: status.base_image_ref })}</> : null}
-        </div>
       </Card>
       </>}
     </>

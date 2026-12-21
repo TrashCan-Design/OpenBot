@@ -9,6 +9,7 @@ import { answerSignIn } from "@/lib/sign-in";
 import { closeAllNativeDesktopViewers, closeNativeDesktopViewerForBot, nativeDesktopViewerForBot, openNativeDesktopViewer } from "@/lib/remote-desktop";
 
 const fixture = vi.hoisted(() => ({
+  dispatch: vi.fn(),
   held: false,
   controlRead: null as Promise<void> | null,
   stopReply: null as Promise<void> | null,
@@ -143,6 +144,7 @@ const draw = () => flushSync(() => root!.render(createElement(BotEditorStore, {
   value: {
     state,
     dispatch: (action: Action) => {
+      fixture.dispatch(action);
       if (action.type === "updateBot") {
         shown = { ...shown, ...action.patch } as Bot;
         queueMicrotask(draw);
@@ -204,6 +206,7 @@ beforeEach(() => {
   fixture.answerReply = null;
   fixture.owned = true;
   fixture.sharedStatus = false;
+  fixture.dispatch.mockClear();
   fixture.recoveryRequired = false;
   fixture.stopped = false;
   fixture.vpsMismatch = false;
@@ -393,21 +396,22 @@ describe("taking control of other computers", () => {
     expect(fixture.statusReads).toBe(reads + 1);
   });
 
-  it.each([[true, false], [false, false], [true, true]])("requires confirmation and reconnects before taking control (advanced %s, stopped %s)", async (advanced, stopped) => {
+  it.each([[true, false], [false, false], [true, true]])("keeps recovery exclusively in Settings (advanced %s, stopped %s)", async (advanced, stopped) => {
     fixture.stopped = stopped;
     fixture.sharedStatus = true;
     fixture.recoveryRequired = true;
     fixture.advanced = advanced;
     await open(makeBot({ computer: "cloud", cloudBackend: "vps", vpsDesktopMode: "shared", busy: false }));
-    expect(button("Take control")).toBeUndefined();
-    const reconnect = button("Reconnect and take control")!;
-    expect(reconnect.disabled).toBe(true);
+    expect(button("Reconnect and take control")).toBeUndefined();
+    expect(button("Reset desktop")).toBeUndefined();
+    expect(document.body.textContent).not.toContain("unsaved changes");
+    if (!stopped) {
+      expect(button("Take control")!.parentElement).toBe(button("Sleep")!.parentElement);
+      await press("Take control");
+      expect(fixture.dispatch).toHaveBeenCalledWith({ type: "toggleAppSettings", open: true, section: "computer" });
+    }
+    expect(fixture.mutationBodies).toEqual([]);
     expect(fixture.controls).toEqual([]);
-    flushSync(() => reconnect.parentElement!.parentElement!.querySelector("input")!.click());
-    await press("Reconnect and take control");
-    await shownLive();
-    expect(fixture.mutationBodies).toEqual([{ confirmStop: true }]);
-    expect(fixture.controls.map(control => control.action)).toEqual(["take"]);
   });
 
   it("shows the shared desktop holder and queue while preserving Take Control", async () => {
@@ -433,6 +437,7 @@ describe("taking control of other computers", () => {
     expect(fixture.posts.some(path => path.endsWith("/join"))).toBe(false);
     await press("Take control from preview");
     await shownLive();
+    expect(fixture.controls[0]).toMatchObject({ reclaim: true, action: "take" });
     expect(fixture.controls.map(control => control.action)).toEqual(["take"]);
     expect(liveDesktop()!.dataset.expanded).toBe("true");
   });
@@ -556,7 +561,7 @@ describe("replacing an outdated VPS desktop", () => {
   it("requires recovery before an outdated shared desktop can be replaced", async () => {
     fixture.sharedStatus = true;
     await openOutdated();
-    expect(document.body.textContent).toContain("Recovery required");
+    expect(document.body.textContent).toContain("Paused · Settings → Bot desktops");
     expect(button(replaceLabel)?.disabled).toBe(true);
     expect(mutations()).toEqual([]);
   });
@@ -567,7 +572,7 @@ describe("replacing an outdated VPS desktop", () => {
     await openOutdated();
     expect(document.body.textContent).toContain("Your shared desktop needs an update");
     expect(document.body.textContent).not.toContain("Prepare the pinned");
-    expect(button("Take control")?.disabled).toBe(true);
+    expect(button("Take control")).toBeUndefined();
     await press(replaceLabel);
     expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/every bot.*Files stored only inside the desktop will be deleted/));
     expect(mutations()).toEqual(["/api/bots/scout/computer/replace"]);

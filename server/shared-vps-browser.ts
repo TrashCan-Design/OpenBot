@@ -18,15 +18,20 @@ export function createSharedBrowser(input: {
   let failures = 0;
   return async (current: () => boolean) => {
     const error = (text: string) => ({ isError: true, content: [{ type: "text", text }] });
-    while (current()) {
+    const deadline = Date.now() + 105_000;
+    while (current() && Date.now() < deadline) {
       if (browser === "qutebrowser" && failures === 3) {
-        try { await input.notify(FIREFOX_NOTICE); }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try { await Promise.race([input.notify(FIREFOX_NOTICE), new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Notification timed out")), Math.min(5_000, deadline - Date.now()));
+        })]); }
         catch { return error("Firefox was not opened because the user notification failed."); }
-        if (!current()) break;
+        finally { clearTimeout(timer); }
+        if (!current() || Date.now() >= deadline) break;
         browser = "firefox";
       }
       const args = ["exec", "-u", "cua", input.container, "/opt/venv/bin/python", "-I", "-c", desktopBrowserProgram, browser, key, "", "", "open"];
-      const { stdout } = await run(vpsDockerArgs(input.alias, args), { timeoutMs: 24_000 });
+      const { stdout } = await run(vpsDockerArgs(input.alias, args), { timeoutMs: Math.max(1, Math.min(24_000, deadline - Date.now())) });
       const window = desktopWindow(stdout);
       if (window) {
         failures = 0;

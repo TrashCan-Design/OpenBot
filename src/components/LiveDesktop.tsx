@@ -9,7 +9,7 @@ import { useCaptionChrome, useDesktopCapabilities } from "./DesktopCapabilities"
 
 type Connection = "connecting" | "connected" | "disconnected";
 
-export function LiveDesktop({ target, threadId, botId, controlLeaseId, name, poster, expanded, onExpandedChange, onHandBack, handingBack, onUnreachable }: {
+export function LiveDesktop({ target, threadId, botId, controlLeaseId, name, poster, expanded, onExpandedChange, onHandBack, handingBack, onUnreachable, shared, suspended, onReady }: {
   target: string;
   threadId: string;
   botId: string;
@@ -22,6 +22,9 @@ export function LiveDesktop({ target, threadId, botId, controlLeaseId, name, pos
   onHandBack: () => void;
   handingBack: boolean;
   onUnreachable: (diagnostic: Error) => void;
+  shared?: boolean;
+  suspended?: boolean;
+  onReady?: (ready: boolean) => void;
 }) {
   const screen = useRef<HTMLDivElement>(null);
   const rfb = useRef<RFB | null>(null);
@@ -57,13 +60,13 @@ export function LiveDesktop({ target, threadId, botId, controlLeaseId, name, pos
       setFailure(detail);
       setConnection("disconnected");
       if (attempt === 0) retry = setTimeout(() => setRetryState({ identity, attempt: 1 }), 1_000);
-      else if (live.current !== identity) retry = setTimeout(() => unreachable.current(desktopFailureError(detail)), 5_000);
+      else if (shared || live.current !== identity) retry = setTimeout(() => unreachable.current(desktopFailureError(detail)), 5_000);
     };
-    const deadline = setTimeout(() => lost(new DOMException("Desktop request timed out", "TimeoutError")), 45_000);
+    const deadline = setTimeout(() => lost(new DOMException("Desktop request timed out", "TimeoutError")), shared ? 12_000 : 45_000);
     setConnection("connecting"); setFailure(null);
     void connectDesktop(screen.current!, target, {
       threadId,
-      botId, controlLeaseId,
+      botId, controlLeaseId, waitForFrame: shared,
       signal: controller.signal,
       events: {
         connected: () => {
@@ -87,14 +90,21 @@ export function LiveDesktop({ target, threadId, botId, controlLeaseId, name, pos
       client?.disconnect();
       if (rfb.current === client) rfb.current = null;
     };
-  }, [target, threadId, botId, controlLeaseId, identity, attempt]);
+  }, [target, threadId, botId, controlLeaseId, identity, attempt, shared]);
+
+  const interactive = connection === "connected" && !suspended;
+  useEffect(() => {
+    if (shared && rfb.current) rfb.current.viewOnly = !interactive;
+    onReady?.(interactive);
+    return () => onReady?.(false);
+  }, [interactive, onReady, shared]);
 
   useEffect(() => {
     if (connection === "connected") rfb.current?.focus({ preventScroll: true });
   }, [expanded, connection]);
 
   const label = t("computer.viewerTitle", { name });
-  const pill = (
+  const pill = interactive && (
     <span className="pointer-events-none flex items-center gap-1.5 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-white shadow-sm">
       <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
       {t("computer.inControl")}
@@ -121,7 +131,7 @@ export function LiveDesktop({ target, threadId, botId, controlLeaseId, name, pos
             className="ml-auto flex min-w-0 items-center gap-1"
             onSubmit={(event) => {
               event.preventDefault();
-              if (!rfb.current || connection !== "connected" || !text) return;
+              if (!rfb.current || !interactive || !text) return;
               typeOnDesktop(rfb.current, text);
               setText("");
             }}
@@ -137,7 +147,7 @@ export function LiveDesktop({ target, threadId, botId, controlLeaseId, name, pos
               aria-label={t("desktopViewer.text")}
               className="w-44 min-w-0 rounded-lg border border-hairline bg-inset px-2.5 py-1.5 text-[12px] text-ink outline-none focus:border-focus max-sm:w-28"
             />
-            <button type="submit" disabled={connection !== "connected" || !text} title={t("desktopViewer.send")} aria-label={t("desktopViewer.send")} className={cn(iconButton, "bg-control text-ink hover:bg-raised-hover")}>
+            <button type="submit" disabled={!interactive || !text} title={t("desktopViewer.send")} aria-label={t("desktopViewer.send")} className={cn(iconButton, "bg-control text-ink hover:bg-raised-hover")}>
               <Send size={14} aria-hidden="true" />
             </button>
           </form>
@@ -156,7 +166,7 @@ export function LiveDesktop({ target, threadId, botId, controlLeaseId, name, pos
           <img src={poster} alt="" aria-hidden="true" className="absolute inset-0 h-full w-full object-contain opacity-50" />
         )}
         <div ref={screen} role="application" aria-label={label} className="absolute inset-0" />
-        {connection === "connecting" && (
+        {(connection === "connecting" || suspended) && (
           <div role="status" className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-[12px] text-ink-secondary">
             <Loader2 size={16} className="animate-spin" aria-hidden="true" />
             {t("desktopViewer.connecting")}

@@ -10,8 +10,36 @@ import type { BotRecord } from "./store.ts";
 
 export async function drainSharedVpsViewers(alias: string, bots: readonly BotRecord[], aliasFor: (bot: BotRecord) => string | null, viewer: { drainForTarget(id: string): Promise<void> }): Promise<void> {
   const viewers = bots.filter(bot => bot.cloudBackend === "vps" && bot.vpsDesktopMode === "shared" && aliasFor(bot) === alias).map(async bot => viewer.drainForTarget(`vps/${bot.id}`));
-  const closed = await Promise.allSettled([...viewers, vps.closeAllVpsDesktopTunnels(sharedVpsOwnerId(alias))]);
+  const closeTunnels = async () => vps.closeAllVpsDesktopTunnels(sharedVpsOwnerId(alias));
+  const closed = await Promise.allSettled([...viewers, closeTunnels().catch(closeTunnels)]);
   if (closed.some(result => result.status === "rejected")) throw new Error("Shared desktop disconnect was not confirmed.");
+}
+
+export async function noSharedViewerConnected(alias: string, cfg: AppConfig): Promise<boolean> {
+  if (cfg.vps?.sshAlias !== alias || vps.vpsLifecycleBusy(alias)) return false;
+  const owner = sharedVpsOwnerId(alias);
+  const status = await vps.vpsComputerStatus(cfg, owner);
+  if (!status.ready || !status.managed || !status.container_id || !status.imageMatches) return false;
+  const probe = `import pathlib
+ports = {6901, 5900, 5901}
+listening = False
+for table in ("tcp", "tcp6"):
+    path = pathlib.Path("/proc/net") / table
+    if table == "tcp6" and not path.exists():
+        continue
+    for line in path.read_text().splitlines()[1:]:
+        fields = line.split()
+        port = int(fields[1].split(":")[-1], 16)
+        if port not in ports:
+            continue
+        if fields[3] == "0A":
+            listening |= port == 6901
+        elif fields[3] != "06":
+            raise SystemExit(1)
+if listening:
+    print("idle")`;
+  const { stdout } = await vps.defaultRunner(vps.vpsDockerArgs(alias, ["exec", "-u", "cua", status.container_id, "/opt/venv/bin/python", "-I", "-c", probe]), { timeoutMs: 5_000 });
+  return stdout.trim() === "idle" && cfg.vps?.sshAlias === alias && !vps.vpsLifecycleBusy(alias);
 }
 
 export function createSharedVpsGateway(seat: SharedVpsSeat): SharedVpsGateway {

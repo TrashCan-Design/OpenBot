@@ -158,3 +158,26 @@ describe("the live desktop", () => {
     expect(props.onHandBack).toHaveBeenCalledTimes(1);
   });
 });
+
+it("ends a shared takeover when the automatic reconnect fails after a live frame", async () => {
+  const onReady = vi.fn();
+  draw({ shared: true, target: "vps/scout", onReady });
+  await settle();
+  const first = fixture.attempts.at(-1)!;
+  flushSync(() => first.events.connected());
+  expect(onReady).toHaveBeenLastCalledWith(true);
+  draw({ suspended: true });
+  expect(onReady).toHaveBeenLastCalledWith(false);
+  expect(first.client).toMatchObject({ viewOnly: true });
+  draw({ suspended: false });
+  expect(first.client).toMatchObject({ viewOnly: false });
+  flushSync(() => first.events.disconnected());
+  await advance(1_200);
+  await settle();
+  const retry = fixture.attempts.at(-1)!;
+  expect(retry).not.toBe(first);
+  flushSync(() => retry.events.disconnected());
+  await advance(5_000);
+  expect(props.onUnreachable).toHaveBeenCalledOnce();
+  expect(onReady).toHaveBeenLastCalledWith(false);
+});

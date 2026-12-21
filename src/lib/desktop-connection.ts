@@ -16,6 +16,29 @@ export class DesktopUnreachable extends Error {
   }
 }
 
+function trackActivity(area: EventTarget, client: RFB, path: string, controlLeaseId: string) {
+  const inputs = ["pointerdown", "pointermove", "wheel", "keydown", "touchstart", "input"];
+  let next = 0;
+  let pending: ReturnType<typeof setTimeout> | undefined;
+  const send = () => {
+    pending = undefined;
+    if (client.viewOnly) return;
+    next = Date.now() + 1_000;
+    void fetch(path, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "activity", controlLeaseId }), redirect: "error", keepalive: true }).catch(() => {});
+  };
+  const activity = () => {
+    if (client.viewOnly || pending) return;
+    if (Date.now() >= next) send();
+    else pending = setTimeout(send, next - Date.now());
+  };
+  for (const event of inputs) area.addEventListener(event, activity, { capture: true, passive: true });
+  return () => {
+    clearTimeout(pending);
+    for (const event of inputs) area.removeEventListener(event, activity, true);
+  };
+}
+
 /** Security: only desktop pixels and input cross the VM boundary. The app's own noVNC client talks RFB through the
  * desktop proxy; the VM never supplies page code. A VPS opens its tunnel first; a Local VM's viewer runs with it. */
 export async function connectDesktop(screen: HTMLElement, target: string, options: {
@@ -23,6 +46,7 @@ export async function connectDesktop(screen: HTMLElement, target: string, option
   botId?: string | null;
   controlLeaseId?: string | null;
   renewLease?: boolean;
+  waitForFrame?: boolean;
   signal: AbortSignal;
   events: DesktopConnectionEvents;
 }): Promise<RFB> {
@@ -50,6 +74,9 @@ export async function connectDesktop(screen: HTMLElement, target: string, option
   const client = new RFB(screen, websocket.href, {
     credentials: { password: config.password ?? "", username: "", target: "" },
   });
+  const shared = options.waitForFrame || config.shared === true;
+  if (shared) client.viewOnly = true;
+  let stopTracking: (() => void) | undefined;
   client.scaleViewport = true;
   client.background = "var(--color-inset)";
   let ended = false;
@@ -66,14 +93,37 @@ export async function connectDesktop(screen: HTMLElement, target: string, option
   function end() {
     clearTimeout(deadline);
     clearInterval(renewal);
+    stopTracking?.();
     if (ended || cancelled.aborted) return;
     ended = true;
     events.disconnected();
   }
-  cancelled.addEventListener("abort", () => { clearTimeout(deadline); clearInterval(renewal); }, { once: true });
+  cancelled.addEventListener("abort", () => { clearTimeout(deadline); clearInterval(renewal); stopTracking?.(); }, { once: true });
   client.addEventListener("connect", () => {
-    clearTimeout(deadline);
-    if (!cancelled.aborted && !ended) events.connected();
+    const ready = () => {
+      clearTimeout(deadline);
+      if (cancelled.aborted || ended) return;
+      if (shared && options.botId && options.controlLeaseId) {
+        const query = options.threadId ? `?${new URLSearchParams({ threadId: options.threadId })}` : "";
+        const area = options.renewLease ? screen.ownerDocument : screen.closest("[data-live-desktop]") ?? screen;
+        stopTracking = trackActivity(area, client, `/api/bots/${options.botId}/computer/control${query}`, options.controlLeaseId);
+        if (options.renewLease) client.viewOnly = false;
+      }
+      events.connected();
+    };
+    if (!shared) return ready();
+    // noVNC 1.7 emits connect before the first framebuffer update. Its Display copies rendered pixels to the visible canvas with drawImage.
+    const context = screen.querySelector("canvas")?.getContext("2d");
+    if (!context) { client.disconnect(); end(); return; }
+    const draw = context.drawImage;
+    const restore = () => { context.drawImage = draw; };
+    context.drawImage = function (...args: Parameters<typeof draw>) {
+      draw.apply(context, args);
+      restore();
+      cancelled.removeEventListener("abort", restore);
+      requestAnimationFrame(ready);
+    } as typeof draw;
+    cancelled.addEventListener("abort", restore, { once: true });
   });
   client.addEventListener("disconnect", end);
   client.addEventListener("clipboard", (event) => {
