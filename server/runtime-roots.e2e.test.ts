@@ -497,17 +497,15 @@ itHost("T7 queues a root on the computer seat at the wait ceiling and continues 
     writeFileSync(finishFile, "finish");
     await until(() => taskOf(holder.id, held.threadId), (task) => task?.busy === false);
     const continued = await until(() => roots().find((row) => row.id === root.id), (row) => row?.status === "completed", 45_000);
-    expect(continued).toMatchObject({ status: "completed", outcome: "done", executions: 2 });
+    expect(continued).toMatchObject({ status: "completed", outcome: "done", executions: 2, result: expect.stringContaining(SEAT_FREE) });
     expect(eventsOf(root.id)).toEqual(expect.arrayContaining(["started", "continued", "started", "settled"]));
     const continued2 = await until(() => roots().find((row) => row.id === root2.id), (row) => row?.status === "completed", 45_000);
-    expect(continued2).toMatchObject({ status: "completed", outcome: "done" });
+    expect(continued2).toMatchObject({ status: "completed", outcome: "done", result: expect.stringContaining(SEAT_FREE) });
     const events = readRuntimeDb(data).events;
     const secondStart = (id: string) => events.findIndex((event, index) => event.assignmentId === id && event.kind === "started"
       && events.slice(0, index).some((prior) => prior.assignmentId === id && prior.kind === "started"));
     expect(secondStart(root.id)).toBeGreaterThan(-1);
     expect(secondStart(root.id)).toBeLessThan(secondStart(root2.id));
-    const resumed = await dumpFor(second.id);
-    expect(JSON.stringify(resumed.prompt)).toContain(SEAT_FREE);
     const after = (await api("GET", `/api/threads/${wait.threadId}/messages?limit=100`)).body.messages as any[];
     expect(after.filter((message) => chipText(message).includes("Parked — it continues automatically")).length).toBe(1);
     await until(() => taskOf(waiter.id, wait.threadId), (task) => task?.busy === false && task.activity === "idle");
