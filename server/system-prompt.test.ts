@@ -346,7 +346,11 @@ describe("shared sentences", () => {
     expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain("Qutebrowser");
     expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain(":hint all");
     expect(CHROME_BROWSER_SYSTEM_PROMPT).toContain("Use Chrome only when the user explicitly requests Chrome");
-    expect(computerPrompt("vps-shared")).toContain("call open_bot_browser even if a browser is already visible");
+    const shared = computerPrompt("vps-shared");
+    expect(shared).toContain("call open_bot_browser even if a browser is already visible");
+    expect(shared).toContain("by exact name on the computer server");
+    expect(shared).toContain("without start_session");
+    expect(shared).toMatch(/call was not performed.+get_desktop_state and retry once/);
   });
 });
 

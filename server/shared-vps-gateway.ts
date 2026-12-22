@@ -5,9 +5,18 @@ import { randomUUID } from "node:crypto";
 import type { SharedVpsSeat } from "./shared-vps-seat.ts";
 import { SHARED_FRESH_OBSERVATION } from "./shared-vps.ts";
 import { compileToolSchema } from "./mcp-schema-validator.ts";
+import { allowsTool, type ToolScope } from "../shared/tool-scope.ts";
 
 type Json = Record<string, unknown>;
-export interface SharedVpsTarget { alias: string; container: string; openBrowser?: ReturnType<typeof createSharedBrowser>; browsing?: BrowserWork }
+type NamedTool = Json & { name: string };
+export interface SharedVpsTarget {
+  alias: string;
+  container: string;
+  openBrowser?: ReturnType<typeof createSharedBrowser>;
+  browsing?: BrowserWork;
+  temporaryProfile?: boolean;
+  toolScope?: ToolScope;
+}
 export interface SharedVpsBackend {
   isClosed?(): boolean;
   tools(signal: AbortSignal): Promise<unknown[]>;
@@ -19,7 +28,7 @@ export interface SharedVpsCaller {
   active(): boolean;
   claim(): Promise<void>;
 }
-type Connection = { ready: boolean; key: string; backend: SharedVpsBackend; tools: Promise<unknown[]>; timer?: ReturnType<typeof setTimeout> };
+type Connection = { ready: boolean; key: string; backend: SharedVpsBackend; tools: Promise<NamedTool[]>; timer?: ReturnType<typeof setTimeout> };
 type Frame = { result: Json; at: number; epoch: number; owner: string | null };
 const object = (value: unknown): value is Json => !!value && typeof value === "object" && !Array.isArray(value);
 const failure = (text: string): Json => ({ isError: true, content: [{ type: "text", text }] });
@@ -29,6 +38,23 @@ const statusTool = {
   description: "Read the shared desktop input lock, queue and recovery steps without claiming control or capturing the screen.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
 };
+const browserWorkflow = [
+  "get_desktop_state", desktopBrowserTool.name, "get_window_state", verifyPageTool.name,
+  "bring_to_front", "hotkey", "type_text", "press_key", "click",
+];
+function browserToolRank(tool: NamedTool) {
+  const rank = browserWorkflow.indexOf(tool.name);
+  return rank < 0 ? browserWorkflow.length : rank;
+}
+function browserRestriction(target: SharedVpsTarget, name: string) {
+  if (target.temporaryProfile) return "The shared VPS browser saves sign-ins and cannot use a temporary profile. Ask the user to select this bot's own profile.";
+  if (!target.openBrowser) return "The shared VPS browser is not configured for this turn.";
+  if (!allowsTool(target.toolScope, { kind: "mcp", server: "computer", name })) return `This bot's tool selection excludes ${name}. Check the bot's Access settings.`;
+}
+function browserDiagnostic(target: SharedVpsTarget) {
+  return browserRestriction(target, desktopBrowserTool.name) ?? browserRestriction(target, verifyPageTool.name)
+    ?? "Computer server provides open_bot_browser and verify_visible_page. Check deferred tools if missing.";
+}
 const recoveryHelp = "Shared desktop input is paused. Ask the person to stop any active bot turn and confirm Reset desktop in Settings → Bot desktops if it is safe to lose unsaved work. Do not retry the previous action.";
 const recoveryReasons = {
   viewer: "viewer disconnect not confirmed",
@@ -71,7 +97,7 @@ export class SharedVpsGateway {
     if (this.connections.size >= 32) throw new Error("Too many shared desktop connections");
     const backend = this.connect(target);
     const entry = { ready: false, key, backend, tools: backend.tools(AbortSignal.timeout(30_000)).then(tools =>
-      tools.filter(tool => object(tool) && typeof tool.name === "string" && tool.name !== desktopBrowserTool.name && tool.name !== verifyPageTool.name && tool.name !== statusTool.name && listsComputerTool(tool.name, true))) };
+      tools.filter((tool): tool is NamedTool => object(tool) && typeof tool.name === "string" && tool.name !== desktopBrowserTool.name && tool.name !== verifyPageTool.name && tool.name !== statusTool.name && listsComputerTool(tool.name, true))) };
     this.connections.set(key, entry);
     this.touch(target, entry);
     void entry.tools.then(() => { entry.ready = true; }, () => this.retire(target, entry));
@@ -154,7 +180,7 @@ export class SharedVpsGateway {
       if (this.seat.needsRecovery(target.alias)) return { tools: [statusTool, {
         name: "get_desktop_state", description: "Observe the shared desktop without taking control.", inputSchema: statusTool.inputSchema,
       }] };
-      let tools: unknown[];
+      let tools: NamedTool[];
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         tools = await Promise.race([
@@ -166,7 +192,11 @@ export class SharedVpsGateway {
         return { tools: [statusTool] };
       } finally { clearTimeout(timer); }
       if (!caller.active()) throw new Error("This bot turn ended");
-      return { tools: [statusTool, ...tools, ...(target.openBrowser ? [desktopBrowserTool, verifyPageTool] : [])] };
+      if (target.openBrowser) {
+        const browserTools = [desktopBrowserTool, verifyPageTool].filter(tool => !browserRestriction(target, tool.name));
+        tools = [...tools, ...browserTools].sort((a, b) => browserToolRank(a) - browserToolRank(b));
+      }
+      return { tools: [statusTool, ...tools] };
     }
     if (raw.method !== "tools/call" || raw.id === undefined || !object(raw.params) || typeof raw.params.name !== "string" ||
         !object(raw.params.arguments ?? {})) throw new Error("Unsupported shared desktop RPC");
@@ -177,25 +207,38 @@ export class SharedVpsGateway {
       const held = state.controller === "bot" ? this.seat.currentOwner(target.alias) === caller.owner ? "this turn" : "another turn"
         : state.controller ?? (state.recovering ? "paused" : "available");
       const connection = this.connections.get(this.key(target) + ":control");
-      const diagnostic = connection?.ready && !connection.backend.isClosed?.() ? "" : " No desktop driver connection is confirmed. Refresh the tool list to check connectivity.";
+      const diagnostic = state.recovering ? "" : !connection?.ready || connection.backend.isClosed?.()
+        ? " No desktop driver connection is confirmed. Refresh the tool list to check connectivity."
+        : ` ${browserDiagnostic(target)}`;
       return { content: [{ type: "text", text: `Desktop control: ${held}. ${state.reason ?? "No recovery required."} Waiting: ${state.waiting}.${diagnostic}` }] };
     }
     if (name === "get_desktop_state" && Object.keys(args).length === 0) return (await this.observe(target, caller)).result;
     if (this.recovery.has(target.alias) || this.seat.recovering(target.alias)) return failure(this.inputStatus(target.alias).reason ?? recoveryHelp);
+    if (name === desktopBrowserTool.name || name === verifyPageTool.name) {
+      const restriction = browserRestriction(target, name);
+      if (restriction) return failure(restriction);
+    }
     if (this.activeCalls >= 32) return failure("Too many shared desktop requests. Retry after current work settles.");
     const current = () => caller.active() && !this.seat.requested(target.alias) && this.seat.currentOwner(target.alias) === caller.owner && !this.seat.recovering(target.alias);
     const browsing = target.browsing;
-    if (browsing?.required && browsing.unavailable()) return failure("The shared desktop is busy. Do independent research if useful and ask before opening the site later.");
+    if (browsing?.required && browsing.unavailable()) return failure("The shared desktop is busy. Ask before opening the browser later.");
     if (name === verifyPageTool.name) {
       if (!target.openBrowser || !browsing || typeof args.title !== "string" || !compileToolSchema(verifyPageTool.inputSchema)(args)) return failure("Supply a short, distinctive part of the requested page title.");
       const epoch = this.seat.version(target.alias);
-      if (!current() || this.writing.has(target.alias) || !browsing.windowRead(epoch)) return failure("Open this bot's browser and read its window with get_window_state after navigating.");
+      if (!current() || this.writing.has(target.alias) || !browsing.windowRead(epoch)) return failure("Call open_bot_browser and read its returned window_id with get_window_state after the last desktop action.");
       const version = browsing.startVerification();
       this.activeCalls++;
       try {
-        const match = await target.openBrowser.verify(args.title);
-        if (!match || !current() || this.seat.version(target.alias) !== epoch || version !== browsing.revision) return failure("Could not verify the requested page in this bot's foreground window. Check fresh window state.");
-        browsing.confirm(epoch);
+        const result = await target.openBrowser.checkForeground(args.title);
+        if (!current() || this.seat.version(target.alias) !== epoch || version !== browsing.revision) return failure("The desktop changed during verification. Read fresh window state.");
+        if (result === "inactive") return failure("Could not confirm this bot's browser in front. Bring the returned window to the front and read it again.");
+        if (browsing.windowOnly) {
+          browsing.confirm(epoch, "window");
+          return { content: [{ type: "text", text: "Confirmed this bot's browser window is in front. No website was verified." }] };
+        }
+        if (result === "blank") return failure("This bot's browser is in front on a blank tab. Navigate to the requested site in this window using Cua, then read and verify the page.");
+        if (result !== "page") return failure("This bot's browser is in front but the requested page title could not be confirmed. Check the page with get_window_state.");
+        browsing.confirm(epoch, "page");
         return { content: [{ type: "text", text: "Confirmed this page in the foreground of this bot's VPS browser." }] };
       } catch { return failure("Could not read the foreground browser window."); }
       finally { this.activeCalls--; }

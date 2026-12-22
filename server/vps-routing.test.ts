@@ -17,6 +17,7 @@ import {
 } from "./container-computer.ts";
 import { VPS_CONTAINER_LABEL, VPS_IMAGE, VPS_MANAGED_LABEL, VPS_VIEWER_LABEL, vpsContainerName } from "./vps-computer.ts";
 import { sharedVpsOwnerId } from "./shared-vps.ts";
+import { ChatMcpClient } from "./drivers/chat-mcp-tools.ts";
 import { CONTROL_BUSY, CONTROL_REFUSAL_PLAIN, controlRefusal, createControlClient } from "./control-client.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import type { RoutineSchedule } from "../shared/routines.ts";
@@ -111,8 +112,12 @@ if [ -f "$FAKE_DOCKER_DIR/hold" ]; then
   while [ -f "$FAKE_DOCKER_DIR/hold" ]; do sleep 0.05; done
 fi
 case "$*" in
-  *" exec -u cua "*" -I -c "*"wnck_screen_get_active_window"*) echo '"Academics - Navrachana University — Mozilla Firefox"' ;;
-  *" exec -u cua "*" -I -c "*" qutebrowser "*) echo '{"failed":true}' ;;
+  *" exec -u cua "*" -I -c "*"wnck_screen_get_active_window"*)
+    if [ -f "$FAKE_DOCKER_DIR/blank-browser" ]; then echo '"about:blank - qutebrowser"'
+    else echo '"Academics - Navrachana University — Mozilla Firefox"'; fi ;;
+  *" exec -u cua "*" -I -c "*" qutebrowser "*)
+    if [ -f "$FAKE_DOCKER_DIR/blank-browser" ]; then echo '{"pid":325,"start":"123","window":284,"profileDevice":1,"profileInode":2}'
+    else echo '{"failed":true}'; fi ;;
   *" exec -u cua "*" -I -c "*" firefox "*) echo '{"pid":325,"start":"123","window":284,"profileDevice":1,"profileInode":2}' ;;
   *" run "*) rm -f "$FAKE_DOCKER_DIR/container-missing" ;;
   *" stop "*) sed 's/"Running":true/"Running":false/' "$FAKE_DOCKER_DIR/container.json.tpl" > "$FAKE_DOCKER_DIR/container.next"; mv "$FAKE_DOCKER_DIR/container.next" "$FAKE_DOCKER_DIR/container.json.tpl" ;;
@@ -381,28 +386,50 @@ for await (const line of createInterface({ input: process.stdin })) {
     const dump = `${acpDump}.mcp.json`;
     const mixed = "Open Navrachana website and find out which courses they offer";
     const control = (action: string) => api("POST", `${base}/computer/control`, { action, controlLeaseId: "occupied-person-lease-1234" });
-    const turn = async (text: string, mode: "none" | "verified" | "busy") => {
+    const turn = async (text: string, mode: "none" | "verified" | "busy" | "guest" | "blank") => {
       for (const file of [gateFile, dump]) rmSync(file, { force: true });
       const threadId = (await api("POST", `${base}/tasks`, { title: mode })).body.task.threadId;
+      let connection: ChatMcpClient | undefined;
       try {
         await api("POST", `${base}/messages`, { threadId, text });
         await until(async () => existsSync(dump), "the browsing turn");
         const computer = JSON.parse(readFileSync(dump, "utf8")).find((mount: { name: string }) => mount.name === "computer");
-        const value = (key: string) => computer.env.find((item: { name: string }) => item.name === key).value as string;
-        const url = value("OMB_CONTROL_URL").replace("/computer-control", "/shared-vps/mcp");
-        const call = async (name: string, args = {}) => {
-          const response = await fetch(url, { method: "POST", headers: { authorization: `Bearer ${value("OMB_CONTROL_TOKEN")}`, "content-type": "application/json" },
-            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
-          return (await response.json() as { result: { isError?: boolean; content: unknown[] } }).result;
-        };
+        const env = Object.fromEntries(computer.env.map(({ name, value }: { name: string; value: string }) => [name, value]));
+        expect(env.OMB_VPS_RECONNECT).toBe("1");
+        const client = new ChatMcpClient({ command: computer.command, args: computer.args, env: { ...env, HOME: home, USERPROFILE: home } }, true);
+        connection = client;
+        const signal = AbortSignal.timeout(15_000);
+        const call = (name: string, args = {}) => client.call("tools/call", { name, arguments: args }, signal, 10_000);
+        const names = (await client.tools(signal)).map(tool => (tool as { name: string }).name);
+        expect(names).toContain("get_desktop_state");
+        for (const tool of ["open_bot_browser", "verify_visible_page"]) expect(names.includes(tool)).toBe(mode !== "guest");
+        if (mode === "guest") {
+          expect(await call("get_shared_desktop_status")).toMatchObject({ content: [{ text: expect.stringContaining("temporary profile") }] });
+          expect(await call("open_bot_browser")).toMatchObject({ isError: true });
+          expect((await api("GET", `${base}/computer`)).body.sharedDesktop.controller).toBeNull();
+        }
         if (mode === "busy") {
           expect(await call("open_bot_browser")).toMatchObject({ isError: true });
           expect((await api("GET", `${base}/computer`)).body.sharedDesktop.waitingQueue).toEqual([]);
           await control("release");
           expect(await call("open_bot_browser")).toMatchObject({ isError: true });
         }
+        if (mode === "blank") {
+          expect(await call("open_bot_browser")).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("fresh get_desktop_state") }] });
+          await call("get_desktop_state");
+          expect(await call("open_bot_browser")).toMatchObject({ content: [{ text: expect.stringContaining("qutebrowser window_id 284") }] });
+          const verify = () => call("verify_visible_page", { title: "about:blank" });
+          expect(await verify()).toHaveProperty("isError", true);
+          await call("get_window_state", { window_id: 284 });
+          if (text === mixed) {
+            expect(await verify()).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("blank tab") }] });
+          } else {
+            expect(await verify()).toMatchObject({ content: [{ text: expect.stringContaining("No website was verified") }] });
+          }
+        }
         if (mode === "verified") {
-          expect(await call("open_bot_browser")).toMatchObject({ isError: true });
+          expect(await call("get_shared_desktop_status")).toMatchObject({ content: [{ text: expect.stringContaining("open_bot_browser") }] });
+          expect(await call("open_bot_browser")).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("fresh get_desktop_state") }] });
           await call("get_desktop_state");
           expect(await call("open_bot_browser")).toMatchObject({ content: [{ text: expect.stringContaining("firefox window_id 284") }] });
           const verify = () => call("verify_visible_page", { title: "Academics" });
@@ -414,25 +441,36 @@ for await (const line of createInterface({ input: process.stdin })) {
           await call("click");
           expect(await verify()).toHaveProperty("isError", true);
           await call("get_window_state", { window_id: 284 });
-          expect((await verify()).isError).toBeUndefined();
+          expect(await verify()).toMatchObject({ content: [{ text: expect.stringContaining("Confirmed") }] });
         }
         writeFileSync(gateFile, "open");
         await until(async () => !(await botById(bot.id)).tasks.find((task: any) => task.threadId === threadId)?.busy, "the browser reply");
         const rows = (await api("GET", `/api/threads/${threadId}/messages?limit=100`)).body.messages;
         const replies = rows.filter((row: any) => row.role === "bot" && row.kind === "text").map((row: any) => row.text);
-        expect(replies.find((reply: string) => reply.startsWith("echo:"))).toContain(text === mixed ? "Visible execution REQUIRED" : "Prefer fast, accurate background research");
+        const expected = text === mixed ? "Visible execution REQUIRED" : text === "Open bot browser" ? "Browser window only" : "Prefer fast, accurate background research";
+        expect(replies.find((reply: string) => reply.startsWith("echo:"))).toContain(expected);
         return replies.filter((reply: string) => reply.startsWith("**")).join(" ");
       } finally {
+        await connection?.close();
         writeFileSync(gateFile, "open");
         await api("POST", `${base}/interrupt`, { threadId });
       }
     };
     expect(await turn(mixed, "none")).toContain("**OpenBot could not confirm");
     expect(await turn("What courses does Navrachana offer?", "none")).not.toContain("**OpenBot could not confirm");
+    expect((await api("PATCH", base, { browser: false })).status).toBe(200);
+    const blank = join(dirname(dockerLog), "blank-browser");
+    writeFileSync(blank, "");
+    try {
+      expect(await turn("Open bot browser", "blank")).not.toContain("**OpenBot could not confirm");
+      expect(await turn(mixed, "blank")).toContain("**OpenBot could not confirm");
+    } finally { rmSync(blank, { force: true }); }
     expect(await turn(mixed, "verified")).not.toContain("**OpenBot could not confirm");
     expect((await control("take")).body).toMatchObject({ owned: true });
     try { expect(await turn(mixed, "busy")).toContain("**The VPS desktop was unavailable"); }
     finally { await control("release"); }
+    expect((await api("PATCH", base, { browserProfile: "guest" })).status).toBe(200);
+    expect(await turn(mixed, "guest")).toContain("**OpenBot could not confirm");
   }, 60_000);
 
   it("recovers a shared desktop after a lost action reply and restores human and bot input", async () => {

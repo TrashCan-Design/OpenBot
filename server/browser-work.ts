@@ -6,6 +6,12 @@ import type { TurnOwner } from "./turn-resources.ts";
 
 export const PAGE_UNVERIFIED = "OpenBot could not confirm the requested page in the foreground of this bot's VPS browser.";
 export const DESKTOP_OCCUPIED = "The VPS desktop was unavailable. The visible step is still pending.";
+export const WINDOW_UNVERIFIED = "OpenBot could not confirm this bot's browser window was in front on the VPS.";
+const WINDOW_OCCUPIED = "The VPS desktop was unavailable. Opening the browser window is still pending.";
+
+export function isBrowserPending(reason?: string | null) {
+  return reason === PAGE_UNVERIFIED || reason === DESKTOP_OCCUPIED || reason === WINDOW_UNVERIFIED || reason === WINDOW_OCCUPIED;
+}
 
 type Setup = {
   owner: TurnOwner;
@@ -20,16 +26,32 @@ type Call = { name: string; site?: string; activity: BrowserActivity };
 const computerAction = /^(?:open_bot_browser|verify_visible_page|get_window_state|bring_to_front|type_text|press_key|hotkey|click|double_click|scroll|set_value)$/;
 const readOnly = /^(?:get_.*|list_.*|clipboard_read|verify_state|end_session)$/;
 
-export function visibleFollowUp(text: string, messages: readonly { role?: string; kind?: string; text?: string; tool?: { name: string; ok?: boolean } }[]) {
+const useDesktop = /^(?:(?:yes|please|go|go ahead and)[, ]+)*(?:use|try again on|do it on) (?:a |the )?(?:shared )?(?:vps(?: desktop)?|desktop)(?: please)?[.!]*$/i;
+const desktopCheck = /^(?:get (?:shared desktop status|desktop state)|open (?:the )?bot browser)[.!]*$/i;
+
+export function visibleFollowUp(text: string, messages: readonly { role?: string; kind?: string; text?: string; tool?: { name: string; ok?: boolean } }[], botName?: string) {
   const recent = messages.slice(-40);
   const last = recent.findLast(row => row.role === "bot" && row.kind === "text")?.text;
-  const pending = last?.startsWith("**" + DESKTOP_OCCUPIED) || last?.startsWith("**" + PAGE_UNVERIFIED);
+  const pendingPage = (reply?: string) => reply?.startsWith("**" + DESKTOP_OCCUPIED) || reply?.startsWith("**" + PAGE_UNVERIFIED);
+  const pendingWindow = last?.startsWith("**" + WINDOW_UNVERIFIED) || last?.startsWith("**" + WINDOW_OCCUPIED);
   const affirmative = /^(?:yes|sure|ok(?:ay)?|go ahead|please do|try again)(?:[, ]+(?:please|now|do it|go ahead))?[.!]*$/i.test(text.trim());
+  if (pendingWindow && (affirmative || useDesktop.test(text.trim()))) return { continuing: true, text: "Open bot browser" };
+  const permission = /^(?:please )?let (.{1,100}) use (?:a|the|its) browser[.!]*$/i.exec(text.trim());
+  if (permission && permission[1]!.toLowerCase() === botName?.toLowerCase()) {
+    const pending = recent.findLastIndex(row => row.role === "bot" && row.kind === "text" && pendingPage(row.text));
+    if (pending >= 0 && recent.slice(pending + 1).every(row => {
+      if (row.tool?.ok && row.tool.name.endsWith("verify_visible_page")) return false;
+      if (row.role !== "user") return true;
+      const request = row.text?.trim() ?? "";
+      return (row === recent.at(-1) && request === text.trim()) || desktopCheck.test(request) || useDesktop.test(request);
+    })) return { continuing: true, text: "Open it" };
+  }
+  const pending = pendingPage(last);
   const continuing = pending || /https?:\/\//i.test(last ?? "") || recent.some(row => row.tool?.ok && (
     /(?:open_bot_browser|verify_visible_page|browser_navigate|agent_browser_open|web_search)$/.test(row.tool.name) ||
     methodFor(row.tool.name) === "api"
   ));
-  return { continuing, text: pending && affirmative ? "Open it" : text };
+  return { continuing, text: pending && (affirmative || useDesktop.test(text.trim())) ? "Open it" : text };
 }
 
 function methodFor(title: string): BrowserActivity["method"] | undefined {
@@ -40,6 +62,7 @@ function methodFor(title: string): BrowserActivity["method"] | undefined {
 }
 
 export class BrowserWork {
+  readonly windowOnly: boolean;
   readonly required: boolean;
   readonly prompt: string;
   readonly research: boolean;
@@ -64,7 +87,8 @@ export class BrowserWork {
     this.memory = memory;
     const intent = browserIntent(text, continuing);
     this.research = intent === "background" || intent === "mixed";
-    this.required = intent === "visible" || intent === "mixed";
+    this.windowOnly = intent === "window";
+    this.required = this.windowOnly || intent === "visible" || intent === "mixed";
     const history = memory.history(setup.scope, text);
     this.priorIssues = new Set(history.keys());
     this.prompt = browserInstructions(intent, this.required && this.unavailable(), [...history.values()].join(""));
@@ -96,7 +120,9 @@ export class BrowserWork {
   }
 
   windowRead(epoch: number) { return this.openedAt === epoch && this.readAt === epoch; }
-  confirm(epoch: number) { if (this.windowRead(epoch)) this.verifiedAt = epoch; }
+  confirm(epoch: number, proof: "window" | "page") {
+    if (this.windowRead(epoch) && (this.windowOnly || proof === "page")) this.verifiedAt = epoch;
+  }
 
   private desktop(): BrowserActivity {
     const info = this.setup.openBrowser?.info();
@@ -109,7 +135,9 @@ export class BrowserWork {
     if (event.type === "turn.completed") {
       if (!event.ok || !this.required || event.stopReason === "interrupted") return event;
       if (this.verifiedAt === this.setup.epoch() && !this.unavailable()) return event;
-      return { ...event, ok: false, stopReason: this.unavailable() ? DESKTOP_OCCUPIED : PAGE_UNVERIFIED };
+      const occupied = this.unavailable();
+      const stopReason = this.windowOnly ? (occupied ? WINDOW_OCCUPIED : WINDOW_UNVERIFIED) : (occupied ? DESKTOP_OCCUPIED : PAGE_UNVERIFIED);
+      return { ...event, ok: false, stopReason };
     }
     if (event.type === "item.started" && event.itemType === "tool") {
       const title = event.title ?? "";
