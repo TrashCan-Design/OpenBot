@@ -121,6 +121,28 @@ describe("dual browser host caller authorization", () => {
     await expect(host.browserIntegration("scout", undefined, t, "team", { promptText: "search Wikipedia" })).rejects.toThrow("per-bot VPS");
   });
 
+  it("offers verified background reads lazily and never falls back to an interactive engine", async () => {
+    const provider = dual(), claimBrowser = vi.fn(() => true);
+    const resolve = vi.fn(provider.resolve);
+    provider.resolve = resolve;
+    const { host, active, minted } = setup("dual", { dualBrowser: provider, claimBrowser });
+    const t = freshTurn(); active.set(t.threadId, t.generation);
+    expect(host.backgroundReadIntegration("scout", t)).toBeDefined();
+    expect(minted).toMatchObject([{ obscuraOnly: true }]);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(claimBrowser).not.toHaveBeenCalled();
+    const opts = { threadId: t.threadId, obscuraOnly: true };
+    const read = await host.browserIntegration("scout", undefined, undefined, "team", opts);
+    expect(read?.spec.env.AGENT_BROWSER_NAMESPACE).toBe("obscura");
+    expect(await host.browserIntegration("scout", "work", undefined, "team", opts)).toBeNull();
+    expect(resolve.mock.calls.map(row => row[0])).toEqual(["obscura"]);
+    await host.closeDualBrowsers();
+    provider.available = () => false;
+    expect(host.backgroundReadIntegration("scout", t)).toBeUndefined();
+    await expect(host.browserIntegration("scout", undefined, undefined, "team", opts)).rejects.toThrow("Obscura is unavailable");
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
   it("leaves explicitly requested Firefox to the assigned desktop without preparing a different browser", async () => {
     const provider = dual(); provider.prepare = vi.fn(provider.prepare);
     const { host, active } = setup("dual", { dualBrowser: provider, claimBrowser: () => true });

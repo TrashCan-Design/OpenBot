@@ -169,6 +169,7 @@ function ActivityLine({ row, current, focused, onJump }: { row: ActivityRow; cur
           {row.app && <span className="text-ink-secondary">·</span>}
           <span className="truncate">{row.label}</span>
         </span>
+        {row.method && <span className="mt-0.5 block text-[11px] text-ink-secondary">{row.method}</span>}
         {row.summary && (
           <span className="mt-0.5 block truncate font-mono text-[11px] text-ink-secondary">{row.summary}</span>
         )}

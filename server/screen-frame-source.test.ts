@@ -80,6 +80,20 @@ describe("screen frame source", () => {
     expect(source.last).toBeNull();
   });
 
+  it("cannot attach an old preview after a failed capture or takeover", async () => {
+    const { source, computer, control } = fixture();
+    await source.capture();
+    expect(source.last).toEqual(publicFrame("desktop"));
+    computer.mockRejectedValueOnce(new Error("disconnected"));
+    await source.capture(true);
+    expect(source.last).toBeNull();
+    await source.capture(true);
+    expect(source.last).toEqual(publicFrame("desktop"));
+    control.held = true;
+    await source.capture(true);
+    expect(source.last).toBeNull();
+  });
+
   it("serializes concurrent preview requests even while switching surfaces", async () => {
     const { source, computer } = fixture();
     await Promise.all([source.capture(), source.capture(), source.capture()]);

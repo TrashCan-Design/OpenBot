@@ -1,4 +1,5 @@
-import { desktopBrowserTool, type createSharedBrowser } from "./shared-vps-browser.ts";
+import { desktopBrowserTool, verifyPageTool, type createSharedBrowser } from "./shared-vps-browser.ts";
+import type { BrowserWork } from "./browser-work.ts";
 import { DESKTOP_DISCOVERY, listsComputerTool } from "./computer-tool-list.ts";
 import { randomUUID } from "node:crypto";
 import type { SharedVpsSeat } from "./shared-vps-seat.ts";
@@ -6,7 +7,7 @@ import { SHARED_FRESH_OBSERVATION } from "./shared-vps.ts";
 import { compileToolSchema } from "./mcp-schema-validator.ts";
 
 type Json = Record<string, unknown>;
-export interface SharedVpsTarget { alias: string; container: string; openBrowser?: ReturnType<typeof createSharedBrowser> }
+export interface SharedVpsTarget { alias: string; container: string; openBrowser?: ReturnType<typeof createSharedBrowser>; browsing?: BrowserWork }
 export interface SharedVpsBackend {
   isClosed?(): boolean;
   tools(signal: AbortSignal): Promise<unknown[]>;
@@ -70,7 +71,7 @@ export class SharedVpsGateway {
     if (this.connections.size >= 32) throw new Error("Too many shared desktop connections");
     const backend = this.connect(target);
     const entry = { ready: false, key, backend, tools: backend.tools(AbortSignal.timeout(30_000)).then(tools =>
-      tools.filter(tool => object(tool) && typeof tool.name === "string" && tool.name !== desktopBrowserTool.name && tool.name !== statusTool.name && listsComputerTool(tool.name, true))) };
+      tools.filter(tool => object(tool) && typeof tool.name === "string" && tool.name !== desktopBrowserTool.name && tool.name !== verifyPageTool.name && tool.name !== statusTool.name && listsComputerTool(tool.name, true))) };
     this.connections.set(key, entry);
     this.touch(target, entry);
     void entry.tools.then(() => { entry.ready = true; }, () => this.retire(target, entry));
@@ -165,11 +166,11 @@ export class SharedVpsGateway {
         return { tools: [statusTool] };
       } finally { clearTimeout(timer); }
       if (!caller.active()) throw new Error("This bot turn ended");
-      return { tools: [statusTool, ...tools, ...(target.openBrowser ? [desktopBrowserTool] : [])] };
+      return { tools: [statusTool, ...tools, ...(target.openBrowser ? [desktopBrowserTool, verifyPageTool] : [])] };
     }
     if (raw.method !== "tools/call" || raw.id === undefined || !object(raw.params) || typeof raw.params.name !== "string" ||
         !object(raw.params.arguments ?? {})) throw new Error("Unsupported shared desktop RPC");
-    const name = raw.params.name, args = raw.params.arguments ?? {};
+    const name = raw.params.name, args = object(raw.params.arguments) ? raw.params.arguments : {};
     if (name === statusTool.name) {
       if (Object.keys(args).length) return failure("The desktop status tool takes no arguments.");
       const state = this.inputStatus(target.alias);
@@ -182,6 +183,23 @@ export class SharedVpsGateway {
     if (name === "get_desktop_state" && Object.keys(args).length === 0) return (await this.observe(target, caller)).result;
     if (this.recovery.has(target.alias) || this.seat.recovering(target.alias)) return failure(this.inputStatus(target.alias).reason ?? recoveryHelp);
     if (this.activeCalls >= 32) return failure("Too many shared desktop requests. Retry after current work settles.");
+    const current = () => caller.active() && !this.seat.requested(target.alias) && this.seat.currentOwner(target.alias) === caller.owner && !this.seat.recovering(target.alias);
+    const browsing = target.browsing;
+    if (browsing?.required && browsing.unavailable()) return failure("The shared desktop is busy. Do independent research if useful and ask before opening the site later.");
+    if (name === verifyPageTool.name) {
+      if (!target.openBrowser || !browsing || typeof args.title !== "string" || !compileToolSchema(verifyPageTool.inputSchema)(args)) return failure("Supply a short, distinctive part of the requested page title.");
+      const epoch = this.seat.version(target.alias);
+      if (!current() || this.writing.has(target.alias) || !browsing.windowRead(epoch)) return failure("Open this bot's browser and read its window with get_window_state after navigating.");
+      const version = browsing.startVerification();
+      this.activeCalls++;
+      try {
+        const match = await target.openBrowser.verify(args.title);
+        if (!match || !current() || this.seat.version(target.alias) !== epoch || version !== browsing.revision) return failure("Could not verify the requested page in this bot's foreground window. Check fresh window state.");
+        browsing.confirm(epoch);
+        return { content: [{ type: "text", text: "Confirmed this page in the foreground of this bot's VPS browser." }] };
+      } catch { return failure("Could not read the foreground browser window."); }
+      finally { this.activeCalls--; }
+    }
     this.activeCalls += 1;
     let writing: string | undefined;
     const discovery = DESKTOP_DISCOVERY.has(name);
@@ -206,6 +224,7 @@ export class SharedVpsGateway {
       if (admitted !== "ok") return failure(admitted === "stale" ? SHARED_FRESH_OBSERVATION : "The shared desktop is recovering.");
       writing = id;
       this.writing.set(target.alias, id);
+      browsing?.beforeAction(name);
       const interrupt = discovery ? this.seat.discoverySignal(target.alias, caller.owner, id) : undefined;
       interrupt?.addEventListener("abort", () => {
         if (this.writing.get(target.alias) === id) this.writing.delete(target.alias);
@@ -217,7 +236,7 @@ export class SharedVpsGateway {
         const deadline = AbortSignal.timeout(timeout);
         const signal = interrupt ? AbortSignal.any([interrupt, deadline]) : deadline;
         result = openBrowser
-          ? await openBrowser(() => caller.active() && !deadline.aborted && !this.seat.requested(target.alias) && this.seat.currentOwner(target.alias) === caller.owner && !this.seat.recovering(target.alias))
+          ? await openBrowser(() => current() && !deadline.aborted)
           : await entry.backend.call("tools/call", { name, arguments: args }, signal, timeout);
         if (interrupt?.aborted) return failure("Desktop discovery interrupted by handover. Refresh desktop state before continuing.");
         if (!object(result) || !Array.isArray(result.content)) throw new Error("Invalid desktop action result");
@@ -235,6 +254,7 @@ export class SharedVpsGateway {
         throw new Error(`The desktop action outcome may be unknown. It will not be replayed. ${error instanceof Error ? error.message : "Transport failed"}`);
       }
       if (!caller.active()) throw new Error("This bot turn ended after its action completed");
+      if (!result.isError && current()) browsing?.observed(name, args, this.seat.version(target.alias));
       return result;
     } finally { this.activeCalls -= 1; if (writing && this.writing.get(target.alias) === writing) this.writing.delete(target.alias); }
   }

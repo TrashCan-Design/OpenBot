@@ -1,5 +1,5 @@
 import { explicitlySelectsFirefox } from "./browser-dual-routing.ts";
-import { desktopBrowserProgram, desktopProfileKey, desktopWindow, FIREFOX_NOTICE, type DesktopBrowser } from "./host/desktop-browser.ts";
+import { desktopBrowserProgram, desktopProfileKey, desktopWindow, FIREFOX_NOTICE, type DesktopBrowser, type DesktopWindow } from "./host/desktop-browser.ts";
 import { defaultRunner, vpsDockerArgs, type VpsCommandRunner } from "./vps-computer.ts";
 
 export const desktopBrowserTool = {
@@ -7,6 +7,40 @@ export const desktopBrowserTool = {
   description: "Open or locate this bot's own persistent browser profile. Returns its exact window ID for get_window_state and foreground Cua input. Call before browsing, even if a browser is visible.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
 };
+
+export const verifyPageTool = {
+  name: "verify_visible_page",
+  description: "After checking the requested page with get_window_state, confirm that this bot's page is in the foreground. Give a distinctive part of the page title, excluding the browser name. Required to finish visible website requests.",
+  inputSchema: { type: "object", properties: { title: { type: "string", minLength: 2, maxLength: 150 } }, required: ["title"], additionalProperties: false },
+};
+
+// XFCE's active window is independent of the window Cua inspected. Check both the XID and the process start time against PID reuse.
+const foregroundPage = String.raw`import os,sys,json,ctypes as c
+pid,start,xid=sys.argv[1:]
+os.environ.update(DISPLAY=':1',XAUTHORITY='/home/cua/.Xauthority')
+gtk=c.CDLL('libgtk-3.so.0')
+wnck=c.CDLL('libwnck-3.so.0')
+gtk.gtk_init(None,None)
+wnck.wnck_screen_get_default.restype=c.c_void_p
+wnck.wnck_screen_get_active_window.restype=c.c_void_p
+wnck.wnck_window_get_xid.restype=c.c_ulong
+wnck.wnck_window_get_name.restype=c.c_char_p
+screen=c.c_void_p(wnck.wnck_screen_get_default())
+wnck.wnck_screen_force_update(screen)
+active=c.c_void_p(wnck.wnck_screen_get_active_window(screen))
+title=''
+if active and wnck.wnck_window_get_xid(active)==int(xid) and wnck.wnck_window_get_pid(active)==int(pid) and not wnck.wnck_window_is_minimized(active):
+ if open('/proc/'+pid+'/stat').read().rsplit(')',1)[1].split()[19]==start:
+  title=(wnck.wnck_window_get_name(active) or b'').decode('utf-8','replace')[:512]
+print(json.dumps(title))`;
+
+function pageMatches(value: unknown, expected: string): boolean {
+  if (typeof value !== "string") return false;
+  const title = value.toLowerCase().replace(/\s*[-–—|]\s*(?:(?:mozilla )?firefox|qutebrowser).*$/, "").trim();
+  const fragment = expected.toLowerCase().trim();
+  return fragment.length >= 2 && !/^(?:about:|new tab|blank|loading|problem loading|error|access denied|just a moment|qutebrowser|mozilla firefox|firefox)\b/i.test(title) &&
+    !title.includes("about:blank") && title.includes(fragment);
+}
 
 export function createSharedBrowser(input: {
   alias: string; container: string; botId: string; session: string; prompt: string;
@@ -16,7 +50,10 @@ export function createSharedBrowser(input: {
   const key = desktopProfileKey(input.botId, input.session);
   let browser: DesktopBrowser = explicitlySelectsFirefox(input.prompt) ? "firefox" : "qutebrowser";
   let failures = 0;
-  return async (current: () => boolean) => {
+  let opened: DesktopWindow | undefined;
+  let fallback = false;
+  const open = async (current: () => boolean) => {
+    opened = undefined;
     const error = (text: string) => ({ isError: true, content: [{ type: "text", text }] });
     const deadline = Date.now() + 105_000;
     while (current() && Date.now() < deadline) {
@@ -29,12 +66,15 @@ export function createSharedBrowser(input: {
         finally { clearTimeout(timer); }
         if (!current() || Date.now() >= deadline) break;
         browser = "firefox";
+        fallback = true;
       }
       const args = ["exec", "-u", "cua", input.container, "/opt/venv/bin/python", "-I", "-c", desktopBrowserProgram, browser, key, "", "", "open"];
       const { stdout } = await run(vpsDockerArgs(input.alias, args), { timeoutMs: Math.max(1, Math.min(24_000, deadline - Date.now())) });
       const window = desktopWindow(stdout);
       if (window) {
         failures = 0;
+        if (!current()) return error("Desktop control ended before the browser could open.");
+        opened = window;
         return { content: [{ type: "text", text: `Use this bot's ${browser} window_id ${window.window} (PID ${window.pid}). Read get_window_state for this window before acting. Do not reuse earlier browser references.` }] };
       }
       if (browser === "firefox") return error("Firefox could not start in this bot's profile. No other browser was selected.");
@@ -42,4 +82,15 @@ export function createSharedBrowser(input: {
     }
     return error("Desktop control ended before the browser could open.");
   };
+  return Object.assign(open, {
+    info: () => opened && { browser, fallback, window: opened.window },
+    async verify(title: string) {
+      const window = opened;
+      if (!window) return false;
+      const args = ["exec", "-u", "cua", input.container, "/opt/venv/bin/python", "-I", "-c", foregroundPage,
+        String(window.pid), window.start, String(window.window)];
+      const { stdout } = await run(vpsDockerArgs(input.alias, args), { timeoutMs: 8_000 });
+      return window === opened && pageMatches(JSON.parse(stdout), title);
+    },
+  });
 }

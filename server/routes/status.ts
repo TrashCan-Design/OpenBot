@@ -26,6 +26,7 @@ export interface StatusRouteDeps {
   adminActivityRecording(): boolean;
   configStatus(): ConfigStatus;
   broadcast(payload: Record<string, unknown>): void;
+  resetBrowserCompatibility?(): void;
   browserEngineInstall: { get(): Promise<void> | null; set(install: Promise<void> | null): void };
   browserEngineInstallError: { set(error: string | null): void };
   /** On a Team Cloud: false for someone else's private chat, whose words never reach this session's lists. */
@@ -52,6 +53,13 @@ export function createStatusRoutes(deps: StatusRouteDeps): RouteHandler {
         guardedMessages: 1, guardedRequests: 1, guardedFullAccess: 1, guardedOnBehalfOf: 1,
         ...(sharedWorkspaceFullAccessEnabled() ? { sharedWorkspaceFullAccess: 1 } : {}),
       } });
+    }
+    if (method === "POST" && path === "/api/browser-engine/reset-compatibility" && deps.resetBrowserCompatibility) {
+      if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") return json(res, 415, { error: "content-type must be application/json" });
+      const body = await readBody(req, 512);
+      if (body?.confirm !== true) return json(res, 400, { error: "Confirm clearing browser compatibility history." });
+      deps.resetBrowserCompatibility();
+      return json(res, 200, { reset: true });
     }
     // JSON-only, so a form posted from another local page cannot start the install. One install at a time.
     if (method === "POST" && path === "/api/browser-engine/install") {

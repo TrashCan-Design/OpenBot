@@ -131,7 +131,7 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
         browser.context = { ...context }; options.actorChanged?.(context.session);
       });
     },
-    async prepare(context: DualBrowserContext, input: { promptText: string; watched: boolean; current(): void; chrome(): BrowserSpawnSpec }): Promise<BrowserSpawnSpec> {
+    async prepare(context: DualBrowserContext, input: { promptText: string; watched: boolean; obscuraOnly?: boolean; current(): void; chrome(): BrowserSpawnSpec }): Promise<BrowserSpawnSpec> {
       const key = browserRoutingKey(context), releaseState = retainThreadBrowserState(key);
       try {
         return await locked(`thread:${context.threadId}`, () => locked(`session:${context.session}`, async () => {
@@ -142,6 +142,7 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
             throw new DualBrowserUnavailableError("qutebrowser", "Dual browser runtime prerequisites have not been verified.");
           }
           const existing = active.get(context.session);
+          if (input.obscuraOnly && (input.watched || existing && existing.backend !== "obscura")) throw new Error("A background read cannot replace an interactive session.");
           if (!existing && active.size + incomplete.size >= 500 && !incomplete.has(context.session)) throw new Error("Close an idle dual browser before opening another authentication context.");
           if (existing && !sameRecipient(existing.context, context)) {
             throw new Error("This browser session is bound to another authentication context; close it before transferring ownership.");
@@ -171,7 +172,8 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
           current();
           const routing = { threadId: key, actingThread: context.threadId, promptText: input.promptText, hasActiveViewer: input.watched,
             obscuraAvailable: options.provider?.available("obscura", context) ?? false, quteAvailable: options.provider?.available("qutebrowser", context) ?? false };
-          let backend = resolveIntelligentBackend(routing);
+          if (input.obscuraOnly && !routing.obscuraAvailable) throw new DualBrowserUnavailableError("obscura", "Obscura is unavailable.");
+          let backend = input.obscuraOnly ? "obscura" as const : resolveIntelligentBackend(routing);
           let triedObscura = backend === "obscura";
           const readFallback = (error: unknown) => {
             if (backend !== "qutebrowser" || triedObscura || !routing.obscuraAvailable || routing.hasActiveViewer ||
@@ -208,6 +210,7 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
               current();
             } catch (error) {
               current();
+              if (input.obscuraOnly) throw error;
               if (readFallback(error)) continue;
               if (backend === "obscura" && error instanceof DualBrowserUnavailableError && error.backend === "obscura") { backend = "qutebrowser"; continue; }
               if (backend !== "qutebrowser" || !qutebrowserInfrastructureFailure(error)) throw error;
@@ -226,6 +229,7 @@ export function createDualBrowserHost(options: DualBrowserHostOptions) {
             } catch (error) {
               await closeIncomplete(context.session);
               current();
+              if (input.obscuraOnly) throw error;
               if (readFallback(error)) continue;
               if (backend === "obscura" && error instanceof DualBrowserUnavailableError && error.backend === "obscura") { backend = "qutebrowser"; continue; }
               if (backend !== "qutebrowser" || !qutebrowserInfrastructureFailure(error)) throw error;

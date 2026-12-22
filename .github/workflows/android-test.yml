@@ -12,6 +12,7 @@ on:
       - 'release/0.1.149'
       - 'release/0.1.150'
       - 'release/0.1.151'
+      - 'release/0.1.152'
 
 permissions:
   contents: read
@@ -22,7 +23,7 @@ concurrency:
 
 jobs:
   android:
-    if: github.ref == 'refs/heads/release/0.1.145' || github.ref == 'refs/heads/release/0.1.146' || github.ref == 'refs/heads/release/0.1.147' || github.ref == 'refs/heads/release/0.1.148' || github.ref == 'refs/heads/release/0.1.148.1' || github.ref == 'refs/heads/release/0.1.149' || github.ref == 'refs/heads/release/0.1.150' || github.ref == 'refs/heads/release/0.1.151'
+    if: github.ref == 'refs/heads/release/0.1.145' || github.ref == 'refs/heads/release/0.1.146' || github.ref == 'refs/heads/release/0.1.147' || github.ref == 'refs/heads/release/0.1.148' || github.ref == 'refs/heads/release/0.1.148.1' || github.ref == 'refs/heads/release/0.1.149' || github.ref == 'refs/heads/release/0.1.150' || github.ref == 'refs/heads/release/0.1.151' || github.ref == 'refs/heads/release/0.1.152'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

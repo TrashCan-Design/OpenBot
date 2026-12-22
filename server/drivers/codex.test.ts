@@ -3271,6 +3271,13 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
         await expect(instance.snapshot()).resolves.toMatchObject({ authenticated: true });
       });
 
+    it("identifies Playwright background calls and respects an MCP error inside a completed request", async () => {
+      await create({ mode: "playwright-mcp", environment: signedIn() });
+      await runTurn("t-playwright");
+      expect(recorder.events).toContainEqual(expect.objectContaining({ type: "item.started", title: "browser_navigate", browserActivity: { method: "playwright" } }));
+      expect(recorder.events).toContainEqual(expect.objectContaining({ type: "item.completed", itemId: "navigation", ok: false }));
+    });
+
     it("leaves the sign-in alone for a tool's 401", async () => {
       await create({ mode: "mcp-401", environment: signedIn() });
       const { done, errors } = await runTurn("t-mcp-401");

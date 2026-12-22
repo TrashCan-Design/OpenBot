@@ -361,6 +361,15 @@ describe("ACP turns (fake CLI)", () => {
     expect(recorder.events.filter((e) => e.type === "item.completed" && e.itemType === "assistant_image")).toHaveLength(1);
   });
 
+  it("ignores an old screenshot request included in replayed context", async () => {
+    await create(GrokAgentDriver, "finished-tools");
+    const { turnId } = await instance.adapter.sendTurn({
+      threadId: "t-replay-quiet", text: "Send a screenshot. Now only read the page.", screenshotRequested: false,
+    });
+    await recorder.until(e => e.type === "turn.completed" && e.turnId === turnId);
+    expect(recorder.events.some(e => e.type === "item.completed" && e.itemType === "assistant_image")).toBe(false);
+  });
+
   it("does not attach a tool screenshot the person did not ask for", async () => {
     await create(GrokAgentDriver, "finished-tools");
     const { turnId } = await instance.adapter.sendTurn({ threadId: "t-finished-quiet", text: "go" });

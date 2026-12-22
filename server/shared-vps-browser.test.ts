@@ -30,6 +30,13 @@ describe("shared VPS browser profiles", () => {
     expect(events).toEqual(["qutebrowser", "qutebrowser", "qutebrowser", "notified", "firefox", "firefox"]);
   });
 
+  it.each(["", "about:blank", "New Tab — Mozilla Firefox", "Access Denied - qutebrowser", "Other site"])("rejects unrelated, blocked or blank foreground titles %j", async title => {
+    const open = createSharedBrowser(desktop, async args => args.at(-1) === "open" ? ready : { stdout: JSON.stringify(title), stderr: "" });
+    await open(() => true);
+    expect(await open.verify(title === "Other site" ? "Academics" : title || "Home")).toBe(false);
+    expect(await open.verify("qutebrowser")).toBe(false);
+  });
+
   it("keeps a stable directory across turns and separates bots and audiences on one desktop", async () => {
     const run = vi.fn(async (_args: string[]) => ready);
     for (const [botId, session] of [["alpha", "team"], ["beta", "team"], ["alpha", "member"], ["alpha", "team"]] as const) {

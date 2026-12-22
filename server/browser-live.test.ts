@@ -783,13 +783,16 @@ describe("authenticated browser viewer relay", () => {
     expect(runtime.abandonHumanInput).not.toHaveBeenCalled();
   });
   it("closes the browser a view only watches once it sat unused, first telling the view it closed for good so it does not reconnect", async () => {
+    const start = Date.now();
+    vi.useFakeTimers({ now: start, toFake: ["Date"] });
     const heard: unknown[] = [];
     const closeBrowser = vi.fn(async () => { heard.push(...a.res.events("error")); a.socket.close(); return true; });
     runtime = new BrowserRuntime({ closeBrowser }); live = new BrowserLive({ runtime });
     const a = await open();
     const b = await open({ session: "profile-b" });
+    vi.setSystemTime(start + 9);
     expect(await runtime.closeIfIdle("profile-a", 10)).toBe(false);
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    vi.setSystemTime(start + 10);
     expect(await runtime.closeIfIdle("profile-a", 10)).toBe(true);
     expect(closeBrowser).toHaveBeenCalledWith("profile-a", expect.objectContaining({ command: "/trusted/agent-browser" }), expect.any(Function));
     expect(heard).toEqual([{ retryable: false, asleep: true, message: expect.stringContaining("sat unused") }]);
@@ -800,15 +803,18 @@ describe("authenticated browser viewer relay", () => {
   });
 
   it("counts a person's input through the view as use, and never closes a browser they hold", async () => {
+    const start = Date.now();
+    vi.useFakeTimers({ now: start, toFake: ["Date"] });
     runtime = new BrowserRuntime({ closeBrowser: async () => true }); live = new BrowserLive({ runtime });
     const a = await open();
     await a.action({ type: "take" });
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    vi.setSystemTime(start + 15);
     expect(await runtime.closeIfIdle("profile-a", 10)).toBe(false);
     await a.action({ type: "input_mouse", eventType: "mouseMoved", x: 5, y: 5 });
     await a.action({ type: "release" });
+    vi.setSystemTime(start + 24);
     expect(await runtime.closeIfIdle("profile-a", 10)).toBe(false);
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    vi.setSystemTime(start + 25);
     expect(await runtime.closeIfIdle("profile-a", 10)).toBe(true);
     expect(a.res.writableEnded).toBe(true);
   });

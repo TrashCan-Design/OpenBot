@@ -114,6 +114,17 @@ const read = (overrides: Partial<Parameters<typeof readBotActivity>[0]> = {}): A
   readBotActivity({ dataDir, eventsDir, botId: "b1", threadIds: ["t1"], limit: 50, ...overrides });
 
 describe("readBotActivity", () => {
+  it("keeps the actual browser and fallback reason on the existing activity rows", () => {
+    const at = "2026-12-22T16:52:00Z";
+    event("t1", at, { type: "item.started", itemType: "tool", title: "browser_navigate", itemId: "1", browserActivity: { method: "playwright" } });
+    event("t1", at, { type: "item.started", itemType: "tool", title: "open_bot_browser", itemId: "2", browserActivity: { method: "vps" } });
+    event("t1", at, { type: "item.completed", itemType: "tool", ok: true, itemId: "2", browserActivity: { method: "firefox", fallback: "launch" } });
+    const rows = read();
+    expect(rows).toHaveLength(2);
+    expect(rows.find(row => row.tool === "browser_navigate")?.method).toBe("Playwright · Background");
+    expect(rows.find(row => row.tool === "open_bot_browser")?.method).toContain("VPS · Firefox · Qutebrowser failed");
+  });
+
   it("turns a finished tool item into one row that says it ran", () => {
     toolRun("t1", "i1", "Read", "2026-09-07T09:00:00.000Z", true);
     expect(read()).toEqual([

@@ -18,6 +18,11 @@ export interface ModelVariantState {
   currentValue?: string;
 }
 
+export interface BrowserActivity {
+  method: "playwright" | "obscura" | "search" | "vps" | "qutebrowser" | "firefox" | "api";
+  fallback?: "rendering" | "launch" | "occupied" | "compatibility";
+}
+
 // A subset of upstream's ProviderRuntimeEvent union, sharing one base. `raw`
 // carries the native protocol message behind the normalization.
 export interface RuntimeEventBase {
@@ -102,6 +107,7 @@ export type RuntimeEvent = RuntimeEventBase &
         type: "item.started";
         itemType: "tool" | "reasoning";
         title?: string;
+        browserActivity?: BrowserActivity;
         /** The shell command the call runs, on one redacted line of at most
          * 200 characters, for the chip and the Verify card. Absent for calls
          * that run no command (a Read, a fetch). */
@@ -118,7 +124,7 @@ export type RuntimeEvent = RuntimeEventBase &
     /** What the engine is doing right now (a tool call being written or run), for the chat's status line. Live only:
      * the bus coalesces it and never writes it to the event log; nothing stores it. */
     | Omit<TurnProgressFields, "itemId">
-    | { type: "item.completed"; itemType: "tool"; ok: boolean; output?: string }
+    | { type: "item.completed"; itemType: "tool"; ok: boolean; output?: string; browserActivity?: BrowserActivity }
     | { type: "item.completed"; itemType: "assistant_text"; text: string }
     /** Provider-generated raster bytes, folded into the private attachment
      * store and never forwarded to renderer SSE. */

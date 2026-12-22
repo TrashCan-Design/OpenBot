@@ -73,7 +73,7 @@ export interface BrowserHostDeps {
   turnResources: Pick<TurnResources, "free" | "holder" | "onClaim">;
   activeInternalGenerationByThread: ReadonlyMap<string, string>;
   mintInternalCapability(capability: {
-    botId: string; threadId: string; generation: string; browserSession: string; kind: "browser";
+    botId: string; threadId: string; generation: string; browserSession: string; kind: "browser"; obscuraOnly?: boolean;
     depth: number; skillAuthoring: boolean; createdBots: number; openedThreads: number;
   }): string;
   DESKTOP_MANAGED: boolean;
@@ -440,8 +440,8 @@ export function createBrowserHost(deps: BrowserHostDeps) {
   function browserReady(profile: string | undefined): boolean {
     return onChrome(profile) ? chromeEngine.summary().kind === "engine" : browserEngineStatus().kind === "ready";
   }
-  function turnIntegration(botId: string, session: string, turn: { threadId: string; generation: string }) {
-    const token = mintInternalCapability({ botId, ...turn, browserSession: session,
+  function turnIntegration(botId: string, session: string, turn: { threadId: string; generation: string }, obscuraOnly = false) {
+    const token = mintInternalCapability({ botId, threadId: turn.threadId, generation: turn.generation, browserSession: session, ...(obscuraOnly ? { obscuraOnly } : {}),
       kind: "browser", depth: 0, skillAuthoring: false, createdBots: 0, openedThreads: 0 });
     return {
       command: process.execPath, args: [SPAWNED_PROXIES.harnessMcp, "browser"], env: {
@@ -449,8 +449,16 @@ export function createBrowserHost(deps: BrowserHostDeps) {
       },
     };
   }
-  async function browserIntegration(botId: string, profile: string | undefined, turn?: { threadId: string; generation: string }, audience = browserAudience(turn?.threadId), options?: { threadId?: string; promptText?: string; sharedVps?: boolean }) {
+  function backgroundReadIntegration(botId: string, turn: TurnOwner) {
+    const bot = store.bot(botId);
+    if (!bot || bot.browser === false || bot.browserProfile || !builtInBrowserEnabled(cfg) || browserEngineKind(cfg) !== "dual") return;
+    const session = currentBrowserSession(botId, undefined, browserAudience(turn.threadId));
+    if (!deps.dualBrowser?.available("obscura", { session, botId, threadId: turn.threadId, dataDir: DATA_DIR })) return;
+    return turnIntegration(botId, session, turn, true);
+  }
+  async function browserIntegration(botId: string, profile: string | undefined, turn?: { threadId: string; generation: string }, audience = browserAudience(turn?.threadId), options?: { threadId?: string; promptText?: string; sharedVps?: boolean; obscuraOnly?: boolean }) {
     const prompt = options?.promptText ?? "";
+    if (options?.obscuraOnly && (profile || browserEngineKind(cfg) !== "dual")) return null;
     if (options?.sharedVps && !explicitlySelectsChrome(prompt)) return null;
     const profileTarget = profile && profile !== "guest" ? browserProfilePartitionTarget(cfg, profile) : null;
     const partitionId = profile === "guest" ? "guest" : (profileTarget?.partitionId ?? "");
@@ -474,6 +482,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
           !deps.claimBrowser?.({ threadId, generation }, session)) throw new Error("Browser setup no longer owns this conversation and session.");
       };
       if (agentBrowserRuntime.working(session)) throw new Error("The browser is busy.");
+      if (options?.obscuraOnly && (agentBrowserRuntime.interrupted(session) || usedBrowserSessions.has(session) && usedBrowserSessions.get(session)?.env.AGENT_BROWSER_NAMESPACE !== "obscura")) return null;
       if (agentBrowserRuntime.interrupted(session)) {
         current(); const previous = dualBrowsers.context(session), prepared = dualBrowsers.spec(session);
         if (!previous || !prepared || previous.botId !== botId || previous.threadId !== threadId || previous.dataDir !== DATA_DIR || browserAudience(previous.threadId) !== audience) throw new Error("The uncertain browser generation cannot be recovered by this conversation.");
@@ -481,7 +490,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
         return { profile: partitionId, session, spec, integration: turn ? turnIntegration(botId, session, turn) : spec };
       }
       const context: DualBrowserContext = { session, botId, threadId, dataDir: DATA_DIR, ...(profileTarget ? { profile: profileTarget } : {}) };
-      const prepared = await dualBrowsers.prepare(context, { promptText: options?.promptText ?? "", watched: agentBrowserRuntime.watched(session) || Boolean(deps.isWatched?.(botId, session)), current,
+      const prepared = await dualBrowsers.prepare(context, { obscuraOnly: options?.obscuraOnly, promptText: options?.promptText ?? "", watched: agentBrowserRuntime.watched(session) || Boolean(deps.isWatched?.(botId, session)), current,
         chrome: () => chromeSpec(botId, profile, audience).spec });
       if (prepared.env.AGENT_BROWSER_NAMESPACE === "firefox") {
         current(); usedBrowserSessions.delete(session);
@@ -832,7 +841,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     },
     exportBrowserForThread: dualBrowsers.exportThread, exportBrowserForBot, exportBrowserSession: dualBrowsers.exportSession, closeDualBrowsers: dualBrowsers.closeAll,
     browserRuntime, browserLive, usedBrowserSessions, browserSweep, temporaryBrowserSessions, browserIdleMs: idleMs,
-    currentBrowserSession, forgetTemporaryBrowser, myChromeAvailable, lentChromeSummary, usesMyChrome, browserSessionSpec, browserIntegration,
+    currentBrowserSession, backgroundReadIntegration, forgetTemporaryBrowser, myChromeAvailable, lentChromeSummary, usesMyChrome, browserSessionSpec, browserIntegration,
     browserReady, currentBrowserSpec, browserViewerSpec, prepareBrowserViewer, restartBrowserViewer, admitBrowserDesktop, purgeNativeBotBrowsers, loginInput, browserSystemPrompt, signedInSitesRefusal, closeBrowser, browserEngineSwitched,
     eraseDeletedBrowser, engineSummary, engineBrowsers, browserAudience, browserSessionsOf, signedInSitesTarget, uploadPaths,
     eraseAudienceBrowsers, browserSessionLive,
