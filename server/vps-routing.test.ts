@@ -111,6 +111,7 @@ if [ -f "$FAKE_DOCKER_DIR/hold" ]; then
   while [ -f "$FAKE_DOCKER_DIR/hold" ]; do sleep 0.05; done
 fi
 case "$*" in
+  *" exec -u cua "*" -I -c "*"wnck_screen_get_active_window"*) echo '"Academics - Navrachana University — Mozilla Firefox"' ;;
   *" exec -u cua "*" -I -c "*" qutebrowser "*) echo '{"failed":true}' ;;
   *" exec -u cua "*" -I -c "*" firefox "*) echo '{"pid":325,"start":"123","window":284,"profileDevice":1,"profileInode":2}' ;;
   *" run "*) rm -f "$FAKE_DOCKER_DIR/container-missing" ;;
@@ -223,7 +224,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (frame.id === undefined) continue;
   let result = {};
   if (frame.method === "initialize") result = { protocolVersion: "2024-11-05", capabilities: { tools: {} } };
-  if (frame.method === "tools/list") result = { tools: ["get_desktop_state", "click"].map(name => ({ name, inputSchema: { type: "object", additionalProperties: false } })) };
+  if (frame.method === "tools/list") result = { tools: ["get_desktop_state", "click", "get_window_state"].map(name => ({ name, inputSchema: { type: "object", properties: name === "get_window_state" ? { window_id: { type: "integer" } } : {}, additionalProperties: false } })) };
   if (frame.method === "tools/call") {
     appendFileSync(process.env.FAKE_DOCKER_LOG, "cua-tool:" + frame.params.name + "\\n");
     if (frame.params.name === "click" && existsSync(process.env.FAKE_DOCKER_DIR + "/lose-click")) process.exit(1);
@@ -371,6 +372,68 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(readFileSync(dockerLog, "utf8").slice(offset)).not.toMatch(/ rm -f /);
     expect((await api("GET", `/api/bots/${beta.id}/computer`)).body.container_name).toBe(second.body.container_name);
   }, 30_000);
+
+  it("requires a verified foreground page for a mixed request, leaves research alone and never queues behind a person", async () => {
+    await api("PATCH", "/api/config", { vps: { sshAlias: "production-vps" } });
+    const bot = (await api("POST", "/api/bots")).body.bot;
+    const base = `/api/bots/${bot.id}`;
+    await api("PATCH", base, { browser: true, computer: "cloud", cloudBackend: "vps", vpsDesktopMode: "shared", modelSelection: { instanceId: "vps", model: "fake-model" } });
+    const dump = `${acpDump}.mcp.json`;
+    const mixed = "Open Navrachana website and find out which courses they offer";
+    const control = (action: string) => api("POST", `${base}/computer/control`, { action, controlLeaseId: "occupied-person-lease-1234" });
+    const turn = async (text: string, mode: "none" | "verified" | "busy") => {
+      for (const file of [gateFile, dump]) rmSync(file, { force: true });
+      const threadId = (await api("POST", `${base}/tasks`, { title: mode })).body.task.threadId;
+      try {
+        await api("POST", `${base}/messages`, { threadId, text });
+        await until(async () => existsSync(dump), "the browsing turn");
+        const computer = JSON.parse(readFileSync(dump, "utf8")).find((mount: { name: string }) => mount.name === "computer");
+        const value = (key: string) => computer.env.find((item: { name: string }) => item.name === key).value as string;
+        const url = value("OMB_CONTROL_URL").replace("/computer-control", "/shared-vps/mcp");
+        const call = async (name: string, args = {}) => {
+          const response = await fetch(url, { method: "POST", headers: { authorization: `Bearer ${value("OMB_CONTROL_TOKEN")}`, "content-type": "application/json" },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+          return (await response.json() as { result: { isError?: boolean; content: unknown[] } }).result;
+        };
+        if (mode === "busy") {
+          expect(await call("open_bot_browser")).toMatchObject({ isError: true });
+          expect((await api("GET", `${base}/computer`)).body.sharedDesktop.waitingQueue).toEqual([]);
+          await control("release");
+          expect(await call("open_bot_browser")).toMatchObject({ isError: true });
+        }
+        if (mode === "verified") {
+          expect(await call("open_bot_browser")).toMatchObject({ isError: true });
+          await call("get_desktop_state");
+          expect(await call("open_bot_browser")).toMatchObject({ content: [{ text: expect.stringContaining("firefox window_id 284") }] });
+          const verify = () => call("verify_visible_page", { title: "Academics" });
+          await call("get_window_state", { window_id: 283 });
+          expect(await verify()).toHaveProperty("isError", true);
+          await call("get_window_state", { window_id: 284 });
+          expect(await call("verify_visible_page", { title: "Wrong page" })).toHaveProperty("isError", true);
+          expect(await verify()).toMatchObject({ content: [{ text: expect.stringContaining("Confirmed") }] });
+          await call("click");
+          expect(await verify()).toHaveProperty("isError", true);
+          await call("get_window_state", { window_id: 284 });
+          expect((await verify()).isError).toBeUndefined();
+        }
+        writeFileSync(gateFile, "open");
+        await until(async () => !(await botById(bot.id)).tasks.find((task: any) => task.threadId === threadId)?.busy, "the browser reply");
+        const rows = (await api("GET", `/api/threads/${threadId}/messages?limit=100`)).body.messages;
+        const replies = rows.filter((row: any) => row.role === "bot" && row.kind === "text").map((row: any) => row.text);
+        expect(replies.find((reply: string) => reply.startsWith("echo:"))).toContain(text === mixed ? "Visible execution REQUIRED" : "Prefer fast, accurate background research");
+        return replies.filter((reply: string) => reply.startsWith("**")).join(" ");
+      } finally {
+        writeFileSync(gateFile, "open");
+        await api("POST", `${base}/interrupt`, { threadId });
+      }
+    };
+    expect(await turn(mixed, "none")).toContain("**OpenBot could not confirm");
+    expect(await turn("What courses does Navrachana offer?", "none")).not.toContain("**OpenBot could not confirm");
+    expect(await turn(mixed, "verified")).not.toContain("**OpenBot could not confirm");
+    expect((await control("take")).body).toMatchObject({ owned: true });
+    try { expect(await turn(mixed, "busy")).toContain("**The VPS desktop was unavailable"); }
+    finally { await control("release"); }
+  }, 60_000);
 
   it("recovers a shared desktop after a lost action reply and restores human and bot input", async () => {
     await api("PATCH", "/api/config", { vps: { sshAlias: "production-vps" } });

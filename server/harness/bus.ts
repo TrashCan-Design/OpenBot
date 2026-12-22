@@ -69,12 +69,14 @@ export class EventBus {
     enginePid: (event) => this.adapters.get(event.providerInstanceId ?? "")?.enginePid?.(event.threadId),
   });
 
+  private readonly transform?: (event: RuntimeEvent) => RuntimeEvent;
   private readonly gate?: (event: RuntimeEvent) => boolean;
 
   /** `gate` sees each adapter event first; true means it took the event and publishes what it chooses. */
-  constructor(appendLog: EventLogAppend = defaultAppend, gate?: (event: RuntimeEvent) => boolean) {
+  constructor(appendLog: EventLogAppend = defaultAppend, gate?: (event: RuntimeEvent) => boolean, transform?: (event: RuntimeEvent) => RuntimeEvent) {
     this.appendLog = appendLog;
     this.gate = gate;
+    this.transform = transform;
   }
 
   attach(instances: ProviderInstance[]) {
@@ -103,7 +105,7 @@ export class EventBus {
       this.steps.output(raw);
       return;
     }
-    const event = this.steps.observe(raw, isTerminalEvent(raw));
+    const event = this.steps.observe(this.transform?.(raw) ?? raw, isTerminalEvent(raw));
     if (STATUS_LINE_EVENTS.has(event.type) || isTerminalEvent(event)) this.progress.supersede(event.threadId, isTerminalEvent(event));
     const pending = this.pendingText.get(event.threadId);
     if (event.type === "content.delta") {

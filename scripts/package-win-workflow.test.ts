@@ -8,7 +8,7 @@ import { evaluate } from "./testing/github-expression.ts";
 const workflow = parse(readFileSync(new URL("../.github/workflows/package-win.yml", import.meta.url), "utf8"));
 describe("OpenBot Windows build and updater release", () => {
   it("builds installer and release branches on Windows with a read-only build token", () => {
-    expect(workflow.on.push.branches).toEqual(["codex/windows-installer", "release/0.1.143", "release/0.1.144", "release/0.1.145", "release/0.1.146", "release/0.1.147", "release/0.1.148", "release/0.1.148.1", "release/0.1.149", "release/0.1.150", "release/0.1.151"]);
+    expect(workflow.on.push.branches).toEqual(["codex/windows-installer", "release/0.1.143", "release/0.1.144", "release/0.1.145", "release/0.1.146", "release/0.1.147", "release/0.1.148", "release/0.1.148.1", "release/0.1.149", "release/0.1.150", "release/0.1.151", "release/0.1.152"]);
     expect(Object.keys(workflow.on).sort()).toEqual(["push", "workflow_dispatch"]);
     expect(workflow.on.workflow_dispatch.inputs.ref.required).toBe(false);
     expect(workflow.permissions).toEqual({ contents: "read" });
@@ -18,6 +18,15 @@ describe("OpenBot Windows build and updater release", () => {
     expect(JSON.stringify(workflow.jobs.package)).not.toContain("gh release");
     expect(JSON.stringify(workflow.jobs.android)).not.toContain("gh release");
     expect(workflow.jobs.package.steps[0].with).toEqual({ ref: "${{ inputs.ref || github.sha }}", "persist-credentials": false });
+  });
+  it("builds the package version on both Windows and Android release pushes", () => {
+    const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    const branch = `release/${version}`;
+    const android = parse(readFileSync(new URL("../.github/workflows/android-test.yml", import.meta.url), "utf8"));
+    expect(workflow.on.push.branches).toContain(branch);
+    expect(android.on.push.branches).toContain(branch);
+    expect(evaluate(android.jobs.android.if, { github: { ref: `refs/heads/${branch}` } })).toBe(true);
+    expect(evaluate(android.jobs.android.if, { github: { ref: "refs/heads/main" } })).toBe(false);
   });
   it("publishes only a successful installer-branch push and serializes stable releases", () => {
     expect(workflow.concurrency).toEqual({ group: "openbot-windows-release", "cancel-in-progress": false });

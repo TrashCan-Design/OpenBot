@@ -706,6 +706,14 @@ process.stdin.on("data", (chunk) => {
           notify("turn/completed", { turn: { status: "failed", error: { message, codexErrorInfo: recovery[2] === "403" ? { responseStreamConnectionFailed: { httpStatusCode: 403 } } : null } } });
           break;
         }
+        if (mode === "playwright-mcp") {
+          out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: nativeTurnId } } });
+          const item = { id: "navigation", type: "mcpToolCall", server: "playwright", tool: "browser_navigate", arguments: { url: "https://example.org" } };
+          notify("item/started", { item });
+          notify("item/completed", { item: { ...item, status: "completed", result: { isError: true, content: [{ type: "text", text: "Page crashed" }] } } });
+          finishTurn();
+          break;
+        }
         if (mode === "mcp-401") {
           out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: nativeTurnId } } });
           notify("item/completed", { item: { id: "t1", type: "mcpToolCall", tool: "fetch", status: "failed", error: { message: "HTTP 401 Unauthorized: Please sign in again" } } });

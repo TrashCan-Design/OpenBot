@@ -104,3 +104,9 @@ Compared upstream `a227aaf37` with OpenBot `cbc237aee` for the Windows
 device link failure. Adapted the test split from `b400065ae`. The loopback
 WebSocket checks sign-in and address refusal. A separate test advances a
 mock clock past the opening deadline. Production timeouts are unchanged.
+
+## Chat layout and shared VPS routing — 22 December 2026 (UTC)
+
+Compared upstream `9f45fd9d8` with OpenBot `80806f7d9`. The only change since
+`a227aaf37` adds Claude Opus 5.6 and Sonnet 5.6 to the model catalog. It
+contains no fixes for this fork's chat layout or browser routing. Nothing ported.

@@ -59,7 +59,7 @@ import { acpCommand, acpDesktopTool, acpSessionOperationKey, acpShellRequest, an
 import { acpMissingSession } from "./rpc-error.ts";
 import { openQuestionRequest, questionRequestFor, type AcpQuestionRequest } from "./question-requests.ts";
 import { commandSummary, toolDetailPreview } from "../../tool-summary.ts";
-import { acpToolEndEvents } from "./tool-items.ts"; import { screenshotWasRequested } from "../../screenshot-request.ts";
+import { acpToolEndEvents } from "./tool-items.ts"; import { turnRequestsScreenshot } from "../../screenshot-request.ts";
 import { AcpHost } from "./host.ts";
 import type { AcpToolDeadline } from "./tool-deadlines.ts";
 import { decodeAcpConfig, type AcpConfig } from "./config.ts";
@@ -867,7 +867,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           const finished = u.status === "completed" || u.status === "failed";
           const toolEnded = (itemId: string | undefined) => {
             current.state.producedItem = true;
-            for (const event of acpToolEndEvents(u, itemId, current.endedToolIds, screenshotWasRequested([{ role: "user", text: current.turn.text }]))) emit({ ...base(threadId, current.turnId), ...event });
+            for (const event of acpToolEndEvents(u, itemId, current.endedToolIds, turnRequestsScreenshot(current.turn))) emit({ ...base(threadId, current.turnId), ...event });
           };
           switch (u.sessionUpdate) {
             case "agent_message_chunk": {
