@@ -1,8 +1,26 @@
 import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
-import { VpsViewerTransport } from "./vps-viewer-transport.ts";
+import { VpsViewerTransport, viewerEnvironment } from "./vps-viewer-transport.ts";
 
 afterEach(() => { vi.useRealTimers(); });
+
+it("preserves ProgramData for Windows OpenSSH on standby and direct retries without copying other settings", () => {
+  const host = {
+    USERPROFILE: "profile", SystemRoot: "windows", ProgramData: "system-data",
+    Path: "original", OPENAI_API_KEY: "private", DOCKER_HOST: "other", DOCKER_CONTEXT: "other",
+  };
+  const env = viewerEnvironment("trusted", "win32", host);
+  const { transport, spawn } = fixture();
+  transport.prepare("alias:id", [], env);
+  transport.connect("alias:id", [], env, () => {});
+  transport.connect("alias:id", [], env, () => {});
+  expect(spawn).toHaveBeenCalledTimes(2);
+  for (const [, , childEnv] of spawn.mock.calls) {
+    expect(childEnv).toEqual({ USERPROFILE: "profile", SystemRoot: "windows", ProgramData: "system-data", PATH: "trusted" });
+  }
+  expect(viewerEnvironment("trusted", "linux", host)).toEqual({ PATH: "trusted" });
+  expect(host.Path).toBe("original");
+});
 
 function fixture() {
   const spawn = vi.fn((_command: string, _args: string[], _env: NodeJS.ProcessEnv, current: () => void) => {

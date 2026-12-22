@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { Hand, Loader2, Minimize2, RefreshCw, Send } from "lucide-react";
 import type RFB from "@novnc/novnc";
 import { cn } from "@/lib/cn";
-import { connectDesktop, DesktopUnreachable, typeOnDesktop } from "@/lib/desktop-connection";
+import { connectDesktop, DesktopUnreachable, type DesktopStreamStage, typeOnDesktop } from "@/lib/desktop-connection";
 import { t } from "@/lib/i18n";
 import { LocalizedPanelError, panelErrorText } from "@/lib/computer-messages";
 import { useCaptionChrome, useDesktopCapabilities } from "./DesktopCapabilities";
 
 type Connection = "connecting" | "connected" | "disconnected";
+type Failure = { stage: DesktopUnreachable["stage"] | DesktopStreamStage | "timeout"; status?: number };
 
 export function LiveDesktop({ target, threadId, botId, controlLeaseId, name, poster, expanded, onExpandedChange, onHandBack, handingBack, onUnreachable, shared, suspended, onReady }: {
   target: string;
@@ -33,7 +34,7 @@ export function LiveDesktop({ target, threadId, botId, controlLeaseId, name, pos
   const [retryState, setRetryState] = useState({ identity, attempt: 0 });
   const attempt = retryState.identity === identity ? retryState.attempt : 0;
   const reconnect = () => setRetryState({ identity, attempt: attempt + 1 });
-  const [failure, setFailure] = useState<{ stage: "join" | "metadata" | "stream" | "timeout"; status?: number } | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
   const [text, setText] = useState("");
   const live = useRef<string | null>(null);
   const context = useRef(identity);
@@ -47,20 +48,22 @@ export function LiveDesktop({ target, threadId, botId, controlLeaseId, name, pos
     const controller = new AbortController();
     let client: RFB | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    let stage: DesktopStreamStage | undefined;
     let failed = false;
     const lost = (cause?: unknown) => {
       if (failed || controller.signal.aborted) return;
       failed = true;
       clearTimeout(deadline);
-      const detail = cause instanceof DOMException && cause.name === "TimeoutError" ? { stage: "timeout" as const }
-        : cause instanceof DesktopUnreachable ? { stage: cause.stage, status: cause.status } : { stage: "stream" as const };
+      const detail: Failure = cause instanceof DesktopUnreachable ? { stage: cause.stage, status: cause.status }
+        : { stage: stage ?? (cause instanceof DOMException && cause.name === "TimeoutError" ? "timeout" : "stream") };
       controller.abort();
       client?.disconnect();
       if (rfb.current === client) rfb.current = null;
-      setFailure(detail);
-      setConnection("disconnected");
+      setFailure(shared ? null : detail);
+      setConnection(shared ? "connecting" : "disconnected");
       if (attempt === 0) retry = setTimeout(() => setRetryState({ identity, attempt: 1 }), 1_000);
-      else if (shared || live.current !== identity) retry = setTimeout(() => unreachable.current(desktopFailureError(detail)), 5_000);
+      else if (shared) unreachable.current(desktopFailureError(detail));
+      else if (live.current !== identity) retry = setTimeout(() => unreachable.current(desktopFailureError(detail)), 5_000);
     };
     const deadline = setTimeout(() => lost(new DOMException("Desktop request timed out", "TimeoutError")), shared ? 12_000 : 45_000);
     setConnection("connecting"); setFailure(null);
@@ -69,6 +72,7 @@ export function LiveDesktop({ target, threadId, botId, controlLeaseId, name, pos
       botId, controlLeaseId, waitForFrame: shared,
       signal: controller.signal,
       events: {
+        stage: value => { stage = value; },
         connected: () => {
           if (controller.signal.aborted || failed) return;
           clearTimeout(deadline);
@@ -186,8 +190,11 @@ export function LiveDesktop({ target, threadId, botId, controlLeaseId, name, pos
   );
 }
 
-function desktopFailureError(detail: { stage: "join" | "metadata" | "stream" | "timeout"; status?: number }): Error {
+function desktopFailureError({ stage, status }: Failure): Error {
+  if (stage !== "join" && stage !== "metadata" && stage !== "stream" && stage !== "timeout") {
+    return new LocalizedPanelError(`desktopViewer.failure.${stage}`);
+  }
   return new LocalizedPanelError("desktopViewer.connectionFailed", undefined, undefined, () => ({
-    stage: t(`desktopViewer.failureStage.${detail.stage}`), status: detail.status ? ` (HTTP ${detail.status})` : "",
+    stage: t(`desktopViewer.failureStage.${stage}`), status: status ? ` (HTTP ${status})` : "",
   }));
 }

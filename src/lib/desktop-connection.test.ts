@@ -53,6 +53,24 @@ afterEach(() => {
 });
 
 describe("connecting to a desktop", () => {
+  it("distinguishes a refused viewer login from a failed tunnel without exposing server messages", async () => {
+    const socket = new EventTarget();
+    vi.stubGlobal("WebSocket", class { constructor() { return socket; } });
+    const on = { ...events(), stage: vi.fn() };
+    const client = await connectDesktop(document.createElement("div"), "vps/scout", {
+      signal: new AbortController().signal, events: on, waitForFrame: true,
+    });
+    expect(clients[0]!.url).toBe(socket);
+    socket.dispatchEvent(new Event("open"));
+    socket.dispatchEvent(new Event("message"));
+    socket.dispatchEvent(new Event("message"));
+    clients[0]!.emit("securityfailure", "private server response");
+    client.disconnect();
+    expect(on.stage.mock.calls).toEqual([["socket"], ["greeting"], ["negotiation"], ["authentication"]]);
+    expect(on.connected).not.toHaveBeenCalled();
+    expect(on.disconnected).toHaveBeenCalledOnce();
+  });
+
   it("renews a standalone viewer's captured lease and disconnects when it expires without taking control", async () => {
     vi.useFakeTimers(); const on = events(), lease = "owned-lease-0123456789";
     const fetch = vi.fn(async (url: string, init?: RequestInit) => new Response(JSON.stringify(init?.method === "POST" && url.includes("/computer/control") ? { owned: false } : { password: "fixture" }), { status: 200 }));

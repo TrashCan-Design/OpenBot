@@ -34,6 +34,7 @@ if (command === "image") {
 } else if (command === "inspect" || command === "container" && args[1] === "inspect") {
   if (!state.exists || ![state.name, state.id].includes(args.at(-1))) missing();
   if (args[1] === VPS_IMAGE && !state.image) missing();
+  if (args[1] === VPS_IMAGE && state.viewerDelayMs) await new Promise(resolve => setTimeout(resolve, state.viewerDelayMs));
   out(args[1] === VPS_IMAGE ? [imageDetail, detail()] : [detail()]);
 } else if (command === "container" && args[1] === "ls") {
   if (state.exists) out(`${state.id}\n`);
@@ -62,6 +63,7 @@ if (command === "image") {
     if (!key || !request.startsWith("GET /websockify ")) throw new Error("Invalid viewer handshake");
     const accept = createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
     out(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    process.stdout.write(Buffer.concat([Buffer.from([0x82, 12]), Buffer.from("RFB 003.008\n")]));
     request = "";
   }
 } else if (command === "exec") {

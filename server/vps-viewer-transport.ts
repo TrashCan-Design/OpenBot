@@ -50,6 +50,13 @@ export class VpsViewerTransport {
   }
 }
 
-export function viewerEnvironment(path: string) {
-  return { ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot, USERPROFILE: process.env.USERPROFILE, APPDATA: process.env.APPDATA, LOCALAPPDATA: process.env.LOCALAPPDATA, TEMP: process.env.TEMP, TMP: process.env.TMP } : {}), PATH: path, ...(process.env.HOME ? { HOME: process.env.HOME } : {}), ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}) };
+export function viewerEnvironment(path: string, platform = process.platform, host = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { PATH: path };
+  const keys = ["HOME", "SSH_AUTH_SOCK"];
+  // Windows OpenSSH can exit 255 before connecting if ProgramData is missing.
+  if (platform === "win32") keys.push("SystemRoot", "ProgramData", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP");
+  for (const key of keys) {
+    if (host[key]) env[key] = host[key];
+  }
+  return env;
 }

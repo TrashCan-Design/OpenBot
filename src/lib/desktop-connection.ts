@@ -1,7 +1,10 @@
 import RFB from "@novnc/novnc";
 import { DESKTOP_VIEWER_TARGET } from "../../shared/desktop-viewer";
 
+export type DesktopStreamStage = "socket" | "greeting" | "negotiation" | "authentication" | "frame" | "stream";
+
 export interface DesktopConnectionEvents {
+  stage?(stage: DesktopStreamStage): void;
   connected(): void;
   disconnected(): void;
   clipboard?(text: string): void;
@@ -71,10 +74,21 @@ export async function connectDesktop(screen: HTMLElement, target: string, option
   cancelled.throwIfAborted();
   const websocket = new URL(`${path}/websockify${query}`, location.href);
   websocket.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const client = new RFB(screen, websocket.href, {
-    credentials: { password: config.password ?? "", username: "", target: "" },
-  });
   const shared = options.waitForFrame || config.shared === true;
+  const report = shared ? events.stage : undefined;
+  report?.("socket");
+  const socket = report ? new WebSocket(websocket.href) : undefined;
+  socket?.addEventListener("open", () => report?.("greeting"), { once: true });
+  socket?.addEventListener("message", () => report?.("negotiation"), { once: true });
+  let client: RFB;
+  try {
+    client = new RFB(screen, socket ?? websocket.href, {
+      credentials: { password: config.password ?? "", username: "", target: "" },
+    });
+  } catch (error) {
+    socket?.close();
+    throw error;
+  }
   if (shared) client.viewOnly = true;
   let stopTracking: (() => void) | undefined;
   client.scaleViewport = true;
@@ -99,6 +113,7 @@ export async function connectDesktop(screen: HTMLElement, target: string, option
     events.disconnected();
   }
   cancelled.addEventListener("abort", () => { clearTimeout(deadline); clearInterval(renewal); stopTracking?.(); }, { once: true });
+  client.addEventListener("securityfailure", () => report?.("authentication"));
   client.addEventListener("connect", () => {
     const ready = () => {
       clearTimeout(deadline);
@@ -109,9 +124,11 @@ export async function connectDesktop(screen: HTMLElement, target: string, option
         stopTracking = trackActivity(area, client, `/api/bots/${options.botId}/computer/control${query}`, options.controlLeaseId);
         if (options.renewLease) client.viewOnly = false;
       }
+      report?.("stream");
       events.connected();
     };
     if (!shared) return ready();
+    report?.("frame");
     // noVNC 1.7 emits connect before the first framebuffer update. Its Display copies rendered pixels to the visible canvas with drawImage.
     const context = screen.querySelector("canvas")?.getContext("2d");
     if (!context) { client.disconnect(); end(); return; }
