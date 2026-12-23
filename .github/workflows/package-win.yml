@@ -2,7 +2,7 @@ name: Package Windows
 
 on:
   push:
-    branches: [codex/windows-installer, release/0.1.143, release/0.1.144, release/0.1.145, release/0.1.146, release/0.1.147, release/0.1.148, release/0.1.148.1, release/0.1.149, release/0.1.150, release/0.1.151, release/0.1.152, release/0.1.153, release/0.1.154]
+    branches: [codex/windows-installer, release/0.1.143, release/0.1.144, release/0.1.145, release/0.1.146, release/0.1.147, release/0.1.148, release/0.1.148.1, release/0.1.149, release/0.1.150, release/0.1.151, release/0.1.152, release/0.1.153, release/0.1.154, release/0.1.155]
   workflow_dispatch:
     inputs:
       ref:

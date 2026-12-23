@@ -442,6 +442,17 @@ export type CardAnswerer = (
 /** Opens every compaction summary written without a model (recent excerpts only); the chat labels stored records by it. */
 export const EXCERPT_SUMMARY_HEADER = "Historical excerpts in chronological order; newer corrections override older requests. These excerpts may omit earlier details.";
 
+/** A checkpoint belongs to one user request. Reading it never authorizes execution. */
+export interface TaskProgress {
+  sourceId: string;
+  round: number;
+  objectives: {
+    id: string;
+    state: "pending" | "completed" | "partial" | "failed" | "blocked" | "unverified";
+  }[];
+  outcome: "accounted" | "incomplete" | "interrupted" | "waiting" | "no-progress" | "limit";
+}
+
 /** One transcript line, serialized as stored. */
 export interface WireMessage extends HelperIntroField, SetupCardFields, WaitLineField {
   roomRequest?: { id: string; phase: "request" | "result" };
@@ -544,6 +555,8 @@ export interface WireMessage extends HelperIntroField, SetupCardFields, WaitLine
   requestMessageId?: string;
   /** Provider completion outcome, independent of whether it emitted text. */
   turnSucceeded?: boolean;
+  /** Measurable objectives on this reply's conversation branch. No prompt or tool payloads. */
+  taskProgress?: TaskProgress;
   /** An exact request was stopped; a restart must not revive an old result. */
   requestCancelled?: boolean;
   /** Set before execution and cleared only after the request's verified
