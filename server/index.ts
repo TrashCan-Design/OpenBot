@@ -6053,7 +6053,7 @@ function continueObjectives(botId: string, threadId: string, generation: string 
     threadId, cardContinuation: true, requestMessageId: source.id, taskContinuation: progress,
   }).catch(() => {
     if (directRequestOwners.get(threadId) === owner && !owner.stopped && store.taskByThread(botId, threadId)) {
-      store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: "Could not continue the unfinished objectives.", ok: false } });
+      store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: serverLine(threadLanguage(threadId), "server.runs.continuationFailed"), ok: false } });
     }
     drainQueuedSends();
   });
