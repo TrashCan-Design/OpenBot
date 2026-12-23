@@ -8,6 +8,7 @@ import type { ProviderInstance } from "../contracts.ts";
 import * as procs from "../procs.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
+import { hostTimeout } from "../testing/host-timeout.ts";
 import { privateFixtureDirectory, privateFixtureFile } from "../testing/private-fixture.ts";
 import { antigravityProfileDirectory } from "./antigravity-acp.ts";
 import * as nativeTools from "./antigravity-tools.ts";
@@ -103,7 +104,7 @@ describe("Antigravity native read cancellation over ACP stdio", () => {
     ]);
     expect(recorder!.events.filter(event => event.type === "turn.completed")).toHaveLength(1);
     if (mode === "ignore") expect(children[0]!.exitCode !== null || children[0]!.signalCode !== null).toBe(true);
-  }, 15_000);
+  }, hostTimeout(15_000));
 
   it.each(["complete", "other"] as const)("lets a %s operation finish without cancellation", async mode => {
     const f = await fixture(mode);
