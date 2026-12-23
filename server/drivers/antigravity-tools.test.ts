@@ -1,6 +1,6 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ensureDirs } from "../config.ts";
@@ -9,8 +9,7 @@ import * as procs from "../procs.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import { hostTimeout } from "../testing/host-timeout.ts";
-import { privateFixtureDirectory, privateFixtureFile } from "../testing/private-fixture.ts";
-import { antigravityProfileDirectory } from "./antigravity-acp.ts";
+import * as acp from "./antigravity-acp.ts";
 import * as nativeTools from "./antigravity-tools.ts";
 import { AntigravityDriver } from "./antigravity.ts";
 
@@ -32,7 +31,6 @@ async function fixture(mode: "cancel" | "ignore" | "complete" | "other" | "paral
   ensureDirs();
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "omb-agy-tool-deadline-")));
   scratch.push(directory);
-  privateFixtureDirectory(directory);
   const executable = join(directory, "fake-antigravity.cjs"), log = join(directory, "methods.jsonl");
   const harness = join(directory, process.platform === "win32" ? "localharness_external.exe" : "localharness_external");
   writeFileSync(harness, "synthetic harness", { mode: 0o700 });
@@ -52,7 +50,7 @@ const finish = reason => {
 };
 input.on('line', line => {
  const request = JSON.parse(line);
- fs.appendFileSync(log, JSON.stringify({method:request.method,params:request.params})+'\\n');
+ fs.appendFileSync(log, JSON.stringify({method:request.method})+'\\n');
  if(request.method==='initialize') result(request.id,{protocolVersion:1,agentCapabilities:{loadSession:true},authMethods:[{id:'oauth-personal'}]});
  else if(request.method==='session/new') result(request.id,{sessionId:'fixture',models:{currentModelId:'fixture',availableModels:[{modelId:'fixture',name:'Fixture'}]},configOptions:[{id:'model',type:'select',currentValue:'fixture',options:[{value:'fixture',name:'Fixture'}]}]});
  else if(request.method==='session/prompt') {
@@ -84,12 +82,7 @@ input.on('close',()=>{ if(mode!=='ignore') { clearInterval(timer); process.exit(
 `, { mode: 0o700 });
   if (process.platform !== "win32") { chmodSync(executable, 0o700); chmodSync(harness, 0o700); }
   const instanceId = `agy-tool-deadline-${mode}`;
-  const token = join(antigravityProfileDirectory(instanceId), "antigravity-acp", "acp_token.json");
-  privateFixtureDirectory(dirname(dirname(token)));
-  mkdirSync(dirname(token), { recursive: true });
-  privateFixtureDirectory(dirname(token));
-  writeFileSync(token, "{}", { mode: 0o600 });
-  privateFixtureFile(token);
+  vi.spyOn(acp, "antigravityProfileAuthenticated").mockResolvedValue(true);
   vi.spyOn(nativeTools, "antigravityToolDeadline").mockImplementation(update => {
     const value = deadline(update);
     return value ? { ...value, timeoutMs: 500 } : null;
