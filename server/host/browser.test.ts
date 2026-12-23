@@ -138,7 +138,10 @@ describe("dual browser host caller authorization", () => {
     expect(resolve.mock.calls.map(row => row[0])).toEqual(["obscura"]);
     await host.closeDualBrowsers();
     provider.available = () => false;
-    expect(host.backgroundReadIntegration("scout", t)).toBeUndefined();
+    const unavailable = vi.fn();
+    expect(host.backgroundReadIntegration("scout", t, unavailable)).toBeUndefined();
+    expect(unavailable).toHaveBeenCalledWith("No verified Obscura runtime is available on the OpenBot host.");
+    expect(minted).toHaveLength(1);
     await expect(host.browserIntegration("scout", undefined, undefined, "team", opts)).rejects.toThrow("Obscura is unavailable");
     expect(resolve).toHaveBeenCalledTimes(1);
   });

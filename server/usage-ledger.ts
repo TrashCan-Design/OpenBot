@@ -18,6 +18,7 @@ export type UsageTrigger =
 
 export interface UsageRow {
   at: string;
+  appVersion?: string;
   botId: string;
   botName: string;
   threadId: string;

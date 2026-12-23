@@ -7,6 +7,7 @@ export function antigravityToolDeadline(update: Record<string, unknown>): AcpToo
     || (update.title !== "Running view_file" && update.title !== "Running client_view_file")) return null;
   return {
     timeoutMs: 30_000,
-    message: "Antigravity's file read exceeded 30 seconds. The turn was stopped; use a smaller text file or the image tools for screenshots.",
+    resetOnProgress: true,
+    message: "Antigravity's file read exceeded 30 seconds without a successful tool result or reply text. OpenBot stopped the turn. Check recent actions before continuing.",
   };
 }

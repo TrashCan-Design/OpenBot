@@ -1,5 +1,6 @@
 import type { BrowserActivity, RuntimeEvent } from "../shared/runtime-events.ts";
 import { BrowserCompatibility, navigationSite, renderingResult } from "./browser-compatibility.ts";
+import { browserChecks, pendingDiagnostic } from "./browser-checks.ts";
 import { browserInstructions, browserIntent } from "./browser-intent.ts";
 import type { createSharedBrowser } from "./shared-vps-browser.ts";
 import type { TurnOwner } from "./turn-resources.ts";
@@ -10,7 +11,12 @@ export const WINDOW_UNVERIFIED = "OpenBot could not confirm this bot's browser w
 const WINDOW_OCCUPIED = "The VPS desktop was unavailable. Opening the browser window is still pending.";
 
 export function isBrowserPending(reason?: string | null) {
-  return reason === PAGE_UNVERIFIED || reason === DESKTOP_OCCUPIED || reason === WINDOW_UNVERIFIED || reason === WINDOW_OCCUPIED;
+  return reason === PAGE_UNVERIFIED || reason === DESKTOP_OCCUPIED || reason === WINDOW_UNVERIFIED || reason === WINDOW_OCCUPIED || pendingDiagnostic(reason);
+}
+
+export function browserPendingMessage(reason: string) {
+  if (pendingDiagnostic(reason)) return `**${reason}** Ask me to continue the unfinished checks when you're ready.`;
+  return `**${reason}** Would you like me to open it on the desktop when you’re ready?`;
 }
 
 type Setup = {
@@ -18,6 +24,7 @@ type Setup = {
   scope: string;
   text: string;
   continuing: boolean;
+  resumedChecks?: ReturnType<typeof browserChecks>;
   openBrowser?: ReturnType<typeof createSharedBrowser>;
   busy: () => boolean;
   epoch: () => number;
@@ -28,10 +35,22 @@ const readOnly = /^(?:get_.*|list_.*|clipboard_read|verify_state|end_session)$/;
 
 const useDesktop = /^(?:(?:yes|please|go|go ahead and)[, ]+)*(?:use|try again on|do it on) (?:a |the )?(?:shared )?(?:vps(?: desktop)?|desktop)(?: please)?[.!]*$/i;
 const desktopCheck = /^(?:get (?:shared desktop status|desktop state)|open (?:the )?bot browser)[.!]*$/i;
+const resumeChecks = /^(?:please )?(?:continue|resume)(?: (?:the )?(?:(?:remaining|unfinished|missing) )?(?:checks|tests|diagnostic))?[.!]*$/i;
 
 export function visibleFollowUp(text: string, messages: readonly { role?: string; kind?: string; text?: string; tool?: { name: string; ok?: boolean } }[], botName?: string) {
   const recent = messages.slice(-40);
   const last = recent.findLast(row => row.role === "bot" && row.kind === "text")?.text;
+  if (last && resumeChecks.test(text.trim())) {
+    const current = messages.at(-1);
+    const index = messages.length - (current?.role === "user" && current.text?.trim() === text.trim() ? 2 : 1);
+    const notice = messages[index];
+    const reason = last.split("**", 2)[1];
+    if (notice?.role === "bot" && notice.kind === "text" && reason && pendingDiagnostic(reason) && notice.text === browserPendingMessage(reason)) {
+      const request = messages.findLast((row, i) => i < index && row.role === "user");
+      const resumedChecks = request?.text && browserChecks(request.text, reason);
+      if (resumedChecks) return { continuing: true, text, resumedChecks };
+    }
+  }
   const pendingPage = (reply?: string) => reply?.startsWith("**" + DESKTOP_OCCUPIED) || reply?.startsWith("**" + PAGE_UNVERIFIED);
   const pendingWindow = last?.startsWith("**" + WINDOW_UNVERIFIED) || last?.startsWith("**" + WINDOW_OCCUPIED);
   const affirmative = /^(?:yes|sure|ok(?:ay)?|go ahead|please do|try again)(?:[, ]+(?:please|now|do it|go ahead))?[.!]*$/i.test(text.trim());
@@ -67,9 +86,11 @@ export class BrowserWork {
   readonly prompt: string;
   readonly research: boolean;
   nativeRead = false;
+  readerUnavailable?: string;
   readonly generation: string;
-  private setup: Omit<Setup, "text" | "continuing">;
+  private setup: Omit<Setup, "text" | "continuing" | "resumedChecks">;
   private memory: BrowserCompatibility;
+  private checks: ReturnType<typeof browserChecks>;
   private readAt?: number;
   private verifiedAt?: number;
   private openedAt?: number;
@@ -81,17 +102,20 @@ export class BrowserWork {
   revision = 0;
 
   constructor(setup: Setup, memory: BrowserCompatibility) {
-    const { text, continuing, ...state } = setup;
+    const { text, continuing, resumedChecks, ...state } = setup;
     this.setup = state;
     this.generation = setup.owner.generation;
     this.memory = memory;
-    const intent = browserIntent(text, continuing);
+    this.checks = resumedChecks ?? browserChecks(text);
+    const intent = this.checks
+      ? this.checks.visible ? this.checks.background ? "mixed" : "visible" : "background"
+      : browserIntent(text, continuing);
     this.research = intent === "background" || intent === "mixed";
     this.windowOnly = intent === "window";
     this.required = this.windowOnly || intent === "visible" || intent === "mixed";
     const history = memory.history(setup.scope, text);
     this.priorIssues = new Set(history.keys());
-    this.prompt = browserInstructions(intent, this.required && this.unavailable(), [...history.values()].join(""));
+    this.prompt = browserInstructions(intent, this.required && this.unavailable(), [...history.values()].join("")) + (this.checks?.prompt ?? "");
   }
 
   unavailable() {
@@ -120,9 +144,13 @@ export class BrowserWork {
   }
 
   windowRead(epoch: number) { return this.openedAt === epoch && this.readAt === epoch; }
-  confirm(epoch: number, proof: "window" | "page") {
-    if (this.windowRead(epoch) && (this.windowOnly || proof === "page")) this.verifiedAt = epoch;
+  confirm(epoch: number, proof: "window" | "page", title?: string) {
+    if (!this.windowRead(epoch) || (!this.windowOnly && proof !== "page")) return;
+    this.verifiedAt = epoch;
+    if (proof === "page" && title) this.checks?.verified(title);
   }
+
+  progress() { return this.checks?.progress() ?? ""; }
 
   private desktop(): BrowserActivity {
     const info = this.setup.openBrowser?.info();
@@ -132,8 +160,12 @@ export class BrowserWork {
   event(event: RuntimeEvent): RuntimeEvent {
     if (event.type === "turn.started") this.turnId = event.turnId;
     if (this.turnId && event.turnId && this.turnId !== event.turnId) return event;
+    if (event.type === "item.completed" && event.itemType === "assistant_text") this.checks?.observe(event.text);
     if (event.type === "turn.completed") {
-      if (!event.ok || !this.required || event.stopReason === "interrupted") return event;
+      if (!event.ok || event.stopReason === "interrupted" || event.stopReason === "cancelled") return event;
+      const pending = this.checks?.pending();
+      if (pending) return { ...event, ok: false, stopReason: pending };
+      if (!this.required) return event;
       if (this.verifiedAt === this.setup.epoch() && !this.unavailable()) return event;
       const occupied = this.unavailable();
       const stopReason = this.windowOnly ? (occupied ? WINDOW_OCCUPIED : WINDOW_UNVERIFIED) : (occupied ? DESKTOP_OCCUPIED : PAGE_UNVERIFIED);

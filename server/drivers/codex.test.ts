@@ -725,7 +725,10 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     await create({ mode: "early-turn-events" });
     await instance.adapter.sendTurn({ threadId: "t-early-events", text: "finish quickly" });
     await recorder.until((event) => event.type === "turn.completed");
-    expect(recorder.events.at(-1)).toMatchObject({ ok: true });
+    expect(recorder.events.at(-1)).toMatchObject({ ok: true, usage: { input: 7, output: 3, cachedInput: 4 } });
+    expect(recorder.events.find(event => event.type === "thread.token-usage.updated")).toMatchObject({
+      baseline: { input: 0, output: 0, cachedInput: 0, reasoning: 0 },
+    });
     expect(recorder.events.filter((event) => event.type === "turn.completed")).toHaveLength(1);
     expect(recorder.events.find((event) => event.type === "item.completed" && event.itemType === "assistant_text")).toMatchObject({ text: "done from fake codex" });
   });
@@ -3659,7 +3662,9 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
           ...(mode === "resume" ? { resumeCursor: "codex-thread-1" } : {}),
         });
         await recorder.until((e) => e.type === "turn.completed");
-        expect(recorder.events.find((e) => e.type === "thread.token-usage.updated")).toMatchObject({ input: 107, output: 13, cachedInput: 54 });
+        expect(recorder.events.find((e) => e.type === "thread.token-usage.updated")).toMatchObject({
+          input: 107, output: 13, cachedInput: 54, reasoning: 7, baseline: { input: 100, output: 10, cachedInput: 50, reasoning: 5 },
+        });
         expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", ok: true, usage: { input: 7, output: 3, cachedInput: 4 } });
         expect(recorder.events.filter((e) => e.type === "thread.token-usage.updated")).toHaveLength(1);
       } finally {

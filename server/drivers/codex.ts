@@ -771,7 +771,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         streamed: false,
         // codex reports token usage as a running total for the app-server process.
         usage: undefined as { input: number; output: number; cachedInput?: number } | undefined,
-        usageBaseline: undefined as { input: number; output: number; cachedInput: number } | undefined,
+        usageBaseline: undefined as { input: number; output: number; cachedInput: number; reasoning?: number } | undefined,
       };
 
       const asks = new Map<string, CodexAsk>();
@@ -805,6 +805,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             resolve: (v) => {
               clearTimeout(timer);
               if (method === "thread/start" || method === "thread/resume") {
+                if (method === "thread/start") state.usageBaseline = { input: 0, output: 0, cachedInput: 0, reasoning: 0 };
                 // Notifications can follow the thread response in one stdout chunk.
                 const returnedId = v?.thread?.id;
                 const requestedId = method === "thread/resume"
@@ -1123,10 +1124,11 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           !("threadId" in p) && !("turnId" in p);
         if (!connectionError) {
           if (!codexThreadId || p.threadId !== codexThreadId) return;
-          if (!codexTurnId && msg.method === "thread/tokenUsage/updated" && p.tokenUsage?.total) {
+          if (!startingNativeTurn && !codexTurnId && msg.method === "thread/tokenUsage/updated" && p.tokenUsage?.total) {
             // A total reported before this turn exists is what the process carried in: the baseline.
             const t = p.tokenUsage.total;
-            state.usageBaseline = { input: t.inputTokens ?? 0, output: t.outputTokens ?? 0, cachedInput: t.cachedInputTokens ?? 0 };
+            state.usageBaseline = { input: t.inputTokens ?? 0, output: t.outputTokens ?? 0, cachedInput: t.cachedInputTokens ?? 0,
+              ...(typeof t.reasoningOutputTokens === "number" ? { reasoning: t.reasoningOutputTokens } : {}) };
             return;
           }
           if (!codexTurnId) {
@@ -1250,6 +1252,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             // already includes cachedInputTokens.
             const t = p.tokenUsage?.total;
             const last = p.tokenUsage?.last;
+            const baseline = !state.usage && state.usageBaseline;
             const shape = (u: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number }) => ({
               input: u.inputTokens ?? 0, output: u.outputTokens ?? 0, cachedInput: u.cachedInputTokens ?? 0,
             });
@@ -1269,6 +1272,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               emit({
                 ...base(threadId, turnId),
                 type: "thread.token-usage.updated",
+                ...(baseline ? { baseline } : {}),
                 input: t.inputTokens ?? 0,
                 output: t.outputTokens ?? 0, ...(typeof t.reasoningOutputTokens === "number" ? { reasoning: t.reasoningOutputTokens } : {}),
                 ...(typeof t.cachedInputTokens === "number" ? { cachedInput: t.cachedInputTokens } : {}),

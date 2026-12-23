@@ -210,7 +210,13 @@ export class SharedVpsGateway {
       const diagnostic = state.recovering ? "" : !connection?.ready || connection.backend.isClosed?.()
         ? " No desktop driver connection is confirmed. Refresh the tool list to check connectivity."
         : ` ${browserDiagnostic(target)}`;
-      return { content: [{ type: "text", text: `Desktop control: ${held}. ${state.reason ?? "No recovery required."} Waiting: ${state.waiting}.${diagnostic}` }] };
+      const input = state.recovering ? "paused" : this.seat.requested(target.alias) ? "handover pending"
+        : this.writing.has(target.alias) ? "action in progress" : target.browsing?.unavailable() ? "ask before resuming"
+        : held !== "this turn" ? "no control" : this.seat.hasObservation(target.alias, caller.owner) ? "ready" : "fresh state required";
+      const research = !target.browsing?.research ? "" : target.browsing.nativeRead
+        ? " Obscura selected for background reading. Look for agent_browser_open on the browser server."
+        : " " + (target.browsing.readerUnavailable ?? "No OpenBot Obscura reader selected for this turn.");
+      return { content: [{ type: "text", text: `Desktop control: ${held}. Controller: ${state.controller ?? "none"}. Input for this turn: ${input}. ${state.reason ?? "No recovery required."} Waiting: ${state.waiting}.${diagnostic}${research}` }] };
     }
     if (name === "get_desktop_state" && Object.keys(args).length === 0) return (await this.observe(target, caller)).result;
     if (this.recovery.has(target.alias) || this.seat.recovering(target.alias)) return failure(this.inputStatus(target.alias).reason ?? recoveryHelp);
@@ -222,6 +228,23 @@ export class SharedVpsGateway {
     const current = () => caller.active() && !this.seat.requested(target.alias) && this.seat.currentOwner(target.alias) === caller.owner && !this.seat.recovering(target.alias);
     const browsing = target.browsing;
     if (browsing?.required && browsing.unavailable()) return failure("The shared desktop is busy. Ask before opening the browser later.");
+    if (name === desktopBrowserTool.name && args.prepare_only === true) {
+      if (!compileToolSchema(desktopBrowserTool.inputSchema)(args)) return failure("Invalid shared desktop tool arguments");
+      if (!allowsTool(target.toolScope, { kind: "mcp", server: "computer", name: "get_desktop_state" })) return failure("This bot's tool selection excludes get_desktop_state.");
+      const owner = this.seat.currentOwner(target.alias);
+      if ((owner && owner !== caller.owner) || this.seat.requested(target.alias) || this.writing.has(target.alias)) return failure("The shared desktop is busy. No browser was opened.");
+      this.activeCalls++;
+      try {
+        await caller.claim();
+        if (!current()) return failure("Desktop control changed. No browser was opened.");
+        const frame = await this.observe(target, caller);
+        if (!current() || frame.owner !== caller.owner || frame.epoch !== this.seat.version(target.alias) || this.writing.has(target.alias)) return failure("Desktop control changed during preparation. No browser was opened.");
+        return { ...frame.result, content: [
+          { type: "text", text: "Fresh desktop state only. Inspect this screen, then call open_bot_browser without arguments to open or locate your browser." },
+          ...frame.result.content as unknown[],
+        ] };
+      } finally { this.activeCalls--; }
+    }
     if (name === verifyPageTool.name) {
       if (!target.openBrowser || !browsing || typeof args.title !== "string" || !compileToolSchema(verifyPageTool.inputSchema)(args)) return failure("Supply a short, distinctive part of the requested page title.");
       const epoch = this.seat.version(target.alias);
@@ -229,7 +252,8 @@ export class SharedVpsGateway {
       const version = browsing.startVerification();
       this.activeCalls++;
       try {
-        const result = await target.openBrowser.checkForeground(args.title);
+        let matchedTitle: string | undefined;
+        const result = await target.openBrowser.checkForeground(args.title, title => { matchedTitle = title; });
         if (!current() || this.seat.version(target.alias) !== epoch || version !== browsing.revision) return failure("The desktop changed during verification. Read fresh window state.");
         if (result === "inactive") return failure("Could not confirm this bot's browser in front. Bring the returned window to the front and read it again.");
         if (browsing.windowOnly) {
@@ -237,9 +261,10 @@ export class SharedVpsGateway {
           return { content: [{ type: "text", text: "Confirmed this bot's browser window is in front. No website was verified." }] };
         }
         if (result === "blank") return failure("This bot's browser is in front on a blank tab. Navigate to the requested site in this window using Cua, then read and verify the page.");
+        if (result === "loading") return failure("This page is still loading. Read get_window_state again and verify the displayed title once loading finishes. Do not repeat navigation.");
         if (result !== "page") return failure("This bot's browser is in front but the requested page title could not be confirmed. Check the page with get_window_state.");
-        browsing.confirm(epoch, "page");
-        return { content: [{ type: "text", text: "Confirmed this page in the foreground of this bot's VPS browser." }] };
+        browsing.confirm(epoch, "page", matchedTitle);
+        return { content: [{ type: "text", text: "Confirmed this page in the foreground of this bot's VPS browser." + browsing.progress() }] };
       } catch { return failure("Could not read the foreground browser window."); }
       finally { this.activeCalls--; }
     }

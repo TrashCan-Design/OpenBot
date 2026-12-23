@@ -4,8 +4,8 @@ import { defaultRunner, vpsDockerArgs, type VpsCommandRunner } from "./vps-compu
 
 export const desktopBrowserTool = {
   name: "open_bot_browser",
-  description: "Open or locate this bot's own persistent browser profile. Returns its exact window ID for get_window_state and foreground Cua input. Call before browsing, even if a browser is visible.",
-  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  description: "On a free desktop first use prepare_only to claim control and inspect a fresh screen. Then call without arguments to open or locate this bot's own persistent browser profile and return its exact window ID for get_window_state.",
+  inputSchema: { type: "object", properties: { prepare_only: { type: "boolean", description: "Claim and observe only. Does not launch or change the browser." } }, additionalProperties: false },
 };
 
 export const verifyPageTool = {
@@ -34,13 +34,15 @@ if active and wnck.wnck_window_get_xid(active)==int(xid) and wnck.wnck_window_ge
   title=(wnck.wnck_window_get_name(active) or b'').decode('utf-8','replace')[:512]
 print(json.dumps(title))`;
 
-function foregroundResult(value: unknown, expected: string): "inactive" | "blank" | "page" | "different" {
+function foregroundResult(value: unknown, expected: string, matched?: (title: string) => void): "inactive" | "blank" | "loading" | "page" | "different" {
   if (typeof value !== "string" || !value.trim()) return "inactive";
   const title = value.toLowerCase().replace(/\s*[-–—|]\s*(?:(?:mozilla )?firefox|qutebrowser).*$/, "").trim();
   if (title.includes("about:blank") || /^(?:new tab|blank|about:newtab)\b/.test(title)) return "blank";
+  if (/^(?:loading\b|\[\s*\d{1,3}%\s*\]|\d{1,3}%\s*[-–—|])/.test(title)) return "loading";
   const fragment = expected.toLowerCase().trim();
-  return fragment.length >= 2 && !/^(?:about:|loading|problem loading|error|access denied|just a moment|qutebrowser|mozilla firefox|firefox)\b/i.test(title) &&
-    title.includes(fragment) ? "page" : "different";
+  if (fragment.length < 2 || /^(?:about:|problem loading|error|access denied|just a moment|qutebrowser|mozilla firefox|firefox)\b/i.test(title) || !title.includes(fragment)) return "different";
+  matched?.(title);
+  return "page";
 }
 
 export function createSharedBrowser(input: {
@@ -85,13 +87,13 @@ export function createSharedBrowser(input: {
   };
   return Object.assign(open, {
     info: () => opened && { browser, fallback, window: opened.window },
-    async checkForeground(title: string) {
+    async checkForeground(title: string, matched?: (title: string) => void) {
       const window = opened;
       if (!window) return "inactive";
       const args = ["exec", "-u", "cua", input.container, "/opt/venv/bin/python", "-I", "-c", foregroundPage,
         String(window.pid), window.start, String(window.window)];
       const { stdout } = await run(vpsDockerArgs(input.alias, args), { timeoutMs: 8_000 });
-      return window === opened ? foregroundResult(JSON.parse(stdout), title) : "inactive";
+      return window === opened ? foregroundResult(JSON.parse(stdout), title, matched) : "inactive";
     },
   });
 }

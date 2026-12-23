@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { browserIntent } from "./browser-intent.ts";
 import { BrowserCompatibility, publicSite, renderingResult } from "./browser-compatibility.ts";
-import { BrowserTurns, PAGE_UNVERIFIED, WINDOW_UNVERIFIED, DESKTOP_OCCUPIED, visibleFollowUp } from "./browser-work.ts";
+import { BrowserTurns, browserPendingMessage, isBrowserPending, PAGE_UNVERIFIED, WINDOW_UNVERIFIED, DESKTOP_OCCUPIED, visibleFollowUp } from "./browser-work.ts";
 import { createSharedBrowser } from "./shared-vps-browser.ts";
 
 const mixed = "Open navrachna website and find out which course do they offer?";
@@ -75,6 +75,7 @@ describe("shared browser evidence", () => {
     work.event(result);
     expect(work.event({ ...end, turnId: "old" })).toMatchObject({ ok: true });
     expect(work.event({ ...end, ok: false, stopReason: "interrupted" })).toMatchObject({ stopReason: "interrupted" });
+    expect(work.event({ ...end, stopReason: "stop_sequence" })).toMatchObject({ ok: false, stopReason: PAGE_UNVERIFIED });
     expect(turns.event(end, owner.generation)).toMatchObject({ ok: false, stopReason: PAGE_UNVERIFIED });
     turns.begin({ ...setup, owner: { ...owner, generation: "second" }, text: "What courses does Navrachana offer?" });
     turns.end(owner);
@@ -151,6 +152,106 @@ describe("shared browser evidence", () => {
     expect(work.event(end)).toMatchObject({ ok: true });
     epoch++;
     expect(work.event(end)).toMatchObject({ ok: false });
+  });
+});
+
+describe("numbered site diagnostics", () => {
+  const intro = "Open the university website visibly on the shared VPS and research courses. Execute the actual tests.";
+  const instructions = "\nReport PASS, PARTIAL, FAIL or BLOCKED with evidence.";
+  const diagnostic = intro + "\n" + "Setup rules.\n".repeat(350) + Array.from({ length: 10 }, (_, i) =>
+    "TEST " + String(i + 1).padStart(2, "0") + " — MEDIUM\nSite\nhttps://site" + i + ".example.org\nMethod: " +
+    (i === 0 ? "Visible Qutebrowser\nIf search is blocked, continue to\nTest 02 using the official website directly." :
+      i === 1 ? "Visible Qutebrowser + parallel Playwright" : i === 4 ? "Playwright MCP" : "Visible Qutebrowser")).join("\n") + instructions;
+  const compact = "Run these browser tests.\n01 EASY | VISIBLE | one.example.org\n02 HARD | VISIBLE | two.example.org" + instructions;
+  const response = (text: string) => ({ ...base, type: "item.completed", itemType: "assistant_text", text } as const);
+  async function begin(text: string) {
+    const openBrowser = createSharedBrowser({ alias: "fixture", container: "a".repeat(64), botId: "bot", session: "bot", prompt: text, notify() {} },
+      async () => ({ stdout: JSON.stringify({ pid: 44, start: "77", window: 123, profileDevice: 1, profileInode: 3 }), stderr: "" }));
+    const turns = new BrowserTurns(":memory:");
+    clean.push(() => turns.clear());
+    const work = turns.begin({ ...setup, text, openBrowser });
+    work.event({ ...base, type: "turn.started" });
+    await openBrowser(() => true);
+    work.observed("open_bot_browser", {}, 1);
+    work.observed("get_window_state", { window_id: 123 }, 1);
+    work.confirm(1, "page", "first page");
+    return work;
+  }
+
+  it("flags eight unattempted rows even if they were called partial after one successful foreground check", async () => {
+    const work = await begin(diagnostic);
+    expect(work.prompt).toContain("01, 02, 03, 04, 05, 06, 07, 08, 09, 10");
+    expect(work.research).toBe(true);
+    work.event(response("| 01 | Site | Not run | No | UNKNOWN | PARTIAL | No search | \n| 02 | Site | Both | Yes | PARTIAL |"));
+    work.event(response("Test 05 — PARTIAL — Rendered after correcting the target.\n**03** — NOT RUN"));
+    work.event(response("| 01 | UNKNOWN | 02 | open_bot_browser | FAIL |\n| 05 | 10:00 | 02 | click | SKIPPED |"));
+    work.event({ ...response("04 PASS"), turnId: "old" });
+    const result = work.event(end);
+    expect(result).toMatchObject({ ok: false, stopReason: "Browser diagnostic incomplete. Missing or unrun tests: 01, 03, 04, 06, 07, 08, 09, 10." });
+    if (result.type !== "turn.completed") throw new Error("Expected completion");
+    expect(isBrowserPending(result.stopReason)).toBe(true);
+    expect(browserPendingMessage(result.stopReason!)).not.toContain("open it");
+    expect(isBrowserPending(result.stopReason + " private details")).toBe(false);
+    for (const stopReason of ["interrupted", "provider_error", "rate_limit", "tool_timeout", "stop_failed"]) {
+      expect(work.event({ ...end, stopReason, ok: false })).toMatchObject({ ok: false, stopReason });
+    }
+    expect(work.event({ ...end, stopReason: "cancelled" })).toMatchObject({ ok: true, stopReason: "cancelled" });
+  });
+
+  it("resumes only the missing IDs after an explicit request on the same conversation path", () => {
+    const turns = new BrowserTurns(":memory:");
+    clean.push(() => turns.clear());
+    const request = { role: "user", kind: "text", text: diagnostic };
+    const pending = (ids: string) => ({ role: "bot", kind: "text", text: browserPendingMessage("Browser diagnostic incomplete. Missing or unrun tests: " + ids + ".") });
+    const history = [request, pending("01, 03"), request, pending("05")];
+    const follow = { role: "user", kind: "text", text: "Continue the unfinished checks" };
+    const work = turns.begin({ ...setup, ...visibleFollowUp(follow.text, [...history, follow]) });
+    expect(work.prompt).toContain("Remaining test IDs: 05.");
+    expect(work.research).toBe(true);
+    expect(work.required).toBe(false);
+    expect(work.event(end)).toMatchObject({ ok: false, stopReason: expect.stringContaining("05.") });
+    work.event(response("| 05 | Site | PASS |"));
+    expect(work.event(end)).toMatchObject({ ok: true });
+    expect(visibleFollowUp("Continue", history)).toHaveProperty("resumedChecks");
+    const restore = visibleFollowUp("Continue", [{ ...request, text: diagnostic + "\nReturn to the original Academics tab." }, pending("05")]);
+    const remaining = turns.begin({ ...setup, ...restore });
+    remaining.event(response("05 PASS"));
+    expect(remaining.event(end)).toMatchObject({ ok: false, stopReason: PAGE_UNVERIFIED });
+    expect(visibleFollowUp("Yes", history)).not.toHaveProperty("resumedChecks");
+    expect(visibleFollowUp("Continue", [...history, { ...request, text: "Stop" }])).not.toHaveProperty("resumedChecks");
+    expect(visibleFollowUp("Continue", [...history, request, { role: "bot", kind: "text", text: "Stopped" }])).not.toHaveProperty("resumedChecks");
+    expect(visibleFollowUp("Continue", [request, pending("99")])).not.toHaveProperty("resumedChecks");
+  });
+
+  it("requires separate foreground evidence for passes on different sites and retains the final fresh-state requirement", async () => {
+    const work = await begin(compact);
+    work.confirm(1, "page", "first page");
+    work.event(response("01. Site — **PASS**\n| TEST 02 | Site | PASS |"));
+    expect(work.event(end)).toMatchObject({ ok: false, stopReason: expect.stringContaining("distinct foreground titles") });
+    work.beforeAction("press_key");
+    work.observed("get_window_state", { window_id: 123 }, 1);
+    work.confirm(1, "page", "second page");
+    expect(work.event(end)).toMatchObject({ ok: true });
+    work.beforeAction("click");
+    expect(work.event(end)).toMatchObject({ ok: false, stopReason: PAGE_UNVERIFIED });
+  });
+
+  it("tracks skipped background tests across multiple replies while accepting documented failures and blocks", async () => {
+    const work = await begin(compact.replaceAll("VISIBLE", "BACKGROUND"));
+    expect(work.required).toBe(false);
+    work.event(response("01 FAIL - no data\n02 SKIPPED"));
+    expect(work.event(end)).toMatchObject({ ok: false, stopReason: expect.stringContaining("02.") });
+    work.event(response("| 02 | Site | Not run | BLOCKED | Access denied |"));
+    expect(work.event(end)).toMatchObject({ ok: true });
+  });
+
+  it("ignores quoted plans, duplicate IDs and normal browser requests", async () => {
+    for (const text of ["Explain this request.\n" + diagnostic, "Do not run these tests.\n" + compact,
+      compact.replace("02 HARD", "01 HARD"), compact.replace(instructions, ""), mixed]) {
+      const work = await begin(text);
+      expect(work.prompt).not.toContain("Track all browser tests");
+      expect(work.event(end)).toMatchObject({ ok: true });
+    }
   });
 });
 

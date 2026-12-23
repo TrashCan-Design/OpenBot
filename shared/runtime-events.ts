@@ -71,7 +71,7 @@ export type RuntimeEvent = RuntimeEventBase &
         /** THIS turn's token total, as the provider reports it at the end: the
          * one figure the harness accumulates. thread.token-usage.updated means
          * something different per driver and must never be summed. */
-        usage?: { input: number; output: number; cachedInput?: number };
+        usage?: { input: number; output: number; cachedInput?: number; cacheWrite?: number; reasoning?: number };
       }
     | {
         /** A resumable terminal: the turn exhausted its model/tool budget and
@@ -181,6 +181,8 @@ export type RuntimeEvent = RuntimeEventBase &
       }
     | {
         type: "thread.token-usage.updated"; input: number; output: number; cachedInput?: number;
+        /** Cumulative counts carried into the turn, when known, on the first running total only. */
+        baseline?: { input: number; output: number; cachedInput: number; reasoning?: number };
         /** What the model's window held on the most recent model call — the
          * whole prompt, cache reads included — and the window's size when the
          * driver knows it. The figure that predicts the next message's cost. */

@@ -449,11 +449,16 @@ export function createBrowserHost(deps: BrowserHostDeps) {
       },
     };
   }
-  function backgroundReadIntegration(botId: string, turn: TurnOwner) {
+  function backgroundReadIntegration(botId: string, turn: TurnOwner, onUnavailable?: (reason: string) => void) {
+    const unavailable = (reason: string) => { onUnavailable?.(reason); return undefined; };
     const bot = store.bot(botId);
-    if (!bot || bot.browser === false || bot.browserProfile || !builtInBrowserEnabled(cfg) || browserEngineKind(cfg) !== "dual") return;
+    if (!bot || bot.browser === false || !builtInBrowserEnabled(cfg)) return unavailable("Browser access is disabled.");
+    if (bot.browserProfile) return unavailable("The selected browser profile does not support the Obscura reader.");
+    if (browserEngineKind(cfg) !== "dual") return unavailable("The selected browser engine does not provide Obscura.");
     const session = currentBrowserSession(botId, undefined, browserAudience(turn.threadId));
-    if (!deps.dualBrowser?.available("obscura", { session, botId, threadId: turn.threadId, dataDir: DATA_DIR })) return;
+    if (!deps.dualBrowser?.available("obscura", { session, botId, threadId: turn.threadId, dataDir: DATA_DIR })) {
+      return unavailable("No verified Obscura runtime is available on the OpenBot host.");
+    }
     return turnIntegration(botId, session, turn, true);
   }
   async function browserIntegration(botId: string, profile: string | undefined, turn?: { threadId: string; generation: string }, audience = browserAudience(turn?.threadId), options?: { threadId?: string; promptText?: string; sharedVps?: boolean; obscuraOnly?: boolean }) {

@@ -207,6 +207,39 @@ describe("trace recorder", () => {
     expect(t1.find((span) => span.kind === "tool")).toMatchObject({ status: "ended", endedAt: T0 + 500 });
   });
 
+  it("uses the native resume baseline to count the first Codex step exactly once", () => {
+    const recorder = createTraceRecorder({ dataDir: dataDir(), now: () => T0 + 4_000 });
+    recorder.observe(started("bot", "earlier", 0, "codex"));
+    recorder.observe(usage("bot", "earlier", 100, { input: 200, output: 80, reasoning: 20 }, "codex"));
+    recorder.observe(completed("bot", "earlier", 200));
+    recorder.settle("bot");
+    recorder.observe(started("bot", "resume", 300, "codex"));
+    recorder.observe(usage("bot", "resume", 500, {
+      baseline: { input: 540181, output: 1262, cachedInput: 500000, reasoning: 714 },
+      input: 600181, output: 1450, cachedInput: 550000, reasoning: 847,
+    }, "codex"));
+    expect(recorder.liveTurns()[0]!.spans[0]).toMatchObject({ tokens: { input: 60000, output: 188, cachedInput: 50000, reasoning: 133 } });
+    recorder.observe(tool("bot", "resume", 600, "op", "browser_navigate"));
+    recorder.observe(done("bot", "resume", 700, "op"));
+    recorder.observe(usage("bot", "resume", 800, { input: 1985872, output: 6720, cachedInput: 1878160, reasoning: 2519 }, "codex"));
+    recorder.observe(completed("bot", "resume", 900));
+    expect(recorder.settle("bot")).toMatchObject({ reasoning: 1805, steps: 2 });
+  });
+
+  it("preserves reported Antigravity prompt totals even after a watchdog cancellation", () => {
+    const recorder = createTraceRecorder({ dataDir: dataDir() });
+    recorder.observe(started("bot", "turn", 0, "antigravityAgent"));
+    recorder.observe(usage("bot", "turn", 100, { input: 0, output: 0, contextTokens: 107385 }, "antigravityAgent"));
+    recorder.observe(event("bot", "turn", 200, { type: "runtime.error", message: "OpenBot stopped the turn." }, "antigravityAgent"));
+    recorder.observe(completed("bot", "turn", 300, false, {
+      stopReason: "tool_timeout",
+      usage: { input: 411881, output: 4562, cachedInput: 349497, reasoning: 3978, cacheWrite: 0 },
+    }));
+    expect(recorder.settle("bot")).toMatchObject({
+      reasoning: 3978, cacheWrite: 0, usageStatus: "complete", contextTokens: 107385, outcome: { status: "interrupted" },
+    });
+  });
+
   it("takes each Codex turn's share of the thread's running total", () => {
     const recorder = createTraceRecorder({ dataDir: dataDir(), now: () => T0 + 3_000 });
     recorder.observe(started("codex", "t1", 0, "codex"));

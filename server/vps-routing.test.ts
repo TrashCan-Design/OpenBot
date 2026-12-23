@@ -429,8 +429,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         }
         if (mode === "verified") {
           expect(await call("get_shared_desktop_status")).toMatchObject({ content: [{ text: expect.stringContaining("open_bot_browser") }] });
-          expect(await call("open_bot_browser")).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("fresh get_desktop_state") }] });
-          await call("get_desktop_state");
+          expect(await call("open_bot_browser", { prepare_only: true })).toMatchObject({ content: expect.arrayContaining([expect.objectContaining({ type: "image" })]) });
           expect(await call("open_bot_browser")).toMatchObject({ content: [{ text: expect.stringContaining("firefox window_id 284") }] });
           const verify = () => call("verify_visible_page", { title: "Academics" });
           await call("get_window_state", { window_id: 283 });
@@ -447,7 +446,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         await until(async () => !(await botById(bot.id)).tasks.find((task: any) => task.threadId === threadId)?.busy, "the browser reply");
         const rows = (await api("GET", `/api/threads/${threadId}/messages?limit=100`)).body.messages;
         const replies = rows.filter((row: any) => row.role === "bot" && row.kind === "text").map((row: any) => row.text);
-        const expected = text === mixed ? "Visible execution REQUIRED" : text === "Open bot browser" ? "Browser window only" : "Prefer fast, accurate background research";
+        const expected = text.startsWith(mixed) ? "Visible execution REQUIRED" : text === "Open bot browser" ? "Browser window only" : "Prefer fast, accurate background research";
         expect(replies.find((reply: string) => reply.startsWith("echo:"))).toContain(expected);
         return replies.filter((reply: string) => reply.startsWith("**")).join(" ");
       } finally {
@@ -466,6 +465,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       expect(await turn(mixed, "blank")).toContain("**OpenBot could not confirm");
     } finally { rmSync(blank, { force: true }); }
     expect(await turn(mixed, "verified")).not.toContain("**OpenBot could not confirm");
+    expect(await turn(mixed + "\nExecute all tests. Report PASS, PARTIAL, FAIL or BLOCKED.\n01 EASY | VISIBLE | example.org\n02 HARD | BACKGROUND | example.net", "verified")).toContain("Missing or unrun tests: 01, 02");
     expect((await control("take")).body).toMatchObject({ owned: true });
     try { expect(await turn(mixed, "busy")).toContain("**The VPS desktop was unavailable"); }
     finally { await control("release"); }
