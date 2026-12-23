@@ -10,7 +10,7 @@ export function pendingDiagnostic(reason?: string | null) {
   return /^\d{2}(?:, \d{2}){0,39}\.$/.test(reason.slice(missing.length));
 }
 
-export function browserChecks(text: string, resumeReason?: string) {
+export function browserChecks(text: string, resumeReason?: string | readonly string[]) {
   if (text.length > 65_536 || !/\bPARTIAL\b/i.test(text) || !/\bBLOCKED\b/i.test(text) || !/\bPASS\b/i.test(text) || !/\bFAIL\b/i.test(text)) return;
   const intro = text.trim().slice(0, 800);
   if (!/^(?:please\s+)?(?:run|execute|perform|begin|start|open)\b/i.test(intro) ||
@@ -33,18 +33,18 @@ export function browserChecks(text: string, resumeReason?: string) {
   }
   if (checks.length < 2) return;
   if (!resumeReason) return new BrowserChecks(checks);
-  if (!pendingDiagnostic(resumeReason) || !resumeReason.startsWith(missing)) return;
-  const ids = resumeReason.slice(missing.length, -1).split(", ");
+  if (typeof resumeReason === "string" && (!pendingDiagnostic(resumeReason) || !resumeReason.startsWith(missing))) return;
+  const ids = typeof resumeReason === "string" ? resumeReason.slice(missing.length, -1).split(", ") : resumeReason;
   const pending = checks.filter(check => ids.includes(check.id));
   const restoreTab = checks.some(check => check.visible) && /\breturn to (?:the )?original [^.?!]{0,120}\btab\b/i.test(text);
-  if (pending.length === ids.length) return new BrowserChecks(pending, { restoreTab });
+  if (pending.length && pending.length === ids.length) return new BrowserChecks(pending, { restoreTab });
 }
 
 class BrowserChecks {
   readonly visible: boolean;
   readonly background: boolean;
   readonly prompt: string;
-  private readonly checks: Check[];
+  readonly checks: readonly Check[];
   private results = new Map<string, string>();
   private titles = new Set<string>();
 
@@ -81,10 +81,16 @@ class BrowserChecks {
     return " Verified distinct titles: " + this.titles.size + ". Continue the remaining numbered tests before reporting.";
   }
 
+  status(id: string) { return this.results.get(id); }
+
+  hasTitleEvidence() {
+    const passed = this.checks.filter(check => check.visible && this.results.get(check.id) === "PASS");
+    return new Set(passed.map(check => check.host)).size <= this.titles.size;
+  }
+
   pending() {
     const absent = this.checks.filter(check => !this.results.has(check.id));
     if (absent.length) return missing + absent.map(check => check.id).join(", ") + ".";
-    const passed = this.checks.filter(check => check.visible && this.results.get(check.id) === "PASS");
-    if (new Set(passed.map(check => check.host)).size > this.titles.size) return unverified;
+    if (!this.hasTitleEvidence()) return unverified;
   }
 }

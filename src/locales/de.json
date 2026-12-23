@@ -43,6 +43,7 @@
   "server.warmSummary.summarized": "diese Unterhaltung wurde in einer Pause zusammengefasst; die letzten Nachrichten bleiben wörtlich erhalten",
   "server.runs.didNotFinish": "Diese Ausführung wurde nicht beendet.",
   "server.runs.didNotFinishWhy": "Diese Ausführung wurde nicht beendet: {detail}",
+  "server.runs.continuationFailed": "Die Arbeit an den offenen Aufgaben konnte nicht fortgesetzt werden.",
   "server.runs.recovered": "Wieder in Ordnung: {name} wurde um {time} erfolgreich beendet",
   "server.runs.card.line": "Routine „{name}“ {state}",
   "server.runs.state.needsInput": "braucht deine Eingabe",

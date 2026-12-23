@@ -211,6 +211,8 @@ import { sharedVpsControlKey, sharedVpsOwnerId, sharedVpsResource, vpsDesktopOwn
 import { SharedVpsCheckpoints } from "./shared-vps-checkpoints.ts";
 import { SharedVpsJournal } from "./shared-vps-journal.ts"; import { createSharedVpsGateway, noSharedViewerConnected, drainSharedVpsViewers, requestSharedVpsRecovery, sharedVpsPreview } from "./shared-vps-host.ts";
 import { BrowserTurns, browserPendingMessage, DESKTOP_OCCUPIED, isBrowserPending, visibleFollowUp } from "./browser-work.ts";
+import { createTaskCompletion, type TaskCompletion } from "./host/task-completion.ts";
+import type { TaskProgress } from "../shared/wire.ts";
 import { createSharedBrowser } from "./shared-vps-browser.ts";
 import type { SharedVpsTarget } from "./shared-vps-gateway.ts";
 import { SharedVpsSeat } from "./shared-vps-seat.ts";
@@ -1553,11 +1555,15 @@ const savedSteps = createSavedSteps({ enabled: () => savedStepsEnabled(cfg), bot
 const quickFallback = new QuickModelFallback({ file: join(DATA_DIR, "refused-quick-models.json"), publish: (event) => { if (!savedSteps.dispatch.take(event)) bus.publish(event); }, stopped: (threadId) => directRequestOwners.get(threadId)?.stopped === true });
 const browserTurns = new BrowserTurns(join(DATA_DIR, "browser-compatibility.db"));
 const bus = new EventBus(undefined, (event) => quickFallback.take(event) || savedSteps.dispatch.take(event), event => {
-  if (event.type !== "turn.started" && event.type !== "turn.completed" && event.type !== "item.started" && event.type !== "item.completed") return event;
+  if (event.type !== "turn.started" && event.type !== "turn.completed" && event.type !== "item.started" && event.type !== "item.completed" &&
+      event.type !== "request.opened" && event.type !== "request.resolved" && event.type !== "runtime.error" && event.type !== "cap.exhausted") return event;
   const generation = activeInternalGenerationByThread.get(event.threadId);
-  if (!generation || !browserTurns.get({ threadId: event.threadId, generation }) || shouldIgnoreProviderEvent(event) ||
-      computerSelectionTurns.get(event.threadId)?.selected || directRequestOwners.get(event.threadId)?.stopped) return event;
-  return browserTurns.event(event, generation);
+  const request = directRequestOwners.get(event.threadId);
+  if (!generation || shouldIgnoreProviderEvent(event) || computerSelectionTurns.get(event.threadId)?.selected || request?.stopped) return event;
+  const browser = browserTurns.get({ threadId: event.threadId, generation });
+  const routed = browser?.event(event) ?? event;
+  return request?.generation === generation && request.completion
+    ? request.completion.observe(event, routed, browser) : routed;
 });
 bus.attach(registry.instances()); bus.subscribe((event) => savedSteps.observe(event));
 let companyRuntimeReady!: () => void;
@@ -1951,6 +1957,7 @@ const directTurnGenerationByThread = new Map<string, string>();
 // Latest direct request per thread, kept past Stop until completion or failure cleanup; unknown continuations deliberately lose proof.
 const directRequestOwners = new Map<string, {
   generation: string; messageId?: string; generations: Set<string>; turnId: string | null; stopped?: boolean;
+  completion?: TaskCompletion; completionScope?: string;
   automation?: RoutineRunTrigger;
   automationRunId?: string;
   origin?: WorkOrigin; personLine?: true; kind?: TurnKind;
@@ -5803,6 +5810,7 @@ async function mountBotVps(
   const browsing = sharedVps && browserTurns.begin({
     owner, scope: JSON.stringify([bot.id, session]), openBrowser,
     ...visibleFollowUp(opts.prompt, store.activePath(owner.threadId), bot.name),
+    ...completionChecks(owner),
     epoch: () => sharedVpsSeat.version(sharedVps.alias),
     busy: () => {
       const held = sharedVpsSeat.currentOwner(sharedVps.alias);
@@ -6008,6 +6016,47 @@ function selectTurnPlace(turn: { botId: string; threadId: string; generation: st
   if (source.selected) return source.selected === surface;
   source.selected = surface;
   source.previousSurface = store.taskByThread(bot.id, bot.threadId)?.surface;
+  return true;
+}
+
+function completionChecks(owner: TurnOwner) {
+  const request = directRequestOwners.get(owner.threadId);
+  const checks = request?.generation === owner.generation ? request.completion?.plan.checks : undefined;
+  return checks ? { resumedChecks: checks } : {};
+}
+
+function completionScope(bot: BotRecord, threadId: string) {
+  return JSON.stringify([bot.modelSelection, bot.computer, bot.browserProfile, bot.toolScope, approvalModeForTurn(bot, false, threadId),
+    store.taskByThread(bot.id, threadId)?.surface, vpsSshAliasForBot(cfg, bot)]);
+}
+
+function continueObjectives(botId: string, threadId: string, generation: string | undefined): boolean {
+  const owner = directRequestOwners.get(threadId);
+  if (!owner || owner.generation !== generation || !owner.completion?.progress || threadBusy(botId, threadId)) return false;
+  const { automatic, progress } = owner.completion;
+  owner.completion = undefined;
+  if (!automatic || companyShutdown || owner.stopped || !owner.personLine || owner.origin?.kind !== "user" ||
+      !owner.messageId || !owner.turnId || hasQueuedSteeredMessages(botId, threadId) || openPersonCard(threadId) ||
+      activeRoutineRunForThread(threadId) || directRootPending(threadId) || coordinator.parkedDirect(threadId)) return false;
+  const bot = store.projectBotForTask(botId, threadId);
+  if (!bot || completionScope(bot, threadId) !== owner.completionScope) return false;
+  const path = store.activePath(threadId);
+  const source = path.findLast(message => message.role === "user");
+  const terminal = path.findLast(message => message.kind === "text");
+  if (!source || source.id !== owner.messageId || source.requestCancelled || !source.requestPending ||
+      terminal?.turnId !== owner.turnId || terminal.requestMessageId !== source.id || !terminal.turnTerminal ||
+      path.slice(path.indexOf(source) + 1).some(requestNeedsInput)) return false;
+  const alias = usesSharedVpsDesktop(bot) && vpsSshAliasForBot(cfg, bot);
+  if (alias && (sharedVpsSeat.recovering(alias) || sharedVpsSeat.requested(alias) || sharedVpsSeat.currentOwner(alias) ||
+      sharedVpsSeat.checkpoints.forThread(alias, threadId))) return false;
+  void startTurn(botId, "Continue the outstanding objectives of the current request.", {
+    threadId, cardContinuation: true, requestMessageId: source.id, taskContinuation: progress,
+  }).catch(() => {
+    if (directRequestOwners.get(threadId) === owner && !owner.stopped && store.taskByThread(botId, threadId)) {
+      store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: serverLine(threadLanguage(threadId), "server.runs.continuationFailed"), ok: false } });
+    }
+    drainQueuedSends();
+  });
   return true;
 }
 
@@ -6594,8 +6643,12 @@ bus.subscribe((event: RuntimeEvent) => {
       }
       break;
     case "turn.completed": {
-      const pagePending = !event.ok && isBrowserPending(event.stopReason);
-      if (pagePending) pushAssistantText(browserPendingMessage(event.stopReason!), completedTurnId);
+      const completion = requestOwner?.turnId === completedTurnId && !requestOwner?.stopped ? requestOwner?.completion : undefined;
+      const objectivesPending = !!completion?.reason || (!event.ok && isBrowserPending(event.stopReason));
+      if (objectivesPending && !completion?.automatic && (!event.ok || completion?.progress?.outcome !== "waiting")) {
+        pushAssistantText(isBrowserPending(event.stopReason) ? browserPendingMessage(event.stopReason!) :
+          "**OpenBot could not confirm completion.** " + completion!.reason, completedTurnId);
+      }
       void exportBrowserForThread(event.threadId).catch((error) => console.warn("browser authentication export failed", error));
       askCards.settleWaitingOnPersonChips(event.threadId);
       const internal = isInternalTurn(event.threadId);
@@ -6646,7 +6699,8 @@ bus.subscribe((event: RuntimeEvent) => {
       }
       if (completedTurnId) {
         const terminal = store.markTerminalAssistantMessage(event.threadId, completedTurnId);
-        if (terminal) store.patchMessage(event.threadId, terminal.id, { turnSucceeded: event.ok });
+        if (terminal) store.patchMessage(event.threadId, terminal.id, { turnSucceeded: event.ok && !objectivesPending,
+          ...(completion?.progress ? { taskProgress: completion.progress } : {}) });
         if (bot && event.ok) store.suggestTaskLink(bot.id, event.threadId, store.activePath(event.threadId)
           .filter((message) => message.role === "bot" && message.kind === "text" && message.turnId === completedTurnId)
           .map((message) => message.text ?? "").join("\n"));
@@ -6667,7 +6721,7 @@ bus.subscribe((event: RuntimeEvent) => {
         turnResourceOwners.get(event.threadId)?.computerParkedOn !== undefined;
       const capContinues = !event.ok && turnStops.read(event.threadId, completedTurnId)?.handoffPath !== undefined;
       // Judged now: an assignment reports its own failure, and has ended by the time the thread settles.
-      const failed = !event.ok && !pagePending && !stopped && !lazyClaimAlreadyReported && !computerParked && !capContinues && !routineRun && !activeRoutineRunForThread(event.threadId);
+      const failed = !event.ok && !objectivesPending && !stopped && !lazyClaimAlreadyReported && !computerParked && !capContinues && !routineRun && !activeRoutineRunForThread(event.threadId);
       const broken = failed && !coordinator.assignerOf(event.threadId) ? bot ?? (speaker ? store.bot(speaker.botId) : undefined) : undefined;
       const failureDetail = turnStops.failureCause(event) ?? "the run ended without a result";
       // Filed once the thread has settled, so the Chief's retry finds it free. A turn the person stopped is cancelled, whatever its engine said.
@@ -6705,6 +6759,7 @@ bus.subscribe((event: RuntimeEvent) => {
           }
           directTurnBots.delete(event.threadId);
           if (continueComputerSelection(event.threadId, generation, event.ok)) return;
+          if (continueObjectives(bot.id, event.threadId, generation)) return;
           // An asynchronous screenshot finishes after the bus subscribers that normally drain have run.
           if (resumeQueued) {
             drainQueuedSends();
@@ -6765,7 +6820,7 @@ bus.subscribe((event: RuntimeEvent) => {
         const routineReportThread = routineRun ? routineSourceThread(routineRun) : null;
         if (!routineReportThread && (!internal || reviewAnswer)) store.patchTask(bot.id, event.threadId, { unread: true });
         if (routineRun && routineReportThread !== event.threadId) automationReports.runSettled(routineRun, completedTurnId);
-        else if (!pagePending && (!routineRun || routineRun.status === "completed") && !internal && !computerSelectionTurns.get(event.threadId)?.selected) {
+        else if (!objectivesPending && (!routineRun || routineRun.status === "completed") && !internal && !computerSelectionTurns.get(event.threadId)?.selected) {
           notify(buildNotification("done", bot, event.threadId, routineRun ? reply || routineRun.output || routineRun.routineName : reply, { avatarUrl: bot.avatarUrl }), routineRun ? { routine: true } : undefined);
         }
         if (screenPollers.has(event.threadId)) {
@@ -7494,6 +7549,7 @@ async function startTurn(
     cardContinuation?: boolean;
     /** Harness-only provenance: never a client option, never inferred from the latest user line. */
     requestMessageId?: string;
+    taskContinuation?: TaskProgress;
     origin?: WorkOrigin;
     computerSelectionContinuation?: boolean;
     replyTo?: ReplyTarget;
@@ -7613,7 +7669,8 @@ async function startTurn(
   const instanceId = instance.instanceId;
   const automated = commsDepth > 0 || opts?.automationSource !== undefined
     || Boolean(opts?.unattended || opts?.cardContinuation || opts?.peerAsk || opts?.coordination || opts?.compactOnly || opts?.computerSelectionContinuation);
-  const route = routeDirectTurn(bot, task, store.activePath(threadId), resolvedImages, instance, automated, quickFallback.refused(instance.instanceId));
+  const priorPath = store.activePath(threadId);
+  const route = routeDirectTurn(bot, task, priorPath, resolvedImages, instance, automated, quickFallback.refused(instance.instanceId));
   const { model, effort, variant } = route;
   assertModelVariantSupported({ variant, effort }, instance.adapter.capabilities);
   if (effort && !instance.adapter.capabilities.effortLevels?.includes(effort)) {
@@ -7672,6 +7729,13 @@ async function startTurn(
   }
 
   const agentsMounted = instance.adapter.capabilities.agentsMcp === true;
+  const previousRequest = directRequestOwners.get(threadId);
+  const track = !guestConfined && !route.quickModel && !spoken && !turnImages.length && !opts?.unattended &&
+    !opts?.excludeMessageIds?.length && !opts?.replyTo && !opts?.app && !opts?.dataContext &&
+    (personLine || opts?.taskContinuation || opts?.computerSelectionContinuation && previousRequest?.personLine);
+  const objectives = track ? createTaskCompletion(userMessage, priorPath, opts?.taskContinuation) : undefined;
+  if (opts?.taskContinuation && (!objectives || previousRequest?.stopped || previousRequest?.messageId !== opts.requestMessageId ||
+      previousRequest?.origin?.kind !== "user")) throw new Error("The original task is no longer available.");
 
   const dispatchClaimId = randomUUID();
   if (guestConfined) guestDrivenTurns.set(threadId, dispatchClaimId);
@@ -7680,7 +7744,6 @@ async function startTurn(
   turnResourceOwners.set(threadId, resourceOwner);
   directTurnGenerationByThread.set(threadId, dispatchClaimId);
   let requestMessageId = opts?.cardContinuation ? opts.requestMessageId : userMessage.id;
-  const previousRequest = directRequestOwners.get(threadId);
   // Close the previous request first, or it reads unsettled forever.
   if (previousRequest && previousRequest.messageId !== requestMessageId) {
     settleTrackedRequest(threadId, new Set([userMessage.id, ...(opts?.excludeMessageIds ?? [])])); savedSteps.requestEnded(threadId, previousRequest.generations);
@@ -7695,8 +7758,10 @@ async function startTurn(
     (requestMessageId ? previousRequest.messageId === requestMessageId : opts?.cardContinuation) ? previousRequest.origin : undefined;
   const requestOrigin = requestWorkOrigin({ trigger: opts?.automationSource, guest: guestConfined, handed: opts?.origin, continued,
     line: !continuation && requestMessageId === userMessage.id ? userMessage : undefined });
+  const completion = requestOrigin.kind === "user" ? objectives : undefined;
   directRequestOwners.set(threadId, { generation: dispatchClaimId, messageId: requestMessageId,
     generations: requestGenerations, turnId: null, ...(opts?.automationSource ? { automation: opts.automationSource } : {}), automationRunId: waitTurnRunId(opts, previousRequest, requestMessageId), origin: requestOrigin, ...(personLine || (continued && previousRequest?.personLine) ? { personLine: true as const } : {}),
+    ...(completion ? { completion, completionScope: completionScope(bot, threadId) } : {}),
     kind: directTurnKind({ ...opts, peerAsk: opts?.peerAsk ?? userMessage.peerAsk }) });
   const notesRefused = CLOUD_PERSONAL && cloudHomeLendingRefusal(cloudLendingTurn({ botId, threadId, generation: dispatchClaimId })) !== null;
   if (notesRefused) noteForeignTurn(botId, threadId, dispatchClaimId);
@@ -7709,7 +7774,7 @@ async function startTurn(
   directTurnDispatchClaims.set(threadId, { id: dispatchClaimId, botId, threadId, phase: "setup" }); liveTurns.dispatchStarted(threadId);
   directTurnBots.set(threadId, bot);
   beginInternalCapabilityGeneration(threadId, dispatchClaimId);
-  if (!opts?.coordination && !opts?.compactOnly && !opts?.cardContinuation) {
+  if (!opts?.coordination && !opts?.compactOnly && (!opts?.cardContinuation || opts.taskContinuation)) {
     const opener = handoffOpener({ botId: bot.id, threadId }, threadId);
     coordinator.beginTurn({ id: dispatchClaimId, address: { botId: bot.id, threadId }, brief: resolvedImages.text,
       level: approvalModeForTurn(bot, commsDepth > 0, threadId), ...(opener ? { opener } : {}), origin: requestOrigin });
@@ -8367,6 +8432,8 @@ async function startTurn(
       handoffs.dispatching(threadId, dispatchClaimId, dispatchContext.handoff);
       const clock = takesTurnClock(userTurnText) ? turnClockLine(Date.now(), hostTimeZone()) + nearLimitNote(limitClock.limit(instanceId), engineName(instanceId), hostTimeZone()) : "";
       const shareNote = skillsHost.shareNote(bot, threadId, Boolean(privateWorkspace));
+      const objectivesNote = completion?.prompt(!!browserTurns.get(resourceOwner)) || "";
+      const suffix = shareNote.text + (objectivesNote ? "\n\n" + objectivesNote : "");
       const startupRecovery = (opts?.automaticRecoveryIndex ?? 0) < startupBackups(liveBot ?? bot, cfg.automaticRecovery).length;
       const held = limitTakeover.heldAtStart(bot, { instanceId, model }, startupRecovery); // a limit or a sign-out already known: straight to an AI that can carry on, with the reset only when one was named
       if (held) throw held.scope === "signed-out" ? new TurnAuthenticationRefusedError(`signed-out-${randomUUID()}`, `${engineName(instanceId)} is signed out.`, true) : new TurnUsageLimitRefusedError(`limit-${randomUUID()}`, `${engineName(instanceId)} is at its usage limit.`, held.resetsAt, held.scope, true);
@@ -8374,7 +8441,7 @@ async function startTurn(
         threadId,
         botId: bot.id,
         startupRecovery,
-        text: withTurnClock(clock, withRecalled(recalled, dispatchContext.turnText + shareNote.text)),
+        text: withTurnClock(clock, withRecalled(recalled, dispatchContext.turnText + suffix)),
         screenshotRequested,
         ...(recalled ? { recalled } : {}),
         images: dispatchContext.images,
@@ -8387,7 +8454,7 @@ async function startTurn(
         variant,
         resumeCursor: dispatchContext.resumeCursor,
         sessionReset: dispatchContext.sessionReset,
-        ...(dispatchContext.recoveryText !== undefined ? { recoveryText: withTurnClock(clock, dispatchContext.recoveryText + shareNote.text) } : {}),
+        ...(dispatchContext.recoveryText !== undefined ? { recoveryText: withTurnClock(clock, dispatchContext.recoveryText + suffix) } : {}),
         transcript,
         system: prompt.text,
         systemStable: prompt.stable,
@@ -8442,6 +8509,7 @@ async function startTurn(
       if (!threadBusy(bot.id, threadId) && directTurnGenerationByThread.get(threadId) === dispatchClaimId) {
         revokeInternalCapabilityGeneration(threadId, dispatchClaimId);
         if (settlingResourceOwners.get(threadId) !== dispatchClaimId) releaseTurnResources(resourceOwner);
+        if (continueObjectives(bot.id, threadId, dispatchClaimId)) return;
         drainQueuedSends();
       }
     } catch (cause) {
