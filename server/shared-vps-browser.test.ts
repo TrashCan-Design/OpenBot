@@ -35,6 +35,9 @@ describe("shared VPS browser profiles", () => {
     ["about:blank - qutebrowser", "about:blank", "blank"],
     ["New Tab — Mozilla Firefox", "New Tab", "blank"],
     ["Access Denied - qutebrowser", "Access Denied", "different"],
+    ["[22%] Academic - Navrachana University - qutebrowser", "Academic", "loading"],
+    ["22% - nuv.ac.in/academic/ - qutebrowser", "nuv.ac.in", "loading"],
+    ["22% off books - qutebrowser", "books", "page"],
     ["Other site", "Academics", "different"],
     ["Academics - Navrachana University - qutebrowser", "Academics", "page"],
   ])("distinguishes the foreground window from page proof for %j", async (title, expected, result) => {

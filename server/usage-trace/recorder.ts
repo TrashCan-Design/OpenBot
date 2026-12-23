@@ -70,7 +70,7 @@ interface Turn {
   byItem: Map<string, Tool>;
   openTools: Set<string>;
   receipts: Tool[];
-  usage?: { cachedInput?: number };
+  usage?: Extract<RuntimeEvent, { type: "turn.completed" }>["usage"];
   sawTokens: boolean;
   turnTotals?: TraceTokens;
   contextTokens?: number;
@@ -262,7 +262,7 @@ export function createTraceRecorder(options: { dataDir: string; now?: () => numb
       const cacheWrite = Math.max(0, (event.contextTokens ?? event.input) - event.input);
       step.tokens = { ...reported, output: Math.max(step.tokens?.output ?? 0, reported.output), ...(cacheWrite ? { cacheWrite } : {}) };
     } else if (THREAD_TOTALS.has(turn.provider)) {
-      const before = threadTotals.get(turn.threadId);
+      const before = event.baseline ?? threadTotals.get(turn.threadId);
       threadTotals.set(turn.threadId, reported);
       const delta = before && difference(reported, before);
       if (delta) addTokens(step, delta);
@@ -300,7 +300,7 @@ export function createTraceRecorder(options: { dataDir: string; now?: () => numb
 
   function complete(turn: Turn, event: Extract<RuntimeEvent, { type: "turn.completed" }>): void {
     if (!event.ok) turn.reason = turn.lastError ?? (event.stopReason ? errorLine(event.stopReason.replace(/_/g, " ")) : undefined);
-    if (event.usage) turn.usage = typeof event.usage.cachedInput === "number" ? { cachedInput: event.usage.cachedInput } : {};
+    turn.usage = event.usage;
     close(turn, at(event), event.ok ? "ok" : STOPPED.test(`${event.stopReason ?? ""} ${turn.lastError ?? ""}`) ? "interrupted" : "error");
     const previous = ended.get(turn.threadId);
     if (previous) clearTimeout(previous.timer);
@@ -385,8 +385,8 @@ export function createTraceRecorder(options: { dataDir: string; now?: () => numb
       const values = turn.steps.map(pick).filter((value): value is number => typeof value === "number");
       return values.length ? values.reduce((total, value) => total + value, 0) : undefined;
     };
-    const cacheWrite = PER_CALL.has(turn.provider) ? sum((step) => step.tokens?.cacheWrite) : undefined;
-    const reasoning = sum((step) => step.tokens?.reasoning);
+    const cacheWrite = turn.usage?.cacheWrite ?? (PER_CALL.has(turn.provider) ? sum((step) => step.tokens?.cacheWrite) : undefined);
+    const reasoning = turn.usage?.reasoning ?? sum((step) => step.tokens?.reasoning);
     return {
       turnId: turn.turnId,
       startedAt: new Date(turn.startedAt).toISOString(),
@@ -396,8 +396,8 @@ export function createTraceRecorder(options: { dataDir: string; now?: () => numb
       steps: turn.steps.length,
       tools: tools.length,
       toolErrors: tools.filter((tool) => tool.status === "error").length,
-      ...(cacheWrite ? { cacheWrite } : {}),
-      ...(reasoning ? { reasoning } : {}),
+      ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+      ...(reasoning !== undefined ? { reasoning } : {}),
       ...(turn.contextTokens !== undefined ? { contextTokens: turn.contextTokens } : {}),
       ...(turn.contextWindow !== undefined ? { contextWindow: turn.contextWindow } : {}),
       usageStatus: turn.usage ? (turn.usage.cachedInput !== undefined ? "complete" : "partial") : turn.sawTokens ? "partial" : "unavailable",

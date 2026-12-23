@@ -210,7 +210,7 @@ import { screenshotWasRequested } from "./screenshot-request.ts";
 import { sharedVpsControlKey, sharedVpsOwnerId, sharedVpsResource, vpsDesktopOwnerId as legacyVpsDesktopOwnerId } from "./shared-vps.ts";
 import { SharedVpsCheckpoints } from "./shared-vps-checkpoints.ts";
 import { SharedVpsJournal } from "./shared-vps-journal.ts"; import { createSharedVpsGateway, noSharedViewerConnected, drainSharedVpsViewers, requestSharedVpsRecovery, sharedVpsPreview } from "./shared-vps-host.ts";
-import { BrowserTurns, DESKTOP_OCCUPIED, isBrowserPending, visibleFollowUp } from "./browser-work.ts";
+import { BrowserTurns, browserPendingMessage, DESKTOP_OCCUPIED, isBrowserPending, visibleFollowUp } from "./browser-work.ts";
 import { createSharedBrowser } from "./shared-vps-browser.ts";
 import type { SharedVpsTarget } from "./shared-vps-gateway.ts";
 import { SharedVpsSeat } from "./shared-vps-seat.ts";
@@ -1409,7 +1409,7 @@ function operatorPrices(): PriceList | null {
 
 function bookTurnUsage(row: Omit<UsageRow, "at" | "costSource">, tokensReported = true, notificationThreadId = row.threadId): void {
   const cost = tokensReported || row.costUsd !== null ? ledgerCost(row, operatorPrices()) : { costUsd: null };
-  const booked = { ...row, ...cost, ...usageTrace.settle(row.threadId), at: new Date().toISOString() };
+  const booked = { ...row, ...cost, ...usageTrace.settle(row.threadId), appVersion: usageAppVersion, at: new Date().toISOString() };
   // The append is async; noteSpend counts the row from memory until it lands, so the cap check sees it.
   noteSpend(DATA_DIR, booked, appendUsage(DATA_DIR, booked));
   const state = spendState(cfg, DATA_DIR);
@@ -5766,7 +5766,7 @@ async function mountHostComputer(owner: TurnOwner, botId: string, providerSuppor
 function researchBrowser(botId: string, owner: TurnOwner) {
   const work = browserTurns.get(owner);
   if (!work?.research) return;
-  const integration = backgroundReadIntegration(botId, owner);
+  const integration = backgroundReadIntegration(botId, owner, reason => { work.readerUnavailable = reason; });
   work.nativeRead = Boolean(integration);
   return integration;
 }
@@ -6197,6 +6197,7 @@ async function localVmInventoryPayload() {
   return { instances, maxInstances: localVmMaxInstances(cfg), available: true, problem: null };
 }
 
+const usageAppVersion = serverVersion();
 const usageTrace = createTraceRecorder({ dataDir: DATA_DIR });
 bus.subscribe((event: RuntimeEvent) => { if (!shouldIgnoreProviderEvent(event)) usageTrace.observe(event); });
 bus.subscribe((event: RuntimeEvent) => {
@@ -6594,7 +6595,7 @@ bus.subscribe((event: RuntimeEvent) => {
       break;
     case "turn.completed": {
       const pagePending = !event.ok && isBrowserPending(event.stopReason);
-      if (pagePending) pushAssistantText(`**${event.stopReason}** Would you like me to open it on the desktop when you’re ready?`, completedTurnId);
+      if (pagePending) pushAssistantText(browserPendingMessage(event.stopReason!), completedTurnId);
       void exportBrowserForThread(event.threadId).catch((error) => console.warn("browser authentication export failed", error));
       askCards.settleWaitingOnPersonChips(event.threadId);
       const internal = isInternalTurn(event.threadId);

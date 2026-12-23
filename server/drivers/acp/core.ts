@@ -197,7 +197,7 @@ export interface AcpSupport {
   };
   /** Bound provider-native tool payloads before writing diagnostic logs. */
   sanitizeToolPayload?: boolean;
-  /** A deadline for a provider's announced native operation, independent of other session traffic. */
+  /** A deadline for a provider's announced native operation. */
   toolDeadline?(update: Record<string, unknown>): AcpToolDeadline | null;
   /** Mutate the child env once the turn model is known; catalog refresh and snapshot see only `transformEnv`. */
   applyTurnEnv?(
@@ -590,7 +590,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         active.delete(threadId);
         const end = endTurn(current, ok, stopReason, support.displayName);
         if (end.error) emit({ ...base(threadId, current.turnId), type: "runtime.error", ...end.error });
-        emit({ ...base(threadId, current.turnId), type: "turn.completed", ok: end.ok, stopReason: end.stopReason, cost: null });
+        emit({ ...base(threadId, current.turnId), type: "turn.completed", ok: end.ok, stopReason: end.stopReason, cost: null,
+          ...(current.usage ? { usage: current.usage } : {}) });
         if (session.child.exitCode === null && !session.closing && !session.dead) {
           armIdle(threadId);
           recycleWhenIdle(session.host);
@@ -863,6 +864,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           }
           if (!current || !current.state.promptSent) return;
           const u = p.update ?? {};
+          if (current.toolDeadlines && (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") && current.endedToolIds.has(u.toolCallId)) return;
           current.toolDeadlines?.update(u);
           const finished = u.status === "completed" || u.status === "failed";
           const toolEnded = (itemId: string | undefined) => {
@@ -1481,21 +1483,25 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               // beside it (omitted when 0); other agents count them inside. Absent is not zero.
               const input = usage.inputTokens ?? 0;
               const output = usage.outputTokens ?? 0;
-              const cachedRead = typeof usage.cachedReadTokens === "number" && usage.cachedReadTokens > 0
+              const cachedRead = Number.isSafeInteger(usage.cachedReadTokens) && usage.cachedReadTokens >= 0
                 ? usage.cachedReadTokens
                 : null;
               const exclusive = cachedRead !== null
                 && (typeof usage.totalTokens !== "number"
                   || usage.totalTokens >= input + output + cachedRead);
-              emit({
-                ...base(threadId, turnId),
-                type: "thread.token-usage.updated",
+              const counts = {
                 input: cachedRead !== null && exclusive ? input + cachedRead : input,
                 output,
                 ...(cachedRead !== null
                   ? { cachedInput: exclusive ? cachedRead : Math.min(cachedRead, input) }
                   : {}),
-              });
+              };
+              current.usage = {
+                ...counts,
+                ...(Number.isSafeInteger(usage.thoughtTokens) && usage.thoughtTokens >= 0 ? { reasoning: usage.thoughtTokens } : {}),
+                ...(Number.isSafeInteger(usage.cachedWriteTokens) && usage.cachedWriteTokens >= 0 ? { cacheWrite: usage.cachedWriteTokens } : {}),
+              };
+              emit({ ...base(threadId, turnId), type: "thread.token-usage.updated", ...counts });
             }
             const reason = result?.stopReason;
             if (reason === "end_turn") settle(threadId, session, true, null);

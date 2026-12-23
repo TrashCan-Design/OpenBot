@@ -350,6 +350,8 @@ describe("shared sentences", () => {
     expect(shared).toContain("call open_bot_browser even if a browser is already visible");
     expect(shared).toContain("by exact name on the computer server");
     expect(shared).toContain("without start_session");
+    expect(shared).toContain("never use view_file to read a screenshot or binary output");
+    expect(shared).toContain("prepare_only=true");
     expect(shared).toMatch(/call was not performed.+get_desktop_state and retry once/);
   });
 });

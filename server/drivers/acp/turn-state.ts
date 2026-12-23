@@ -1,5 +1,6 @@
 // What the ACP driver keeps for each thread: its session on an agent process (alone or shared with other threads'
 // sessions) and the turn running in it.
+import type { RuntimeEvent } from "../../../shared/runtime-events.ts";
 import type { RequestOutcome, SendTurnInput } from "../../contracts.ts";
 import type { spawnCli } from "../../procs.ts";
 import { errorReplyFailure, type ErrorReplyFailure } from "../engine-errors.ts";
@@ -35,6 +36,7 @@ export interface AcpTurn {
   endedToolIds: Set<string>;
   toolDeadlines?: AcpToolDeadlines;
   toolTimeout?: string;
+  usage?: Extract<RuntimeEvent, { type: "turn.completed" }>["usage"];
   interruptTimer: ReturnType<typeof setTimeout> | null;
   stopQuietWatch: (() => void) | null;
   flushAssistantText: () => void;

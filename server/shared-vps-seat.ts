@@ -335,9 +335,13 @@ export class SharedVpsSeat {
     return this.resources.waiting(sharedVpsResource(alias)).some(owner => owner.threadId.startsWith("shared-vps-person:"));
   }
 
+  hasObservation(alias: string, owner: string) {
+    return this.seen.get(alias)?.get(owner) === this.version(alias);
+  }
+
   admit(alias: string, owner: string, id: string, target = "", kind: "mutation" | "discovery" = "mutation"): "ok" | "recovering" | "stale" {
     if (this.recovering(alias) || this.currentOwner(alias) !== owner) return "recovering";
-    if (this.seen.get(alias)?.get(owner) !== this.version(alias)) return "stale";
+    if (!this.hasObservation(alias, owner)) return "stale";
     const operations = kind === "discovery" ? this.discovery : this.journal;
     if (this.reads.has(alias) || !operations.add({ id, alias, owner, target })) return "recovering";
     if (kind === "discovery") this.reads.set(alias, { id, owner, abort: new AbortController() });

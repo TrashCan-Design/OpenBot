@@ -41,6 +41,50 @@ function fixture(call?: SharedVpsBackend["call"], file?: string) {
 }
 
 describe("server-owned shared desktop", () => {
+  it("prepares a fresh owner observation without launching or admitting a second turn", async () => {
+    const f = fixture(), a = f.owner("a"), b = f.owner("b");
+    const run = vi.fn(async () => ({ stdout: JSON.stringify({ pid: 123, start: "77", window: 456, profileDevice: 1, profileInode: 2 }), stderr: "" }));
+    const openBrowser = createSharedBrowser({ ...target, botId: "a", session: "own", prompt: "Open the site", notify: vi.fn() }, run);
+    const prepare = (caller: typeof a.caller, options = {}) => f.gateway.rpc({ ...target, openBrowser, ...options }, caller, {
+      jsonrpc: "2.0", method: "tools/call", id: 1, params: { name: "open_bot_browser", arguments: { prepare_only: true } },
+    });
+    const status = () => f.rpc(a.caller, "get_shared_desktop_status");
+    await expect(status()).resolves.toMatchObject({ content: [{ text: expect.stringContaining("Controller: none. Input for this turn: no control") }] });
+    await expect(prepare(a.caller, { temporaryProfile: true })).resolves.toMatchObject({ isError: true });
+    for (const name of ["open_bot_browser", "get_desktop_state"]) {
+      await expect(prepare(a.caller, { toolScope: { deny: ["mcp:computer:" + name] } })).resolves.toMatchObject({ isError: true });
+    }
+    expect(f.calls).toEqual([]);
+    await f.rpc(a.caller, "get_desktop_state");
+    expect(f.seat.currentOwner("gcp")).toBeNull();
+    await expect(prepare(a.caller)).resolves.toMatchObject({ content: expect.arrayContaining(screen.content) });
+    await expect(status()).resolves.toMatchObject({ content: [{ text: expect.stringContaining("Controller: bot. Input for this turn: ready") }] });
+    const claim = vi.spyOn(b.caller, "claim");
+    await expect(prepare(b.caller)).resolves.toMatchObject({ isError: true });
+    expect(claim).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    expect(f.calls).toEqual(["get_desktop_state", "get_desktop_state"]);
+    await expect(f.gateway.rpc({ ...target, openBrowser }, a.caller, {
+      jsonrpc: "2.0", method: "tools/call", id: 2, params: { name: "open_bot_browser" },
+    })).resolves.toMatchObject({ content: [{ text: expect.stringContaining("window_id 456") }] });
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("discards preparation when the turn ends during capture", async () => {
+    let complete!: (value: typeof screen) => void;
+    const f = fixture(() => new Promise(resolve => { complete = resolve; })), a = f.owner("a");
+    const openBrowser = createSharedBrowser({ ...target, botId: "a", session: "own", prompt: "Open the site", notify: vi.fn() }, vi.fn());
+    const prepare = f.gateway.rpc({ ...target, openBrowser }, a.caller, {
+      jsonrpc: "2.0", method: "tools/call", id: 1, params: { name: "open_bot_browser", arguments: { prepare_only: true } },
+    });
+    await vi.waitFor(() => expect(f.calls).toEqual(["get_desktop_state"]));
+    a.stop();
+    complete(screen);
+    await expect(prepare).rejects.toThrow("turn ended");
+    expect(f.seat.currentOwner("gcp")).toBeNull();
+    expect(f.seat.needsRecovery("gcp")).toBe(false);
+  });
+
   it("keeps the visible browser workflow within a capped computer list, scoped to the current turn", async () => {
     const f = fixture(), a = f.owner("a"), b = f.owner("b");
     const claim = vi.spyOn(a.caller, "claim");
