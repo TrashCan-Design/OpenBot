@@ -110,3 +110,11 @@ mock clock past the opening deadline. Production timeouts are unchanged.
 Compared upstream `9f45fd9d8` with OpenBot `80806f7d9`. The only change since
 `a227aaf37` adds Claude Opus 5.6 and Sonnet 5.6 to the model catalog. It
 contains no fixes for this fork's chat layout or browser routing. Nothing ported.
+
+## CI timeouts — 23 December 2026 (UTC)
+
+Compared upstream `579b3ffa54` with OpenBot `ee561e824`. The 60 commits since
+`9f45fd9d8` include updated shard weights, Antigravity skill diagnostics and
+Windows cleanup for interrupted Codex workers. None changes the Antigravity
+read cancellation test or the control-plane cleanup sweep. No upstream patch
+applied to these failures.

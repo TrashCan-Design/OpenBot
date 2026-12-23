@@ -10,7 +10,7 @@ export const desktopBrowserTool = {
 
 export const verifyPageTool = {
   name: "verify_visible_page",
-  description: "After checking the requested page with get_window_state, confirm that this bot's page is in the foreground. Give a distinctive part of the page title, excluding the browser name. Required to finish visible website requests.",
+  description: "After get_window_state, verify this bot's foreground browser. Give a distinctive part of the displayed title. For a browser launch alone, about:blank can confirm the window. Website requests require the requested page.",
   inputSchema: { type: "object", properties: { title: { type: "string", minLength: 2, maxLength: 150 } }, required: ["title"], additionalProperties: false },
 };
 
@@ -34,12 +34,13 @@ if active and wnck.wnck_window_get_xid(active)==int(xid) and wnck.wnck_window_ge
   title=(wnck.wnck_window_get_name(active) or b'').decode('utf-8','replace')[:512]
 print(json.dumps(title))`;
 
-function pageMatches(value: unknown, expected: string): boolean {
-  if (typeof value !== "string") return false;
+function foregroundResult(value: unknown, expected: string): "inactive" | "blank" | "page" | "different" {
+  if (typeof value !== "string" || !value.trim()) return "inactive";
   const title = value.toLowerCase().replace(/\s*[-–—|]\s*(?:(?:mozilla )?firefox|qutebrowser).*$/, "").trim();
+  if (title.includes("about:blank") || /^(?:new tab|blank|about:newtab)\b/.test(title)) return "blank";
   const fragment = expected.toLowerCase().trim();
-  return fragment.length >= 2 && !/^(?:about:|new tab|blank|loading|problem loading|error|access denied|just a moment|qutebrowser|mozilla firefox|firefox)\b/i.test(title) &&
-    !title.includes("about:blank") && title.includes(fragment);
+  return fragment.length >= 2 && !/^(?:about:|loading|problem loading|error|access denied|just a moment|qutebrowser|mozilla firefox|firefox)\b/i.test(title) &&
+    title.includes(fragment) ? "page" : "different";
 }
 
 export function createSharedBrowser(input: {
@@ -84,13 +85,13 @@ export function createSharedBrowser(input: {
   };
   return Object.assign(open, {
     info: () => opened && { browser, fallback, window: opened.window },
-    async verify(title: string) {
+    async checkForeground(title: string) {
       const window = opened;
-      if (!window) return false;
+      if (!window) return "inactive";
       const args = ["exec", "-u", "cua", input.container, "/opt/venv/bin/python", "-I", "-c", foregroundPage,
         String(window.pid), window.start, String(window.window)];
       const { stdout } = await run(vpsDockerArgs(input.alias, args), { timeoutMs: 8_000 });
-      return window === opened && pageMatches(JSON.parse(stdout), title);
+      return window === opened ? foregroundResult(JSON.parse(stdout), title) : "inactive";
     },
   });
 }

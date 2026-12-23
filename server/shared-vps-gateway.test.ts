@@ -8,7 +8,10 @@ import { SharedVpsCheckpoints } from "./shared-vps-checkpoints.ts";
 import { SharedVpsSeat } from "./shared-vps-seat.ts";
 import { SharedVpsJournal } from "./shared-vps-journal.ts";
 import { SharedVpsGateway, type SharedVpsBackend } from "./shared-vps-gateway.ts";
+import { createSharedBrowser, desktopBrowserTool, verifyPageTool } from "./shared-vps-browser.ts";
 import { sharedVpsResource } from "./shared-vps.ts";
+import { CUA_DRIVER_041_LINUX_TOOLS } from "./testing/cua-driver-tools.ts";
+import { capToolList } from "./tool-count-limit.ts";
 
 const target = { alias: "gcp", container: "a".repeat(64) };
 const resource = sharedVpsResource(target.alias);
@@ -38,6 +41,46 @@ function fixture(call?: SharedVpsBackend["call"], file?: string) {
 }
 
 describe("server-owned shared desktop", () => {
+  it("keeps the visible browser workflow within a capped computer list, scoped to the current turn", async () => {
+    const f = fixture(), a = f.owner("a"), b = f.owner("b");
+    const claim = vi.spyOn(a.caller, "claim");
+    const tools = vi.fn(async () => [...CUA_DRIVER_041_LINUX_TOOLS, "open_bot_browser", "verify_visible_page"].map(name => ({ name })));
+    const gateway = new SharedVpsGateway(f.seat, () => ({ tools, call: vi.fn(), close: async () => {} }));
+    gateways.push(gateway);
+    const openBrowser = createSharedBrowser({ ...target, botId: "a", session: "own", prompt: "Open the site", notify: vi.fn() }, vi.fn());
+    const list = async (caller: typeof a.caller, browser?: typeof openBrowser) => {
+      const result = await gateway.rpc({ ...target, openBrowser: browser }, caller, { jsonrpc: "2.0", method: "tools/list", id: 1 });
+      return (result as { tools: { name: string }[] }).tools;
+    };
+    const available = await list(a.caller, openBrowser);
+    expect(capToolList(available, 5)).toEqual([
+      expect.objectContaining({ name: "get_shared_desktop_status" }), { name: "get_desktop_state" },
+      desktopBrowserTool, { name: "get_window_state" }, verifyPageTool,
+    ]);
+    expect(capToolList(available, 10).map(tool => tool.name)).toEqual(expect.arrayContaining(["bring_to_front", "click", "type_text", "press_key", "hotkey"]));
+    const restricted = await list(b.caller);
+    expect(restricted.map(tool => tool.name)).not.toContain("open_bot_browser");
+    expect(restricted.map(tool => tool.name)).not.toContain("verify_visible_page");
+    expect(available).toHaveLength(restricted.length + 2);
+    expect(tools).toHaveBeenCalledTimes(1);
+    expect(claim).not.toHaveBeenCalled();
+  });
+
+  it.each(["open_bot_browser", "verify_visible_page"])("explains a restricted %s without claiming the desktop", async name => {
+    const f = fixture(), { caller } = f.owner("a");
+    const claim = vi.spyOn(caller, "claim");
+    const openBrowser = createSharedBrowser({ ...target, botId: "a", session: "own", prompt: "Open the site", notify: vi.fn() }, vi.fn());
+    const scoped = { ...target, openBrowser, toolScope: { deny: [`mcp:computer:${name}`] } };
+    const list = await f.gateway.rpc(scoped, caller, { jsonrpc: "2.0", method: "tools/list", id: 1 });
+    expect(list).not.toMatchObject({ tools: expect.arrayContaining([expect.objectContaining({ name })]) });
+    for (const tool of ["get_shared_desktop_status", name]) {
+      const result = await f.gateway.rpc(scoped, caller, { jsonrpc: "2.0", method: "tools/call", id: 2, params: { name: tool } });
+      expect(result).toMatchObject({ content: [{ text: expect.stringContaining(`tool selection excludes ${name}`) }] });
+      if (tool === name) expect(result).toHaveProperty("isError", true);
+    }
+    expect(claim).not.toHaveBeenCalled();
+  });
+
   it("lists status before the chat handshake expires even when driver discovery hangs", async () => {
     vi.useFakeTimers();
     try {

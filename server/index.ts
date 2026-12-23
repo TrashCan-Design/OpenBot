@@ -210,7 +210,7 @@ import { screenshotWasRequested } from "./screenshot-request.ts";
 import { sharedVpsControlKey, sharedVpsOwnerId, sharedVpsResource, vpsDesktopOwnerId as legacyVpsDesktopOwnerId } from "./shared-vps.ts";
 import { SharedVpsCheckpoints } from "./shared-vps-checkpoints.ts";
 import { SharedVpsJournal } from "./shared-vps-journal.ts"; import { createSharedVpsGateway, noSharedViewerConnected, drainSharedVpsViewers, requestSharedVpsRecovery, sharedVpsPreview } from "./shared-vps-host.ts";
-import { BrowserTurns, DESKTOP_OCCUPIED, PAGE_UNVERIFIED, visibleFollowUp } from "./browser-work.ts";
+import { BrowserTurns, DESKTOP_OCCUPIED, isBrowserPending, visibleFollowUp } from "./browser-work.ts";
 import { createSharedBrowser } from "./shared-vps-browser.ts";
 import type { SharedVpsTarget } from "./shared-vps-gateway.ts";
 import { SharedVpsSeat } from "./shared-vps-seat.ts";
@@ -5795,13 +5795,14 @@ async function mountBotVps(
   const sharedVps = usesSharedVpsDesktop(bot) ? { alias: remote.sshAlias, container: remote.container_id! } : undefined;
   if (activeInternalGenerationByThread.get(owner.threadId) !== owner.generation) throw new DirectTurnSetupCancelled("Desktop setup cancelled");
   const session = sharedVps ? currentBrowserSession(bot.id, bot.browserProfile, teamHost.browserAudience(owner.threadId)) : "";
-  const openBrowser = sharedVps && bot.browser !== false && bot.browserProfile !== "guest" ? createSharedBrowser({
+  const temporaryProfile = bot.browserProfile === "guest";
+  const openBrowser = sharedVps && !temporaryProfile ? createSharedBrowser({
     ...sharedVps, botId: bot.id, session, prompt: opts.prompt,
     notify: text => { store.appendMessage(owner.threadId, { role: "bot", kind: "text", text }); },
   }) : undefined;
   const browsing = sharedVps && browserTurns.begin({
     owner, scope: JSON.stringify([bot.id, session]), openBrowser,
-    ...visibleFollowUp(opts.prompt, store.activePath(owner.threadId)),
+    ...visibleFollowUp(opts.prompt, store.activePath(owner.threadId), bot.name),
     epoch: () => sharedVpsSeat.version(sharedVps.alias),
     busy: () => {
       const held = sharedVpsSeat.currentOwner(sharedVps.alias);
@@ -5809,7 +5810,9 @@ async function mountBotVps(
         Boolean(held && held !== `${owner.threadId}:${owner.generation}`);
     },
   });
-  const vpsControl = controlIntegration(bot.id, owner.threadId, owner.generation, sharedVps ? { sharedVps: { ...sharedVps, openBrowser, browsing } } : {});
+  const vpsControl = controlIntegration(bot.id, owner.threadId, owner.generation, sharedVps ? {
+    sharedVps: { ...sharedVps, openBrowser, browsing, temporaryProfile, toolScope: bot.toolScope },
+  } : {});
   // Live frames only once this turn holds the desktop, or it would publish another turn's screen as its own.
   const vpsCapture = () => usesSharedVpsDesktop(bot) ? sharedVpsPreview(sharedVpsGateway, { alias: remote.sshAlias!, container: remote.container_id! }, () => sharedVpsSeat.currentOwner(remote.sshAlias!) === `${owner.threadId}:${owner.generation}`) : vps.vpsComputerScreenshot(targetCfg, desktopId);
   autoVmClaims.set(owner.threadId, {
@@ -6590,7 +6593,7 @@ bus.subscribe((event: RuntimeEvent) => {
       }
       break;
     case "turn.completed": {
-      const pagePending = !event.ok && (event.stopReason === PAGE_UNVERIFIED || event.stopReason === DESKTOP_OCCUPIED);
+      const pagePending = !event.ok && isBrowserPending(event.stopReason);
       if (pagePending) pushAssistantText(`**${event.stopReason}** Would you like me to open it on the desktop when you’re ready?`, completedTurnId);
       void exportBrowserForThread(event.threadId).catch((error) => console.warn("browser authentication export failed", error));
       askCards.settleWaitingOnPersonChips(event.threadId);

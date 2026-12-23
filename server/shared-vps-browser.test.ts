@@ -30,11 +30,19 @@ describe("shared VPS browser profiles", () => {
     expect(events).toEqual(["qutebrowser", "qutebrowser", "qutebrowser", "notified", "firefox", "firefox"]);
   });
 
-  it.each(["", "about:blank", "New Tab — Mozilla Firefox", "Access Denied - qutebrowser", "Other site"])("rejects unrelated, blocked or blank foreground titles %j", async title => {
+  it.each([
+    ["", "Home", "inactive"],
+    ["about:blank - qutebrowser", "about:blank", "blank"],
+    ["New Tab — Mozilla Firefox", "New Tab", "blank"],
+    ["Access Denied - qutebrowser", "Access Denied", "different"],
+    ["Other site", "Academics", "different"],
+    ["Academics - Navrachana University - qutebrowser", "Academics", "page"],
+  ])("distinguishes the foreground window from page proof for %j", async (title, expected, result) => {
     const open = createSharedBrowser(desktop, async args => args.at(-1) === "open" ? ready : { stdout: JSON.stringify(title), stderr: "" });
+    expect(await open.checkForeground(expected)).toBe("inactive");
     await open(() => true);
-    expect(await open.verify(title === "Other site" ? "Academics" : title || "Home")).toBe(false);
-    expect(await open.verify("qutebrowser")).toBe(false);
+    expect(await open.checkForeground(expected)).toBe(result);
+    expect(await open.checkForeground("qutebrowser")).not.toBe("page");
   });
 
   it("keeps a stable directory across turns and separates bots and audiences on one desktop", async () => {
