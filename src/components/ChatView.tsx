@@ -131,6 +131,7 @@ import { formattedReplyWidth, isFormattedReply, splitReplyBlocks } from "@/lib/f
 import { otherSpeaker } from "@/lib/own-profile";
 import { latestFailure, latestReply, type TranscriptSnapshot } from "@/lib/transcript-announcer";
 import { pendingApprovals } from "./PendingApproval";
+import { EarlierMessages } from "./EarlierMessages";
 import { TranscriptAnnouncer } from "./TranscriptAnnouncer";
 import { JumpToLatestButton } from "./JumpToLatestButton";
 import { isBotTextRow, joinedCorners, needsStamp, quietRow, simpleRowLayout, SIMPLE_BOT_BUBBLE, SIMPLE_BUBBLE_MAX, SIMPLE_BUBBLE_TEXT, SIMPLE_STACKED, SIMPLE_USER_BUBBLE, type BubbleJoin } from "./chat-bubble";
@@ -1180,18 +1181,10 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
           aria-live="off"
           aria-label={t("chat.conversationWith", { name: bot.name })}
         >
-          {olderPending ? (
-            <div className="flex items-center justify-center gap-2 py-3 text-xs text-ink-tertiary">
-              <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-accent border-t-transparent" />
-              <span>{t("chat.loadingEarlier")}</span>
-            </div>
-          ) : hasEarlier ? (
-            <div ref={topSentinelRef} className="flex justify-center">
-              <button type="button" className="ui-pill" onClick={showEarlier}>
-                {t("chat.loadEarlier")}
-              </button>
-            </div>
-          ) : null}
+          <EarlierMessages
+            pending={olderPending} hasEarlier={hasEarlier} onLoad={showEarlier}
+            sentinelRef={topSentinelRef} loadingColor="text-ink-tertiary"
+          />
           {windowedMessages.length === 0 && !bot.busy && <EmptyChat bot={bot} />}
           <ChatRowsContext.Provider value={rows}>
             <MessagesList
