@@ -1,4 +1,5 @@
 import { desktopBrowserTool, verifyPageTool, type createSharedBrowser } from "./shared-vps-browser.ts";
+import { imagesIn, windowEvidence } from "./browser-observations.ts";
 import type { BrowserWork } from "./browser-work.ts";
 import { DESKTOP_DISCOVERY, listsComputerTool } from "./computer-tool-list.ts";
 import { randomUUID } from "node:crypto";
@@ -33,10 +34,26 @@ type Frame = { result: Json; at: number; epoch: number; owner: string | null };
 const object = (value: unknown): value is Json => !!value && typeof value === "object" && !Array.isArray(value);
 const failure = (text: string): Json => ({ isError: true, content: [{ type: "text", text }] });
 
+function supportsText(tool: NamedTool | undefined) {
+  const schema = tool?.inputSchema;
+  return object(schema) && object(schema.properties) && object(schema.properties.include_screenshot) &&
+    schema.properties.include_screenshot.type === "boolean";
+}
+
+function textWindowDefault(tool: NamedTool): NamedTool {
+  if (tool.name !== "get_window_state" || !supportsText(tool)) return tool;
+  const schema = tool.inputSchema as Json;
+  const properties = schema.properties as Json;
+  return { ...tool, inputSchema: { ...schema, properties: { ...properties, include_screenshot: {
+    ...properties.include_screenshot as Json, default: false,
+    description: "Text by default. Request an image for visual details or before acting on coordinates.",
+  } } } };
+}
+
 const statusTool = {
   name: "get_shared_desktop_status",
   description: "Read the shared desktop input lock, queue and recovery steps without claiming control or capturing the screen.",
-  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  inputSchema: { type: "object", properties: { include_diagnostics: { type: "boolean", description: "Include this turn’s shared desktop capture counters. Live preview frames are counted separately." } }, additionalProperties: false },
 };
 const browserWorkflow = [
   "get_desktop_state", desktopBrowserTool.name, "get_window_state", verifyPageTool.name,
@@ -71,6 +88,7 @@ export class SharedVpsGateway {
   private readonly captures = new Map<string, Promise<Frame>>();
   private readonly cached = new Map<string, Frame>();
   private readonly recovery = new Set<string>();
+  private readonly preparing = new Set<string>();
   private readonly writing = new Map<string, string>();
   private activeCalls = 0;
   private readers = 0;
@@ -144,16 +162,31 @@ export class SharedVpsGateway {
     catch (error) { if (this.captures.get(key) === work) await this.retire(target, entry); throw error; }
     finally { if (this.captures.get(key) === work) this.captures.delete(key); }
   }
-  async observe(target: SharedVpsTarget, caller?: SharedVpsCaller): Promise<Frame> {
+  async observe(target: SharedVpsTarget, caller?: SharedVpsCaller, preparing = false): Promise<Frame> {
     if (caller && !caller.active()) throw new Error("This bot turn ended");
     if (this.readers >= 128) throw new Error("Too many desktop observers; try again shortly");
     this.readers++;
     try {
       const stale = (frame: Frame) => this.cached.get(this.key(target)) !== frame || frame.epoch !== this.seat.version(target.alias);
-      let frame = await this.capture(target);
+      const observations = caller && target.browsing?.observations;
+      const preview = !caller && target.browsing?.observations.counts.preview;
+      const capture = async () => {
+        const key = this.key(target);
+        const cached = this.cached.get(key);
+        const pending = this.captures.has(key);
+        if (observations) observations.counts.requested++;
+        if (preview) preview.requested++;
+        const frame = await this.capture(target);
+        const reused = pending || frame === cached;
+        observations?.record(frame.result, preparing ? "preparation" : "desktop", reused);
+        if (preview) preview[reused ? "reused" : "captured"] += imagesIn(frame.result);
+        return frame;
+      };
+      if (observations) observations.counts.desktopReads++;
+      let frame = await capture();
       if (stale(frame)) {
         if (caller && !caller.active()) throw new Error("This bot turn ended");
-        frame = await this.capture(target);
+        frame = await capture();
         if (stale(frame)) throw new Error("Desktop control changed during capture. Observe again.");
       }
       if (caller) {
@@ -170,6 +203,12 @@ export class SharedVpsGateway {
   }
 
   async rpc(target: SharedVpsTarget, caller: SharedVpsCaller, raw: unknown): Promise<unknown> {
+    const result = await this.dispatch(target, caller, raw);
+    if (target.browsing) target.browsing.observations.counts.imagesReturned += imagesIn(result);
+    return result;
+  }
+
+  private async dispatch(target: SharedVpsTarget, caller: SharedVpsCaller, raw: unknown): Promise<unknown> {
     if (!caller.active()) throw new Error("This bot turn ended");
     if (!object(raw) || raw.jsonrpc !== "2.0" || typeof raw.method !== "string" ||
         (raw.id !== undefined && typeof raw.id !== "number" && typeof raw.id !== "string") || (typeof raw.id === "number" && !Number.isFinite(raw.id))) throw new Error("Invalid shared desktop RPC");
@@ -178,7 +217,7 @@ export class SharedVpsGateway {
     if (raw.method === "ping") return {};
     if (raw.method === "tools/list") {
       if (this.seat.needsRecovery(target.alias)) return { tools: [statusTool, {
-        name: "get_desktop_state", description: "Observe the shared desktop without taking control.", inputSchema: statusTool.inputSchema,
+        name: "get_desktop_state", description: "Observe the shared desktop without taking control.", inputSchema: { type: "object", properties: {}, additionalProperties: false },
       }] };
       let tools: NamedTool[];
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -196,13 +235,13 @@ export class SharedVpsGateway {
         const browserTools = [desktopBrowserTool, verifyPageTool].filter(tool => !browserRestriction(target, tool.name));
         tools = [...tools, ...browserTools].sort((a, b) => browserToolRank(a) - browserToolRank(b));
       }
-      return { tools: [statusTool, ...tools] };
+      return { tools: [statusTool, ...(target.browsing ? tools.map(textWindowDefault) : tools)] };
     }
     if (raw.method !== "tools/call" || raw.id === undefined || !object(raw.params) || typeof raw.params.name !== "string" ||
         !object(raw.params.arguments ?? {})) throw new Error("Unsupported shared desktop RPC");
     const name = raw.params.name, args = object(raw.params.arguments) ? raw.params.arguments : {};
     if (name === statusTool.name) {
-      if (Object.keys(args).length) return failure("The desktop status tool takes no arguments.");
+      if (!compileToolSchema(statusTool.inputSchema)(args)) return failure("Invalid desktop status arguments.");
       const state = this.inputStatus(target.alias);
       const held = state.controller === "bot" ? this.seat.currentOwner(target.alias) === caller.owner ? "this turn" : "another turn"
         : state.controller ?? (state.recovering ? "paused" : "available");
@@ -212,11 +251,13 @@ export class SharedVpsGateway {
         : ` ${browserDiagnostic(target)}`;
       const input = state.recovering ? "paused" : this.seat.requested(target.alias) ? "handover pending"
         : this.writing.has(target.alias) ? "action in progress" : target.browsing?.unavailable() ? "ask before resuming"
-        : held !== "this turn" ? "no control" : this.seat.hasObservation(target.alias, caller.owner) ? "ready" : "fresh state required";
+        : held !== "this turn" ? "no control" : this.seat.hasObservation(target.alias, caller.owner) ? "ready" :
+          target.browsing?.observations.ready(target.openBrowser, caller.owner, this.seat.version(target.alias)) ? "assigned browser only" : "fresh state required";
+      const counters = args.include_diagnostics && target.browsing ? " Shared desktop observations: " + JSON.stringify(target.browsing.observations.counts) : "";
       const research = !target.browsing?.research ? "" : target.browsing.nativeRead
         ? " Obscura selected for background reading. Look for agent_browser_open on the browser server."
         : " " + (target.browsing.readerUnavailable ?? "No OpenBot Obscura reader selected for this turn.");
-      return { content: [{ type: "text", text: `Desktop control: ${held}. Controller: ${state.controller ?? "none"}. Input for this turn: ${input}. ${state.reason ?? "No recovery required."} Waiting: ${state.waiting}.${diagnostic}${research}` }] };
+      return { content: [{ type: "text", text: `Desktop control: ${held}. Controller: ${state.controller ?? "none"}. Input for this turn: ${input}. ${state.reason ?? "No recovery required."} Waiting: ${state.waiting}.${diagnostic}${research}${counters}` }] };
     }
     if (name === "get_desktop_state" && Object.keys(args).length === 0) return (await this.observe(target, caller)).result;
     if (this.recovery.has(target.alias) || this.seat.recovering(target.alias)) return failure(this.inputStatus(target.alias).reason ?? recoveryHelp);
@@ -227,6 +268,8 @@ export class SharedVpsGateway {
     if (this.activeCalls >= 32) return failure("Too many shared desktop requests. Retry after current work settles.");
     const current = () => caller.active() && !this.seat.requested(target.alias) && this.seat.currentOwner(target.alias) === caller.owner && !this.seat.recovering(target.alias);
     const browsing = target.browsing;
+    const observations = browsing?.observations;
+    if (this.preparing.has(target.alias)) return failure("Desktop preparation is still in progress. Wait for its result.");
     if (browsing?.required && browsing.unavailable()) return failure("The shared desktop is busy. Ask before opening the browser later.");
     if (name === desktopBrowserTool.name && args.prepare_only === true) {
       if (!compileToolSchema(desktopBrowserTool.inputSchema)(args)) return failure("Invalid shared desktop tool arguments");
@@ -234,35 +277,60 @@ export class SharedVpsGateway {
       const owner = this.seat.currentOwner(target.alias);
       if ((owner && owner !== caller.owner) || this.seat.requested(target.alias) || this.writing.has(target.alias)) return failure("The shared desktop is busy. No browser was opened.");
       this.activeCalls++;
+      this.preparing.add(target.alias);
       try {
         await caller.claim();
         if (!current()) return failure("Desktop control changed. No browser was opened.");
-        const frame = await this.observe(target, caller);
+        const epoch = this.seat.version(target.alias);
+        if (observations) observations.counts.preparations++;
+        if (observations && target.openBrowser && !this.seat.needsHandoffObservation(target.alias) &&
+            allowsTool(target.toolScope, { kind: "mcp", server: "computer", name: "get_window_state" })) {
+          const tools = await this.connection(target).tools.catch(() => []);
+          if (supportsText(tools.find(t => t.name === "get_window_state")) && current()) {
+            const state = await target.openBrowser.inspectDesktop().catch(() => undefined);
+            if (!current() || epoch !== this.seat.version(target.alias) || this.writing.has(target.alias)) return failure("Desktop control changed during preparation. No browser was opened.");
+            if (state && !this.seat.needsHandoffObservation(target.alias)) {
+              observations.prepare(target.openBrowser, caller.owner, epoch);
+              return { content: [{ type: "text", text: "Fresh shared desktop check: " + state + " active. Assigned browser only. Call open_bot_browser without arguments, then get_window_state on its window_id. No screenshot taken." }] };
+            }
+          }
+        }
+        if (!current() || epoch !== this.seat.version(target.alias)) return failure("Desktop control changed during preparation. No browser was opened.");
+        const frame = await this.observe(target, caller, true);
         if (!current() || frame.owner !== caller.owner || frame.epoch !== this.seat.version(target.alias) || this.writing.has(target.alias)) return failure("Desktop control changed during preparation. No browser was opened.");
         return { ...frame.result, content: [
           { type: "text", text: "Fresh desktop state only. Inspect this screen, then call open_bot_browser without arguments to open or locate your browser." },
           ...frame.result.content as unknown[],
         ] };
-      } finally { this.activeCalls--; }
+      } finally { this.preparing.delete(target.alias); this.activeCalls--; }
     }
     if (name === verifyPageTool.name) {
       if (!target.openBrowser || !browsing || typeof args.title !== "string" || !compileToolSchema(verifyPageTool.inputSchema)(args)) return failure("Supply a short, distinctive part of the requested page title.");
       const epoch = this.seat.version(target.alias);
       if (!current() || this.writing.has(target.alias) || !browsing.windowRead(epoch)) return failure("Call open_bot_browser and read its returned window_id with get_window_state after the last desktop action.");
       const version = browsing.startVerification();
+      browsing.observations.counts.foregroundChecks++;
       this.activeCalls++;
       try {
         let matchedTitle: string | undefined;
-        const result = await target.openBrowser.checkForeground(args.title, title => { matchedTitle = title; });
-        if (!current() || this.seat.version(target.alias) !== epoch || version !== browsing.revision) return failure("The desktop changed during verification. Read fresh window state.");
+        const unchanged = () => current() && this.seat.version(target.alias) === epoch && version === browsing.revision && !this.writing.has(target.alias);
+        const check = () => target.openBrowser!.checkForeground(String(args.title), title => { matchedTitle = title; });
+        let result = await check();
+        if (result === "loading" && unchanged() && !browsing.windowOnly) {
+          await new Promise(resolve => setTimeout(resolve, 250));
+          if (unchanged()) result = await check();
+        }
+        if (!unchanged()) return failure("The desktop changed during verification. Read fresh window state.");
         if (result === "inactive") return failure("Could not confirm this bot's browser in front. Bring the returned window to the front and read it again.");
         if (browsing.windowOnly) {
+          browsing.observations.counts.foregroundConfirmed++;
           browsing.confirm(epoch, "window");
           return { content: [{ type: "text", text: "Confirmed this bot's browser window is in front. No website was verified." }] };
         }
         if (result === "blank") return failure("This bot's browser is in front on a blank tab. Navigate to the requested site in this window using Cua, then read and verify the page.");
         if (result === "loading") return failure("This page is still loading. Read get_window_state again and verify the displayed title once loading finishes. Do not repeat navigation.");
         if (result !== "page") return failure("This bot's browser is in front but the requested page title could not be confirmed. Check the page with get_window_state.");
+        browsing.observations.counts.foregroundConfirmed++;
         browsing.confirm(epoch, "page", matchedTitle);
         return { content: [{ type: "text", text: "Confirmed this page in the foreground of this bot's VPS browser." + browsing.progress() }] };
       } catch { return failure("Could not read the foreground browser window."); }
@@ -283,15 +351,26 @@ export class SharedVpsGateway {
       }
       const tool = openBrowser ? desktopBrowserTool : tools.find(tool => object(tool) && tool.name === name);
       if (!object(tool) || !object(tool.inputSchema)) return failure("Unknown shared desktop tool");
-      try { if (!compileToolSchema(tool.inputSchema)(args)) return failure("Invalid shared desktop tool arguments"); }
+      const windowRead = name === "get_window_state";
+      const textDefault = !!observations && windowRead && args.include_screenshot === undefined && supportsText(tool);
+      const request = textDefault ? { ...args, include_screenshot: false } : args;
+      try { if (!compileToolSchema(tool.inputSchema)(request)) return failure("Invalid shared desktop tool arguments"); }
       catch { return failure("The shared desktop tool schema could not be validated"); }
       if (!openBrowser && entry.backend.isClosed?.()) return failure("The desktop connection closed before dispatch. Read fresh desktop state to reconnect.");
-      if (this.writing.has(target.alias)) return failure("Another desktop action is still running. Wait for its result before making a change.");
+      if (this.seat.requested(target.alias)) return failure("Desktop handover requested. No action was performed. Wait for the user to return control.");
+      if (this.preparing.has(target.alias) || this.writing.has(target.alias)) return failure("Another desktop action is still running. Wait for its result before making a change.");
       const id = randomUUID();
-      const admitted = this.seat.admit(target.alias, caller.owner, id, target.container, DESKTOP_DISCOVERY.has(name) ? "discovery" : "mutation");
+      const epoch = this.seat.version(target.alias);
+      if (target.openBrowser?.targets({ window_id: request.window_id })) {
+        if (!target.openBrowser.targets(request)) return failure("The PID does not match the assigned browser. Check its window identity before continuing.");
+        if (observations?.needsImage(name, request, epoch)) return failure("No action performed. Read this window with include_screenshot=true before using coordinates.");
+      }
+      const scoped = target.openBrowser && observations?.ready(target.openBrowser, caller.owner, epoch) && observations.permits(target.openBrowser, name, request);
+      const admitted = this.seat.admit(target.alias, caller.owner, id, target.container, discovery ? "discovery" : "mutation", scoped ? epoch : undefined);
       if (admitted !== "ok") return failure(admitted === "stale" ? SHARED_FRESH_OBSERVATION : "The shared desktop is recovering.");
       writing = id;
       this.writing.set(target.alias, id);
+      observations?.dispatch(name, request);
       browsing?.beforeAction(name);
       const interrupt = discovery ? this.seat.discoverySignal(target.alias, caller.owner, id) : undefined;
       interrupt?.addEventListener("abort", () => {
@@ -299,13 +378,27 @@ export class SharedVpsGateway {
         void this.retire(target, entry);
       }, { once: true });
       let result: unknown;
+      let evidence: ReturnType<typeof windowEvidence> | undefined;
       try {
         const timeout = discovery ? 15_000 : 105_000;
         const deadline = AbortSignal.timeout(timeout);
         const signal = interrupt ? AbortSignal.any([interrupt, deadline]) : deadline;
-        result = openBrowser
-          ? await openBrowser(() => current() && !deadline.aborted)
-          : await entry.backend.call("tools/call", { name, arguments: args }, signal, timeout);
+        const call = async (parameters: Json, fallback = false) => {
+          if (observations) {
+            if (windowRead) observations.counts.windowReads++;
+            if (windowRead ? parameters.include_screenshot !== false : parameters.include_screenshot === true) observations.counts.requested++;
+          }
+          const output = await entry.backend.call("tools/call", { name, arguments: parameters }, signal, timeout);
+          observations?.record(output, fallback ? "fallback" : windowRead ? "window" : "action");
+          if (windowRead && observations && object(output) && !output.isError && Array.isArray(output.content)) {
+            evidence = windowEvidence(output, request, target.openBrowser);
+          }
+          return output;
+        };
+        result = openBrowser ? await openBrowser(() => current() && !deadline.aborted) : await call(request);
+        if (textDefault && evidence === "empty" && !signal.aborted && current() && this.seat.version(target.alias) === epoch) {
+          result = await call({ ...request, include_screenshot: true }, true);
+        }
         if (interrupt?.aborted) return failure("Desktop discovery interrupted by handover. Refresh desktop state before continuing.");
         if (!object(result) || !Array.isArray(result.content)) throw new Error("Invalid desktop action result");
         this.seat.finish(target.alias, caller.owner, id, result.isError ? undefined : name);
@@ -322,7 +415,16 @@ export class SharedVpsGateway {
         throw new Error(`The desktop action outcome may be unknown. It will not be replayed. ${error instanceof Error ? error.message : "Transport failed"}`);
       }
       if (!caller.active()) throw new Error("This bot turn ended after its action completed");
-      if (!result.isError && current()) browsing?.observed(name, args, this.seat.version(target.alias));
+      if (windowRead && result.isError) browsing?.invalidateWindow();
+      if (!result.isError && current() && this.seat.version(target.alias) === epoch) {
+        if (windowRead && observations) {
+          if (evidence === "mismatch" || evidence === "empty") browsing?.invalidateWindow();
+          if (evidence === "mismatch") return failure("Window identity changed. Check the assigned browser before continuing.");
+          if (evidence === "empty") return failure("No window state returned. Inspect the window with include_screenshot=true.");
+          if (target.openBrowser?.targets(request)) observations?.inspect(result, epoch);
+        }
+        browsing?.observed(name, request, epoch);
+      }
       return result;
     } finally { this.activeCalls -= 1; if (writing && this.writing.get(target.alias) === writing) this.writing.delete(target.alias); }
   }

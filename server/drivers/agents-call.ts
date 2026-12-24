@@ -233,12 +233,13 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
     return { text: JSON.stringify(result) };
   }
   if (name === "tool_result_read") {
-    if (typeof args.id !== "string" || !/^r-[0-9a-f-]{36}$/.test(args.id) ||
+    if ((args.find !== undefined && (typeof args.find !== "string" || !args.find.trim() || args.find.length > 120)) ||
+      typeof args.id !== "string" || !/^r-[0-9a-f-]{36}$/.test(args.id) ||
       (args.offset !== undefined && (!Number.isSafeInteger(args.offset) || Number(args.offset) < 0))) {
       return { text: "Use the saved result id and a non-negative integer offset from its notice.", isError: true };
     }
-    const r = await api(`/api/internal/tool-result?id=${encodeURIComponent(args.id)}&offset=${args.offset ?? 0}`, { signal: AbortSignal.timeout(3_000) });
-    const text = String(r.text ?? "");
+    const r = await api(`/api/internal/tool-result?id=${encodeURIComponent(args.id)}&offset=${args.offset ?? 0}${typeof args.find === "string" ? "&find=" + encodeURIComponent(args.find) : ""}`, { signal: AbortSignal.timeout(3_000) });
+    const text = r.found === false ? "No exact match in the retained text from this offset." : String(r.text ?? "");
     return { text: `${text}\n\n[${Number(r.nextOffset) < Number(r.length)
       ? `Read more with tool_result_read id "${args.id}" and offset ${r.nextOffset}.`
       : `End of retained result.${r.truncated ? " The original tail exceeded the storage limit and was omitted." : ""}`}]` };

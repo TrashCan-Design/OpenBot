@@ -68,6 +68,10 @@ it("bounds a real roster, retrieves its tail, isolates owners and expires stoppe
     const read = await first.tool("tool_result_read", { id, offset: 16_000 });
     expect(read.isError).toBeFalsy();
     expect(read.content[0].text.length).toBeLessThan(17_000);
+    const found = await first.tool("tool_result_read", { id, find: "Roster-65" });
+    expect(found.isError).toBeFalsy();
+    expect(found.content[0].text).toContain("Roster-65");
+    expect(found.content[0].text.length).toBeLessThan(1_700);
     let tail = "";
     let offset = 16_000;
     while (true) {

@@ -43,6 +43,7 @@ import { claudeApiErrorMessage, claudeLimitFacts, claudeLimitRefusal, claudeUsag
 import { TEAM_TOOLS_FAILED, failedCustomMcp, teamToolsFailed } from "./team-tools.ts";
 import { engineIdleMs, sessionIdlePolicy } from "./session-idle.ts";
 import { promptHalves, withVolatileNote } from "./prompt-split.ts";
+import { contextDelivery, type SectionReceipt } from "../prompt-delivery.ts";
 import { parseVersionTriple, versionAtLeast } from "./acp/version-probe.ts";
 import {
   applyClaudeInject,
@@ -884,6 +885,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       argsKey: string;
       /** the volatile half the conversation holds; null once a compaction may have summarized it away */
       volatile: string | null;
+      sections?: SectionReceipt;
       sessionId: string | null;
       /** `init` arrived; before it the CLI took nothing, so a resume retry is safe */
       sawInit: boolean;
@@ -1249,9 +1251,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         }, turnId, broker: live.broker });
         emit({ ...base(threadId, turnId), type: "turn.started" });
         const volatile = turn.systemVolatile ?? "";
-        const message = !turn.mentionTurn && (volatile === live.volatile || (live.volatile === null && !volatile.trim()))
-          ? promptMsg
-          : claudeUserMessage(withVolatileNote(turn.text, volatile, live.volatile === null), turn.images);
+        const send = Boolean(turn.mentionTurn) || (live.volatile === null ? !!volatile.trim() : volatile !== live.volatile);
+        const { receipt, patch } = contextDelivery(turn.optimization, volatile, live.sections, send, live.volatile === null || !!turn.mentionTurn);
+        const message = send ? claudeUserMessage(withVolatileNote(turn.text, volatile, live.volatile === null, patch), turn.images) : promptMsg;
+        if (turn.optimization) Object.assign(turn.optimization.delivery, { mode: "warm", stable: "unchanged" });
+        live.sections = receipt.sections;
         live.volatile = volatile;
         const running = live.turn;
         // A warm process can exit just as the next turn is written; its close resumes this turn.
@@ -1266,6 +1270,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (live) closeSession(threadId, turn.sessionReset ? "context reset" : "spawn contract changed");
       // A new process gets the stable half only; the volatile half rides its first message, so a relaunch reuses the cached prefix.
       const halves = promptHalves(turn);
+      const { receipt } = contextDelivery(turn.optimization, halves.volatile, undefined, !!halves.volatile.trim(), true);
+      if (turn.optimization) Object.assign(turn.optimization.delivery, { mode: sessionId ? "resumed" : "new", stable: "full" });
       const launchSystem = halves.stable ?? turn.system;
 
       // Until sessions.set() below, this turn owns every launch resource and must release it on failure.
@@ -1389,6 +1395,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         systemPromptPath,
         argsKey,
         volatile: turn.systemVolatile ?? "",
+        sections: receipt.sections,
         sessionId: sessionId ?? newSessionId,
         sawInit: false,
         nativePermissionMode: null,

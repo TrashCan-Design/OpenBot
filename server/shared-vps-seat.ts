@@ -339,9 +339,15 @@ export class SharedVpsSeat {
     return this.seen.get(alias)?.get(owner) === this.version(alias);
   }
 
-  admit(alias: string, owner: string, id: string, target = "", kind: "mutation" | "discovery" = "mutation"): "ok" | "recovering" | "stale" {
+  needsHandoffObservation(alias: string) {
+    const holder = this.resources.holder(sharedVpsResource(alias));
+    return !holder || !!this.checkpoints.forThread(alias, holder.threadId);
+  }
+
+  admit(alias: string, owner: string, id: string, target = "", kind: "mutation" | "discovery" = "mutation", browserEpoch?: number): "ok" | "recovering" | "stale" {
     if (this.recovering(alias) || this.currentOwner(alias) !== owner) return "recovering";
-    if (!this.hasObservation(alias, owner)) return "stale";
+    if (!this.hasObservation(alias, owner) &&
+        (browserEpoch !== this.version(alias) || this.requested(alias) || this.needsHandoffObservation(alias))) return "stale";
     const operations = kind === "discovery" ? this.discovery : this.journal;
     if (this.reads.has(alias) || !operations.add({ id, alias, owner, target })) return "recovering";
     if (kind === "discovery") this.reads.set(alias, { id, owner, abort: new AbortController() });

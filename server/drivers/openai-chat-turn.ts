@@ -18,15 +18,38 @@ export function announcesAction(text: string): boolean {
   return LEAD.test(reply) || AND_WILL.test(reply) || (GERUND.test(reply) && unfinished(reply));
 }
 
-const SHOT = "Screenshot result from tool call ";
+export class WorkingObservations {
+  private screenshot?: { content: unknown };
+  private previous?: { title: string; call: string; text: string; args: string };
 
-export function dropStaleScreenshots(messages: readonly { role: string; content: unknown }[]): void {
-  for (const message of messages) {
-    if (message.role !== "user" || !Array.isArray(message.content)) continue;
-    const first = message.content[0] as { type?: string; text?: string } | undefined;
-    if (first?.type !== "text" || typeof first.text !== "string" || !first.text.startsWith(SHOT)) continue;
-    (message as { content: unknown }).content = [{ type: "text", text: `${first.text} [earlier screenshot omitted]` }];
+  replaceScreenshot(message: { content: unknown }) {
+    const earlier = this.screenshot;
+    if (earlier && Array.isArray(earlier.content)) {
+      earlier.content = earlier.content.flatMap(part => part.type === "text" ?
+        [{ type: "text", text: part.text + " [earlier screenshot omitted]" }] : []);
+    }
+    this.screenshot = message;
   }
+
+  imageCount() {
+    const content = this.screenshot?.content;
+    return Array.isArray(content) ? content.filter(part => part.type === "image_url").length : 0;
+  }
+
+  toolText(title: string, call: string, text: string, ok: boolean, args = "", hasImages = false) {
+    const last = this.previous;
+    this.previous = undefined;
+    if (!ok || hasImages || text.length < 2_048 || !/^(?:mcp__)?(?:(?:computer|playwright|browser)[.:_]+)?(?:get_window_state|browser_snapshot|agent_browser_(?:snapshot|get_text))$/.test(title) ||
+        /truncated|outcome (?:is )?unknown|unconfirmed|omitted|not performed/i.test(text)) return text;
+    if (last && last.title === title && last.args === args && last.text === text) {
+      this.previous = last;
+      return "Observation unchanged. Same result as tool call " + JSON.stringify(last.call) + ".";
+    }
+    this.previous = { title, call, text, args };
+    return text;
+  }
+
+  reset() { this.previous = undefined; this.screenshot = undefined; }
 }
 
 /** The call was refused or changed nothing. A timeout is not this: its outcome is unknown. */

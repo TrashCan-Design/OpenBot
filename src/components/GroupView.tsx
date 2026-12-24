@@ -88,6 +88,7 @@ import { highlightCitationSource } from "@/lib/citations-dom";
 import { latestFailure, latestReply, type TranscriptSnapshot } from "@/lib/transcript-announcer";
 import { pendingApprovals } from "./PendingApproval";
 import { DataResultChip } from "./DataResultChip"; import { PublishedPageCard } from "./PublishedPageCard";
+import { EarlierMessages } from "./EarlierMessages";
 import { TranscriptAnnouncer } from "./TranscriptAnnouncer";
 import { dayLabel, localDay } from "@/lib/transcript-derivations";
 import { roomThreadSpeakerId, roomThreadWorking } from "@/lib/room-threads";
@@ -984,7 +985,8 @@ export function GroupView({ group }: { group: Group }) {
     transcriptKey,
     following,
     windowedMessages,
-    hiddenCount,
+    hasEarlier,
+    showEarlier,
     laterCount,
     olderPending,
     showLater,
@@ -1127,14 +1129,10 @@ export function GroupView({ group }: { group: Group }) {
               </div>
             </div>
           )}
-          {olderPending ? (
-            <div className="flex items-center justify-center gap-2 py-3 text-xs text-ink-secondary">
-              <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-accent border-t-transparent" />
-              <span>{t("chat.loadingEarlier")}</span>
-            </div>
-          ) : hiddenCount > 0 || group.hasMore ? (
-            <div ref={topSentinelRef} className="h-2 w-full pointer-events-none" aria-hidden="true" />
-          ) : null}
+          <EarlierMessages
+            pending={olderPending} hasEarlier={hasEarlier} onLoad={showEarlier}
+            sentinelRef={topSentinelRef} loadingColor="text-ink-secondary"
+          />
           <Transcript
             group={group}
             members={members}

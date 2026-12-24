@@ -78,7 +78,13 @@ export function smallerResend(
     sizes[index] = size;
     out[index] = next;
   };
-  const shrinkable = messages.flatMap((message, index) => index === requestAt || message.role === "system" ? [] : [index]);
+  const shrinkable = messages.flatMap((message, index) => {
+    if (index === requestAt || message.role === "system") return [];
+    const text = typeof message.content === "string" ? message.content : "";
+    if (message.role === "tool" && (/"ok"\s*:\s*false/.test(text) || /outcome (?:is )?unknown|unconfirmed|not performed/i.test(text))) return [];
+    if (index < requestAt && /\[OpenBot task record|\[Earlier (?:conversation summary|task records)|\[OpenBot action warning/.test(text)) return [];
+    return [index];
+  });
   const steps = [
     ...shrinkable.filter((index) => imagesIn(messages[index]!)).map((index) => () => replace(index, withoutImages(out[index]!))),
     ...shrinkable.filter((index) => index > requestAt && messages[index]!.role === "tool" && sizes[index]! > LONG_TOOL_OUTPUT_BYTES)

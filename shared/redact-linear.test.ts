@@ -60,7 +60,7 @@ describe("redactSecretsInText: names, schemes, JWTs and key blocks of any length
     expect(redactSecretsInText(`(${jwt}--)`)).toBe(`(«redacted ${jwt.length} chars»--)`);
     expect(redactSecretsInText(`x${jwt}`)).toBe(`x${jwt}`);
     expect(redactSecretsInText(`a eyJhhhhhhhh.pppp.ssssssssss b`)).toBe("a eyJhhhhhhhh.pppp.ssssssssss b");
-    const blob = randomBytes(50_000).toString("base64url");
+    const blob = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".repeat(1_042);
     expect(redactSecretsInText(`${blob}-${jwt} z`)).toBe(`${blob}-«redacted ${jwt.length} chars» z`);
   });
 

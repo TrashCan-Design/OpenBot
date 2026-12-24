@@ -6,6 +6,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { TurnOptimization } from "../turn-optimization.ts";
 import { DATA_DIR, ensureDirs, instanceConfigs, NATIVE_DIR, type AppConfig } from "../config.ts";
 import { TurnAuthenticationRefusedError, type ProviderInstance } from "../contracts.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
@@ -1316,6 +1317,29 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(sent[0].message.content.endsWith("one")).toBe(true);
     expect(sent[1].message.content).toContain("dislikes cloud kitchens");
     expect(sent[1].message.content.endsWith("two")).toBe(true);
+  });
+
+  it("updates only changed surface instructions in a warm session and delivers memory changes in full", async () => {
+    await create();
+    const prompts = join(scratch, "section-prompts.jsonl");
+    process.env.FAKE_CLAUDE_PROMPTS = prompts;
+    const send = async (plan: string, memory: string) => {
+      const sections = [{ id: "memory", text: memory }, { id: "plan", text: plan }].map(p => ({ ...p, label: p.id, bytes: p.text.length }));
+      const stable = "Standing rules.", volatile = memory + plan;
+      const optimization = new TurnOptimization("test", { stable, volatile, sections }, false);
+      const { turnId } = await instance.adapter.sendTurn({ threadId: "sections", text: "hello", system: stable + volatile,
+        systemStable: stable, systemVolatile: volatile, optimization });
+      await recorder.until(e => e.type === "turn.completed" && e.turnId === turnId);
+      return optimization.delivery.context;
+    };
+    const memory = "User preferences ".repeat(40);
+    expect(await send("initial", memory)).toBe("full");
+    expect(await send("next", memory)).toBe("delta");
+    expect(await send("next", memory + "new preference")).toBe("full");
+    const sent = readFileSync(prompts, "utf8").trim().split("\n").map(line => JSON.parse(line).message.content);
+    expect(sent[1]).toContain("[plan] next");
+    expect(sent[1]).not.toContain("User preferences");
+    expect(sent[2]).toContain("new preference");
   });
 
   it("redelivers unchanged mention context on every tagged turn", async () => {

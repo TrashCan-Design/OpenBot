@@ -11,6 +11,7 @@ export interface ContextMessage {
   keep?: boolean;
   /** Written into a running turn, which may have read it; no provider says whether it did. */
   steered?: boolean;
+  continuity?: import("./context-rebuild.ts").ReplayEntry["continuity"];
 }
 
 /** The words a bot's voice notes speak, kept on their audio attachments rather than in the message text. */

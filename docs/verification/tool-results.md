@@ -35,7 +35,7 @@ Cleanup stops the exact fixture children and removes their temporary data.
 
 ## Bounds and limitations
 
-Only built-in agents-tool text results are changed. Replies above 24,000 UTF-16
+Built-in agents-tool text replies above 24,000 UTF-16
 code units receive a prefix of at most 16,000 plus a short notice. Pages use
 those same character offsets without splitting surrogate pairs. Cache I/O has
 a three-second timeout; the original tool call is not retried or cancelled
@@ -51,9 +51,21 @@ entries and 16 MiB of UTF-8 text total, with at most 16 entries and 2 MiB per
 bot/conversation; expired entries are swept on access. JavaScript string memory
 and bookkeeping can exceed the UTF-8 accounting size, but remain bounded.
 
-External MCP trimming, structured shared-computer results, shell command
-semantics, automatic retries, provider fallback, model/account selection and
-permissions are unchanged. The new read tool is annotated as a local read,
-but still requires the live turn's scoped capability. This fixture verifies
-the real proxy/server path with a fake provider; it does not prove every live
-provider's UI or Windows/Linux packaging. CI must cover those platforms.
+## Reading browser observations
+
+For an eligible successful text observation between 2,048 and 131,072
+UTF-16 code units, OpenBot can return the first 4,000 characters, an
+unchanged indication, or a short set of changed lines. Only consecutive
+text observations of the same tool with matching arguments qualify for
+comparison. The notice includes a saved result ID. An exact case-sensitive
+`find` on `tool_result_read`
+returns up to 1,200 characters around a match from the given offset.
+A normal offset read still pages through the text. Searches never execute
+the original action.
+
+The observation cache additionally checks the active turn generation.
+Only use this path when the retrieval tool is available. Errors, mixed
+image and text responses and snapshots beyond the retention bound stay
+out of this cache. Native integrations that send results directly to the
+provider can bypass this path. See [browser observations](browser-observations.md)
+for coverage and the isolated tests.

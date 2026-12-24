@@ -29,6 +29,8 @@ export interface TurnTraceFields {
 /** A tool call OMB itself served, timed on the server whatever engine made it. */
 export interface ToolReceipt {
   name: string;
+  resultTextBytes?: number;
+  imageBlocks?: number;
   startedAt: number;
   endedAt: number;
   ok: boolean;
@@ -229,6 +231,7 @@ export function createTraceRecorder(options: { dataDir: string; now?: () => numb
       tool.status = "error";
       tool.error ??= errorLine(event.output);
     }
+    if (typeof event.output === "string") tool.previewBytes = Buffer.byteLength(event.output);
     const title = pageTitle(event.output);
     if (title && !tool.detail?.includes(title)) tool.detail = tool.detail ? `${tool.detail} · ${title}`.slice(0, 120) : title;
     turn.openTools.delete(itemId);
@@ -236,6 +239,7 @@ export function createTraceRecorder(options: { dataDir: string; now?: () => numb
   }
 
   function tokens(turn: Turn, event: Extract<RuntimeEvent, { type: "thread.token-usage.updated" }>): void {
+    const previousContext = turn.contextTokens;
     if (event.contextTokens !== undefined) turn.contextTokens = event.contextTokens;
     if (event.contextWindow !== undefined) turn.contextWindow = event.contextWindow;
     const reported: TraceTokens = { input: event.input, cachedInput: event.cachedInput ?? 0, output: event.output,
@@ -257,20 +261,39 @@ export function createTraceRecorder(options: { dataDir: string; now?: () => numb
     if (event.contextTokens !== undefined) step.contextTokens = event.contextTokens;
     if (event.contextWindow !== undefined) step.contextWindow = event.contextWindow;
     if (event.input > 0 || event.output > 0) turn.sawTokens = true;
+    const sample = (kind: "delta" | "call" | "context", usage?: TraceTokens) => {
+      const context = event.contextTokens;
+      const growth = previousContext !== undefined && context !== undefined ? context - previousContext : undefined;
+      if (kind === "context" && (context === undefined || growth === 0)) return;
+      if (kind === "delta" && !usage?.input && !usage?.output && !usage?.reasoning) return;
+      const samples = step.samples ??= [];
+      if (samples.length >= 64) { step.omittedSamples = (step.omittedSamples ?? 0) + 1; return; }
+      const cachedInput = event.cachedInput !== undefined ? usage?.cachedInput : undefined;
+      const uncachedInput = usage && cachedInput !== undefined && usage.input >= cachedInput ? usage.input - cachedInput : undefined;
+      const first = kind === "call" ? samples[0] : undefined;
+      const row = { kind, input: usage?.input, cachedInput, uncachedInput, output: usage?.output, reasoning: usage?.reasoning,
+        context, growth: first?.growth !== undefined && first.context !== undefined && context !== undefined ? first.growth + context - first.context : growth,
+        toolsStarted: first?.toolsStarted ?? turn.tools.size };
+      if (first) samples[0] = row;
+      else samples.push(row);
+    };
     if (PER_CALL.has(turn.provider)) {
       if (event.input <= 0 && event.output <= 0) return;
       const cacheWrite = Math.max(0, (event.contextTokens ?? event.input) - event.input);
       step.tokens = { ...reported, output: Math.max(step.tokens?.output ?? 0, reported.output), ...(cacheWrite ? { cacheWrite } : {}) };
+      sample("call", step.tokens);
     } else if (THREAD_TOTALS.has(turn.provider)) {
       const before = event.baseline ?? threadTotals.get(turn.threadId);
       threadTotals.set(turn.threadId, reported);
       const delta = before && difference(reported, before);
-      if (delta) addTokens(step, delta);
+      if (delta) { addTokens(step, delta); sample("delta", delta); }
+      else sample("context");
     } else if (TURN_TOTALS.has(turn.provider)) {
       const delta = difference(reported, turn.turnTotals ?? zero());
       turn.turnTotals = reported;
-      if (delta) addTokens(step, delta);
-    }
+      if (delta) { addTokens(step, delta); sample("delta", delta); }
+      else sample("context");
+    } else sample("context");
   }
 
   function flush(turn: Turn, spans: SpanRecord[] = [...turn.steps, ...turn.tools.values()], now = true): void {
@@ -367,6 +390,8 @@ export function createTraceRecorder(options: { dataDir: string; now?: () => numb
       }
     }
     if (served.detail) span.detail = served.detail;
+    if (served.resultTextBytes !== undefined) span.resultTextBytes = served.resultTextBytes;
+    if (served.imageBlocks !== undefined) span.imageBlocks = served.imageBlocks;
     if (!served.ok) {
       span.status = "error";
       if (served.error) span.error = served.error;
@@ -415,7 +440,12 @@ export function createTraceRecorder(options: { dataDir: string; now?: () => numb
       const failed = answer.error !== undefined || answer.result?.isError === true;
       const detail = toolDetail(name, request?.params?.arguments);
       const error = failed ? errorLine(typeof answer.error === "string" ? answer.error : answer.result?.content?.find((part) => typeof part.text === "string")?.text) : undefined;
-      receipt(threadId, { name, startedAt, endedAt: now(), ok: !failed, ...(detail ? { detail } : {}), ...(error ? { error } : {}) });
+      const content = answer.result?.content;
+      const sizes = Array.isArray(content) ? {
+        resultTextBytes: content.reduce((bytes, part) => bytes + (typeof part?.text === "string" ? Buffer.byteLength(part.text) : 0), 0),
+        imageBlocks: content.filter(part => (part as { type?: unknown })?.type === "image").length,
+      } : undefined;
+      receipt(threadId, { name, startedAt, endedAt: now(), ok: !failed, ...sizes, ...(detail ? { detail } : {}), ...(error ? { error } : {}) });
       return body;
     });
   }

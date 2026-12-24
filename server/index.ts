@@ -1,5 +1,7 @@
 // Import first: it reads a Cloud home's secrets off the launcher's pipe before any module can start a process.
 import { BOOT_CLOUD_SECRETS } from "./cloud-secrets-boot.ts";
+import { contextSafeguards, summaryProtection } from "./context-continuity.ts";
+import { TurnOptimization } from "./turn-optimization.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, realpathSync, rmSync } from "node:fs";
@@ -1794,6 +1796,9 @@ function revokeInternalCapabilityGeneration(threadId: string, generation: string
     activeInternalGenerationByThread.delete(threadId);
   }
   browserTurns.end({ threadId, generation });
+  queueMicrotask(() => {
+    if (turnOptimizations.get(threadId)?.generation === generation) turnOptimizations.delete(threadId);
+  });
   internalGenerationByProviderTurn.deleteGeneration(threadId, generation);
 }
 
@@ -2108,7 +2113,7 @@ function settleDirectFollowup(generation: string | undefined, outcome: DirectTur
 }
 // A running conversation keeps its exact bot settings: another thread or a changed default must not retarget its tools.
 const directTurnBots = new Map<string, BotRecord>();
-const turnPromptBytes = new Map<string, { stable: number; volatile: number }>();
+const turnOptimizations = new Map<string, TurnOptimization>();
 let providerFleetReloading = false;
 const turnResources = new TurnResources();
 const sharedComputerControl = new SharedComputerControl(turnResources, (owner) => store.botByThread(owner.threadId)?.name);
@@ -5822,7 +5827,7 @@ async function mountBotVps(
     sharedVps: { ...sharedVps, openBrowser, browsing, temporaryProfile, toolScope: bot.toolScope },
   } : {});
   // Live frames only once this turn holds the desktop, or it would publish another turn's screen as its own.
-  const vpsCapture = () => usesSharedVpsDesktop(bot) ? sharedVpsPreview(sharedVpsGateway, { alias: remote.sshAlias!, container: remote.container_id! }, () => sharedVpsSeat.currentOwner(remote.sshAlias!) === `${owner.threadId}:${owner.generation}`) : vps.vpsComputerScreenshot(targetCfg, desktopId);
+  const vpsCapture = () => usesSharedVpsDesktop(bot) ? sharedVpsPreview(sharedVpsGateway, { alias: remote.sshAlias!, container: remote.container_id!, browsing }, () => sharedVpsSeat.currentOwner(remote.sshAlias!) === `${owner.threadId}:${owner.generation}`) : vps.vpsComputerScreenshot(targetCfg, desktopId);
   autoVmClaims.set(owner.threadId, {
     owner,
     lazy: true,
@@ -6782,8 +6787,8 @@ bus.subscribe((event: RuntimeEvent) => {
         const measuredSelection = directTurnBots.get(event.threadId)?.modelSelection ?? selection;
         store.patchTask(bot.id, event.threadId, { lastContextModel: Number.isFinite(lastContext?.tokens) && (lastContext?.tokens ?? 0) > 0
           ? `${measuredSelection.instanceId}:${routedModel ?? measuredSelection.model}` : undefined });
-        const promptBytes = turnPromptBytes.get(event.threadId);
-        turnPromptBytes.delete(event.threadId);
+        const optimization = turnOptimizations.get(event.threadId);
+        turnOptimizations.delete(event.threadId);
         bookTurnUsage({
           botId: bot.id,
           botName: bot.name,
@@ -6794,7 +6799,7 @@ bus.subscribe((event: RuntimeEvent) => {
           input: tokens?.input ?? 0,
           output: tokens?.output ?? 0,
           ...(typeof tokens?.cachedInput === "number" ? { cachedInput: tokens.cachedInput } : {}),
-          ...(promptBytes ? { promptBytes } : {}),
+          ...optimization?.usage(),
           costUsd: event.cost ?? null,
           trigger: routineRun
             ? { kind: "routine", routineId: routineRun.routineId, label: routineRun.routineName, runId: routineRun.id }
@@ -6844,8 +6849,8 @@ bus.subscribe((event: RuntimeEvent) => {
         const speakingBot = store.bot(speaker.botId);
         const selection = speakingBot?.modelSelection;
         roomMemberContexts.record(event.threadId, speaker.botId, compactionReading(registry.get(event.providerInstanceId ?? selection?.instanceId ?? "")?.adapter.capabilities, lastContext), selection?.model, selection && registry.get(selection.instanceId)?.models);
-        const promptBytes = turnPromptBytes.get(event.threadId);
-        turnPromptBytes.delete(event.threadId);
+        const optimization = turnOptimizations.get(event.threadId);
+        turnOptimizations.delete(event.threadId);
         bookTurnUsage({
           botId: speaker.botId, botName: speaker.name,
           threadId: event.threadId,
@@ -6855,7 +6860,7 @@ bus.subscribe((event: RuntimeEvent) => {
           input: tokens?.input ?? 0,
           output: tokens?.output ?? 0,
           ...(typeof tokens?.cachedInput === "number" ? { cachedInput: tokens.cachedInput } : {}),
-          ...(promptBytes ? { promptBytes } : {}),
+          ...optimization?.usage(),
           costUsd: event.cost ?? null,
           trigger: routineRun
             ? { kind: "routine", routineId: routineRun.routineId, label: routineRun.routineName, runId: routineRun.id }
@@ -7013,7 +7018,9 @@ function directContext(bot: BotRecord, threadId: string, messages: Message[]): C
   const messagesById = new Map(store.messagesFor(threadId).map(message => [message.id, message]));
   const userName = userNameFor(threadId);
   const newestReports = newestAutomationLines(messages);
+  const guards = contextSafeguards(messages);
   return messages.filter(isContextMessage).map(m => ({
+    ...guards(m),
     id: m.id, role: m.role === "user" ? "user" : "assistant",
     text: m.kind === "compaction" ? ""
       : m.roomRequest?.phase === "result" ? teammateReportContext(m.roomRequest.id, bot.id)
@@ -7069,14 +7076,19 @@ async function compactConversation(input: {
   const foldedThroughId = manual
     ? context.findLast(entry => !excludedIds.has(entry.id))?.id
     : fold.folded.at(-1)?.id;
-  if (!foldedThroughId) return;
+  if (!foldedThroughId || (!manual && foldedThroughId === record?.id)) return;
+  const protectedHistory = context.slice(0, context.findIndex(entry => entry.id === foldedThroughId) + 1)
+    .filter(entry => entry.continuity && !excludedIds.has(entry.id));
+  const protect = summaryProtection(protectedHistory, manual);
+  if (!protect) return;
   const prefix = JSON.stringify(messages);
   const controller = new AbortController(); idle?.addEventListener("abort", () => controller.abort(), { once: true }); if (idle?.aborted) controller.abort();
   compactionControllers.set(threadId, { generation, controller });
   try {
-    const summary = await draftSummary(fold.folded, { signal: controller.signal, generateText: sideJobs.text("compaction", bot.id, { instance })?.generateText });
+    const draft = await draftSummary(fold.folded, { signal: controller.signal, generateText: sideJobs.text("compaction", bot.id, { instance })?.generateText });
     if (!idle && !directTurnClaimIsCurrent(bot.id, generation, threadId)) throw new DirectTurnSetupCancelled("context summarization stopped");
     controller.signal.throwIfAborted();
+    const summary = protect(draft);
     if (prefix !== JSON.stringify(store.activePath(threadId).slice(0, messages.length))) {
       if (manual) throw new Error("the conversation changed during summarization — please retry");
       return;
@@ -8414,8 +8426,9 @@ async function startTurn(
         { id: "automation-reply", label: "Automation reply", text: opts?.automationSource && automationReports.reportsElsewhere(threadId) ? AUTOMATION_REPLY_PROMPT : "" },
         { id: "mentions", label: "Mentions", text: (tagged.length ? `The user named these existing teammates: ${tagged.map(b => `${peerName(b.name)} (${b.id})`).join(", ")}. Use coordinate_bots when their contribution is needed; do not substitute native helper agents for these bots.` : "") + placesElsewhere.mentioned(providerText, store.bots) },
       ].filter((part) => !confined || READ_AND_DRAFT_PARTS.has(part.id)), integrations.agents, { replyStyle: liveBot?.replyStyle ?? bot.replyStyle });
-      turnPromptBytes.set(threadId, { stable: Buffer.byteLength(prompt.stable), volatile: Buffer.byteLength(prompt.volatile) });
-      // Recall rides in front of this turn's message, never the system prompt, whose volatile half is re-sent whole on any change.
+      const optimization = new TurnOptimization(resourceOwner.generation, prompt, !!integrations.agents && !toolScope,
+        browserTurns.get(resourceOwner)?.observations, { owner: { ...resourceOwner, botId: bot.id }, results: toolResults });
+      turnOptimizations.set(threadId, optimization);
       const recalled = autoRecallPrompt(bot, threadId, resolvedImages.text, {
         // A routine run starts fresh, and a webhook is untrusted: neither pulls earlier conversations in.
         conversations: commsDepth === 0 && !coordinationNode && !opts?.automationSource && !opts?.unattended,
@@ -8459,6 +8472,7 @@ async function startTurn(
         system: prompt.text,
         systemStable: prompt.stable,
         systemVolatile: prompt.volatile,
+        optimization,
         mentionTurn: tagged.length > 0,
         integrations,
         ...(integrations.browser && integrations.localComputer && !toolScope && !browserTurns.get(resourceOwner)?.required && isBrowserLookup(text) ? { browserLookup: true } : {}),
@@ -10264,7 +10278,6 @@ async function runClaimedGroupMemberTurn(
     onProviderHandshakeStarted?.();
     providerDispatched = true;
     clearHeldReplay(group.id, bot.id, heldReplay.messageIds);
-    turnPromptBytes.set(threadId, { stable: Buffer.byteLength(roomSystem.stable), volatile: Buffer.byteLength(roomSystem.volatile) });
     runningTurnEngines.set(threadId, instance);
     // A private chat reaches a room only through the explicit, disclosed session_search, never automatically.
     const roomRecalled = cardContinuation ? "" : autoRecallPrompt(bot, threadId, resolvedLatestImages.text, { conversations: false, userName });
@@ -10281,6 +10294,9 @@ async function runClaimedGroupMemberTurn(
     const roomShareNote = skillsHost.shareNote(bot, threadId, Boolean(workspace));
     const clock = turnClockLine(Date.now(), hostTimeZone());
     const roomToolScope = toolScopeForTurn(readyBot.id), roomUserMcp = claudeUserMcpEnabled(cfg) && !managedPolicy.restrictsMcp();
+    const optimization = new TurnOptimization(resourceOwner.generation, roomSystem, !!integrations.agents && !roomToolScope,
+      browserTurns.get(resourceOwner)?.observations, { owner: { ...resourceOwner, botId: readyBot.id }, results: toolResults });
+    turnOptimizations.set(threadId, optimization);
     const roomSession = roomSessions.dispatch({
       threadId, botId: readyBot.id, claimId: internalGeneration, instance, guestConfined: roomGuestConfined, reset: Boolean(roomReset), hooks: Boolean(integrations.hooks),
       context: () => ({ ...roomMemberContexts.forThread(threadId)?.[readyBot.id], compactAt: nativeCompactTokens(instance) }),
@@ -10301,6 +10317,7 @@ async function runClaimedGroupMemberTurn(
         system: roomSystem.text,
         systemStable: roomSystem.stable,
         systemVolatile: roomSystem.volatile,
+        optimization,
         cwd,
         integrations,
         ...(integrations.browser && browserIsThePlace(roomPlan) ? { preloadBrowserTools: true } : {}),
@@ -12958,6 +12975,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return json(res, 403, { error: "this internal capability cannot access that service" });
       }
       if (requiredCapabilityKind !== "agents" && requiredCapabilityKind !== "hooks") usageTrace.timeServed(req, res, internalCapability.threadId);
+      if (requiredCapabilityKind === "computer" || requiredCapabilityKind === "browser") {
+        const optimization = turnOptimizations.get(internalCapability.threadId);
+        if (optimization) onJsonBody(res, body => optimization.response(internalCapability, parsedBodyOf(req), body, toolResults));
+      }
       // The opaque bearer is the authority: refuse disagreeing sender ids, so a Full bot cannot reuse its token to impersonate a peer.
       for (const key of ["self", "fromBotId", "botId"] as const) {
         const claimed = url.searchParams.get(key);
@@ -13054,7 +13075,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!/^r-[0-9a-f-]{36}$/.test(id) || !Number.isSafeInteger(offset) || offset < 0) {
           return json(res, 400, { error: "Expected a saved result id and a non-negative integer offset." });
         }
-        const result = toolResults.read(internalCapability, id, offset);
+        const result = toolResults.read(internalCapability, id, offset, url.searchParams.get("find") ?? undefined);
         return result ? json(res, 200, result) : json(res, 404, { error: "Saved result unavailable in this bot's conversation, expired, or offset out of range. Do not repeat an action to retrieve its output." });
       }
       if (method === "POST" && path === "/api/internal/options-card") {

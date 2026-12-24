@@ -1,3 +1,4 @@
+import { BrowserObservations } from "./browser-observations.ts";
 import type { BrowserActivity, RuntimeEvent } from "../shared/runtime-events.ts";
 import { BrowserCompatibility, navigationSite, renderingResult } from "./browser-compatibility.ts";
 import { browserChecks, pendingDiagnostic } from "./browser-checks.ts";
@@ -99,6 +100,7 @@ export class BrowserWork {
   private calls = new Map<string, Call>();
   private failures = new Map<string, BrowserActivity["method"]>();
   private priorIssues: ReadonlySet<string>;
+  readonly observations = new BrowserObservations();
   revision = 0;
 
   constructor(setup: Setup, memory: BrowserCompatibility) {
@@ -123,11 +125,15 @@ export class BrowserWork {
     return this.occupied;
   }
 
-  beforeAction(name: string) {
-    if (readOnly.test(name)) return;
+  invalidateWindow() {
     this.revision++;
     this.verifiedAt = undefined;
     this.readAt = undefined;
+  }
+
+  beforeAction(name: string) {
+    if (readOnly.test(name)) return;
+    this.invalidateWindow();
     if (name === "open_bot_browser") this.openedAt = undefined;
   }
 

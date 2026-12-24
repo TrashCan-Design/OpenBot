@@ -1537,18 +1537,19 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }
         if (!codexThreadId) throw new Error("Codex did not return a native thread id");
         if (computerStartupFailed) throw new Error(CODEX_COMPUTER_FAILED);
-        const { deliverVolatile, hadVolatile, commitVolatile } = await syncCodexInstructions(
+        const { patch, deliverVolatile, hadVolatile, commitVolatile } = await syncCodexInstructions(
           threadId,
           codexThreadId,
           developerInstructions,
           promptSplit ? turn.systemVolatile ?? "" : "",
           resumedNativeThread,
           request,
-          Boolean(turn.mentionTurn),
+          Boolean(turn.mentionTurn), turn.optimization,
         );
+        if (turn.optimization) turn.optimization.delivery.mode = rebuiltFromReplay ? "rebuilt" : resumedNativeThread ? "resumed" : "new";
         if (deliverVolatile) {
           promptText = withContextNote(
-            volatileContextNote(promptSplit ? turn.systemVolatile ?? "" : "", hadVolatile),
+            patch ?? volatileContextNote(promptSplit ? turn.systemVolatile ?? "" : "", hadVolatile),
             promptText,
           );
         }

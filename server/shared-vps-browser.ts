@@ -4,7 +4,7 @@ import { defaultRunner, vpsDockerArgs, type VpsCommandRunner } from "./vps-compu
 
 export const desktopBrowserTool = {
   name: "open_bot_browser",
-  description: "On a free desktop first use prepare_only to claim control and inspect a fresh screen. Then call without arguments to open or locate this bot's own persistent browser profile and return its exact window ID for get_window_state.",
+  description: "On a free desktop first use prepare_only to claim control and check fresh desktop state. Then call without arguments to open or locate this bot's own persistent browser profile and return its exact window ID for get_window_state.",
   inputSchema: { type: "object", properties: { prepare_only: { type: "boolean", description: "Claim and observe only. Does not launch or change the browser." } }, additionalProperties: false },
 };
 
@@ -16,7 +16,6 @@ export const verifyPageTool = {
 
 // XFCE's active window is independent of the window Cua inspected. Check both the XID and the process start time against PID reuse.
 const foregroundPage = String.raw`import os,sys,json,ctypes as c
-pid,start,xid=sys.argv[1:]
 os.environ.update(DISPLAY=':1',XAUTHORITY='/home/cua/.Xauthority')
 gtk=c.CDLL('libgtk-3.so.0')
 wnck=c.CDLL('libwnck-3.so.0')
@@ -26,8 +25,16 @@ wnck.wnck_screen_get_active_window.restype=c.c_void_p
 wnck.wnck_window_get_xid.restype=c.c_ulong
 wnck.wnck_window_get_name.restype=c.c_char_p
 screen=c.c_void_p(wnck.wnck_screen_get_default())
+if not screen: sys.exit(1)
 wnck.wnck_screen_force_update(screen)
 active=c.c_void_p(wnck.wnck_screen_get_active_window(screen))
+if len(sys.argv)==1:
+ wnck.wnck_screen_get_window_manager_name.restype=c.c_char_p
+ if not wnck.wnck_screen_get_window_manager_name(screen): sys.exit(1)
+ kind=wnck.wnck_window_get_window_type(active) if active else 1
+ print(json.dumps('desktop' if kind==1 else 'window' if kind==0 and wnck.wnck_window_get_pid(active)>0 else 'unknown'))
+ sys.exit(0)
+pid,start,xid=sys.argv[1:]
 title=''
 if active and wnck.wnck_window_get_xid(active)==int(xid) and wnck.wnck_window_get_pid(active)==int(pid) and not wnck.wnck_window_is_minimized(active):
  if open('/proc/'+pid+'/stat').read().rsplit(')',1)[1].split()[19]==start:
@@ -87,6 +94,14 @@ export function createSharedBrowser(input: {
   };
   return Object.assign(open, {
     info: () => opened && { browser, fallback, window: opened.window },
+    targets: (args: Record<string, unknown>) => !!opened && String(args.window_id) === String(opened.window) &&
+      (args.pid == null || String(args.pid) === String(opened.pid)),
+    async inspectDesktop() {
+      const args = ["exec", "-u", "cua", input.container, "/opt/venv/bin/python", "-I", "-c", foregroundPage];
+      const { stdout } = await run(vpsDockerArgs(input.alias, args), { timeoutMs: 4_000 });
+      const state: unknown = JSON.parse(stdout);
+      return state === "window" || state === "desktop" ? state : undefined;
+    },
     async checkForeground(title: string, matched?: (title: string) => void) {
       const window = opened;
       if (!window) return "inactive";

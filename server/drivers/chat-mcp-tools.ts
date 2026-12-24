@@ -1,3 +1,4 @@
+import { imageSafeText } from "../image-text.ts";
 // Per-turn MCP transport for the Chat Completions runtime: approval is the caller's, and only
 // registered, schema-validated calls arrive here.
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
@@ -279,7 +280,7 @@ function omitBlankDefaults(builtInBrowser: boolean, tool: string, args: unknown)
 
 /** Under `schemaProfile` the model reads each tool's schema fitted to its provider; calls are still checked against the full one. */
 export async function mountChatTools(integrations: SendTurnInput["integrations"], signal: AbortSignal, computerUse = false, toolScope?: ToolScope, callTimeoutMs: number = DEFAULT_CALL_MS,
-  schemaProfile?: ToolSchemaProfile, browserLookup = false): Promise<ChatToolSession> {
+  schemaProfile?: ToolSchemaProfile, browserLookup = false, optimization?: SendTurnInput["optimization"]): Promise<ChatToolSession> {
   const parsed = parseToolScope(toolScope);
   if (!parsed.ok) throw new Error(parsed.error);
   const scope = parsed.scope;
@@ -444,6 +445,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
     if (!object(args) || (!directory && !tool.schema(args))) throw new Error("Tool arguments do not match the advertised input schema; use its required fields and types");
     if (tool.searched && excluded(target(tool, args), inner)) throw new Error("Tool selection excludes this tool");
   };
+  const canRead = [...registered.values()].some(t => t.agents && t.name === "tool_result_read");
   const view = (name: string, args: Record<string, unknown>): ChatToolCallView => {
     const tool = registered.get(name);
     const runs = tool ? target(tool, args) : name;
@@ -459,8 +461,9 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
       if (callSignal.aborted) { await close(); throw aborted(); }
       const tool = registered.get(name)!;
       try {
-        const result = await tool.client.call("tools/call", { name: tool.name, arguments: args }, AbortSignal.any([signal, callSignal]), callTimeoutMs);
+        const raw = await tool.client.call("tools/call", { name: tool.name, arguments: args }, AbortSignal.any([signal, callSignal]), callTimeoutMs);
         if (signal.aborted || callSignal.aborted) throw aborted();
+        const result = optimization && object(raw) ? optimization.external(tool.server, tool.name, args, raw, canRead) : raw;
         if (!object(result) || !Array.isArray(result.content) || (result.isError !== undefined && typeof result.isError !== "boolean")) throw new Error("MCP tool returned an invalid result; execution outcome may be uncertain");
         observers.get(tool.server)?.returned({ name: tool.name, arguments: args }, result);
         const parts: string[] = [];
@@ -468,11 +471,14 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
         let unsupported = 0;
         for (const item of result.content) {
           if (!object(item) || typeof item.type !== "string" || (item.type === "text" && typeof item.text !== "string")) throw new Error("MCP tool returned invalid content; execution outcome may be uncertain");
-          if (item.type === "text") parts.push(item.text as string);
+          if (item.type === "text") parts.push(imageSafeText(item.text as string));
           else if (computerUse && item.type === "image") images.push(chatImage(item));
           else unsupported += 1;
         }
-        if (result.structuredContent !== undefined) parts.push(JSON.stringify(result.structuredContent));
+        if (result.structuredContent !== undefined) {
+          const structured = imageSafeText(JSON.stringify(result.structuredContent));
+          if (!parts.includes(structured)) parts.push(structured);
+        }
         if (unsupported) parts.unshift(`[${unsupported} unsupported MCP content item(s) omitted. The operation may have taken effect, but its full result cannot be represented; inspect its state before retrying.]`);
         return { text: boundedText(parts.join("\n") || (images.length ? "Screenshot captured." : "(empty result)")), ok: result.isError !== true && unsupported === 0,
           ...(images.length ? { images } : {}) };

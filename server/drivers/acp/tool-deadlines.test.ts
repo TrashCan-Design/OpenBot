@@ -19,10 +19,48 @@ describe("native file read deadlines", () => {
     }
     await vi.advanceTimersByTimeAsync(30005 - previous);
     expect(expired).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(51345 - 30005);
+    await vi.advanceTimersByTimeAsync(21346 + 180_000 - 1 - 30005);
     expect(expired).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    expect(expired).toHaveBeenCalledExactlyOnceWith(expect.not.stringMatching(/image|screenshot/i));
+    expect(expired).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("3 minutes"));
+    expect(expired).toHaveBeenCalledWith(expect.not.stringMatching(/image|screenshot/i));
+  });
+
+  it("allows a quiet report after two unresolved reads and a later successful tool", async () => {
+    vi.useFakeTimers();
+    const expired = vi.fn(), watch = new AcpToolDeadlines(antigravityToolDeadline, expired);
+    watch.update(read);
+    await vi.advanceTimersByTimeAsync(466);
+    watch.update({ ...read, toolCallId: "native-2" });
+    await vi.advanceTimersByTimeAsync(20_000 - 466);
+    watch.update({ sessionUpdate: "tool_call_update", toolCallId: "earlier", status: "completed" });
+    await vi.advanceTimersByTimeAsync(39_013 - 20_000);
+    watch.update({ sessionUpdate: "tool_call", kind: "execute", toolCallId: "last", status: "in_progress" });
+    await vi.advanceTimersByTimeAsync(981);
+    watch.update({ sessionUpdate: "tool_call_update", toolCallId: "last", status: "completed" });
+    await vi.advanceTimersByTimeAsync(30_006);
+    expect(expired).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(45_000);
+    watch.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Report" } });
+    watch.update({ sessionUpdate: "tool_call_update", toolCallId: "native-1", status: "failed" });
+    watch.update({ sessionUpdate: "tool_call_update", toolCallId: "native-2", status: "completed" });
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(expired).not.toHaveBeenCalled();
+  });
+
+  it("keeps the short timeout for a new stalled read after earlier progress", async () => {
+    vi.useFakeTimers();
+    const expired = vi.fn(), watch = new AcpToolDeadlines(antigravityToolDeadline, expired);
+    watch.update(read);
+    watch.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working" } });
+    await vi.advanceTimersByTimeAsync(10_000);
+    watch.update({ ...read, toolCallId: "native-2" });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(expired).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(expired).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("30 seconds"));
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(expired).toHaveBeenCalledTimes(1);
   });
 
   it("ignores duplicate starts, failures, thoughts and whitespace when judging a stalled read", async () => {
@@ -41,18 +79,20 @@ describe("native file read deadlines", () => {
     expect(expired).toHaveBeenCalledTimes(1);
   });
 
-  it("allows other results and reply text to arrive, then stops after 30 seconds without progress", async () => {
+  it("refreshes the longer deadline on reply text but still expires after three quiet minutes", async () => {
     vi.useFakeTimers();
     const expired = vi.fn(), watch = new AcpToolDeadlines(antigravityToolDeadline, expired);
     watch.update(read);
     await vi.advanceTimersByTimeAsync(25_000);
     watch.update({ sessionUpdate: "tool_call_update", toolCallId: "web", status: "completed" });
-    await vi.advanceTimersByTimeAsync(25_000);
+    await vi.advanceTimersByTimeAsync(175_000);
     watch.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Here are the results" } });
-    await vi.advanceTimersByTimeAsync(29_999);
+    await vi.advanceTimersByTimeAsync(179_999);
+    watch.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "waiting" } });
+    watch.update({ sessionUpdate: "tool_call_update", toolCallId: "other", status: "failed" });
     expect(expired).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    expect(expired).toHaveBeenCalledOnce();
+    expect(expired).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("3 minutes"));
   });
 
   it("keeps deadlines absolute when the provider has not opted into activity tracking", async () => {
@@ -89,14 +129,15 @@ describe("native file read deadlines", () => {
     expect(expired).toHaveBeenCalledTimes(1);
   });
 
-  it("closes every pending deadline when a turn is stopped or settled", async () => {
+  it("clears both extended and fresh deadlines when a turn is stopped or settled", async () => {
     vi.useFakeTimers();
     const expired = vi.fn(), watch = new AcpToolDeadlines(antigravityToolDeadline, expired);
     watch.update(read);
+    watch.update({ sessionUpdate: "tool_call_update", toolCallId: "web", status: "completed" });
     watch.update({ ...read, toolCallId: "native-2", title: "Running client_view_file" });
     watch.close();
     watch.update(read);
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(180_000);
     expect(expired).not.toHaveBeenCalled();
   });
 
