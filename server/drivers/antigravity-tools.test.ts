@@ -27,7 +27,7 @@ afterEach(async () => {
   for (const directory of scratch.splice(0)) await removeTempDir(directory);
 });
 
-async function fixture(mode: "cancel" | "ignore" | "complete" | "other" | "parallel" | "late") {
+async function fixture(mode: "cancel" | "ignore" | "complete" | "other" | "parallel" | "late" | "report") {
   ensureDirs();
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "omb-agy-tool-deadline-")));
   scratch.push(directory);
@@ -56,6 +56,18 @@ input.on('line', line => {
  else if(request.method==='session/prompt') {
   promptId=request.id;
   update({sessionUpdate:'tool_call',toolCallId:'native-1',title:mode==='other'?'Running run_command':'Running view_file',kind:mode==='other'?'execute':'read',status:'in_progress',rawInput:{absolute_path:${JSON.stringify(join(directory, "screenshot.png"))}}});
+  if(mode==='report') {
+   update({sessionUpdate:'tool_call',toolCallId:'native-2',title:'Running view_file',kind:'read',status:'in_progress'});
+   update({sessionUpdate:'tool_call',toolCallId:'clock',title:'Running run_command',kind:'execute',status:'in_progress'});
+   update({sessionUpdate:'tool_call_update',toolCallId:'clock',status:'completed'});
+   setTimeout(()=>{
+    update({sessionUpdate:'tool_call_update',toolCallId:'native-1',status:'failed'});
+    update({sessionUpdate:'tool_call_update',toolCallId:'native-2',status:'completed'});
+    update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'report'}});
+    finish('end_turn');
+   },850);
+   return;
+  }
   timer=setInterval(()=>update({sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'waiting'}}),20);
   if(mode==='late') {
    update({sessionUpdate:'tool_call_update',toolCallId:'native-1',status:'failed'});
@@ -119,13 +131,17 @@ describe("Antigravity native read cancellation over ACP stdio", () => {
     if (mode === "ignore") expect(children[0]!.exitCode !== null || children[0]!.signalCode !== null).toBe(true);
   }, hostTimeout(15_000));
 
-  it.each(["complete", "other", "parallel", "late"] as const)("lets a %s operation finish without cancellation", async mode => {
+  it.each(["complete", "other", "parallel", "late", "report"] as const)("lets a %s operation finish without cancellation", async mode => {
     const f = await fixture(mode);
     const { turnId } = await instance!.adapter.sendTurn({ threadId: "read", text: "read", cwd: f.directory, model: "fixture" });
     expect(await recorder!.until(event => event.type === "turn.completed" && event.turnId === turnId)).toMatchObject({ ok: true });
     expect(f.methods()).not.toContain("session/cancel");
     expect(recorder!.events.filter(event => event.type === "runtime.error")).toEqual([]);
-    if (mode === "parallel" || mode === "late") {
+    if (mode === "report") {
+      expect(f.methods().filter(method => method === "session/prompt")).toHaveLength(1);
+      expect(recorder!.events.filter(e => e.type === "item.completed" && e.itemType === "tool" && e.itemId === "native-2")).toMatchObject([{ ok: true }]);
+    }
+    if (mode === "parallel" || mode === "late" || mode === "report") {
       expect(recorder!.events.filter(e => e.type === "item.completed" && e.itemType === "tool" && e.itemId === "native-1")).toMatchObject([{ ok: false }]);
       expect(recorder!.events).toContainEqual(expect.objectContaining({ itemType: "assistant_text", text: "report" }));
     }

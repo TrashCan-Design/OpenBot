@@ -1,11 +1,20 @@
-export interface AcpToolDeadline {
+interface ToolTimeout {
   timeoutMs: number;
-  resetOnProgress?: boolean;
   message: string;
 }
 
+export interface AcpToolDeadline extends ToolTimeout {
+  afterProgress?: ToolTimeout;
+}
+
+interface ActiveDeadline {
+  timer: ReturnType<typeof setTimeout>;
+  afterProgress?: ToolTimeout;
+  progressed: boolean;
+}
+
 export class AcpToolDeadlines {
-  private readonly timers = new Map<string, { timer: ReturnType<typeof setTimeout>; resetOnProgress: boolean }>();
+  private readonly timers = new Map<string, ActiveDeadline>();
   private readonly pending = new Map<string, AcpToolDeadline>();
   private closed = false;
 
@@ -17,8 +26,26 @@ export class AcpToolDeadlines {
     this.expired = expired;
   }
 
+  private arm(limit: ToolTimeout) {
+    const timer = setTimeout(() => {
+      this.close();
+      this.expired(limit.message);
+    }, limit.timeoutMs);
+    timer.unref?.();
+    return timer;
+  }
+
   private progress() {
-    for (const { timer, resetOnProgress } of this.timers.values()) if (resetOnProgress) timer.refresh();
+    for (const active of this.timers.values()) {
+      if (!active.afterProgress) continue;
+      if (active.progressed) {
+        active.timer.refresh();
+      } else {
+        clearTimeout(active.timer);
+        active.timer = this.arm(active.afterProgress);
+        active.progressed = true;
+      }
+    }
   }
 
   update(update: Record<string, unknown>): void {
@@ -48,12 +75,7 @@ export class AcpToolDeadlines {
     const deadline = this.deadline(update) ?? this.pending.get(id);
     this.pending.delete(id);
     if (!deadline || !Number.isFinite(deadline.timeoutMs) || deadline.timeoutMs <= 0) return;
-    const timer = setTimeout(() => {
-      this.close();
-      this.expired(deadline.message);
-    }, deadline.timeoutMs);
-    timer.unref?.();
-    this.timers.set(id, { timer, resetOnProgress: deadline.resetOnProgress === true });
+    this.timers.set(id, { timer: this.arm(deadline), afterProgress: deadline.afterProgress, progressed: false });
   }
 
   close(): void {

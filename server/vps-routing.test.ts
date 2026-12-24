@@ -113,10 +113,12 @@ if [ -f "$FAKE_DOCKER_DIR/hold" ]; then
 fi
 case "$*" in
   *" exec -u cua "*" -I -c "*"wnck_screen_get_active_window"*)
-    if [ -f "$FAKE_DOCKER_DIR/blank-browser" ]; then echo '"about:blank - qutebrowser"'
+    if [ -f "$FAKE_DOCKER_DIR/text-browser" ]; then
+      case "$*" in *" 325 123 284") echo '"Academics - Navrachana University - qutebrowser"' ;; *) echo '"desktop"' ;; esac
+    elif [ -f "$FAKE_DOCKER_DIR/blank-browser" ]; then echo '"about:blank - qutebrowser"'
     else echo '"Academics - Navrachana University — Mozilla Firefox"'; fi ;;
   *" exec -u cua "*" -I -c "*" qutebrowser "*)
-    if [ -f "$FAKE_DOCKER_DIR/blank-browser" ]; then echo '{"pid":325,"start":"123","window":284,"profileDevice":1,"profileInode":2}'
+    if [ -f "$FAKE_DOCKER_DIR/blank-browser" ] || [ -f "$FAKE_DOCKER_DIR/text-browser" ]; then echo '{"pid":325,"start":"123","window":284,"profileDevice":1,"profileInode":2}'
     else echo '{"failed":true}'; fi ;;
   *" exec -u cua "*" -I -c "*" firefox "*) echo '{"pid":325,"start":"123","window":284,"profileDevice":1,"profileInode":2}' ;;
   *" run "*) rm -f "$FAKE_DOCKER_DIR/container-missing" ;;
@@ -229,11 +231,17 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (frame.id === undefined) continue;
   let result = {};
   if (frame.method === "initialize") result = { protocolVersion: "2024-11-05", capabilities: { tools: {} } };
-  if (frame.method === "tools/list") result = { tools: ["get_desktop_state", "click", "get_window_state"].map(name => ({ name, inputSchema: { type: "object", properties: name === "get_window_state" ? { window_id: { type: "integer" } } : {}, additionalProperties: false } })) };
+  if (frame.method === "tools/list") result = { tools: ["get_desktop_state", "click", "get_window_state"].map(name => ({ name, inputSchema: { type: "object", properties: name === "get_window_state" ? { window_id: { type: "integer" }, pid: { type: "integer" }, include_screenshot: { type: "boolean" } } : {}, additionalProperties: false } })) };
   if (frame.method === "tools/call") {
     appendFileSync(process.env.FAKE_DOCKER_LOG, "cua-tool:" + frame.params.name + "\\n");
     if (frame.params.name === "click" && existsSync(process.env.FAKE_DOCKER_DIR + "/lose-click")) process.exit(1);
     result = frame.params.name === "get_desktop_state" ? { content: [{ type: "image", mimeType: "image/png", data: readFileSync(process.env.FAKE_DOCKER_DIR + "/screenshot.b64", "utf8").trim() }] } : { content: [] };
+    if (frame.params.name === "get_window_state") {
+      const { window_id, include_screenshot } = frame.params.arguments;
+      const title = existsSync(process.env.FAKE_DOCKER_DIR + "/blank-browser") ? "about:blank" : "Academics - Navrachana University";
+      result = { content: [{ type: "text", text: title }], structuredContent: { window_id, pid: 325, window_title: title } };
+      if (include_screenshot !== false) result.content.push({ type: "image", mimeType: "image/png", data: readFileSync(process.env.FAKE_DOCKER_DIR + "/screenshot.b64", "utf8").trim() });
+    }
   }
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result }) + "\\n");
 }
@@ -386,7 +394,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     const dump = `${acpDump}.mcp.json`;
     const mixed = "Open Navrachana website and find out which courses they offer";
     const control = (action: string) => api("POST", `${base}/computer/control`, { action, controlLeaseId: "occupied-person-lease-1234" });
-    const turn = async (text: string, mode: "none" | "verified" | "busy" | "guest" | "blank") => {
+    const turn = async (text: string, mode: "none" | "verified" | "busy" | "guest" | "blank" | "text") => {
       for (const file of [gateFile, dump]) rmSync(file, { force: true });
       const threadId = (await api("POST", `${base}/tasks`, { title: mode })).body.task.threadId;
       let connection: ChatMcpClient | undefined;
@@ -427,6 +435,16 @@ for await (const line of createInterface({ input: process.stdin })) {
             expect(await verify()).toMatchObject({ content: [{ text: expect.stringContaining("No website was verified") }] });
           }
         }
+        if (mode === "text") {
+          expect(await call("open_bot_browser", { prepare_only: true })).toMatchObject({ content: [{ text: expect.stringContaining("No screenshot taken") }] });
+          expect(await call("open_bot_browser")).toMatchObject({ content: [{ text: expect.stringContaining("qutebrowser window_id 284") }] });
+          expect(await call("get_window_state", { window_id: 284, pid: 325 })).toMatchObject({ content: [{ type: "text", text: expect.stringContaining("Academics") }] });
+          expect(await call("verify_visible_page", { title: "Academics" })).toMatchObject({ content: [{ text: expect.stringContaining("Confirmed") }] });
+          const status = await call("get_shared_desktop_status", { include_diagnostics: true }) as { content: { text: string }[] };
+          expect(JSON.parse(status.content[0]!.text.split("Shared desktop observations: ")[1]!)).toMatchObject({
+            preparations: 1, desktopReads: 0, windowReads: 1, captured: 0, requested: 0, imagesReturned: 0, foregroundConfirmed: 1,
+          });
+        }
         if (mode === "verified") {
           expect(await call("get_shared_desktop_status")).toMatchObject({ content: [{ text: expect.stringContaining("open_bot_browser") }] });
           expect(await call("open_bot_browser", { prepare_only: true })).toMatchObject({ content: expect.arrayContaining([expect.objectContaining({ type: "image" })]) });
@@ -464,6 +482,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       expect(await turn("Open bot browser", "blank")).not.toContain("**OpenBot could not confirm");
       expect(await turn(mixed, "blank")).toContain("**OpenBot could not confirm");
     } finally { rmSync(blank, { force: true }); }
+    const textBrowser = join(dirname(dockerLog), "text-browser");
+    writeFileSync(textBrowser, "");
+    try { expect(await turn(mixed, "text")).not.toContain("**OpenBot could not confirm"); }
+    finally { rmSync(textBrowser, { force: true }); }
     expect(await turn(mixed, "verified")).not.toContain("**OpenBot could not confirm");
     expect(await turn(mixed + "\nExecute all tests. Report PASS, PARTIAL, FAIL or BLOCKED.\n01 EASY | VISIBLE | example.org\n02 HARD | BACKGROUND | example.net", "verified")).toContain("Missing or unrun tests: 01, 02");
     expect((await control("take")).body).toMatchObject({ owned: true });

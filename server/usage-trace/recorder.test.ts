@@ -33,6 +33,21 @@ const completed = (thread: string, turn: string, ms: number, ok = true, extra: R
   event(thread, turn, ms, { type: "turn.completed", ok, usage: { input: 900, output: 60, cachedInput: 400 }, ...extra });
 
 describe("trace recorder", () => {
+  it("preserves two metered passes inside one step without billing the resumed prefix again", () => {
+    const recorder = createTraceRecorder({ dataDir: dataDir(), now: () => T0 + 200 });
+    recorder.observe(started("bot", "turn", 0, "codex"));
+    recorder.observe(usage("bot", "turn", 100, {
+      baseline: { input: 100, output: 10, cachedInput: 0, reasoning: 1 },
+      input: 128154, cachedInput: 127967, output: 128, reasoning: 43, contextTokens: 128054,
+    }, "codex"));
+    recorder.observe(usage("bot", "turn", 200, {
+      input: 256417, cachedInput: 256018, output: 189, reasoning: 74, contextTokens: 128263,
+    }, "codex"));
+    expect(recorder.liveTurns()[0]?.spans[0]).toMatchObject({ samples: [
+      { input: 128054, uncachedInput: 87, output: 118, reasoning: 42 },
+      { input: 128263, uncachedInput: 212, output: 61, reasoning: 31, growth: 209 },
+    ] });
+  });
   it("times each AI step and tool from the engine's own events and hands the turn to its usage row", async () => {
     const dir = dataDir();
     const recorder = createTraceRecorder({ dataDir: dir });
@@ -54,6 +69,8 @@ describe("trace recorder", () => {
     const spans = (await readSpans(dir, daysBetween(T0, T0 + 10_000), new Set(["chief:t1"]))).get("chief:t1")!;
     const steps = spans.filter((span) => span.kind === "step");
     expect(steps.map((step) => [step.startedAt - T0, step.endedAt! - T0])).toEqual([[0, 2_100], [7_500, 9_500]]);
+    expect(steps[0]?.samples).toMatchObject([{ kind: "call", uncachedInput: 100, output: 40 }]);
+    expect(steps[1]?.samples).toMatchObject([{ kind: "call", growth: 80 }]);
     expect(steps[0]).toMatchObject({ tokens: { input: 500, cachedInput: 400, output: 40, cacheWrite: 20 } });
     expect(spans.find((span) => span.kind === "tool")).toMatchObject({
       name: "WebSearch", detail: "pricing pages", startedAt: T0 + 2_100, endedAt: T0 + 7_500, status: "ok", timedBy: "engine",

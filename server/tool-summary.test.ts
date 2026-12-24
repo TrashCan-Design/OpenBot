@@ -112,6 +112,7 @@ describe("previewIsPartial", () => {
     cycle.self = cycle;
     const partial = [
       toolDetailPreview({ command: "curl x", password: "short" }),
+      toolDetailPreview("before iVBORw0KGgo" + "A".repeat(2_000) + " after"),
       toolDetailPreview({ result: [{ type: "image", data: "private-base64" }] }),
       toolDetailPreview("x".repeat(256_001)),
       toolDetailPreview(cycle),

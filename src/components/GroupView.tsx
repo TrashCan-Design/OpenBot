@@ -984,7 +984,8 @@ export function GroupView({ group }: { group: Group }) {
     transcriptKey,
     following,
     windowedMessages,
-    hiddenCount,
+    hasEarlier,
+    showEarlier,
     laterCount,
     olderPending,
     showLater,
@@ -1132,8 +1133,12 @@ export function GroupView({ group }: { group: Group }) {
               <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-accent border-t-transparent" />
               <span>{t("chat.loadingEarlier")}</span>
             </div>
-          ) : hiddenCount > 0 || group.hasMore ? (
-            <div ref={topSentinelRef} className="h-2 w-full pointer-events-none" aria-hidden="true" />
+          ) : hasEarlier ? (
+            <div ref={topSentinelRef} className="flex justify-center">
+              <button type="button" className="ui-pill" onClick={showEarlier}>
+                {t("chat.loadEarlier")}
+              </button>
+            </div>
           ) : null}
           <Transcript
             group={group}

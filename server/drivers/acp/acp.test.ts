@@ -504,10 +504,11 @@ describe("ACP turns (fake CLI)", () => {
     await create();
     const threadId = `t-acp-${name}-` + randomUUID();
     const usage = (...used: number[]) => writeFileSync(usageFile, JSON.stringify(used));
-    const send = async (text: string, ok = true) => {
+    const send = async (text: string, ok = true, resumeCursor?: string) => {
       const { turnId } = await instance.adapter.sendTurn({
         threadId,
         text,
+        resumeCursor,
         system: FULL,
         systemStable: "Standing rules.",
         systemVolatile: "Memory: likes quiet hours.",
@@ -573,7 +574,7 @@ describe("ACP turns (fake CLI)", () => {
     expect(await send("turn 2", false)).toBe("turn 2");
     unlinkSync(failureFile);
     usage();
-    expect(await send("turn 3")).toBe(used < 60000 ? FULL + "\n\nturn 3" : "turn 3");
+    expect(await send("turn 3", true, "fake-acp-session")).toBe(used < 60000 ? FULL + "\n\nturn 3" : "turn 3");
     expect(await send("turn 4")).toBe("turn 4");
   });
 
@@ -594,7 +595,18 @@ describe("ACP turns (fake CLI)", () => {
       promptSplitFingerprints("Standing rules.", "Memory: likes quiet hours."),
     );
     usage(50000);
-    expect(await send("turn 1")).toBe("turn 1");
+    expect(await send("turn 1", true, "fake-acp-session")).toBe("turn 1");
+    expect(await send("turn 2")).toBe("turn 2");
+  });
+
+  it("delivers full instructions when session/new recycles an old session ID", async () => {
+    const { threadId, send } = await usageThread("recycled-session-id");
+    writePromptSplitReceipt(
+      "grokAgent",
+      JSON.stringify([threadId, "fake-acp-session"]),
+      promptSplitFingerprints("Standing rules.", "Memory: likes quiet hours."),
+    );
+    expect(await send("turn 1")).toBe(FULL + "\n\nturn 1");
     expect(await send("turn 2")).toBe("turn 2");
   });
 

@@ -118,3 +118,11 @@ Compared upstream `579b3ffa54` with OpenBot `ee561e824`. The 60 commits since
 Windows cleanup for interrupted Codex workers. None changes the Antigravity
 read cancellation test or the control-plane cleanup sweep. No upstream patch
 applied to these failures.
+
+## 2026-12-24
+
+Compared milind-soni/OpenMausBot at `692cf55a94c80be86fa7ce01fcf1360fa0b21739`
+with this fork at `6fd06d8e8`. The 0.1.156 release is reserved for this
+fork's optimizations. Defer all upstream ports, including context sizing and
+image changes, to the next release review. Recheck applicability against the
+shared VPS gateway and local provider integrations before porting.

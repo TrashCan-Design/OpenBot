@@ -16,9 +16,14 @@ Shared-mode MCP actions are dispatched and acknowledged by the local server.
 Dropped read connections are recreated on the next request. An interrupted write
 is never replayed: it remains journaled and blocks subsequent writes across app
 restarts until its real reply arrives or explicit recovery verifies a stop/start
-of the same container. After acquiring control, the bot must successfully read
-an empty-argument `get_desktop_state` before acting; `get_window_state` does not
-authorize writes. Per-bot mode keeps its existing transport behavior.
+of the same container. General desktop input requires a fresh empty-argument
+`get_desktop_state` after acquiring control. On a supported desktop,
+`open_bot_browser` with `prepare_only: true` can use window-manager state for
+the assigned browser alone. Inspect its window before input and request a
+fresh window image before using coordinates. A handover checkpoint or
+unreliable desktop state requires visual preparation. A preview or
+`get_window_state` alone never authorizes desktop control. See
+[browser observations](browser-observations.md) for the separate counters.
 
 Verification in an isolated fixture:
 

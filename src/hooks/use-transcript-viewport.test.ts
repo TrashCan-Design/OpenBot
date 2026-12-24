@@ -248,6 +248,48 @@ describe("transcript viewport", () => {
     expect(view.current.windowedMessages[0]?.id).toBe("m1180");
   });
 
+  it("reveals the prompt on returning to a thread whose tool rows leave no scrollbar", () => {
+    const view = mount();
+    const messages: Row[] = [{ id: "ask", role: "user" }, ...rows(132), { id: "reply", role: "bot" }];
+    scroller.clientHeight = 120 * ROW;
+    view.rerender({ ownerId: "lead", threadId: "long", messages });
+    expect(view.current.windowedMessages[0]?.id).toBe("ask");
+    expect(view.current.following).toBe(true);
+    expect(scroller.scrollTop).toBe(scroller.bottom);
+    scroller.clientHeight = 400;
+    view.rerender({ ownerId: "other", threadId: "other", messages: rows(300) });
+    expect(view.current.windowedMessages).toHaveLength(120);
+  });
+
+  it("automatically fills at most one extra local window and never fetches on mount", () => {
+    scroller.clientHeight = 500 * ROW;
+    const view = mount({ messages: rows(400), hasMore: true });
+    expect(view.current.windowedMessages).toHaveLength(240);
+    expect(view.current.following).toBe(true);
+    expect(dispatched).toEqual([]);
+    view.act(() => view.current.scrollHandlers.onWheel({ deltaY: -40 } as never));
+    expect(view.current.hiddenCount).toBe(40);
+    expect(dispatched).toEqual([]);
+  });
+
+  it.each(["wheel", "touch", "PageUp"])("loads one earlier page via %s without a scrollbar", (gesture) => {
+    const view = mount({ messages: rows(3), hasMore: true });
+    view.act(() => press("ArrowUp", new HTMLTextAreaElement()));
+    expect(dispatched).toEqual([]);
+    view.act(() => {
+      const handlers = view.current.scrollHandlers;
+      if (gesture === "wheel") handlers.onWheel({ deltaY: -40 } as never);
+      else if (gesture === "touch") {
+        handlers.onTouchStart({ touches: [{ clientY: 100 }] } as never);
+        handlers.onTouchMove({ touches: [{ clientY: 120 }] } as never);
+      } else press(gesture);
+    });
+    expect(dispatched).toEqual([{ type: "loadOlderMessages", threadId: "thread" }]);
+    expect(view.current.following).toBe(false);
+    view.act(() => view.current.scrollHandlers.onWheel({ deltaY: -40 } as never));
+    expect(dispatched).toHaveLength(1);
+  });
+
   it("keeps the window bounded while the reader follows new rows", () => {
     const view = mount({ messages: rows(300) });
     for (let total = 301; total <= 900; total++) {
@@ -378,9 +420,9 @@ describe("transcript viewport", () => {
   });
 
   it("keeps the reader's row in place when an older page arrives from the server", () => {
-    const view = mount({ messages: rows(50, 100) });
+    const view = mount({ messages: rows(50, 100), hasMore: true });
     scroller.scrollTop = 300;
-    view.act(() => view.current.loadOlder());
+    view.act(() => view.current.showEarlier());
     expect(dispatched).toEqual([{ type: "loadOlderMessages", threadId: "thread" }]);
     expect(view.current.following).toBe(false);
 
@@ -395,9 +437,9 @@ describe("transcript viewport", () => {
   });
 
   it("drops a height capture taken in the thread the reader left", () => {
-    const view = mount({ messages: rows(50, 100) });
+    const view = mount({ messages: rows(50, 100), hasMore: true });
     scroller.scrollTop = 300;
-    view.act(() => view.current.loadOlder());
+    view.act(() => view.current.showEarlier());
     view.rerender({ threadId: "other", messages: rows(80, 500) });
     expect(view.current.following).toBe(true);
     expect(scroller.scrollTop).toBe(scroller.bottom);
@@ -405,9 +447,9 @@ describe("transcript viewport", () => {
   });
 
   it("drops the capture on a switch even when the next thread opens on the same first row", () => {
-    const view = mount({ messages: rows(50, 100) });
+    const view = mount({ messages: rows(50, 100), hasMore: true });
     scroller.scrollTop = 300;
-    view.act(() => view.current.loadOlder());
+    view.act(() => view.current.showEarlier());
     view.rerender({ threadId: "other" });
     expect(scroller.scrollTop).toBe(scroller.bottom);
     expect(view.current.following).toBe(true);

@@ -1,3 +1,4 @@
+import { contextDelivery, validSections, type SectionReceipt } from "../prompt-delivery.ts";
 // The stable/volatile system-prompt split: the stable half stays byte-identical for a provider's
 // cached prefix; a changed volatile half rides inside the turn that changed it.
 import { createHash } from "node:crypto";
@@ -40,6 +41,7 @@ export function withContextNote(note: string, text: string): string {
 }
 
 export interface PromptSplitReceipt {
+  sections?: SectionReceipt;
   stable: string;
   volatile: string;
   turnsSinceFull?: number;
@@ -62,11 +64,12 @@ export function readPromptSplitReceipt(scope: string, key: string): PromptSplitR
   try {
     const raw = JSON.parse(readFileSync(receiptPath(scope, key), "utf8")) as unknown;
     if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-      const record = raw as { stable?: unknown; volatile?: unknown; turnsSinceFull?: unknown; lastUsed?: unknown; peakUsed?: unknown };
+      const record = raw as { sections?: unknown; stable?: unknown; volatile?: unknown; turnsSinceFull?: unknown; lastUsed?: unknown; peakUsed?: unknown };
       if (typeof record.stable === "string" && typeof record.volatile === "string") {
         return {
           stable: record.stable,
           volatile: record.volatile,
+          ...(validSections(record.sections) ? { sections: record.sections } : {}),
           ...(typeof record.turnsSinceFull === "number" ? { turnsSinceFull: record.turnsSinceFull } : {}),
           ...(typeof record.lastUsed === "number" && record.lastUsed > 0 ? { lastUsed: record.lastUsed } : {}),
           ...(typeof record.peakUsed === "number" && record.peakUsed > 0 ? { peakUsed: record.peakUsed } : {}),
@@ -97,28 +100,33 @@ export function splitSessionPrompt(
   text: string,
   perTurnVolatile = false,
   reAnchorAfterTurns = 0,
+  optimization?: SendTurnInput["optimization"],
 ): { text: string; receipt: PromptSplitReceipt } {
   const fingerprints = promptSplitFingerprints(stable, volatile);
   const turnsSinceFull = typeof previous?.turnsSinceFull === "number" ? previous.turnsSinceFull : 0;
   const reAnchor = reAnchorAfterTurns > 0 && previous !== null && turnsSinceFull >= reAnchorAfterTurns;
-  if (previous === null || previous.stable !== fingerprints.stable || reAnchor) {
-    return { text: fullSystem ? fullSystem + "\n\n" + text : text, receipt: { ...fingerprints, turnsSinceFull: 0 } };
+  const full = previous === null || previous.stable !== fingerprints.stable || reAnchor;
+  if (optimization) optimization.delivery.stable = full ? "full" : "unchanged";
+  const { receipt, patch } = contextDelivery(optimization, volatile, previous?.sections,
+    full || perTurnVolatile || previous?.volatile !== fingerprints.volatile, full || perTurnVolatile);
+  if (full) {
+    return { text: fullSystem ? fullSystem + "\n\n" + text : text, receipt: { ...fingerprints, ...receipt, turnsSinceFull: 0 } };
   }
   const note = previous.volatile === fingerprints.volatile && !perTurnVolatile
     ? ""
-    : volatileContextNote(volatile, previous.volatile !== EMPTY_FINGERPRINT);
-  return { text: withContextNote(note, text), receipt: { ...fingerprints, turnsSinceFull: turnsSinceFull + 1 } };
+    : patch ?? volatileContextNote(volatile, previous.volatile !== EMPTY_FINGERPRINT);
+  return { text: withContextNote(note, text), receipt: { ...fingerprints, ...receipt, turnsSinceFull: turnsSinceFull + 1 } };
 }
 
 /** The volatile half as a reminder in a Claude turn, by the CLI's own out-of-band convention: on a
  * live session when it changed, and in a new process's first message (`launch`), so the launched
  * system prompt is the stable half alone and a relaunch keeps a prefix the provider already cached. */
-export function withVolatileNote(text: string, volatile: string, launch = false): string {
+export function withVolatileNote(text: string, volatile: string, launch = false, patch?: string): string {
   const body = !volatile.trim()
     ? "The notes that were in your instructions when this session started have been cleared."
     : launch
       ? `This part of your instructions changes from turn to turn, so it arrives here instead of in the system prompt. It replaces any earlier copy:\n\n${volatile.trim()}`
       : `This part of your instructions changed since this session started. It replaces the earlier copy:\n\n${volatile.trim()}`;
-  const note = `<system-reminder>\n${body}\n</system-reminder>`;
+  const note = `<system-reminder>\n${patch ?? body}\n</system-reminder>`;
   return text ? `${note}\n\n${text}` : note;
 }

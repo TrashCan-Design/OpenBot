@@ -10,7 +10,7 @@ type Tool = { name: string; site?: string; test: boolean };
 const MAX_ROUNDS = 2;
 const resume = /^(?:please )?(?:continue|resume)(?: (?:the )?(?:(?:remaining|unfinished|missing) )?(?:work|tasks|checks|tests|diagnostic|objectives))?[.!]*$/i;
 const testCommand = /^(?:(?:pnpm|npm|yarn|bun) (?:run )?test|(?:(?:pnpm exec|npx|bunx|yarn) )?(?:vitest|jest|playwright test|mocha)|(?:python[\d.]* -m )?(?:pytest|unittest)|(?:cargo|go|dotnet) test|node --test)(?:\s|$|:)/i;
-const reading = /^(?:read|read_file|view_file|read_url_content|webfetch|web_fetch|web_search|websearch|search_web|search|grep|glob|list_files|browser_(?:navigate|snapshot|wait_for|tabs|take_screenshot)|agent_browser_(?:open|read|snapshot)|get_(?:shared_desktop_status|desktop_state|window_state)|list_windows|verify_visible_page)$/;
+const reading = /^(?:read|read_file|(?:(?:mcp__)?agents(?:__|[.:/]))?tool_result_read|view_file|read_url_content|webfetch|web_fetch|web_search|websearch|search_web|search|grep|glob|list_files|browser_(?:navigate|snapshot|wait_for|tabs|take_screenshot)|agent_browser_(?:open|read|snapshot)|get_(?:shared_desktop_status|desktop_state|window_state)|list_windows|verify_visible_page)$/;
 const navigation = /^(?:open_bot_browser|bring_to_front|press_key|type_text|hotkey|click|scroll|browser_(?:click|press_key|type|evaluate|select_option|fill_form))$/;
 const blocked = /\b(?:captcha|needs? input|awaiting (?:approval|permission|your)|waiting for (?:you|approval|permission)|please (?:approve|confirm|sign in|log in)|(?:need|require) (?:your |an? )?(?:approval|permission|confirmation|password|input)|access denied|rate limit(?:ed)?|quota exceeded|recovery required|you (?:took|have) control|cannot proceed|can['’]t proceed|unable to continue|outcome (?:is )?unknown)\b/i;
 

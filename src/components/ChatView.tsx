@@ -874,7 +874,8 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
     transcriptKey,
     following,
     windowedMessages,
-    hiddenCount,
+    hasEarlier,
+    showEarlier,
     laterCount,
     olderPending,
     showLater,
@@ -1184,8 +1185,12 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
               <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-accent border-t-transparent" />
               <span>{t("chat.loadingEarlier")}</span>
             </div>
-          ) : hiddenCount > 0 || bot.hasMore ? (
-            <div ref={topSentinelRef} className="h-2 w-full pointer-events-none" aria-hidden="true" />
+          ) : hasEarlier ? (
+            <div ref={topSentinelRef} className="flex justify-center">
+              <button type="button" className="ui-pill" onClick={showEarlier}>
+                {t("chat.loadEarlier")}
+              </button>
+            </div>
           ) : null}
           {windowedMessages.length === 0 && !bot.busy && <EmptyChat bot={bot} />}
           <ChatRowsContext.Provider value={rows}>

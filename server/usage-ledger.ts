@@ -28,6 +28,7 @@ export interface UsageRow {
   input: number;
   output: number;
   cachedInput?: number;
+  optimization?: ReturnType<import("./turn-optimization.ts").TurnOptimization["usage"]>["optimization"];
   promptBytes?: { stable: number; volatile: number };
   costUsd: number | null;
   costSource?: CostSource;

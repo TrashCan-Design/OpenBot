@@ -59,19 +59,20 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
     key: string;
     start: number;
     end: number | null;
+    prefilled?: boolean;
   }>(() => ({
     key: transcriptKey,
     start: tailStart,
     end: null,
   }));
   const switched = transcriptWindow.key !== transcriptKey;
-  const nextStart = switched
-    ? tailStart
-    : follow && transcriptWindow.end === null
-      ? followWindowStart(messages, transcriptWindow.start)
-      : transcriptWindow.start;
-  if (switched || nextStart !== transcriptWindow.start) {
-    setTranscriptWindow({ key: transcriptKey, start: nextStart, end: null });
+  if (switched) {
+    setTranscriptWindow({ key: transcriptKey, start: tailStart, end: null });
+  } else if (follow && transcriptWindow.end === null) {
+    const start = transcriptWindow.prefilled
+      ? expandWindowStart(tailStart)
+      : followWindowStart(messages, transcriptWindow.start);
+    if (start !== transcriptWindow.start) setTranscriptWindow({ ...transcriptWindow, start });
   }
   const {
     visible: windowedMessages,
@@ -83,6 +84,14 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
     () => resolveTranscriptWindow(messages, transcriptWindow.start, TRANSCRIPT_WINDOW_SIZE, transcriptWindow.end),
     [messages, transcriptWindow.start, transcriptWindow.end],
   );
+
+  const canPrefill = transcriptShown && follow && transcriptWindow.end === null && !transcriptWindow.prefilled && hiddenCount > 0;
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (canPrefill && el && el.clientHeight > 0 && el.scrollHeight <= el.clientHeight) {
+      setTranscriptWindow((w) => ({ ...w, prefilled: true }));
+    }
+  }, [canPrefill, transcriptKey]);
 
   const setBottomFollow = useCallback((next: boolean) => {
     followRef.current = next;
@@ -112,16 +121,12 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
     el.scrollTo({ top: el.scrollHeight });
     previousScrollTop.current = el.scrollTop;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- pinOn is the caller's dependency list
-  }, [transcriptKey, messages.length, ...pinOn]);
+  }, [transcriptKey, messages.length, transcriptWindow.prefilled, ...pinOn]);
 
   // Shift scrollTop by the growth after commit (scroll anchoring is off here); a switch drops the capture.
   const preExpandHeight = useRef<{ key: string; height: number } | null>(null);
   const expandingRef = useRef(false);
 
-  const holdRowForPrepend = () => {
-    preExpandHeight.current = scrollRef.current ? { key: transcriptKey, height: scrollRef.current.scrollHeight } : null;
-    setBottomFollow(false);
-  };
   const oldestId = messages[0]?.id;
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -140,39 +145,30 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
     expandingRef.current = false;
   }, [transcriptWindow.start, oldestId, transcriptKey]);
 
-  const showEarlier = () => {
-    holdRowForPrepend();
-    const start = expandWindowStart(startIndex);
-    setTranscriptWindow((w) => ({ ...w, start }));
-  };
   const showLater = () => {
     setBottomFollow(false);
     const nextEnd = Math.min(messages.length, endIndex + TRANSCRIPT_WINDOW_SIZE);
     setTranscriptWindow((w) => ({ ...w, end: nextEnd >= messages.length ? null : nextEnd }));
   };
   const olderPending = Boolean(state.loadingOlder[threadId]);
-  const loadOlder = () => {
-    holdRowForPrepend();
-    dispatch({ type: "loadOlderMessages", threadId });
-  };
+  const hasEarlier = hiddenCount > 0 || hasMore;
 
   useEffect(() => {
     if (!olderPending) expandingRef.current = false;
   }, [olderPending]);
 
-  const triggerAutoEarlier = useCallback(() => {
-    if (expandingRef.current) return;
+  const showEarlier = useCallback(() => {
+    if (expandingRef.current || olderPending || !hasEarlier) return;
+    expandingRef.current = true;
+    preExpandHeight.current = scrollRef.current ? { key: transcriptKey, height: scrollRef.current.scrollHeight } : null;
+    setBottomFollow(false);
     if (hiddenCount > 0) {
-      expandingRef.current = true;
-      holdRowForPrepend();
       const start = expandWindowStart(startIndex);
       setTranscriptWindow((w) => ({ ...w, start }));
-    } else if (hasMore && !olderPending) {
-      expandingRef.current = true;
-      holdRowForPrepend();
+    } else {
       dispatch({ type: "loadOlderMessages", threadId });
     }
-  }, [hiddenCount, startIndex, hasMore, olderPending, threadId, dispatch, transcriptKey]);
+  }, [hiddenCount, startIndex, hasEarlier, olderPending, threadId, dispatch, transcriptKey, setBottomFollow]);
 
   useEffect(() => {
     const sentinel = topSentinelRef.current;
@@ -181,29 +177,30 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
     const observer = new IntersectionObserver(
       (entries) => {
         const entry = entries[0];
-        if (entry?.isIntersecting && !followRef.current) {
-          triggerAutoEarlier();
+        if (entry?.isIntersecting && !followRef.current && root.scrollHeight > root.clientHeight) {
+          showEarlier();
         }
       },
       { root, rootMargin: "250px 0px 0px 0px" },
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [triggerAutoEarlier]);
+  }, [showEarlier]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const typing = e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement;
       const ownKeys = typeof (e.target as Element | null)?.closest === "function" &&
         Boolean((e.target as Element).closest(WIDGETS_WITH_OWN_ARROW_KEYS));
-      if (ownKeys || !canScroll()) return;
+      if (ownKeys || !transcriptShown) return;
       if (e.key === "PageUp" || ((e.key === "Home" || e.key === "ArrowUp") && !typing)) {
-        setBottomFollow(false);
+        if (canScroll()) setBottomFollow(false);
+        else if (!typing) showEarlier();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [setBottomFollow]);
+  }, [setBottomFollow, showEarlier, transcriptShown]);
 
   const canScroll = () => {
     const el = scrollRef.current;
@@ -221,6 +218,13 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
     });
   };
 
+  const scrollEarlier = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (canScroll()) setBottomFollow(false);
+    if (el.scrollTop <= AUTO_EXPAND_TOP_THRESHOLD) showEarlier();
+  };
+
   const scrollHandlers = {
     onPointerDown: (e: PointerEvent<HTMLDivElement>) => {
       // Grabbing the scrollbar is a scroll gesture: its lane lies past clientWidth.
@@ -228,12 +232,8 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
       if (el && e.target === el && e.nativeEvent.offsetX >= el.clientWidth) setBottomFollow(false);
     },
     onWheel: (e: WheelEvent<HTMLDivElement>) => {
-      if (e.deltaY < 0 && canScroll()) {
-        setBottomFollow(false);
-        const el = scrollRef.current;
-        if (el && el.scrollTop <= AUTO_EXPAND_TOP_THRESHOLD) {
-          triggerAutoEarlier();
-        }
+      if (e.deltaY < 0) {
+        scrollEarlier();
       } else if (atEnd()) {
         setBottomFollow(true);
       }
@@ -243,12 +243,8 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
     },
     onTouchMove: (e: TouchEvent<HTMLDivElement>) => {
       const y = e.touches[0]?.clientY ?? 0;
-      if (y > touchY.current + 4 && canScroll()) {
-        setBottomFollow(false);
-        const el = scrollRef.current;
-        if (el && el.scrollTop <= AUTO_EXPAND_TOP_THRESHOLD) {
-          triggerAutoEarlier();
-        }
+      if (y > touchY.current + 4) {
+        scrollEarlier();
       } else if (atEnd()) {
         setBottomFollow(true);
       }
@@ -267,7 +263,7 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
       if (resume) {
         setBottomFollow(true);
       } else if (!followRef.current && scrollTop <= AUTO_EXPAND_TOP_THRESHOLD) {
-        triggerAutoEarlier();
+        showEarlier();
       }
     },
   };
@@ -282,10 +278,9 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
     hiddenCount,
     laterCount,
     olderPending,
-    hasEarlier: hiddenCount > 0 || Boolean(hasMore),
+    hasEarlier,
     showEarlier,
     showLater,
-    loadOlder,
     jumpToLatest,
     scrollHandlers,
   };

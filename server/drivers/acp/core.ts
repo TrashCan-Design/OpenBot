@@ -1255,6 +1255,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             const cursor = !turn.sessionReset && typeof turn.resumeCursor === "string" ? turn.resumeCursor : null;
             let promptTurn = turn;
             let rebuiltFromReplay = false;
+            let sessionMode: "warm" | "resumed" | "new" = "warm";
             for (;;) {
               const liveSessionId = session.sessionId;
               if (liveSessionId !== null && session.sessionKey === sessionKey && (cursor === null || cursor === liveSessionId)) {
@@ -1272,6 +1273,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                     (result) => {
                       if (result) {
                         loaded = true;
+                        sessionMode = "resumed";
                         session.sessionId = cursor;
                         session.sessionKey = sessionKey;
                         receiveModelVariants(result, true);
@@ -1315,6 +1317,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 promptTurn = { ...turn, text: recovery.text };
                 rebuiltFromReplay = recovery.replayed;
               }
+              sessionMode = "new";
               await request("session/new", { cwd, mcpServers, ...selectionParams }, NEW_SESSION_TIMEOUT, (result) => {
                 session.sessionId = typeof result?.sessionId === "string" ? result.sessionId : null;
                 session.sessionKey = sessionKey;
@@ -1407,11 +1410,12 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               throw error;
             }
             emitSessionStarted();
+            if (turn.optimization) turn.optimization.delivery.mode = rebuiltFromReplay ? "rebuilt" : sessionMode;
             const halves = promptHalves(turn);
             let promptInput = promptTurn;
             if (halves.stable !== null) {
               const receiptKey = JSON.stringify([threadId, sessionId]);
-              const previousReceipt = readPromptSplitReceipt(DRIVER_KIND, receiptKey);
+              const previousReceipt = sessionMode === "new" ? null : readPromptSplitReceipt(DRIVER_KIND, receiptKey);
               state.usagePeak = previousReceipt?.peakUsed ?? previousReceipt?.lastUsed ?? null;
               const composed = splitSessionPrompt(
                 halves.stable,
@@ -1420,7 +1424,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 promptTurn.system,
                 promptTurn.text,
                 Boolean(turn.mentionTurn),
-                ACP_PROMPT_RE_ANCHOR_TURNS,
+                ACP_PROMPT_RE_ANCHOR_TURNS, turn.optimization,
               );
               promptInput = { ...promptTurn, system: "", text: composed.text };
               pendingSplitReceipt = { key: receiptKey, receipt: composed.receipt, previous: previousReceipt };

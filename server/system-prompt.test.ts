@@ -222,7 +222,11 @@ describe("computerPrompt", () => {
       expect(prompt).toContain("do not bypass a refusal through another tool");
       expect(prompt).toContain("only this turn's assigned desktop and browser profile");
     }
-    expect(computerPrompt("vps-shared")).toContain("After you gain control, take a fresh get_desktop_state");
+    const shared = computerPrompt("vps-shared");
+    expect(shared).toContain("fresh browser preparation for the assigned browser or get_desktop_state for wider desktop actions");
+    expect(shared).toContain("include_screenshot=false");
+    expect(shared).toContain("include_screenshot=true");
+    expect(shared).toContain("image(block)");
   });
 
   it("shares the authorized sign-in policy across every computer and browser surface", () => {

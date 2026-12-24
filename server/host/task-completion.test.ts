@@ -54,6 +54,14 @@ describe("direct request completion", () => {
     expect(next.automatic).toBe(false);
   });
 
+  it("keeps saved result lookups read-only during completion checks", () => {
+    const tracker = start(list);
+    tool(tracker, "web_search");
+    tool(tracker, "mcp__agents__tool_result_read");
+    finish(tracker, partial);
+    expect(tracker.automatic).toBe(true);
+  });
+
   it("adds new results to the same request and ignores repeated items in a follow-up", () => {
     const first = start(list);
     finish(first, partial);

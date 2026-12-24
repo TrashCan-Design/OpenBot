@@ -1,3 +1,4 @@
+import { BrowserTurns } from "./browser-work.ts";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -19,11 +20,11 @@ const screen = { content: [{ type: "image", data: "fixture", mimeType: "image/pn
 const dirs: string[] = [];
 const gateways: SharedVpsGateway[] = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(gateways.splice(0).map(gateway => gateway.close())); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
-function fixture(call?: SharedVpsBackend["call"], file?: string) {
+function fixture(call?: SharedVpsBackend["call"], file?: string, extraTools: unknown[] = []) {
   const resources = new TurnResources(), seat = new SharedVpsSeat(resources, new ComputerControl(), () => {}, new SharedVpsJournal(file));
   const calls: string[] = [];
   const backend: SharedVpsBackend = {
-    tools: async () => ["click", "get_desktop_state", "list_windows", "list_apps"].map(name => ({ name, inputSchema: { type: "object", additionalProperties: false } })),
+    tools: async () => [...extraTools, ...["click", "get_desktop_state", "list_windows", "list_apps"].map(name => ({ name, inputSchema: { type: "object", additionalProperties: false } }))],
     call: async (method, params, signal, timeout) => {
       calls.push((params as { name: string }).name);
       return call ? call(method, params, signal, timeout) : { content: [{ type: "image", data: "fixture", mimeType: "image/png" }] };
@@ -460,4 +461,166 @@ it("waits for a dispatched mutation then preserves the last confirmed tool acros
   expect(restart.admit("gcp", "first:new", "stale")).toBe("stale");
   expect(restart.note("gcp", "first:new")).toContain("Last confirmed tool: click");
   expect(new SharedVpsCheckpoints(file).forThread("gcp", "first")).toBeUndefined();
+});
+
+function desktopTrial(probe = "desktop", empty = false, returnedPid?: number, windowText = "University - qutebrowser") {
+  const tools = ["get_window_state", "press_key", "bring_to_front", "double_click"].map(name => ({
+    name, inputSchema: { type: "object", properties: { include_screenshot: { type: "boolean" } } },
+  }));
+  const parameters: unknown[] = [];
+  const f = fixture(async (_, params) => {
+    const { name, arguments: args } = params as { name: string; arguments: Record<string, unknown> };
+    parameters.push(args);
+    if (name === "get_desktop_state") return screen;
+    if (args.include_screenshot) return returnedPid ? { ...screen, structuredContent: { pid: returnedPid } } : screen;
+    return { content: empty ? [] : [{ type: "text", text: windowText }] };
+  }, undefined, tools);
+  const a = f.owner("a");
+  const openBrowser = createSharedBrowser({ ...target, botId: "a", session: "own", prompt: "Open the site", notify: vi.fn() }, async args => ({
+    stdout: JSON.stringify(args.at(-1) === "open" ? { pid: 123, start: "77", window: 456, profileDevice: 1, profileInode: 2 } :
+      args.at(-1) === "456" ? "University - qutebrowser" : probe), stderr: "",
+  }));
+  const turns = new BrowserTurns(":memory:");
+  const browsing = turns.begin({ owner: a.record, scope: "a", text: "Open https://example.org", continuing: false, openBrowser,
+    busy: () => false, epoch: () => f.seat.version(target.alias) });
+  const rpc = (name: string, args = {}) => f.gateway.rpc({ ...target, openBrowser, browsing }, a.caller, {
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args },
+  });
+  return { ...f, rpc, a, openBrowser, browsing, parameters, counts: browsing.observations.counts, close: () => turns.clear() };
+}
+
+describe("assigned browser observation", () => {
+  const window = { pid: 123, window_id: 456 };
+  it("counts preview frames separately without authorizing a single desktop action", async () => {
+    const f = desktopTrial();
+    try {
+      await f.a.caller.claim();
+      const preview = () => f.gateway.observe({ ...target, browsing: f.browsing });
+      await Promise.all([preview(), preview()]);
+      expect(f.counts).toMatchObject({
+        requested: 0, captured: 0, reused: 0, imagesReturned: 0, preview: { requested: 2, captured: 1, reused: 1 },
+      });
+      expect(f.seat.hasObservation(target.alias, f.a.caller.owner)).toBe(false);
+      await expect(f.rpc("open_bot_browser")).resolves.toMatchObject({ isError: true });
+      await f.rpc("get_desktop_state");
+      expect(f.counts).toMatchObject({ requested: 1, captured: 0, reused: 1, imagesReturned: 1 });
+    } finally { f.close(); }
+  });
+  it("prepares once, reads five times and verifies foreground without capturing images", async () => {
+    const f = desktopTrial();
+    try {
+      await f.rpc("open_bot_browser", { prepare_only: true });
+      await expect(f.rpc("open_bot_browser")).resolves.toMatchObject({ content: [{ text: expect.stringContaining("456") }] });
+      await expect(f.rpc("get_window_state", { ...window, pid: 321 })).resolves.toMatchObject({ isError: true });
+      await expect(f.rpc("get_window_state", { ...window, window_id: 654 })).resolves.toMatchObject({ isError: true });
+      await expect(f.rpc("click")).resolves.toMatchObject({ isError: true });
+      await f.rpc("get_window_state", window);
+      await f.rpc("bring_to_front", window);
+      await f.rpc("get_window_state", window);
+      await f.rpc("press_key", { ...window, key: "Return", delivery_mode: "foreground" });
+      await expect(f.rpc("verify_visible_page", { title: "University" })).resolves.toMatchObject({ isError: true });
+      for (let i = 0; i < 3; i++) await f.rpc("get_window_state", window);
+      await expect(f.rpc("verify_visible_page", { title: "University" })).resolves.toMatchObject({ content: [{ text: expect.stringContaining("Confirmed") }] });
+      expect(f.parameters.filter(args => (args as { include_screenshot?: boolean }).include_screenshot === false)).toHaveLength(5);
+      expect(f.calls).toHaveLength(7);
+      expect(f.counts).toMatchObject({ preparations: 1, windowReads: 5, textOnly: 6, requested: 0, captured: 0, imagesReturned: 0, foregroundConfirmed: 1 });
+      expect(f.seat.hasObservation(target.alias, f.a.caller.owner)).toBe(false);
+      f.resources.release(f.a.record);
+      await expect(f.rpc("open_bot_browser")).resolves.toMatchObject({ isError: true });
+    } finally { f.close(); }
+  });
+
+  it.each(["desktop", "unknown"])("requires a fresh assigned-window image for each coordinate action after %s preparation", async probe => {
+    const f = desktopTrial(probe);
+    const coordinates = { ...window, delivery_mode: "foreground", x: 10, y: 25 };
+    try {
+      await f.rpc("open_bot_browser", { prepare_only: true });
+      await f.rpc("open_bot_browser");
+      await f.rpc("get_window_state", window);
+      await expect(f.rpc("double_click", coordinates)).resolves.toMatchObject({ isError: true });
+      await f.rpc("get_window_state", { ...window, include_screenshot: true });
+      await expect(f.rpc("double_click", coordinates)).resolves.toMatchObject({ content: [{ type: "text" }] });
+      await expect(f.rpc("double_click", coordinates)).resolves.toMatchObject({ isError: true });
+      const images = probe === "desktop" ? 1 : 2;
+      expect(f.counts).toMatchObject({ pixelActions: 1, captured: images, imagesReturned: images });
+    } finally { f.close(); }
+  });
+
+  it("rejects evidence from a recycled window ID even without a PID in the request", async () => {
+    const f = desktopTrial("desktop", false, 999);
+    try {
+      await f.rpc("open_bot_browser", { prepare_only: true });
+      await f.rpc("open_bot_browser");
+      await expect(f.rpc("get_window_state", { window_id: 456, include_screenshot: true })).resolves.toMatchObject({ isError: true });
+      await expect(f.rpc("verify_visible_page", { title: "University" })).resolves.toMatchObject({ isError: true });
+      expect(f.counts).toMatchObject({ captured: 1, imagesReturned: 0, foregroundConfirmed: 0 });
+    } finally { f.close(); }
+  });
+
+  it("checks window identity when the driver encodes window state as JSON text", async () => {
+    const f = desktopTrial("desktop", false, undefined, JSON.stringify({ window_id: 456, pid: 999, window_title: "University" }));
+    try {
+      await f.rpc("open_bot_browser", { prepare_only: true });
+      await f.rpc("open_bot_browser");
+      await expect(f.rpc("get_window_state", { window_id: 456 })).resolves.toMatchObject({ isError: true });
+      await expect(f.rpc("verify_visible_page", { title: "University" })).resolves.toMatchObject({ isError: true });
+      expect(f.counts).toMatchObject({ windowReads: 1, captured: 0, textOnly: 1 });
+    } finally { f.close(); }
+  });
+
+  it("does not use empty JSON metadata as a window observation", async () => {
+    const f = desktopTrial("desktop", false, undefined, JSON.stringify({ ...window, elements: [] }));
+    try {
+      await f.rpc("open_bot_browser", { prepare_only: true });
+      await f.rpc("open_bot_browser");
+      await expect(f.rpc("get_window_state", window)).resolves.toMatchObject(screen);
+      expect(f.counts).toMatchObject({ windowReads: 2, captured: 1, reasons: { fallback: 1 } });
+    } finally { f.close(); }
+  });
+
+  it("rechecks a loading foreground title once without another state capture or navigation", async () => {
+    const f = desktopTrial();
+    try {
+      await f.rpc("open_bot_browser", { prepare_only: true });
+      await f.rpc("open_bot_browser");
+      await f.rpc("get_window_state", window);
+      const check = vi.spyOn(f.openBrowser, "checkForeground").mockResolvedValueOnce("loading");
+      await expect(f.rpc("verify_visible_page", { title: "University" })).resolves.toMatchObject({ content: [{ text: expect.stringContaining("Confirmed") }] });
+      expect(check).toHaveBeenCalledTimes(2);
+      expect(f.counts).toMatchObject({ windowReads: 1, captured: 0, foregroundConfirmed: 1 });
+    } finally { f.close(); }
+  });
+
+  it("falls back once on an empty tree and respects explicit image choices", async () => {
+    const f = desktopTrial("desktop", true);
+    try {
+      await f.rpc("open_bot_browser", { prepare_only: true });
+      await f.rpc("open_bot_browser");
+      await expect(f.rpc("get_window_state", window)).resolves.toMatchObject(screen);
+      await expect(f.rpc("get_window_state", { ...window, include_screenshot: false })).resolves.toMatchObject({ isError: true });
+      await expect(f.rpc("get_window_state", { ...window, include_screenshot: true })).resolves.toMatchObject(screen);
+      expect(f.counts).toMatchObject({ windowReads: 4, captured: 2, requested: 2, reasons: { fallback: 1, window: 1 } });
+    } finally { f.close(); }
+  });
+
+  it("requires fresh desktop evidence on handover even with a text-capable driver", async () => {
+    const f = desktopTrial();
+    try {
+      f.seat.checkpoints.pause(target.alias, f.a.record);
+      await expect(f.rpc("open_bot_browser", { prepare_only: true })).resolves.toMatchObject({ content: expect.arrayContaining(screen.content) });
+      expect(f.counts).toMatchObject({ textOnly: 0, desktopReads: 1, captured: 1, imagesReturned: 1 });
+      expect(await f.rpc("get_shared_desktop_status", { include_diagnostics: true })).toMatchObject({
+        content: [{ text: expect.stringContaining('"imagesReturned":1') }],
+      });
+    } finally { f.close(); }
+  });
+
+  it("observes the screen for ambiguous desktop state and distinguishes reuse from capture", async () => {
+    const f = desktopTrial("unknown");
+    try {
+      await expect(f.rpc("open_bot_browser", { prepare_only: true })).resolves.toMatchObject({ content: expect.arrayContaining(screen.content) });
+      await f.rpc("get_desktop_state");
+      expect(f.counts).toMatchObject({ desktopReads: 2, requested: 2, captured: 1, reused: 1, imagesReturned: 2, reasons: { preparation: 1 } });
+    } finally { f.close(); }
+  });
 });
