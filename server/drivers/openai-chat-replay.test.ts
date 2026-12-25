@@ -2,17 +2,20 @@ import { expect, it } from "vitest";
 import { fingerprint, replayDelivered } from "./openai-chat-replay.ts";
 import { WorkingObservations } from "./openai-chat-turn.ts";
 
-it("retains the current note and original messages when old notes exceed the replay allowance", () => {
+it("keeps the replay prefix stable until context pressure warrants dropping old notes", () => {
   const transcript = ["first request", "keep this restriction", "resume"].map(text => ({ role: "user" as const, text }));
   const records = transcript.map(({ text }, i) => {
     const volatile = String(i).repeat(10_000);
     return { text, sent: volatile + "\n\n" + text, volatile, after: i ? fingerprint(transcript[i - 1]!.text) : "" };
   });
-  const replay = replayDelivered(transcript, records);
+  const normal = replayDelivered(transcript, records, false);
+  expect([...normal.content.values()]).toEqual([records[0]!.sent, records[1]!.sent]);
+  expect(normal.volatile).toBe(records[1]!.volatile);
+  const replay = replayDelivered(transcript, normal.matched, true);
   expect(replay.volatile).toBe(records[2]!.volatile);
   expect([...replay.content.values()]).toEqual([records[0]!.text, records[1]!.text, records[2]!.sent]);
   expect(records[0]!.sent.length).toBeGreaterThan(10_000);
-  expect(replayDelivered(transcript, replay.matched)).toEqual(replay);
+  expect(replayDelivered(transcript, replay.matched, false)).toEqual(replay);
 });
 
 it("only references older exact observations near capacity and forgets them on a resized request", () => {

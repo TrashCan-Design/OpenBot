@@ -14,6 +14,7 @@ export const fingerprint = (text: string) => createHash("sha256").update(text).d
 export function replayDelivered(
   transcript: ReadonlyArray<{ role: "user" | "assistant"; text: string }>,
   records: readonly DeliveredUserMessage[],
+  underPressure: boolean,
 ): { content: Map<number, string>; matched: DeliveredUserMessage[]; volatile: string | undefined } {
   const found: Array<{ index: number; record: DeliveredUserMessage }> = [];
   let next = records.length - 1;
@@ -32,7 +33,7 @@ export function replayDelivered(
   }
   const extraBytes = (index: number, record: DeliveredUserMessage) =>
     Buffer.byteLength(record.sent) - Buffer.byteLength(transcript[index]!.text);
-  let total = found.reduce((sum, { index, record }) => sum + extraBytes(index, record), 0);
+  let total = underPressure ? found.reduce((sum, { index, record }) => sum + extraBytes(index, record), 0) : 0;
   if (total > MAX_REPLAY_EXTRA_BYTES) {
     const latest = found.findLastIndex(entry => entry.record.volatile !== undefined);
     for (let i = 0; i < latest && total > 0.7 * MAX_REPLAY_EXTRA_BYTES; i++) {

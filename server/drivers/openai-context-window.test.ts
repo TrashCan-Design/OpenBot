@@ -17,16 +17,41 @@ it.each(["context_length", "context_window", "max_model_len", "max_context_lengt
   expect(advertisedContextWindow({ meta: { n_ctx_train: 131072 } })).toBeUndefined();
 });
 
-async function instance(rows: unknown[]) {
+async function instance(rows: unknown[], inputTokens = 100) {
   vi.stubGlobal("fetch", vi.fn(async input => {
     if (String(input).endsWith("/models")) return new Response(JSON.stringify({ data: rows }));
-    return new Response('data: {"choices":[{"delta":{"content":"OK"}}],"usage":{"prompt_tokens":100,"completion_tokens":2}}\n\ndata: [DONE]\n\n');
+    return new Response(`data: {"choices":[{"delta":{"content":"OK"}}],"usage":{"prompt_tokens":${inputTokens},"completion_tokens":2}}\n\ndata: [DONE]\n\n`);
   }));
   const inst = await OpenAICompatDriver.create({ instanceId: "test", displayName: "Fixture", enabled: true,
     config: { url: "https://endpoint.invalid/v1", apiKeyEnv: "TEST_KEY", model: MODEL }, environment: { TEST_KEY: KEY } });
   await inst.refreshModels!();
   return inst;
 }
+
+it.each([
+  { input: 8497, model: MODEL, compact: false },
+  { input: 8498, model: MODEL, compact: true },
+  { input: 8498, model: "other", compact: false },
+])("uses measured replay pressure only for the same model ($input, $model)", async ({ input, model, compact }) => {
+  const inst = await instance([MODEL, "other"].map(id => ({ id, context_length: 10_000 })), input);
+  const recorder = recordEvents(inst.adapter);
+  const transcript: Array<{ role: "user" | "assistant"; text: string }> = [];
+  try {
+    for (let i = 0; i < 4; i++) {
+      const text = `request ${i}`;
+      await inst.adapter.sendTurn({ threadId: "replay", model: i === 3 ? model : MODEL, text,
+        systemStable: "Standing rules.", systemVolatile: String(i).repeat(10_000), transcript: [...transcript] });
+      await recorder.until(event => event.type === "turn.completed" &&
+        recorder.events.filter(e => e.type === "turn.completed").length === i + 1);
+      transcript.push({ role: "user", text }, { role: "assistant", text: "OK" });
+    }
+    const { messages } = JSON.parse(String(vi.mocked(fetch).mock.calls.at(-1)![1]!.body));
+    expect(messages[1].content).toContain("request 0");
+    expect(messages[1].content.includes("0".repeat(100))).toBe(!compact);
+    expect(messages[5].content.includes("2".repeat(100))).toBe(compact);
+    expect(messages[7].content).toContain("3".repeat(100));
+  } finally { recorder.stop(); await inst.dispose(); }
+});
 
 it("carries discovered capacity into compaction and reported turn usage", async () => {
   const inst = await instance([{ id: MODEL, context_length: 262144 }, { id: "small", max_model_len: 8192 }]);

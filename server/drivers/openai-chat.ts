@@ -224,7 +224,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
   const assistantReply = (model: string, completion: Completion, content: string | null): OpenAIChatMessage => ({ role: "assistant", content,
     ...(completion.protocolReasoning && !reasoningReplayRejected.has(model) ? { [options.reasoningReplayField ?? "reasoning_content"]: completion.protocolReasoning } : {}),
     ...(completion.protocolReasoningDetails.length ? { reasoning_details: completion.protocolReasoningDetails } : {}) });
-  const delivered = new Map<string, DeliveredUserMessage[]>();
+  const delivered = new Map<string, { records: DeliveredUserMessage[]; pressureModel?: string }>();
   /** Not cleared on `sessionReset`: with no cursor the harness sends it on nearly every turn. */
   const sessionGrants = new Map<string, Set<string>>();
 
@@ -458,10 +458,11 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
 
   const seesImages = (turn: SendTurnInput) =>
     options.imageInput !== false && (options.imageInput?.(turn.model || options.models().default) ?? true);
-  const messagesFor = (turn: SendTurnInput): OpenAIChatMessage[] => {
+  const messagesFor = (turn: SendTurnInput, model: string): OpenAIChatMessage[] => {
     const halves = promptHalves(turn);
     const transcript = turn.transcript ?? [];
-    const replay = replayDelivered(transcript, delivered.get(turn.threadId) ?? []);
+    const prior = delivered.get(turn.threadId);
+    const replay = replayDelivered(transcript, prior?.records ?? [], prior?.pressureModel === model);
     const volatile = halves.volatile.trim();
     const note = halves.stable === null || (!turn.mentionTurn && replay.volatile === volatile) ? ""
       : volatileContextNote(volatile, Boolean(replay.volatile));
@@ -477,7 +478,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       after: transcript.length ? fingerprint(transcript.at(-1)!.text) : "",
     };
     delivered.delete(turn.threadId);
-    delivered.set(turn.threadId, [...replay.matched, record]);
+    delivered.set(turn.threadId, { records: [...replay.matched, record] });
     if (delivered.size > MAX_DELIVERED_THREADS) delivered.delete(delivered.keys().next().value!);
     const system = halves.stable ?? turn.system;
     return [
@@ -499,7 +500,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     const abort = new AbortController();
     const model = turn.model || options.models().default;
     const contextWindow = options.models().options.find(entry => entry.id === model)?.contextWindow;
-    const messages = messagesFor(turn);
+    const messages = messagesFor(turn, model);
     const working = new WorkingObservations();
     const delivery = turn.optimization?.delivery;
     if (delivery) Object.assign(delivery, { mode: "request", context: "full", stable: "full", imagesSubmitted: 0,
@@ -694,10 +695,15 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
             usage.input += completion.usage.input;
             usage.output += completion.usage.output;
             hasUsage = true;
-            if (contextWindow && completion.usage.input + completion.usage.output >= 0.85 * contextWindow) working.pressure();
+            const contextTokens = completion.usage.input + completion.usage.output;
+            const history = delivered.get(turn.threadId);
+            if (contextWindow && contextTokens >= 0.85 * contextWindow) {
+              working.pressure();
+              if (history) history.pressureModel = model;
+            } else if (history) delete history.pressureModel;
             // Accounting sums the turn; context occupancy is the latest round only.
             emit({ ...base(turn.threadId, turnId), type: "thread.token-usage.updated", ...usage,
-              contextTokens: completion.usage.input + completion.usage.output, ...(contextWindow ? { contextWindow } : {}) });
+              contextTokens, ...(contextWindow ? { contextWindow } : {}) });
           }
           // Reasoning on a tool-call round belongs to the protocol, not a final reply.
           const reply = completion.text.trim() ? completion.text : completion.toolCalls.length ? "" : completion.reasoning;
