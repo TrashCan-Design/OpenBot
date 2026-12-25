@@ -195,3 +195,11 @@ describe("held secrets in browser results", () => {
     expect(scrubBrowserResult({ content: [image, blob] }, scrub)).toEqual({ content: [image, blob] });
   });
 });
+
+it("keeps larger explicit reads and errors while bounding routine browser state", () => {
+  const text = "Detail row\n".repeat(2_000);
+  const shape = (toolName: string, isError = false) => (shapeBrowserToolResult({ content: [{ type: "text", text }], isError }, { toolName }) as { content: Array<{ text: string }> }).content[0]!.text;
+  expect(shape("agent_browser_snapshot")).toContain("TRUNCATED by OpenBot");
+  expect(shape("agent_browser_read")).not.toContain("TRUNCATED by OpenBot");
+  expect(shape("agent_browser_snapshot", true)).not.toContain("TRUNCATED by OpenBot");
+});

@@ -106,7 +106,7 @@ import { DataFailure } from "./data/types.ts";
 import { TeamComputers, teamComputerOwner, type TeamComputerRecord } from "./team-computers.ts";
 import { isEffortLevel, type CardAnswerer, type ResolvedSender, type SignInRequestCardData, type SteerQueueReason, type WireBot, type WireGroup, type WireTask } from "../shared/wire.ts";
 import { isPersistentQuestionCard, shouldSettleRequestCard } from "../shared/ask-question.ts";
-import { parseToolScope } from "../shared/tool-scope.ts";
+import { canUseMcpServer, parseToolScope } from "../shared/tool-scope.ts";
 import { liveCardKind, liveDecisionRefusal } from "../shared/live-approval.ts";
 import { vpsLeftBehindNotice } from "./cloud-backend.ts";
 import * as composio from "./composio.ts";
@@ -409,7 +409,7 @@ import {
   customMcpPrompt,
   CREDENTIAL_PROMPT,
   longCommandsPrompt,
-  THREADS_PROMPT, WIDGET_PROMPT, JUST_DO_IT_PROMPT,
+  agentGuidance, THREADS_PROMPT, JUST_DO_IT_PROMPT,
   LEARN_PROMPT,
   PROFILE_PROMPT,
   TEAM_MEMORY_PROMPT,
@@ -3057,7 +3057,7 @@ function previewSystemPrompt(bot: BotRecord) {
     { id: "mcp", label: "MCP servers", text: caps?.customMcp ? customMcpPrompt(Object.keys(engineMcpServers(bot)), mcpServersHost.off(bot)) : "" }, { id: "to-connect", label: "Connections to make", text: cloudConnections.prompt(bot) },
     { id: "browser", label: "Browser", text: previewPlan.browser ? browserPromptFor(bot, agentsMounted) : "" },
     { id: "coordination", label: "Team", text: agentsMounted && coordination ? ` ${coordination}` : "" },
-    { id: "credential", label: "Credentials", text: agentsMounted ? CREDENTIAL_PROMPT : "" },
+    { id: "credential", label: "Credentials", text: agentsMounted ? agentGuidance(toolScopeForTurn(bot.id)) : "" },
     { id: "routine", label: "Triggers", text: agentsMounted ? TRIGGER_PROMPT : "" },
     { id: "profile", label: "Profile changes", text: agentsMounted ? PROFILE_PROMPT : "" },
     { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) },
@@ -6644,6 +6644,7 @@ bus.subscribe((event: RuntimeEvent) => {
     case "thread.token-usage.updated":
       turnUsage.set(event.threadId, { input: event.input, output: event.output, cachedInput: event.cachedInput });
       if (event.contextTokens !== undefined || event.contextWindow !== undefined) {
+        turnOptimizations.get(event.threadId)?.context.sample(event.contextTokens, event.contextWindow);
         turnContext.set(event.threadId, { tokens: event.contextTokens, window: event.contextWindow });
       }
       break;
@@ -6799,7 +6800,7 @@ bus.subscribe((event: RuntimeEvent) => {
           input: tokens?.input ?? 0,
           output: tokens?.output ?? 0,
           ...(typeof tokens?.cachedInput === "number" ? { cachedInput: tokens.cachedInput } : {}),
-          ...optimization?.usage(),
+          ...optimization?.usage(tokens),
           costUsd: event.cost ?? null,
           trigger: routineRun
             ? { kind: "routine", routineId: routineRun.routineId, label: routineRun.routineName, runId: routineRun.id }
@@ -6860,7 +6861,7 @@ bus.subscribe((event: RuntimeEvent) => {
           input: tokens?.input ?? 0,
           output: tokens?.output ?? 0,
           ...(typeof tokens?.cachedInput === "number" ? { cachedInput: tokens.cachedInput } : {}),
-          ...optimization?.usage(),
+          ...optimization?.usage(tokens),
           costUsd: event.cost ?? null,
           trigger: routineRun
             ? { kind: "routine", routineId: routineRun.routineId, label: routineRun.routineName, runId: routineRun.id }
@@ -8291,10 +8292,10 @@ async function startTurn(
         : integrations.agents && sectionPeers.length > 0
           ? peerRosterSystemPrompt(sectionPeers, bot)
           : "";
-      const credentialPrompt = integrations.agents ? CREDENTIAL_PROMPT + THREADS_PROMPT + WIDGET_PROMPT : "";
+      const credentialPrompt = integrations.agents ? agentGuidance(toolScope) : "";
       const routinePrompt = integrations.agents ? TRIGGER_PROMPT : "";
       const profilePrompt = integrations.agents ? PROFILE_PROMPT : "";
-      const recallPrompt = integrations.agents && bot.memoryEnabled !== false ? SESSION_SEARCH_SYSTEM_PROMPT : "";
+      const recallPrompt = integrations.agents && bot.memoryEnabled !== false && canUseMcpServer(toolScope, "agents", ["session_search"]) ? SESSION_SEARCH_SYSTEM_PROMPT : "";
       const learnPrompt = skillAuthoring ? LEARN_PROMPT : "";
 
       // Wait for the snapshot right before dispatch: the engine must not edit the project until it settles.
@@ -8316,7 +8317,7 @@ async function startTurn(
           description: liveBot?.description ?? bot.description,
           text: providerText,
         });
-      if (liveBot && instance.adapter.capabilities.dataMcp === true) {
+      if (liveBot && instance.adapter.capabilities.dataMcp === true && canUseMcpServer(toolScope, "data")) {
         const data = dataIntegration(bot.id, { threadId, generation: dispatchClaimId });
         if (data) integrations.data = data;
       }
@@ -8426,7 +8427,7 @@ async function startTurn(
         { id: "automation-reply", label: "Automation reply", text: opts?.automationSource && automationReports.reportsElsewhere(threadId) ? AUTOMATION_REPLY_PROMPT : "" },
         { id: "mentions", label: "Mentions", text: (tagged.length ? `The user named these existing teammates: ${tagged.map(b => `${peerName(b.name)} (${b.id})`).join(", ")}. Use coordinate_bots when their contribution is needed; do not substitute native helper agents for these bots.` : "") + placesElsewhere.mentioned(providerText, store.bots) },
       ].filter((part) => !confined || READ_AND_DRAFT_PARTS.has(part.id)), integrations.agents, { replyStyle: liveBot?.replyStyle ?? bot.replyStyle });
-      const optimization = new TurnOptimization(resourceOwner.generation, prompt, !!integrations.agents && !toolScope,
+      const optimization = new TurnOptimization(resourceOwner.generation, prompt, !!integrations.agents && canUseMcpServer(toolScope, "agents", ["tool_result_read"]),
         browserTurns.get(resourceOwner)?.observations, { owner: { ...resourceOwner, botId: bot.id }, results: toolResults });
       turnOptimizations.set(threadId, optimization);
       const recalled = autoRecallPrompt(bot, threadId, resolvedImages.text, {
@@ -8450,11 +8451,13 @@ async function startTurn(
       const startupRecovery = (opts?.automaticRecoveryIndex ?? 0) < startupBackups(liveBot ?? bot, cfg.automaticRecovery).length;
       const held = limitTakeover.heldAtStart(bot, { instanceId, model }, startupRecovery); // a limit or a sign-out already known: straight to an AI that can carry on, with the reset only when one was named
       if (held) throw held.scope === "signed-out" ? new TurnAuthenticationRefusedError(`signed-out-${randomUUID()}`, `${engineName(instanceId)} is signed out.`, true) : new TurnUsageLimitRefusedError(`limit-${randomUUID()}`, `${engineName(instanceId)} is at its usage limit.`, held.resetsAt, held.scope, true);
+      const suppliedText = withTurnClock(clock, withRecalled(recalled, dispatchContext.turnText + suffix));
+      optimization.context.source(suppliedText, transcript, dispatchContext.images?.length);
       const dispatch = await guardTurnDispatch(shareNote.after(savedSteps.dispatch.sendTurn(instance, personLine && !opts?.unattended && !opts?.app?.context && !guestConfined ? { botId: bot.id, message: userMessage, turnText: text, placePicked: wants === "local" && placeSource !== "auto-pin" } : null, {
         threadId,
         botId: bot.id,
         startupRecovery,
-        text: withTurnClock(clock, withRecalled(recalled, dispatchContext.turnText + suffix)),
+        text: suppliedText,
         screenshotRequested,
         ...(recalled ? { recalled } : {}),
         images: dispatchContext.images,
@@ -9805,7 +9808,7 @@ async function runClaimedGroupMemberTurn(
   // Re-check right before the synchronous claim, so one bot can never own two provider processes.
   const readyBot = store.bot(bot.id);
   if (!readyBot) return false;
-  toolScopeForTurn(readyBot.id);
+  const selectedRoomTools = toolScopeForTurn(readyBot.id);
   const readyGroup = store.group(group.id);
   const stillOwnsThread = readyGroup?.dm
     ? readyGroup.threadId === threadId
@@ -9940,7 +9943,7 @@ async function runClaimedGroupMemberTurn(
       ?? computerToolsRefusal(readyBot.toolScope, "room", readyBot.name);
     if (unsupported) throw unsupported;
   }
-  if (instance.adapter.capabilities.dataMcp === true) {
+  if (instance.adapter.capabilities.dataMcp === true && canUseMcpServer(selectedRoomTools, "data")) {
     const data = dataIntegration(readyBot.id, { threadId, generation: internalGeneration });
     if (data) integrations.data = data;
   }
@@ -10162,7 +10165,7 @@ async function runClaimedGroupMemberTurn(
       mounted: Boolean(integrations.device), offered: instance.adapter.capabilities.deviceMcp === true,
       turn: { botId: readyBot.id, threadId, generation: internalGeneration }, place: "computer",
     }),
-    { id: "recall", label: "Recall", text: integrations.agents && bot.memoryEnabled !== false ? SESSION_SEARCH_SYSTEM_PROMPT : "" }, { id: "just-do-it", label: "Just do it", text: preparedApprovalMode === "full" && !isUnattended(bot.id, threadId) ? JUST_DO_IT_PROMPT : "" },
+    { id: "recall", label: "Recall", text: integrations.agents && bot.memoryEnabled !== false && canUseMcpServer(selectedRoomTools, "agents", ["session_search"]) ? SESSION_SEARCH_SYSTEM_PROMPT : "" }, { id: "just-do-it", label: "Just do it", text: preparedApprovalMode === "full" && !isUnattended(bot.id, threadId) ? JUST_DO_IT_PROMPT : "" },
     teamAvailabilityPart(outsideRoom),
     { id: "recent", label: "Recent work", text: recentWorkPrompt(recentLines) },
     { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) },
@@ -10294,7 +10297,7 @@ async function runClaimedGroupMemberTurn(
     const roomShareNote = skillsHost.shareNote(bot, threadId, Boolean(workspace));
     const clock = turnClockLine(Date.now(), hostTimeZone());
     const roomToolScope = toolScopeForTurn(readyBot.id), roomUserMcp = claudeUserMcpEnabled(cfg) && !managedPolicy.restrictsMcp();
-    const optimization = new TurnOptimization(resourceOwner.generation, roomSystem, !!integrations.agents && !roomToolScope,
+    const optimization = new TurnOptimization(resourceOwner.generation, roomSystem, !!integrations.agents && canUseMcpServer(roomToolScope, "agents", ["tool_result_read"]),
       browserTurns.get(resourceOwner)?.observations, { owner: { ...resourceOwner, botId: readyBot.id }, results: toolResults });
     turnOptimizations.set(threadId, optimization);
     const roomSession = roomSessions.dispatch({
@@ -10303,6 +10306,7 @@ async function runClaimedGroupMemberTurn(
       config: [roomSystem.stable, cwd, readyBot.modelSelection, turnApprovalMode, roomToolScope, roomUserMcp, integrations],
       window: roomWindow, tail: roomTail, wrap: (body) => withTurnClock(clock, withRecalled(roomRecalled, body + roomShareNote.text)),
     });
+    optimization.context.source(roomSession.text, undefined, turnImages?.length);
     guardTurnDispatch(roomShareNote.after(instance.adapter.sendTurn({
         ...roomSession.send,
         threadId,
@@ -13075,7 +13079,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!/^r-[0-9a-f-]{36}$/.test(id) || !Number.isSafeInteger(offset) || offset < 0) {
           return json(res, 400, { error: "Expected a saved result id and a non-negative integer offset." });
         }
-        const result = toolResults.read(internalCapability, id, offset, url.searchParams.get("find") ?? undefined);
+        const result = toolResults.lookup(internalCapability, id, offset, url.searchParams.getAll("find"));
         return result ? json(res, 200, result) : json(res, 404, { error: "Saved result unavailable in this bot's conversation, expired, or offset out of range. Do not repeat an action to retrieve its output." });
       }
       if (method === "POST" && path === "/api/internal/options-card") {

@@ -1,3 +1,4 @@
+import { processRunning as alive } from "../testing/cleanup.ts";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { crc32 } from "node:zlib";
 import { tmpdir } from "node:os";
@@ -118,10 +119,6 @@ async function expectSkipped(f: ReturnType<typeof fixture>, reason: RegExp) {
     expect(session.skipped).toEqual([{ server: "audit", reason: expect.stringMatching(reason) }]);
     expect(alive(f.read().pid)).toBe(false);
   } finally { warn.mockRestore(); }
-}
-
-function alive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch { return false; }
 }
 
 afterEach(async () => {
@@ -310,7 +307,7 @@ describe("Chat MCP session", () => {
 
   it.each([
     ["repeated cursor", `reply(message, {tools:[],nextCursor:"same"});`],
-    ["too many tools", `reply(message, {tools:Array.from({length:129},(_,i)=>({name:"tool"+i,inputSchema:schema}))});`],
+    ["too many tools for discovery", `reply(message, {tools:Array.from({length:2049},(_,i)=>({name:"tool"+i,inputSchema:schema}))});`],
     ["duplicate tool", `reply(message, {tools:[{name:"same",inputSchema:schema},{name:"same",inputSchema:schema}]});`],
     ["invalid RPC", `process.stdout.write('{"result":1}\\n');`],
     ["oversized incomplete frame", `process.stdout.write("x".repeat(2*1024*1024+1));`],
@@ -591,6 +588,23 @@ describe("Chat MCP tool directory", () => {
     } catch (error) { await remote.close(); throw error; }
   }
 
+  it("searches a large command catalog, retaining the original validation, grant and selection", async () => {
+    const f = fixture(`if(message.method === "tools/list"){
+      reply(message,{tools:Array.from({length:160},(_, i)=>({name:"op_"+i, inputSchema:schema}))}); continue;
+    }`);
+    const session = await f.mount(false, false, { deny: ["mcp:audit:op_72"] });
+    expect(session.definitions.map(d => d.function.name)).toEqual(["audit_search_tools", "audit_describe_tool", "audit_call_tool"]);
+    const run = (name: string, args: Record<string, unknown>) => session.execute("audit_" + name, args, f.controller.signal);
+    expect((await run("search_tools", { query: "op_121" })).text).toContain("op_121");
+    expect((await run("describe_tool", { name: "op_121" })).text).toContain("value");
+    const input = { name: "op_121", arguments: { value: "receipt" } };
+    expect(session.view("audit_call_tool", input)).toMatchObject({ ask: true, permissionTool: "mcp__audit__op_121", input: input.arguments });
+    await expect(run("call_tool", { ...input, name: "op_72" })).rejects.toThrow("excludes");
+    expect((await run("call_tool", { ...input, arguments: { value: 1 } })).text).toContain("original input schema");
+    expect((await run("call_tool", input)).text).toContain("recorded:receipt");
+    expect(f.read().calls.filter(c => c.method === "tools/call").map(c => c.params)).toEqual([input]);
+  });
+
   it("searches a 300-tool URL server instead of refusing it at the 128-tool limit", async () => {
     const { remote, controller, session } = await mountWhop();
     try {
@@ -711,15 +725,16 @@ describe("Chat MCP tool limit", () => {
     } finally { warn.mockRestore(); }
   });
 
-  it("still skips a configured server that does not fit beside the built-ins, leaving room for ask_user", async () => {
+  it("searches a configured server that does not fit beside the built-ins, leaving room for ask_user", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const fits = await mount(windowsTurn(42, { custom: { notes: catalog(syntheticToolNames("note", 13)) } }));
       expect(fits.names).toHaveLength(127);
       expect(fits.session.skipped).toEqual([]);
       const over = await mount(windowsTurn(42, { custom: { notes: catalog(syntheticToolNames("note", 14)) } }));
-      expect(over.names).toHaveLength(114);
-      expect(over.session.skipped).toEqual([{ server: "notes", reason: "MCP tool count exceeds the 128-tool limit" }]);
+      expect(over.names).toHaveLength(117);
+      expect(over.names.slice(-3)).toEqual(["notes_search_tools", "notes_describe_tool", "notes_call_tool"]);
+      expect(over.session.skipped).toEqual([]);
       expect(over.session.trimmed).toEqual([]);
     } finally { warn.mockRestore(); }
   });

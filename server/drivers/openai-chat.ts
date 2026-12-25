@@ -42,6 +42,7 @@ export interface OpenAIChatMessage {
 }
 
 interface Usage {
+  cachedInput?: number;
   input: number;
   output: number;
 }
@@ -106,10 +107,13 @@ interface RuntimeOptions<Config> {
   nudgeAnnouncedAction?: boolean;
 }
 
-const usageFrom = (usage: CompletionJson["usage"]): Usage | null =>
-  usage
-    ? { input: usage.prompt_tokens ?? 0, output: usage.completion_tokens ?? 0 }
-    : null;
+function usageFrom(usage: CompletionJson["usage"]): Usage | null {
+  if (!usage) return null;
+  const input = usage.prompt_tokens ?? 0;
+  const cached = usage.prompt_tokens_details?.cached_tokens;
+  const known = typeof cached === "number" && Number.isSafeInteger(cached) && cached >= 0 && cached <= input;
+  return { input, output: usage.completion_tokens ?? 0, ...(known ? { cachedInput: cached } : {}) };
+}
 
 const completionUsage = (json: CompletionJson) => json.usage ?? json.x_groq?.usage;
 
@@ -220,7 +224,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
   const assistantReply = (model: string, completion: Completion, content: string | null): OpenAIChatMessage => ({ role: "assistant", content,
     ...(completion.protocolReasoning && !reasoningReplayRejected.has(model) ? { [options.reasoningReplayField ?? "reasoning_content"]: completion.protocolReasoning } : {}),
     ...(completion.protocolReasoningDetails.length ? { reasoning_details: completion.protocolReasoningDetails } : {}) });
-  const delivered = new Map<string, DeliveredUserMessage[]>();
+  const delivered = new Map<string, { records: DeliveredUserMessage[]; pressureModel?: string }>();
   /** Not cleared on `sessionReset`: with no cursor the harness sends it on nearly every turn. */
   const sessionGrants = new Map<string, Set<string>>();
 
@@ -454,10 +458,11 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
 
   const seesImages = (turn: SendTurnInput) =>
     options.imageInput !== false && (options.imageInput?.(turn.model || options.models().default) ?? true);
-  const messagesFor = (turn: SendTurnInput): OpenAIChatMessage[] => {
+  const messagesFor = (turn: SendTurnInput, model: string): OpenAIChatMessage[] => {
     const halves = promptHalves(turn);
     const transcript = turn.transcript ?? [];
-    const replay = replayDelivered(transcript, delivered.get(turn.threadId) ?? []);
+    const prior = delivered.get(turn.threadId);
+    const replay = replayDelivered(transcript, prior?.records ?? [], prior?.pressureModel === model);
     const volatile = halves.volatile.trim();
     const note = halves.stable === null || (!turn.mentionTurn && replay.volatile === volatile) ? ""
       : volatileContextNote(volatile, Boolean(replay.volatile));
@@ -473,7 +478,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       after: transcript.length ? fingerprint(transcript.at(-1)!.text) : "",
     };
     delivered.delete(turn.threadId);
-    delivered.set(turn.threadId, [...replay.matched, record]);
+    delivered.set(turn.threadId, { records: [...replay.matched, record] });
     if (delivered.size > MAX_DELIVERED_THREADS) delivered.delete(delivered.keys().next().value!);
     const system = halves.stable ?? turn.system;
     return [
@@ -493,7 +498,9 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
 
     const turnId = newId();
     const abort = new AbortController();
-    const messages = messagesFor(turn);
+    const model = turn.model || options.models().default;
+    const contextWindow = options.models().options.find(entry => entry.id === model)?.contextWindow;
+    const messages = messagesFor(turn, model);
     const working = new WorkingObservations();
     const delivery = turn.optimization?.delivery;
     if (delivery) Object.assign(delivery, { mode: "request", context: "full", stable: "full", imagesSubmitted: 0,
@@ -501,7 +508,6 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     const request = messages.at(-1)!;
     const retainImages = chatImageBudget();
     for (const message of messages) retainImages(message.content);
-    const model = turn.model || options.models().default;
     const secrets = [options.apiKey].filter((value): value is string => Boolean(value));
     for (const integration of Object.values(turn.integrations ?? {})) {
       const entries = object(integration);
@@ -563,6 +569,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       let tools: ChatToolSession | undefined;
       const usage: Usage = { input: 0, output: 0 };
       let hasUsage = false;
+      let cacheKnown = true;
       let ok = false;
       let stopReason: string | null = null;
       let failure: string | undefined;
@@ -578,7 +585,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         if (!parsed.ok) throw new Error(parsed.error);
         const scope = parsed.scope;
         tools = await mountChatTools(options.tools === false ? undefined : turn.integrations, abort.signal, options.computerUse, scope, turn.mcpCallTimeoutMs,
-          toolSchemaProfileFor({ url: options.apiUrl, model }), turn.browserLookup, turn.optimization);
+          toolSchemaProfileFor({ url: options.apiUrl, model }), turn.browserLookup, turn.optimization, contextWindow);
         for (const { server, reason } of tools.skipped) {
           emit({ ...base(turn.threadId, turnId), type: "runtime.notice", message: `MCP server "${server}" was skipped for this turn: ${safeText(reason)}` });
         }
@@ -680,14 +687,23 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
           }
           native("in", options.nativeLog.incoming(completion));
           unread = [];
+          turn.optimization?.context.chat(messages, request);
+          const cached = completion.usage?.cachedInput;
+          if (cacheKnown && cached !== undefined) usage.cachedInput = (usage.cachedInput ?? 0) + cached;
+          else { cacheKnown = false; delete usage.cachedInput; }
           if (completion.usage) {
             usage.input += completion.usage.input;
             usage.output += completion.usage.output;
             hasUsage = true;
-            const contextWindow = options.models().options.find((entry) => entry.id === model)?.contextWindow;
+            const contextTokens = completion.usage.input + completion.usage.output;
+            const history = delivered.get(turn.threadId);
+            if (contextWindow && contextTokens >= 0.85 * contextWindow) {
+              working.pressure();
+              if (history) history.pressureModel = model;
+            } else if (history) delete history.pressureModel;
             // Accounting sums the turn; context occupancy is the latest round only.
             emit({ ...base(turn.threadId, turnId), type: "thread.token-usage.updated", ...usage,
-              contextTokens: completion.usage.input + completion.usage.output, ...(contextWindow ? { contextWindow } : {}) });
+              contextTokens, ...(contextWindow ? { contextWindow } : {}) });
           }
           // Reasoning on a tool-call round belongs to the protocol, not a final reply.
           const reply = completion.text.trim() ? completion.text : completion.toolCalls.length ? "" : completion.reasoning;

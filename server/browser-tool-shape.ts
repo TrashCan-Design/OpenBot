@@ -10,8 +10,12 @@ export const HARNESS_OWNED_BROWSER_PARAMS: ReadonlySet<string> = new Set([
   "restore", "restoreCheckFn", "restoreCheckText", "restoreCheckUrl", "restoreSave", "screenshotDir", "session", "timeoutMs", "webgpu", "webmcp",
 ]);
 
-/** ~8k tokens: a heavy encyclopedia article's interactive snapshot (21k chars) fits; a whole product page as markdown (79k) does not. */
-export const DEFAULT_BROWSER_RESULT_BUDGET = 32_000;
+export const NAVIGATION_OBSERVATION = "Page observed after navigation. Its refs are current, so act on them without another snapshot. Check this result for redirects, sign-in requirements or page errors before reporting task success:";
+
+export const DEFAULT_BROWSER_RESULT_BUDGET = 16_000;
+export function browserResultBudget(toolName?: string, error?: unknown) {
+  return error || toolName === "agent_browser_read" || toolName === "agent_browser_get_text" ? 32_000 : DEFAULT_BROWSER_RESULT_BUDGET;
+}
 
 const BROWSER_NARROWING_HINT =
   " For a snapshot, pass selector or depth, or set compact; for one value such as a price, use agent_browser_get_text with a selector instead of reading the whole page.";
@@ -189,7 +193,7 @@ export function describePageChange(before: PageState, after: PageState): string 
 
 export function shapeBrowserToolResult(result: unknown, options: { toolName?: string; budget?: number } = {}): unknown {
   if (!isRecord(result) || !Array.isArray(result.content)) return result;
-  const budget = options.budget ?? DEFAULT_BROWSER_RESULT_BUDGET;
+  const budget = options.budget ?? browserResultBudget(options.toolName, result.isError);
   let textParts = 0;
   const content = (result.content as unknown[]).map((part) => {
     if (!isRecord(part) || part.type !== "text" || typeof part.text !== "string") return part;

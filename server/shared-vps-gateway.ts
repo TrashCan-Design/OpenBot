@@ -5,7 +5,7 @@ import { DESKTOP_DISCOVERY, listsComputerTool } from "./computer-tool-list.ts";
 import { randomUUID } from "node:crypto";
 import type { SharedVpsSeat } from "./shared-vps-seat.ts";
 import { SHARED_FRESH_OBSERVATION } from "./shared-vps.ts";
-import { compileToolSchema } from "./mcp-schema-validator.ts";
+import { cachedToolCheck } from "./mcp-schema-validator.ts";
 import { allowsTool, type ToolScope } from "../shared/tool-scope.ts";
 
 type Json = Record<string, unknown>;
@@ -208,7 +208,7 @@ export class SharedVpsGateway {
     return result;
   }
 
-  private async dispatch(target: SharedVpsTarget, caller: SharedVpsCaller, raw: unknown): Promise<unknown> {
+  private async dispatch(target: SharedVpsTarget, caller: SharedVpsCaller, raw: unknown, verifyEpoch?: number): Promise<unknown> {
     if (!caller.active()) throw new Error("This bot turn ended");
     if (!object(raw) || raw.jsonrpc !== "2.0" || typeof raw.method !== "string" ||
         (raw.id !== undefined && typeof raw.id !== "number" && typeof raw.id !== "string") || (typeof raw.id === "number" && !Number.isFinite(raw.id))) throw new Error("Invalid shared desktop RPC");
@@ -241,7 +241,7 @@ export class SharedVpsGateway {
         !object(raw.params.arguments ?? {})) throw new Error("Unsupported shared desktop RPC");
     const name = raw.params.name, args = object(raw.params.arguments) ? raw.params.arguments : {};
     if (name === statusTool.name) {
-      if (!compileToolSchema(statusTool.inputSchema)(args)) return failure("Invalid desktop status arguments.");
+      if (!cachedToolCheck(statusTool.inputSchema)(args)) return failure("Invalid desktop status arguments.");
       const state = this.inputStatus(target.alias);
       const held = state.controller === "bot" ? this.seat.currentOwner(target.alias) === caller.owner ? "this turn" : "another turn"
         : state.controller ?? (state.recovering ? "paused" : "available");
@@ -272,7 +272,7 @@ export class SharedVpsGateway {
     if (this.preparing.has(target.alias)) return failure("Desktop preparation is still in progress. Wait for its result.");
     if (browsing?.required && browsing.unavailable()) return failure("The shared desktop is busy. Ask before opening the browser later.");
     if (name === desktopBrowserTool.name && args.prepare_only === true) {
-      if (!compileToolSchema(desktopBrowserTool.inputSchema)(args)) return failure("Invalid shared desktop tool arguments");
+      if (!cachedToolCheck(desktopBrowserTool.inputSchema)(args)) return failure("Invalid shared desktop tool arguments");
       if (!allowsTool(target.toolScope, { kind: "mcp", server: "computer", name: "get_desktop_state" })) return failure("This bot's tool selection excludes get_desktop_state.");
       const owner = this.seat.currentOwner(target.alias);
       if ((owner && owner !== caller.owner) || this.seat.requested(target.alias) || this.writing.has(target.alias)) return failure("The shared desktop is busy. No browser was opened.");
@@ -305,8 +305,27 @@ export class SharedVpsGateway {
       } finally { this.preparing.delete(target.alias); this.activeCalls--; }
     }
     if (name === verifyPageTool.name) {
-      if (!target.openBrowser || !browsing || typeof args.title !== "string" || !compileToolSchema(verifyPageTool.inputSchema)(args)) return failure("Supply a short, distinctive part of the requested page title.");
+      if (!target.openBrowser || !browsing || typeof args.title !== "string" || !cachedToolCheck(verifyPageTool.inputSchema)(args)) return failure("Supply a short, distinctive part of the requested page title.");
       const epoch = this.seat.version(target.alias);
+      const assigned = target.openBrowser.readTarget();
+      if (args.window_id !== undefined) {
+        if (!assigned || assigned.window_id !== args.window_id || !current() || this.writing.has(target.alias)) {
+          return failure("Check desktop control and the assigned browser window_id before verifying.");
+        }
+        const restriction = browserRestriction(target, "get_window_state");
+        if (restriction) return failure(restriction);
+        if (!browsing.windowRead(epoch)) {
+          const revision = browsing.revision;
+          const state = await this.dispatch(target, caller, {
+            jsonrpc: "2.0", id: raw.id, method: "tools/call",
+            params: { name: "get_window_state", arguments: { ...assigned, include_screenshot: false } },
+          }, epoch);
+          if (!object(state) || state.isError) return state;
+          if (browsing.revision !== revision || this.seat.version(target.alias) !== epoch || !target.openBrowser.targets(assigned)) {
+            return failure("The desktop changed during inspection. Read fresh window state.");
+          }
+        }
+      }
       if (!current() || this.writing.has(target.alias) || !browsing.windowRead(epoch)) return failure("Call open_bot_browser and read its returned window_id with get_window_state after the last desktop action.");
       const version = browsing.startVerification();
       browsing.observations.counts.foregroundChecks++;
@@ -332,7 +351,8 @@ export class SharedVpsGateway {
         if (result !== "page") return failure("This bot's browser is in front but the requested page title could not be confirmed. Check the page with get_window_state.");
         browsing.observations.counts.foregroundConfirmed++;
         browsing.confirm(epoch, "page", matchedTitle);
-        return { content: [{ type: "text", text: "Confirmed this page in the foreground of this bot's VPS browser." + browsing.progress() }] };
+        const identity = args.window_id === undefined ? "" : " " + JSON.stringify({ ...assigned, title: matchedTitle?.slice(0, 200) });
+        return { content: [{ type: "text", text: "Confirmed this page in the foreground of this bot's VPS browser." + identity + browsing.progress() }] };
       } catch { return failure("Could not read the foreground browser window."); }
       finally { this.activeCalls--; }
     }
@@ -340,7 +360,7 @@ export class SharedVpsGateway {
     let writing: string | undefined;
     const discovery = DESKTOP_DISCOVERY.has(name);
     try {
-      await caller.claim();
+      if (verifyEpoch === undefined) await caller.claim();
       if (!caller.active()) throw new Error("This bot turn ended");
       const entry = this.connection(target, false, discovery);
       const tools = await entry.tools;
@@ -352,9 +372,12 @@ export class SharedVpsGateway {
       const tool = openBrowser ? desktopBrowserTool : tools.find(tool => object(tool) && tool.name === name);
       if (!object(tool) || !object(tool.inputSchema)) return failure("Unknown shared desktop tool");
       const windowRead = name === "get_window_state";
+      if (verifyEpoch !== undefined && (!windowRead || !supportsText(tool) || !current() || this.seat.version(target.alias) !== verifyEpoch)) {
+        return failure("Cannot refresh text state for this verification. Check ownership and inspect the window separately.");
+      }
       const textDefault = !!observations && windowRead && args.include_screenshot === undefined && supportsText(tool);
       const request = textDefault ? { ...args, include_screenshot: false } : args;
-      try { if (!compileToolSchema(tool.inputSchema)(request)) return failure("Invalid shared desktop tool arguments"); }
+      try { if (!cachedToolCheck(tool.inputSchema)(request)) return failure("Invalid shared desktop tool arguments"); }
       catch { return failure("The shared desktop tool schema could not be validated"); }
       if (!openBrowser && entry.backend.isClosed?.()) return failure("The desktop connection closed before dispatch. Read fresh desktop state to reconnect.");
       if (this.seat.requested(target.alias)) return failure("Desktop handover requested. No action was performed. Wait for the user to return control.");

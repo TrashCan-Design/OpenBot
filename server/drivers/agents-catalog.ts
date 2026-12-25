@@ -187,12 +187,13 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "tool_result_read",
-    description: "Read missing details from this bot’s saved result in this conversation without rerunning the action. Up to 16,000 characters. Expires within one hour, on restart or under cache pressure.",
+    description: "Read this bot’s saved result without repeating an action. Up to 16,000 chars. Expires within an hour or sooner.",
     inputSchema: {
       type: "object", additionalProperties: false,
       properties: {
         id: { type: "string", description: "Id from the notice." },
-        find: { type: "string", minLength: 1, maxLength: 120, description: "Exact case-sensitive text to locate from offset." },
+        find: { type: "string", minLength: 1, maxLength: 120, description: "Exact text from offset." },
+        find_many: { type: "array", minItems: 2, maxItems: 6, items: { type: "string", minLength: 1, maxLength: 120 }, description: "First exact matches in one read. Omit find." },
         offset: { type: "integer", minimum: 0, description: "Character offset, default 0." },
       },
       required: ["id"],

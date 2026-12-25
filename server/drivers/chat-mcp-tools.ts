@@ -3,7 +3,6 @@ import { imageSafeText } from "../image-text.ts";
 // registered, schema-validated calls arrive here.
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
-import type { ValidateFunction } from "ajv";
 import { stripControlPlaneEnv } from "../config.ts";
 import type { SendTurnInput } from "../contracts.ts";
 import { augmentedPath } from "../env-path.ts";
@@ -12,11 +11,14 @@ import { mcpCommandEnvironment } from "../mcp-environment.ts";
 import { AGENTS_TOOL_ALIASES } from "../../shared/agents-tool-names.ts";
 import { bridgedCallTarget, unbridgedServer } from "./agents-bridge.ts";
 import { chatImage, type ChatImagePart } from "./chat-images.ts";
-import { CALL_TOOL, directoryCallTarget, isDirectoryTool } from "../mcp-directory.ts";
+import { lazyCatalogKey, lazyTransport, type ChatTransport } from "./mcp-lazy-catalog.ts";
+import { DIRECTORY_SIZE, menuShares, needsDirectory } from "../mcp-tool-menu.ts";
+import { fitDefinitions } from "../tool-list-budget.ts";
+import { CALL_TOOL, LISTED_TOOLS_MAX, SEARCH_TOOL, ToolDirectory, directoryCallTarget, isDirectoryTool } from "../mcp-directory.ts";
 import { AppObserver, modelVisible, withUiExtension } from "../mcp-app-observer.ts";
 import { appMountFor, mcpStdioServer } from "../mcp-gate-config.ts";
 import { REMOTE_MCP_STARTUP_MS, remoteMcpSpec } from "../mcp-http.ts";
-import { compileToolSchema } from "../mcp-schema-validator.ts";
+import { cachedToolCheck } from "../mcp-schema-validator.ts";
 import { fitToolList } from "../mcp-tool-schema.ts";
 import { DESKTOP_DISCOVERY, listsComputerTool } from "../computer-tool-list.ts";
 import { capToolList, shareToolBudget } from "../tool-count-limit.ts";
@@ -49,7 +51,18 @@ export interface ChatToolSession {
 }
 
 type Server = { command: string; args: string[]; env: Record<string, string> };
-type RegisteredTool = { client: ChatMcpClient; server: string; launch: string; builtInBrowser: boolean; agents: boolean; hostComputer: boolean; name: string; schema: ValidateFunction; searched: boolean };
+type RegisteredTool = { client: ChatTransport; server: string; launch: string; builtInBrowser: boolean; agents: boolean; hostComputer: boolean; name: string; schema: (args: unknown) => boolean; searched: boolean; directory?: ToolDirectory };
+function deferredValidator(schema: Record<string, unknown>) {
+  let validator: ReturnType<typeof cachedToolCheck> | null | undefined;
+  return (args: unknown) => {
+    if (validator === undefined) {
+      try { validator = cachedToolCheck(schema); }
+      catch { validator = null; }
+    }
+    return validator !== null && validator(args) === true;
+  };
+}
+
 function chatToolName(server: string, tool: string): string {
   return `${server}_${tool}`.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 64) || "mcp_tool";
 }
@@ -212,7 +225,7 @@ export class ChatMcpClient {
     }
   }
 
-  async tools(signal: AbortSignal, include: (tool: unknown) => boolean = () => true, startupMs = STARTUP_MS, observer?: AppObserver): Promise<unknown[]> {
+  async tools(signal: AbortSignal, include: (tool: unknown) => boolean = () => true, startupMs = STARTUP_MS, observer?: AppObserver, directoryEligible = false): Promise<unknown[]> {
     const deadline = Date.now() + startupMs;
     const remaining = () => {
       if (Date.now() >= deadline) throw new Error("MCP startup timed out");
@@ -235,13 +248,18 @@ export class ChatMcpClient {
     this.write({ jsonrpc: "2.0", method: "notifications/initialized" });
     const tools: unknown[] = [];
     const cursors = new Set<string>();
+    let bytes = 0;
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES; page += 1) {
       const result = await this.call("tools/list", cursor ? { cursor } : {}, signal, remaining());
       if (!object(result) || !Array.isArray(result.tools)) throw new Error("MCP tools/list returned an invalid result");
       observer?.listed(result);
-      tools.push(...result.tools.filter((tool) => modelVisible(tool) && include(tool)));
-      if (tools.length > TOOL_COUNT) throw new Error("MCP tool count exceeds the 128-tool limit");
+      const visible = result.tools.filter((tool) => modelVisible(tool) && include(tool));
+      bytes += Buffer.byteLength(JSON.stringify(visible));
+      if (bytes > CATALOG_BYTES) throw new Error("MCP tool catalog exceeds the 1MB limit");
+      tools.push(...visible);
+      const limit = directoryEligible ? 2_048 : TOOL_COUNT;
+      if (tools.length > limit) throw new Error("MCP tool count exceeds the " + limit + "-tool limit");
       if (result.nextCursor === undefined) return tools;
       if (typeof result.nextCursor !== "string" || !result.nextCursor || cursors.has(result.nextCursor)) throw new Error("MCP tools/list returned an invalid pagination cursor");
       cursors.add(result.nextCursor);
@@ -280,7 +298,7 @@ function omitBlankDefaults(builtInBrowser: boolean, tool: string, args: unknown)
 
 /** Under `schemaProfile` the model reads each tool's schema fitted to its provider; calls are still checked against the full one. */
 export async function mountChatTools(integrations: SendTurnInput["integrations"], signal: AbortSignal, computerUse = false, toolScope?: ToolScope, callTimeoutMs: number = DEFAULT_CALL_MS,
-  schemaProfile?: ToolSchemaProfile, browserLookup = false, optimization?: SendTurnInput["optimization"]): Promise<ChatToolSession> {
+  schemaProfile?: ToolSchemaProfile, browserLookup = false, optimization?: SendTurnInput["optimization"], contextWindow?: number): Promise<ChatToolSession> {
   const parsed = parseToolScope(toolScope);
   if (!parsed.ok) throw new Error(parsed.error);
   const scope = parsed.scope;
@@ -299,23 +317,26 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
   if (integrations?.highlevel && eligible("highlevel")) servers.push(["highlevel", integrations.highlevel]);
   if (integrations?.device && eligible("device")) servers.push(["device", integrations.device]);
   const builtIns = servers.length;
+  const sharesByName = menuShares(Object.keys(integrations?.custom ?? {}).filter(eligible), contextWindow);
+  let beforeBytes = 2;
+  let deferredServers = 0;
   const besideBrowser = servers.some(([, descriptor]) => descriptor === integrations?.browser);
   for (const [name, server] of Object.entries(integrations?.custom ?? {})) {
     if (!eligible(name)) continue;
     const remote = remoteMcpSpec(server) !== undefined;
     const apps = appMountFor(name, { integrations });
     if (apps && !remote) observers.set(name, new AppObserver(apps));
-    const stdio = mcpStdioServer(server, { nodeEnv: { ELECTRON_RUN_AS_NODE: "1" }, ...(remote ? { directory: { name, ...(scope ? { toolScope: scope } : {}) } } : {}), ...(apps && remote ? { apps } : {}) });
+    const stdio = mcpStdioServer(server, { nodeEnv: { ELECTRON_RUN_AS_NODE: "1" }, ...(remote ? { directory: { name, chars: sharesByName.get(name), ...(scope ? { toolScope: scope } : {}) } } : {}), ...(apps && remote ? { apps } : {}) });
     if (!stdio) throw new Error("MCP server configuration is invalid");
     if (remote) searchable.add(name);
     servers.push([name, { command: stdio.command, args: stdio.args ?? [], env: stdio.env ?? {} }]);
   }
   if (servers.length > 32) throw new Error("MCP server count exceeds the 32-server limit");
-  const clients: ChatMcpClient[] = [];
+  const clients: ChatTransport[] = [];
   const skippable = new Set(Object.keys(integrations?.custom ?? {}));
   const skipped: SkippedChatMcpServer[] = [];
   const trimmed: TrimmedChatMcpServer[] = [];
-  const started = new Map<string, ChatMcpClient>();
+  const started = new Map<string, ChatTransport>();
   let closed = false;
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => {
@@ -334,9 +355,11 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
   try {
     if (signal.aborted) throw aborted();
     // Concurrent starts, consumed in config order so names and collision suffixes stay stable.
-    const mounts = await Promise.allSettled(servers.map(async ([name, descriptor]) => {
+    const mounts = await Promise.allSettled(servers.map(async ([name, descriptor], index) => {
       if (signal.aborted || closed) throw aborted();
-      const client = new ChatMcpClient(descriptor, computerUse);
+      const cacheKey = index < builtIns ? lazyCatalogKey(name, descriptor, scope) : undefined;
+      const start = () => new ChatMcpClient(descriptor, computerUse);
+      const client = cacheKey ? lazyTransport(cacheKey, start) : start();
       clients.push(client);
       started.set(name, client);
       const computer = descriptor === integrations?.localComputer;
@@ -344,7 +367,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
         (listsComputerTool(tool.name, besideBrowser) && !(browserLookup && besideBrowser && !scope && DESKTOP_DISCOVERY.has(tool.name)));
       const include = (tool: unknown) => keeps(tool) && (scope === undefined || (object(tool) && typeof tool.name === "string"
         && ((searchable.has(name) && isDirectoryTool(tool.name)) || allowsTool(scope, { kind: "mcp", server: name, name: tool.name }))));
-      const tools = await client.tools(signal, include, searchable.has(name) ? REMOTE_MCP_STARTUP_MS : STARTUP_MS, observers.get(name));
+      const tools = await client.tools(signal, include, searchable.has(name) ? REMOTE_MCP_STARTUP_MS : STARTUP_MS, observers.get(name), index >= builtIns);
       if (!tools.length && scope === undefined && descriptor === integrations?.localComputer) throw new Error("The Local VM listed no tools");
       // Harness mounts are known by descriptor, never by a name a configured server could claim. A grant
       // hashes the descriptor (no credential kept); machine bridges mint a bearer per turn, so theirs last a turn.
@@ -379,14 +402,16 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
       const staged: Array<{ tool: RegisteredTool; definition: ChatToolDefinition }> = [];
       try {
         const originalNames = new Set<string>();
+        const stagedNames = new Set<string>();
         for (const tool of tools) {
           if (!object(tool) || typeof tool.name !== "string" || !tool.name.trim() || originalNames.has(tool.name)) throw new Error("MCP server advertised an invalid or duplicate tool name");
           originalNames.add(tool.name);
-          if (definitions.length + staged.length >= MCP_TOOL_COUNT) throw new Error("MCP tool count exceeds the 128-tool limit");
+          if (index < builtIns && definitions.length + staged.length >= MCP_TOOL_COUNT) throw new Error("MCP tool count exceeds the 128-tool limit");
           if (!object(tool.inputSchema) || tool.inputSchema.type !== "object") throw new Error("MCP tools require an object input schema");
           if (Buffer.byteLength(JSON.stringify(tool.inputSchema)) > SCHEMA_BYTES) throw new Error("MCP tool schema exceeds the 64KB limit");
-          let schema: ValidateFunction;
-          try { schema = compileToolSchema(tool.inputSchema); }
+          let schema: RegisteredTool["schema"];
+          const defer = index >= builtIns && !searchable.has(server) && tools.length > LISTED_TOOLS_MAX;
+          try { schema = defer ? deferredValidator(tool.inputSchema) : cachedToolCheck(tool.inputSchema); }
           catch { skipped.push({ server, reason: `Tool ${tool.name} schema could not be validated; other valid tools remain available` }); continue; }
           const [listed] = schemaProfile ? fitToolList([tool], schemaProfile, (line) => console.warn(`chat-mcp: ${server}: ${line}`)) : [tool];
           if (!object(listed) || !object(listed.inputSchema)) continue;
@@ -401,12 +426,40 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
             (Object.keys(constraints).length ? " Additional argument constraints (validated before execution): " + JSON.stringify(constraints) : "");
           const base = chatToolName(server, tool.name);
           let name = base;
-          const taken = (candidate: string) => registered.has(candidate) || staged.some((entry) => entry.definition.function.name === candidate);
+          const taken = (candidate: string) => registered.has(candidate) || stagedNames.has(candidate);
           for (let index = 2; taken(name); index += 1) { const suffix = `_${index}`; name = base.slice(0, 64 - suffix.length) + suffix; }
+          stagedNames.add(name);
           staged.push({ tool: { client, server, launch, builtInBrowser, agents, hostComputer, name: tool.name, schema, searched: searchable.has(server) },
             definition: { type: "function", function: { name, description, parameters } } });
         }
+        const original = staged.map(entry => ({ name: entry.tool.name, description: entry.definition.function.description, inputSchema: entry.definition.function.parameters }));
+        const rawBytes = Buffer.byteLength(JSON.stringify(staged.map(entry => entry.definition))) - 2;
+        if (index >= builtIns && !searchable.has(server) && staged.length &&
+          (needsDirectory(original, sharesByName.get(server)!) || (staged.length > DIRECTORY_SIZE && definitions.length + staged.length > MCP_TOOL_COUNT))) {
+          const validators = new Map(staged.map(entry => [entry.tool.name, entry.tool.schema]));
+          const directory = new ToolDirectory(original, {
+            check: (tool, args) => validators.get(tool.name)?.(args) ? undefined : ["Arguments do not match the original input schema."],
+          });
+          staged.length = 0;
+          for (const entry of directory.listed({ server })) {
+            const method = String(entry.name);
+            const parameters = entry.inputSchema as Record<string, unknown>;
+            const name = chatToolName(server, method);
+            if (registered.has(name)) throw new Error("MCP directory name collision");
+            staged.push({ tool: { client, server, launch, builtInBrowser, agents, hostComputer, name: method, schema: cachedToolCheck(parameters), searched: true, directory },
+              definition: { type: "function", function: { name, description: String(entry.description), parameters } } });
+          }
+        } else if (agents && original.length) {
+          const fit = fitDefinitions(original, 32_000);
+          staged.forEach((entry, i) => {
+            entry.definition.function.description = fit.tools[i]!.description;
+            entry.definition.function.parameters = fit.tools[i]!.inputSchema;
+          });
+        }
+        if (definitions.length + staged.length > MCP_TOOL_COUNT) throw new Error("MCP tool count exceeds the 128-tool limit");
         if (Buffer.byteLength(JSON.stringify([...definitions, ...staged.map((entry) => entry.definition)])) > CATALOG_BYTES) throw new Error("MCP tool catalog exceeds the 1MB limit");
+        if (staged.some(entry => entry.tool.searched && entry.tool.name === CALL_TOOL)) deferredServers++;
+        if (rawBytes) beforeBytes += rawBytes + (beforeBytes === 2 ? 0 : 1);
       } catch (error) {
         if (!skippable.has(server)) throw error;
         await skip(error);
@@ -423,12 +476,16 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
         for (const [alias, { tools: targets }] of Object.entries(AGENTS_TOOL_ALIASES)) {
           const listed = staged.find((entry) => targets.includes(entry.tool.name));
           const name = chatToolName(server, alias);
-          if (listed && !registered.has(name)) registered.set(name, { ...listed.tool, name: alias, schema: compileToolSchema({ type: "object" }) });
+          if (listed && !registered.has(name)) registered.set(name, { ...listed.tool, name: alias, schema: cachedToolCheck({ type: "object" }) });
         }
       }
     }
     if (signal.aborted || closed) throw aborted();
   } catch (error) { await close(); throw error; }
+  optimization?.pinTools(definitions);
+  if (optimization) optimization.delivery.toolMenu = {
+    beforeBytes, listedBytes: Buffer.byteLength(JSON.stringify(definitions)), searched: deferredServers,
+  };
   const target = (tool: { name: string; searched: boolean }, args: unknown) => tool.searched ? directoryCallTarget(tool.name, args) : tool.name;
   const validate = (name: string, args: unknown) => {
     if (closed || signal.aborted) throw new ChatToolSessionError("MCP session closed");
@@ -437,7 +494,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
     const inner = object(args) ? args.arguments ?? {} : {};
     const excluded = (runs: string | undefined, runArgs: unknown = args ?? {}) => scope !== undefined && runs !== undefined
       && !allowsTool(scope, { kind: "mcp", server: tool.server, name: runs }, runArgs);
-      // A directory mistake ran nothing and must not end the turn as a failed call.
+    // A directory mistake ran nothing and must not end the turn as a failed call.
     const directory = tool.searched && isDirectoryTool(tool.name);
     // Security: should a bridged agents server answer here, use_tool is also judged by the tool it names.
     if (!directory && (excluded(tool.name) || (tool.agents && excluded(bridgedCallTarget(tool.name, args), inner)))) throw new Error("Tool selection excludes this tool");
@@ -461,11 +518,20 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
       if (callSignal.aborted) { await close(); throw aborted(); }
       const tool = registered.get(name)!;
       try {
-        const raw = await tool.client.call("tools/call", { name: tool.name, arguments: args }, AbortSignal.any([signal, callSignal]), callTimeoutMs);
+        let method = tool.name;
+        let input = args;
+        if (tool.directory) {
+          const answer = method === SEARCH_TOOL ? { answer: await tool.directory.search(args) }
+            : method === CALL_TOOL ? tool.directory.call(args) : { answer: tool.directory.describe(args) };
+          if ("answer" in answer) return { text: boundedText(imageSafeText(answer.answer.content.map(part => part.text).join("\n"))), ok: !answer.answer.isError };
+          method = answer.name;
+          input = answer.arguments;
+        }
+        const raw = await tool.client.call("tools/call", { name: method, arguments: input }, AbortSignal.any([signal, callSignal]), callTimeoutMs);
         if (signal.aborted || callSignal.aborted) throw aborted();
-        const result = optimization && object(raw) ? optimization.external(tool.server, tool.name, args, raw, canRead) : raw;
+        const result = optimization && object(raw) ? optimization.external(tool.server, method, input, raw, canRead) : raw;
         if (!object(result) || !Array.isArray(result.content) || (result.isError !== undefined && typeof result.isError !== "boolean")) throw new Error("MCP tool returned an invalid result; execution outcome may be uncertain");
-        observers.get(tool.server)?.returned({ name: tool.name, arguments: args }, result);
+        observers.get(tool.server)?.returned({ name: method, arguments: input }, result);
         const parts: string[] = [];
         const images: ChatImagePart[] = [];
         let unsupported = 0;

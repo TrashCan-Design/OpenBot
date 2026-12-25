@@ -1,3 +1,4 @@
+import { TOOL_BYTES_ENV, TOOL_BYTES_HEADER } from "../tool-list-budget.ts";
 // The stdio MCP servers a turn hands an agent (harness proxies and the person's own), shared by the ACP
 // family and Muse Code so the owner's tool selection applies alike.
 import type { SendTurnInput } from "../contracts.ts";
@@ -79,12 +80,16 @@ function withToolShares(servers: TurnStdioMcpServer[], turn: SendTurnInput, budg
     ? { name: server.name, tools: agentsToolList(agents.env).listed.length } : { name: server.name }), budget);
   return servers.map((server) => {
     const share = { [TOOL_LIMIT_ENV]: String(shares.get(server.name) ?? 0) };
-    if (server.args.some((arg) => LIMITING_PROXY.test(arg))) return { ...server, env: { ...server.env, ...share } };
-    const gated = gateServer({ name: server.name, server: { command: server.command, args: server.args, env: server.env },
-      threadId: turn.threadId, budget: 0, nodeEnv: { ELECTRON_RUN_AS_NODE: "1" }, limitsTools: true });
-    if (!gated) throw new Error("A tool limit requires an MCP gate.");
-    return { name: server.name, command: gated.command, args: gated.args, env: { ...gated.env, ...share } };
+    return withServerShare(server, turn.threadId, share);
   });
+}
+
+export function withServerShare(server: TurnStdioMcpServer, threadId: string, share: Record<string, string>): TurnStdioMcpServer {
+  if (server.args.some((arg) => LIMITING_PROXY.test(arg))) return { ...server, env: { ...server.env, ...share } };
+  const gated = gateServer({ name: server.name, server: { command: server.command, args: server.args, env: server.env },
+      threadId, budget: 0, nodeEnv: { ELECTRON_RUN_AS_NODE: "1" }, limitsTools: true });
+  if (!gated) throw new Error("A tool limit requires an MCP gate.");
+  return { name: server.name, command: gated.command, args: gated.args, env: { ...gated.env, ...share } };
 }
 
 type NameValue = Array<{ name: string; value: string }>;
@@ -110,8 +115,9 @@ export function ownMcpOverHttp(server: TurnStdioMcpServer): { url: string; heade
   const kind = HARNESS_KINDS.find((candidate) => candidate === server.args[script + 1]);
   const token = kind && server.env[harnessMcpTokenEnv(kind)];
   const limit = server.env[TOOL_LIMIT_ENV];
+  const share = server.env[TOOL_BYTES_ENV];
   return kind && token ? { url: `${harness}${OWN_MCP_HTTP_PATH}${kind}`,
-    headers: { authorization: `Bearer ${token}`, ...(limit === undefined ? {} : { [TOOL_LIMIT_HEADER]: limit }) } } : null;
+    headers: { authorization: `Bearer ${token}`, ...(share ? { [TOOL_BYTES_HEADER]: share } : {}), ...(limit === undefined ? {} : { [TOOL_LIMIT_HEADER]: limit }) } } : null;
 }
 
 /** The turn's MCP servers as ACP session/new takes them. stdio is the baseline every ACP agent supports; an agent that

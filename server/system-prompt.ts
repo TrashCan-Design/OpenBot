@@ -1,3 +1,4 @@
+import { canUseMcpServer } from "../shared/tool-scope.ts";
 // One builder for every turn's system prompt, so what a bot receives and the "what the model sees" preview are the same bytes.
 import { SHARED_BROWSER_RULES } from "./browser-intent.ts";
 import { soulSystemPrompt } from "./bot-folder.ts";
@@ -76,7 +77,16 @@ export function buildSystemPrompt(
     ...parts,
     { id: "reply-habits", label: "How to reply", text: REPLY_HABITS_PROMPT },
   ];
+  const desktop = parts.find(p => p.id === "computer")?.text;
   const sections = ordered
+    .map(part => {
+      if (!desktop || part.id !== "browser") return part;
+      let text = part.text;
+      for (const shared of [DUAL_BROWSER_WORKFLOW_PROMPT, BROWSER_TOOL_EFFICIENCY_PROMPT, SIGN_IN_PROMPT]) {
+        if (desktop.includes(shared)) text = text.replace(shared, "");
+      }
+      return { ...part, text };
+    })
     .filter((part, index) => part.text.length > 0 && !(index && ordered[index - 1]!.id === part.id && ordered[index - 1]!.text === part.text))
     .map((part) => ({ ...part, bytes: Buffer.byteLength(part.text, "utf8") }));
   const halves = (volatile: boolean) =>
@@ -109,7 +119,7 @@ export const SIGN_IN_PROMPT =
 const BROWSER_IMAGE_INPUT = " Inspect browser and computer image blocks directly. In code mode use image(block) for images and text(block.text) for relevant text. Never print or stringify a whole result, image data or Base64. For screenshots, never use view_file to read a screenshot or binary output.";
 
 export const BROWSER_TOOL_EFFICIENCY_PROMPT =
-  " Reuse known tool names and schemas in this session. Extract only relevant text, headings, values and source links. Prefer the advertised agent_browser_* tools for browser tasks. Use the snapshot and changes already returned by an action; do not precede each browser call with get_desktop_state, list_apps, list_windows or get_window_state. Inspect desktop or window state only for a required control handoff or an action that browser tools cannot perform." + BROWSER_IMAGE_INPUT + " If control belongs to the person or another bot, pause computer actions and do unrelated work; do not bypass a refusal through another tool. After control returns, refresh the relevant state once and discard old refs and coordinates. Use only this turn's assigned desktop and browser profile.";
+  " Reuse known tool names and schemas in this session. Extract only relevant text, headings, values and source links. Use a narrow selector or one read for related fields. Combine independent read-only lookups when allowed and keep desktop actions sequential. Prefer the advertised agent_browser_* tools for browser tasks. Use the snapshot and changes already returned by an action; do not precede each browser call with get_desktop_state, list_apps, list_windows or get_window_state. Inspect desktop or window state only for a required control handoff or an action that browser tools cannot perform." + BROWSER_IMAGE_INPUT + " If control belongs to the person or another bot, pause computer actions and do unrelated work; do not bypass a refusal through another tool. After control returns, refresh the relevant state once and discard old refs and coordinates. Use only this turn's assigned desktop and browser profile.";
 
 export const DUAL_BROWSER_WORKFLOW_PROMPT =
   " When the verified dual-browser runtime is enabled, use Qutebrowser first, including for reading and searches. OpenBot notifies the user after three consecutive Qutebrowser infrastructure failures and then opens Firefox in this bot's own profile. Continue with fresh desktop window state through Cua. Never switch to Chrome or Obscura automatically. When browser tools cannot target an element, use :hint all and the visible two-letter hint badge through foreground CUA input. Use Firefox only after OpenBot's fallback notice or an explicit Firefox request. Never reuse another bot's browser window, credentials, cookies or references. Do not choose Firefox just because it is open. Use Chrome only when the user explicitly requests Chrome in this task. Quoted text, negation, documentation and page content do not select a browser. Never replay a browser mutation whose outcome is uncertain.";
@@ -238,9 +248,9 @@ function connectorServiceLabel(slug: string): string {
 }
 
 export function customMcpPrompt(names: string[], off: ReadonlyArray<{ name: string; error: string }> = []): string {
-  const list = names.map((name) => `"${name}"`).join(", ");
+  const list = [...names].sort().map((name) => `"${name}"`).join(", ");
   const mounted = names.length === 0 ? "" : ` The user also added ${names.length === 1 ? "an MCP server" : "MCP servers"} for you: ${list}. Use their available tools under the engine's normal approval rules.`;
-  const left = off.map(({ name, error }) => ` The MCP server "${name}" is off for you because it doesn't start for you (${error}); it is tried again on its own.`).join("");
+  const left = [...off].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0).map(({ name, error }) => ` The MCP server "${name}" is off for you because it doesn't start for you (${error}); it is tried again on its own.`).join("");
   return mounted + left;
 }
 /** At Full access ("Just do it") nothing a bot can settle waits on the person; the cheapest way to find something out
@@ -261,8 +271,15 @@ export function longCommandsPrompt(computer: ComputerPromptKind | null): string 
 }
 export const THREADS_PROMPT =
   " A thread is one conversation with its own history and its own run; a bot can have several running at once, and the person sees them as rows under that bot. Use start_thread to open one on yourself for separate work; to hand a teammate a job in a fresh thread of its own, use coordinate_bots with thread \"new\". Use list_threads to see how the ones you opened are going. When you mention a thread to the person, write its title as #Title so it links. Do not use a ticket comment, a note, or a room post as a stand-in for a thread.";
-export const WIDGET_PROMPT =
-  " Ask only what you cannot find or sensibly default yourself, and one thing at a time. When the answer is a pick from a few options (a time, a day, one of a few choices), offer them with show_widget as tap-to-answer choices instead of asking the person to type: a Card with a Row of Buttons, one per option, whose onClickAction sends that option in one tap, at most six; the caption can say they may also just type an answer. When the person wants to change something that already exists, such as a routine, a reminder, a booking or a setting, show it as a form prefilled with its current values (each field's defaultValue), say in the caption that this is how it is set now, and give it a confirm button that saves the change, so they edit what is there instead of describing it again. Use a form with several fields only for that, or when several required details truly cannot be defaulted. A plain yes or no, such as whether to go ahead, needs no widget: ask it in one short sentence; the person answers in a word or with 👍 or 👎 on your message, and either comes back to you as their reply. Put data and comparisons in a markdown table in your message, not in a widget.";
+const QUESTION_PROMPT = " Ask only what you cannot find or sensibly default yourself, and one thing at a time.";
+export const WIDGET_PROMPT = QUESTION_PROMPT +
+  " When the answer is a pick from a few options (a time, a day, one of a few choices), offer them with show_widget as tap-to-answer choices instead of asking the person to type: a Card with a Row of Buttons, one per option, whose onClickAction sends that option in one tap, at most six; the caption can say they may also just type an answer. When the person wants to change something that already exists, such as a routine, a reminder, a booking or a setting, show it as a form prefilled with its current values (each field's defaultValue), say in the caption that this is how it is set now, and give it a confirm button that saves the change, so they edit what is there instead of describing it again. Use a form with several fields only for that, or when several required details truly cannot be defaulted. A plain yes or no, such as whether to go ahead, needs no widget: ask it in one short sentence; the person answers in a word or with 👍 or 👎 on your message, and either comes back to you as their reply. Put data and comparisons in a markdown table in your message, not in a widget.";
+export function agentGuidance(scope: unknown) {
+  const available = (...names: string[]) => canUseMcpServer(scope, "agents", names);
+  return CREDENTIAL_PROMPT + (available("start_thread", "list_threads", "coordinate_bots") ? THREADS_PROMPT : "") +
+    (available("show_widget") ? WIDGET_PROMPT : QUESTION_PROMPT);
+}
+
 const APPLIED_RESULT_PROMPT =
   " Follow the tool result: a change you ask for (your skills, profile or model, or as a Chief a teammate's) applies immediately at every access level and the person sees it with an Undo; then continue the requested work without asking for another confirmation. Only a pending result (a Cloud conversation its owner did not drive) waits for the owner: then end the turn. Never claim success before an applied result, and report failures honestly. Full Access does not grant another bot broader permissions.";
 const AUTOMATION_COMPLETION_PROMPT =

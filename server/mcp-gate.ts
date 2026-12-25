@@ -7,8 +7,11 @@ import { allowsTool, parseToolScope, type ToolScope } from "../shared/tool-scope
 import { bridgedCallTarget } from "./drivers/agents-bridge.ts";
 import { resolveCliSpawn } from "./env-path.ts";
 import { APP_ONLY_REFUSAL, AppObserver, GATE_APPS_ENV, modelVisible, parseAppMount, withUiExtension } from "./mcp-app-observer.ts";
-import { directoryCallTarget, isDirectoryTool } from "./mcp-directory.ts";
+import { fitListResult, readShare, TOOL_BYTES_ENV } from "./tool-list-budget.ts";
+import { needsDirectory } from "./mcp-tool-menu.ts";
+import { CALL_TOOL, SEARCH_TOOL, ToolDirectory, type DirectoryResult, type CatalogTool, directoryCallTarget, isDirectoryTool } from "./mcp-directory.ts";
 import { QUERY_TOOL, QUERY_TOOL_NAME, ResultStore, answerQuery, describeShape, exampleQuery } from "./mcp-shape.ts";
+import { argumentProblems } from "./mcp-schema-validator.ts";
 import { fitToolList } from "./mcp-tool-schema.ts";
 import { DEFAULT_RESULT_BUDGET, type HeldResult, trimResultText, trimStructured } from "./mcp-trim.ts";
 import { endCliTree, killCliTree, spawnCli } from "./procs.ts";
@@ -27,7 +30,7 @@ function gateEnvironment(): NodeJS.ProcessEnv {
     const value = JSON.parse(process.env[key] ?? "");
     if (!value || typeof value !== "object" || Array.isArray(value)
       || !["OMB_GATE_NAME", "OMB_GATE_UPSTREAM"].every(name => typeof value[name] === "string")
-      || (typeof value.OMB_GATE_TOOL_SCOPE !== "string" && typeof value[GATE_APPS_ENV] !== "string")
+      || (typeof value.OMB_GATE_TOOL_SCOPE !== "string" && typeof value[GATE_APPS_ENV] !== "string" && readShare(value.OMB_GATE_SEARCH_CHARS) === undefined)
       || !Object.entries(value).every(([name, setting]) => GATE_ENV_KEYS.includes(name) && typeof setting === "string")) throw new Error();
     return value;
   } catch {
@@ -35,7 +38,7 @@ function gateEnvironment(): NodeJS.ProcessEnv {
   }
 }
 /** The gate's own settings never reach the upstream server's environment. */
-const GATE_ENV_KEYS = ["OMB_GATE_NAME", "OMB_GATE_SPILL_DIR", "OMB_GATE_BUDGET", "OMB_GATE_UPSTREAM", "OMB_GATE_SPILL_HINT", "OMB_GATE_TOOL_SCOPE", "OMB_GATE_DIRECTORY", GATE_APPS_ENV];
+const GATE_ENV_KEYS = ["OMB_GATE_NAME", "OMB_GATE_SPILL_DIR", "OMB_GATE_BUDGET", "OMB_GATE_UPSTREAM", "OMB_GATE_SPILL_HINT", "OMB_GATE_TOOL_SCOPE", "OMB_GATE_DIRECTORY", "OMB_GATE_SEARCH_CHARS", GATE_APPS_ENV];
 const gateEnv = gateEnvironment();
 const NAME = gateEnv.OMB_GATE_NAME || "mcp";
 const SPILL_DIR = gateEnv.OMB_GATE_SPILL_DIR || "";
@@ -43,6 +46,10 @@ const rawBudget = Number(gateEnv.OMB_GATE_BUDGET);
 const BUDGET = Number.isFinite(rawBudget) && rawBudget >= 0 ? rawBudget : DEFAULT_RESULT_BUDGET;
 const SPILL_MAX_AGE_MS = 24 * 60 * 60_000;
 const SPILL_HINT = gateEnv.OMB_GATE_SPILL_HINT === "1";
+const searchChars = readShare(gateEnv.OMB_GATE_SEARCH_CHARS);
+const toolBytes = readShare(process.env[TOOL_BYTES_ENV]);
+let catalog: ToolDirectory | undefined;
+let searching = false;
 const DIRECTORY = gateEnv.OMB_GATE_DIRECTORY === "1";
 const SCHEMA_PROFILE = toolSchemaProfileFromEnv(process.env);
 const TOOL_LIMIT = toolLimitFromEnv(process.env);
@@ -222,6 +229,7 @@ const spec = upstreamSpec();
 if (SPILL_DIR) sweepSpill(SPILL_DIR);
 
 const childEnv: NodeJS.ProcessEnv = { ...process.env, ...spec.env };
+delete childEnv[TOOL_BYTES_ENV];
 for (const key of Object.keys(childEnv)) if (key.startsWith("OMB_GATE_")) delete childEnv[key];
 
 // CreateProcess cannot exec an npm .cmd shim or a node-shebang script, and a shell would re-interpret JSON argv.
@@ -264,6 +272,7 @@ function closeGate(message: string): void {
 type Pending =
   | { kind: "call"; tool: string; trim: boolean; params?: Json }
   | { kind: "list" | "other" }
+  | { kind: "page"; tools: unknown[]; seen: Set<string>; bytes: number }
   | { kind: "initialize"; original?: string };
 
 function callTarget(name: string, args: unknown): string | undefined {
@@ -285,7 +294,18 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     if (scope && (!message || message.jsonrpc !== "2.0")) return rejectRequest(message?.id, -32600, "Invalid JSON-RPC frame");
   }
   const id = requestKey(message?.id);
-  const params = isRecord(message?.params) ? message.params : undefined;
+  let params = isRecord(message?.params) ? message.params : undefined;
+  if (searchChars !== undefined && message?.method === "tools/call" && params && isDirectoryTool(params.name)) {
+    if (!id || !catalog || !searching) return rejectRequest(message.id, -32602, "No tool directory is active");
+    const respond = (result: DirectoryResult) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message?.id, result }) + "\n");
+    if (params.name === SEARCH_TOOL) return void catalog.search(params.arguments).then(respond);
+    if (params.name !== CALL_TOOL) return void respond(catalog.describe(params.arguments));
+    const called = catalog.call(params.arguments);
+    if ("answer" in called) return void respond(called.answer);
+    // Security: authorize the resolved name and arguments, including actions with reserved directory names.
+    params = { ...params, ...called };
+    line = JSON.stringify({ ...message, params });
+  }
   // The gate's own read-only tool: it reads a held result and never reaches upstream, so no selection or app rule applies.
   if (BUDGET > 0 && message?.method === "tools/call" && params?.name === QUERY_TOOL_NAME) {
     if (!id) return;
@@ -349,7 +369,7 @@ createInterface({ input: child.stdout }).on("line", (line) => {
     return;
   }
   const id = typeof message.method === "string" ? undefined : requestKey(message.id);
-  const request = id === undefined ? undefined : pending.get(id);
+  let request = id === undefined ? undefined : pending.get(id);
   if (scope && id !== undefined && !request) return closeGate("unrequested upstream response on a restricted connection");
   if (request?.kind === "initialize" && request.original && message.error !== undefined && id !== undefined) {
     pending.set(id, { kind: "initialize" });
@@ -359,6 +379,23 @@ createInterface({ input: child.stdout }).on("line", (line) => {
   }
   if (id !== undefined) pending.delete(id);
   const result = message.result;
+  if (message.method === "notifications/tools/list_changed") catalog = undefined;
+  if (searchChars !== undefined && id && (request?.kind === "list" || request?.kind === "page") && message.error === undefined) {
+    if (!isRecord(result) || !Array.isArray(result.tools)) return rejectRequest(message.id, -32603, "Invalid tool list");
+    const page = request.kind === "page" ? request : { kind: "page" as const, tools: [] as unknown[], seen: new Set<string>(), bytes: 0 };
+    page.bytes += Buffer.byteLength(line);
+    if (page.bytes > 8 * 1024 * 1024 || page.tools.length + result.tools.length > 10_000) return rejectRequest(message.id, -32603, "Tool list exceeded the discovery limit");
+    page.tools.push(...result.tools);
+    const cursor = result.nextCursor;
+    if (cursor !== undefined) {
+      if (typeof cursor !== "string" || !cursor || page.seen.has(cursor) || page.seen.size >= 99) return rejectRequest(message.id, -32603, "Invalid tool list pagination");
+      page.seen.add(cursor);
+      pending.set(id, page);
+      return child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, method: "tools/list", params: { cursor } }) + "\n");
+    }
+    request = { kind: "list" };
+    result.tools = page.tools;
+  }
   if (request?.kind === "initialize") observer?.initialized(result);
   // A tool only an MCP app's view may call is never listed to the model, and a call to it is refused.
   if (request?.kind === "list" && message.error === undefined && isRecord(result) && Array.isArray(result.tools)) {
@@ -380,6 +417,12 @@ createInterface({ input: child.stdout }).on("line", (line) => {
     result.tools = result.tools.filter((tool: Json) => (DIRECTORY && isDirectoryTool(tool.name))
       || allowsTool(scope, { kind: "mcp", server: NAME, name: tool.name as string }));
   }
+  if (searchChars !== undefined && request?.kind === "list" && message.error === undefined && isRecord(result) && Array.isArray(result.tools)) {
+    if (!result.tools.every(t => isRecord(t) && typeof t.name === "string" && t.name.trim())) return rejectRequest(message.id, -32603, "Invalid tool name");
+    catalog = new ToolDirectory(result.tools as CatalogTool[], { check: argumentProblems });
+    searching ||= needsDirectory(catalog.tools, searchChars);
+    if (searching) result.tools = catalog.listed({ server: NAME });
+  }
   if (SCHEMA_PROFILE && request?.kind === "list" && message.error === undefined && isRecord(result) && Array.isArray(result.tools)) {
     result.tools = fitToolList(result.tools, SCHEMA_PROFILE, (note) => process.stderr.write(`mcp-gate(${NAME}): ${note}\n`));
   }
@@ -391,6 +434,7 @@ createInterface({ input: child.stdout }).on("line", (line) => {
   if (TOOL_LIMIT !== undefined && request?.kind === "list" && message.error === undefined && isRecord(result)) {
     message.result = capToolListResult(result, TOOL_LIMIT, (note) => process.stderr.write(`mcp-gate(${NAME}): ${note}\n`));
   }
+  if (toolBytes !== undefined && request?.kind === "list" && message.error === undefined) message.result = fitListResult(message.result, toolBytes);
   if (request?.kind === "call" && observer && message.error === undefined) observer.returned(request.params, result);
   if (request?.kind === "call" && request.trim && isRecord(result)) {
     try {

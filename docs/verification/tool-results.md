@@ -54,14 +54,34 @@ and bookkeeping can exceed the UTF-8 accounting size, but remain bounded.
 ## Reading browser observations
 
 For an eligible successful text observation between 2,048 and 131,072
-UTF-16 code units, OpenBot can return the first 4,000 characters, an
+UTF-16 code units, OpenBot can return the first 3,000 characters, an
 unchanged indication, or a short set of changed lines. Only consecutive
 text observations of the same tool with matching arguments qualify for
 comparison. The notice includes a saved result ID. An exact case-sensitive
 `find` on `tool_result_read`
 returns up to 1,200 characters around a match from the given offset.
-A normal offset read still pages through the text. Searches never execute
-the original action.
+Use `find_many` with two to six exact, case-sensitive terms instead of `find`
+to check several values in one retained result. The first offsets follow
+the requested order, with `null` for missing terms. Overlapping excerpts
+merge in document order. Each match covers up to 600 characters. A normal
+offset read still pages through the text. Searches never execute the
+original action.
+
+At 70% measured context usage, initial previews fall from 3,000 characters
+to 1,800 for a page or 2,400 for a window. At 85%, the limits are 1,000 and
+1,800 respectively. At that level an identical earlier observation can
+return a reference after the current read succeeds and the retained text
+is checked. The bot can expand the result while it remains available.
+Previews expand again as reported usage drops.
+
+The built-in browser normally limits each text part to 16,000 characters.
+Explicit reads, targeted text extraction and errors retain a 32,000-character
+allowance. Narrow a snapshot by selector or depth to see material beyond that
+limit. A saved observation can only expand the text the tool actually returned.
+An automatic snapshot after navigation can be shortened independently of the
+navigation result. In Chat Completions, at 85% context occupancy, a repeated
+successful observation can refer to an earlier identical tool result in that
+request history, even across intervening calls.
 
 The observation cache additionally checks the active turn generation.
 Only use this path when the retrieval tool is available. Errors, mixed

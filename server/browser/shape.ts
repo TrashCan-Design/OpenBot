@@ -3,7 +3,7 @@
 // The snapshot bound follows pingdotgg/t3code@00cdceb1 apps/server/src/mcp/McpHttpServer.ts (boundSnapshotMetadata),
 // MIT License, Copyright (c) 2026 T3 Tools Inc. (full text in third_party/t3-code/LICENSE); modified: a text tree with
 // refs instead of JSON, and parts shed in OpenBot's order.
-import { DEFAULT_BROWSER_RESULT_BUDGET, sanitizeUrl } from "../browser-tool-shape.ts";
+import { browserResultBudget, sanitizeUrl } from "../browser-tool-shape.ts";
 import { trimResultText } from "../mcp-trim.ts";
 
 export type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
@@ -79,7 +79,7 @@ export function snapshotText(parts: SnapshotParts): string {
 }
 
 /** Every text part fits the result budget, with a hint to narrow the next read. */
-export function shapeResult(result: ToolResult, toolName: string, budget = DEFAULT_BROWSER_RESULT_BUDGET): ToolResult {
+export function shapeResult(result: ToolResult, toolName: string, budget = browserResultBudget(toolName, result.isError)): ToolResult {
   return {
     ...result,
     content: result.content.map((part) => {

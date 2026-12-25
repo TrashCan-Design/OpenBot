@@ -1,10 +1,11 @@
+import { fitListResult, readShare, TOOL_BYTES_ENV } from "./tool-list-budget.ts";
+import { needsDirectory } from "./mcp-tool-menu.ts";
 // The upstream handshake is OMB's own, never the engine's: an engine's client adds capability fields a strict server
 // refuses. stdout carries only protocol frames.
 import { createInterface } from "node:readline";
 import { redactSecretsInText } from "../shared/redact.ts";
 import { allowsTool, parseToolScope, type ToolScope } from "../shared/tool-scope.ts";
 
-import type { ValidateFunction } from "ajv";
 import {
   CALL_TOOL,
   DESCRIBE_TOOL,
@@ -27,7 +28,7 @@ import {
   remoteMcpSpec,
 } from "./mcp-http.ts";
 import { APP_ONLY_REFUSAL, AppObserver, REMOTE_MCP_APPS_ENV, UI_EXTENSION, modelVisible, parseAppMount } from "./mcp-app-observer.ts";
-import { lenientToolValidator, schemaProblems } from "./mcp-schema-validator.ts";
+import { argumentProblems } from "./mcp-schema-validator.ts";
 import { fitToolListResult } from "./mcp-tool-schema.ts";
 import { toolSchemaProfileFromEnv } from "./tool-schema-profile.ts";
 import { capToolListResult, toolLimitFromEnv } from "./tool-count-limit.ts";
@@ -89,14 +90,16 @@ try { spec = remoteMcpSpec(JSON.parse(settings.OMB_REMOTE_MCP_SERVER ?? "")); } 
 if (!spec) fail("invalid remote MCP configuration");
 
 /** A selection that cannot be read must never widen to all tools. */
-function directorySettings(raw: string | undefined): { server: string; scope: ToolScope | undefined } | undefined {
+function directorySettings(raw: string | undefined): { server: string; scope: ToolScope | undefined; chars?: number } | undefined {
   if (raw === undefined) return undefined;
   try {
     const value: unknown = JSON.parse(raw);
     if (isRecord(value) && typeof value.name === "string" && /^[a-z][a-z0-9_-]{0,31}$/.test(value.name)
-      && Object.keys(value).every((key) => key === "name" || key === "toolScope")) {
+      && Object.keys(value).every((key) => key === "name" || key === "toolScope" || key === "chars")) {
       const parsed = parseToolScope(value.toolScope);
-      if (parsed.ok) return { server: value.name, scope: parsed.scope };
+      if (parsed.ok && (value.chars === undefined || (typeof value.chars === "number" && Number.isSafeInteger(value.chars) && value.chars >= 0))) {
+        return { server: value.name, scope: parsed.scope, chars: value.chars };
+      }
     }
   } catch {}
   return fail("invalid tool directory configuration");
@@ -225,18 +228,6 @@ async function readCatalog(): Promise<CatalogTool[]> {
   throw new Error("tool catalog has too many pages");
 }
 
-const validators = new WeakMap<CatalogTool, ValidateFunction | null>();
-function argumentProblems(tool: CatalogTool, args: Json): string[] | undefined {
-  let validate = validators.get(tool);
-  if (validate === undefined) {
-    validate = lenientToolValidator(tool.inputSchema);
-    validators.set(tool, validate);
-  }
-  if (!validate) return undefined;
-  try { return validate(args) ? undefined : schemaProblems(validate.errors); }
-  catch { return undefined; }
-}
-
 function raced<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) return Promise.reject(new Error("aborted"));
   return new Promise<T>((resolve, reject) => {
@@ -255,7 +246,7 @@ function currentCatalog(signal: AbortSignal): Promise<Catalog> {
         withheld: upstream.filter((tool) => !allowed(tool.name)).map((tool) => tool.name),
         check: argumentProblems,
       });
-      searching ||= searchesCatalog(tools.tools);
+      searching ||= directory?.chars === undefined ? searchesCatalog(tools.tools) : needsDirectory(tools.tools, directory.chars);
       const built = { tools, searched: searching };
       if (generation === started) catalog = built;
       return built;
@@ -328,7 +319,7 @@ async function handle(message: Json): Promise<void> {
   try {
     const result = directory ? await directed(message, signal) : await upstream(message.method, message.params, signal);
     if (message.method === "initialize") initialized = true;
-    send({ jsonrpc: "2.0", id: message.id, result: message.method === "tools/list" ? capToolListResult(fitToolListResult(result, SCHEMA_PROFILE, logFit), TOOL_LIMIT, logFit) : result });
+    send({ jsonrpc: "2.0", id: message.id, result: message.method === "tools/list" ? fitListResult(capToolListResult(fitToolListResult(result, SCHEMA_PROFILE, logFit), TOOL_LIMIT, logFit), readShare(process.env[TOOL_BYTES_ENV])) : result });
   } catch (failure) {
     // Transport failures may carry URLs or header values: never relayed.
     if (failure instanceof Refusal) error(message.id, failure.code, failure.message);

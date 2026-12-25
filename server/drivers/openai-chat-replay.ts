@@ -14,6 +14,7 @@ export const fingerprint = (text: string) => createHash("sha256").update(text).d
 export function replayDelivered(
   transcript: ReadonlyArray<{ role: "user" | "assistant"; text: string }>,
   records: readonly DeliveredUserMessage[],
+  underPressure: boolean,
 ): { content: Map<number, string>; matched: DeliveredUserMessage[]; volatile: string | undefined } {
   const found: Array<{ index: number; record: DeliveredUserMessage }> = [];
   let next = records.length - 1;
@@ -30,11 +31,24 @@ export function replayDelivered(
       break;
     }
   }
+  const extraBytes = (index: number, record: DeliveredUserMessage) =>
+    Buffer.byteLength(record.sent) - Buffer.byteLength(transcript[index]!.text);
+  let total = underPressure ? found.reduce((sum, { index, record }) => sum + extraBytes(index, record), 0) : 0;
+  if (total > MAX_REPLAY_EXTRA_BYTES) {
+    const latest = found.findLastIndex(entry => entry.record.volatile !== undefined);
+    for (let i = 0; i < latest && total > 0.7 * MAX_REPLAY_EXTRA_BYTES; i++) {
+      const entry = found[i]!;
+      const { record } = entry;
+      if (record.volatile === undefined || !record.sent.endsWith("\n\n" + record.text)) continue;
+      total -= Buffer.byteLength(record.sent) - Buffer.byteLength(record.text);
+      entry.record = { text: record.text, after: record.after, sent: record.text };
+    }
+  }
   const content = new Map<number, string>();
   let volatile: string | undefined;
   let budget = MAX_REPLAY_EXTRA_BYTES;
   for (const { index, record } of found) {
-    const extra = Buffer.byteLength(record.sent) - Buffer.byteLength(transcript[index]!.text);
+    const extra = extraBytes(index, record);
     if (extra > budget) break;
     budget -= extra;
     content.set(index, record.sent);

@@ -183,6 +183,7 @@ export interface AcpSupport {
   clientCapabilitiesMeta?: Record<string, unknown>;
   /** The agent reaches MCP servers by URL: OpenBot's own servers are this server's endpoints, no process each. */
   ownMcpOverHttp?: boolean;
+  sessionServers?: (servers: AcpMcpServer[], info: { name?: unknown; version?: unknown } | undefined, turn: SendTurnInput) => AcpMcpServer[];
   /** How many tools the agent lists of its own beside the MCP servers', counted against a provider's tool limit. */
   engineTools?: number;
   /** Do not retain stderr from providers that may place OAuth material there. */
@@ -1261,6 +1262,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               if (liveSessionId !== null && session.sessionKey === sessionKey && (cursor === null || cursor === liveSessionId)) {
                 break;
               }
+              const servers = support.sessionServers?.(mcpServers, init?.agentInfo, turn) ?? mcpServers;
               const selectionParams = narrowsNativeTools(turn.toolScope)
                 ? support.toolScopeSessionParams!(turn, init, mcpServers.length > 0, { config: turnConfig, env, cwd }) : {};
               let loaded = false;
@@ -1268,7 +1270,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 try {
                   await request(
                     support.resumeMethod === "resume" ? "session/resume" : "session/load",
-                    { sessionId: cursor, cwd, mcpServers, ...selectionParams },
+                    { sessionId: cursor, cwd, mcpServers: servers, ...selectionParams },
                     LOAD_SESSION_TIMEOUT,
                     (result) => {
                       if (result) {
@@ -1318,7 +1320,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 rebuiltFromReplay = recovery.replayed;
               }
               sessionMode = "new";
-              await request("session/new", { cwd, mcpServers, ...selectionParams }, NEW_SESSION_TIMEOUT, (result) => {
+              await request("session/new", { cwd, mcpServers: servers, ...selectionParams }, NEW_SESSION_TIMEOUT, (result) => {
                 session.sessionId = typeof result?.sessionId === "string" ? result.sessionId : null;
                 session.sessionKey = sessionKey;
                 receiveModelVariants(result, true);

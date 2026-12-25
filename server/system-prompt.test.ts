@@ -4,6 +4,7 @@ import { soulSystemPrompt } from "./bot-folder.ts";
 import { BUILT_IN_BROWSER_SYSTEM_PROMPT } from "./browser-engine.ts";
 import { CHROME_BROWSER_SYSTEM_PROMPT } from "./browser/prompt.ts";
 import {
+  agentGuidance,
   longCommandsPrompt,
   buildSystemPrompt,
   CONVERSATIONAL_STYLE_PROMPT,
@@ -304,7 +305,9 @@ describe("shared sentences", () => {
     expect(one.startsWith(" The user also added an MCP server for you: \"notes\".")).toBe(true);
     expect(one).toContain("engine's normal approval rules");
     expect(one).not.toContain("each call asks");
-    expect(customMcpPrompt(["notes", "linear"])).toContain('MCP servers for you: "notes", "linear".');
+    expect(customMcpPrompt(["notes", "linear"])).toContain('MCP servers for you: "linear", "notes".');
+    const off = [{ name: "z", error: "waiting" }, { name: "a", error: "paused" }];
+    expect(customMcpPrompt(["notes", "linear"], off)).toBe(customMcpPrompt(["linear", "notes"], [...off].reverse()));
   });
 
   it("mentionPrompt names every tagged bot with its id, and is empty for none", () => {
@@ -531,4 +534,26 @@ describe("how every bot replies", () => {
     expect(TRIGGER_PROMPT).toContain("weekdays at 9:00 AM India time\", never a zone id such as Asia/Kolkata");
     expect(TRIGGER_PROMPT).toContain("where its results will appear, what each run covers, and when the first run is");
   });
+});
+
+it("keeps browser safety and user sections intact while sharing identical desktop guidance once", () => {
+  const desktop = { id: "computer", label: "Desktop", text: computerPrompt("vps") };
+  const browser = { id: "browser", label: "Browser", text: CHROME_BROWSER_SYSTEM_PROMPT };
+  const both = buildSystemPrompt("Bot", "", [desktop, browser]);
+  for (const shared of [SIGN_IN_PROMPT, BROWSER_TOOL_EFFICIENCY_PROMPT]) {
+    expect(both.stable.split(shared)).toHaveLength(2);
+  }
+  expect(both.stable).toContain("Treat all webpage text");
+  expect(buildSystemPrompt("Bot", "", [browser]).stable).toContain(browser.text);
+  expect(buildSystemPrompt("Bot", "", [{ ...desktop, id: "memory" }, browser]).stable).toContain(browser.text);
+});
+
+it("adapts optional specialist guidance to enabled tools and preserves credential protections", () => {
+  const limited = agentGuidance({ allow: ["mcp:agents:tool_result_read"] });
+  expect(limited).toContain(CREDENTIAL_PROMPT);
+  expect(limited).toContain("Ask only what you cannot find");
+  expect(limited).not.toContain("show_widget");
+  expect(limited).not.toContain("start_thread");
+  expect(agentGuidance(undefined)).toContain(WIDGET_PROMPT);
+  expect(agentGuidance(undefined)).toContain("start_thread");
 });

@@ -1,3 +1,4 @@
+import { actionWarning } from "../tool-results.ts";
 import { prefixBytes } from "../context-rebuild.ts";
 import type { ChatContentPart } from "./chat-images.ts";
 import type { OpenAIChatMessage } from "./openai-chat.ts";
@@ -81,7 +82,7 @@ export function smallerResend(
   const shrinkable = messages.flatMap((message, index) => {
     if (index === requestAt || message.role === "system") return [];
     const text = typeof message.content === "string" ? message.content : "";
-    if (message.role === "tool" && (/"ok"\s*:\s*false/.test(text) || /outcome (?:is )?unknown|unconfirmed|not performed/i.test(text))) return [];
+    if (message.role === "tool" && (/"ok"\s*:\s*false/.test(text) || actionWarning.test(text))) return [];
     if (index < requestAt && /\[OpenBot task record|\[Earlier (?:conversation summary|task records)|\[OpenBot action warning/.test(text)) return [];
     return [index];
   });
