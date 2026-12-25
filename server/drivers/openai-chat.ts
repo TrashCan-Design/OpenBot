@@ -42,6 +42,7 @@ export interface OpenAIChatMessage {
 }
 
 interface Usage {
+  cachedInput?: number;
   input: number;
   output: number;
 }
@@ -106,10 +107,13 @@ interface RuntimeOptions<Config> {
   nudgeAnnouncedAction?: boolean;
 }
 
-const usageFrom = (usage: CompletionJson["usage"]): Usage | null =>
-  usage
-    ? { input: usage.prompt_tokens ?? 0, output: usage.completion_tokens ?? 0 }
-    : null;
+function usageFrom(usage: CompletionJson["usage"]): Usage | null {
+  if (!usage) return null;
+  const input = usage.prompt_tokens ?? 0;
+  const cached = usage.prompt_tokens_details?.cached_tokens;
+  const known = typeof cached === "number" && Number.isSafeInteger(cached) && cached >= 0 && cached <= input;
+  return { input, output: usage.completion_tokens ?? 0, ...(known ? { cachedInput: cached } : {}) };
+}
 
 const completionUsage = (json: CompletionJson) => json.usage ?? json.x_groq?.usage;
 
@@ -493,6 +497,8 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
 
     const turnId = newId();
     const abort = new AbortController();
+    const model = turn.model || options.models().default;
+    const contextWindow = options.models().options.find(entry => entry.id === model)?.contextWindow;
     const messages = messagesFor(turn);
     const working = new WorkingObservations();
     const delivery = turn.optimization?.delivery;
@@ -501,7 +507,6 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     const request = messages.at(-1)!;
     const retainImages = chatImageBudget();
     for (const message of messages) retainImages(message.content);
-    const model = turn.model || options.models().default;
     const secrets = [options.apiKey].filter((value): value is string => Boolean(value));
     for (const integration of Object.values(turn.integrations ?? {})) {
       const entries = object(integration);
@@ -563,6 +568,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       let tools: ChatToolSession | undefined;
       const usage: Usage = { input: 0, output: 0 };
       let hasUsage = false;
+      let cacheKnown = true;
       let ok = false;
       let stopReason: string | null = null;
       let failure: string | undefined;
@@ -578,7 +584,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         if (!parsed.ok) throw new Error(parsed.error);
         const scope = parsed.scope;
         tools = await mountChatTools(options.tools === false ? undefined : turn.integrations, abort.signal, options.computerUse, scope, turn.mcpCallTimeoutMs,
-          toolSchemaProfileFor({ url: options.apiUrl, model }), turn.browserLookup, turn.optimization);
+          toolSchemaProfileFor({ url: options.apiUrl, model }), turn.browserLookup, turn.optimization, contextWindow);
         for (const { server, reason } of tools.skipped) {
           emit({ ...base(turn.threadId, turnId), type: "runtime.notice", message: `MCP server "${server}" was skipped for this turn: ${safeText(reason)}` });
         }
@@ -680,11 +686,15 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
           }
           native("in", options.nativeLog.incoming(completion));
           unread = [];
+          turn.optimization?.context.chat(messages, request);
+          const cached = completion.usage?.cachedInput;
+          if (cacheKnown && cached !== undefined) usage.cachedInput = (usage.cachedInput ?? 0) + cached;
+          else { cacheKnown = false; delete usage.cachedInput; }
           if (completion.usage) {
             usage.input += completion.usage.input;
             usage.output += completion.usage.output;
             hasUsage = true;
-            const contextWindow = options.models().options.find((entry) => entry.id === model)?.contextWindow;
+            if (contextWindow && completion.usage.input + completion.usage.output >= 0.85 * contextWindow) working.pressure();
             // Accounting sums the turn; context occupancy is the latest round only.
             emit({ ...base(turn.threadId, turnId), type: "thread.token-usage.updated", ...usage,
               contextTokens: completion.usage.input + completion.usage.output, ...(contextWindow ? { contextWindow } : {}) });

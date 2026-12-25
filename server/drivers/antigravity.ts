@@ -1,3 +1,4 @@
+import { antigravityServers } from "./session-tool-budget.ts";
 // Google Antigravity through its official ACP server: managed runtime, isolated Google profile,
 // model/mode configuration and OAuth.
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -76,6 +77,7 @@ const refreshModelsTracking = new AsyncLocalStorage<RefreshTracking>();
 const managedAsset = resolveAntigravityReleaseAsset();
 
 const support: AcpSupport = {
+  sessionServers: antigravityServers,
   driverKind: "antigravityAgent",
   // Named for what people look for: Google moved personal Gemini subscriptions (free, AI Pro, AI Ultra) from Gemini CLI to Antigravity on 2026-06-18.
   displayName: "Google Gemini (Antigravity)",

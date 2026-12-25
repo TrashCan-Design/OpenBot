@@ -72,6 +72,12 @@ it("bounds a real roster, retrieves its tail, isolates owners and expires stoppe
     expect(found.isError).toBeFalsy();
     expect(found.content[0].text).toContain("Roster-65");
     expect(found.content[0].text.length).toBeLessThan(1_700);
+    const many = await first.tool("tool_result_read", { id, find_many: ["Roster-03", "absent-item", "Roster-65"] });
+    expect(many.isError).toBeFalsy();
+    const detail = JSON.parse(many.content[0].text);
+    expect(detail.firstOffsets).toEqual([expect.any(Number), null, expect.any(Number)]);
+    expect(detail.passages.map((part: { text: string }) => part.text)).toEqual(
+      expect.arrayContaining([expect.stringContaining("Roster-03"), expect.stringContaining("Roster-65")]));
     let tail = "";
     let offset = 16_000;
     while (true) {

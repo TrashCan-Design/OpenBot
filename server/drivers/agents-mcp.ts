@@ -1,6 +1,8 @@
 // The "agents" MCP server's answers (JSON-RPC 2.0, no MCP SDK), every tool routed through the harness. `env` is what the
 // harness sets for it (see agents-proxy.ts): the stdio proxy an engine starts and the HTTP endpoint an engine reaches
 // both answer through it.
+import { DEFER_TOOLS_ENV, withDeferMarks } from "./agents-claude-defer.ts";
+import { fitDefinitions, readShare, TOOL_BYTES_ENV } from "../tool-list-budget.ts";
 import { resolveAgentsCall } from "../../shared/agents-tool-names.ts";
 import { TOOL_BRIDGE_ENV, createToolBridge } from "./agents-bridge.ts";
 import { availableTools, catalogProfileFromEnv } from "./agents-catalog.ts";
@@ -13,7 +15,10 @@ import { capToolListResult, toolLimitFromEnv } from "../tool-count-limit.ts";
 export function agentsToolList(env: NodeJS.ProcessEnv) {
   const available = availableTools(catalogProfileFromEnv(env));
   const bridge = env[TOOL_BRIDGE_ENV] === "1" ? createToolBridge(available) : undefined;
-  return { available, bridge, listed: bridge ? bridge.listed : available };
+  const direct = bridge?.listed ?? (env[DEFER_TOOLS_ENV] === "1" ? withDeferMarks(available, env.OMB_CHIEF_OF_STAFF === "1") : available);
+  const share = readShare(env[TOOL_BYTES_ENV]);
+  const listed = share === undefined ? direct : fitDefinitions(direct, share, true).tools;
+  return { available, bridge, listed };
 }
 
 export function agentsMcp(env: NodeJS.ProcessEnv): (msg: Json) => Promise<Json | undefined> {

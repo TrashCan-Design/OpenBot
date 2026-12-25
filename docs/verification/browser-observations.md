@@ -22,6 +22,14 @@ text and permits one window-image fallback on an empty result. Explicit
 `false` disables that fallback. Request `true` for a fresh window image
 when deciding where to click.
 
+For a return visit with a previously observed page title, pass the assigned
+`window_id` and that title to `verify_visible_page`. If needed, the gateway
+reads the assigned window with screenshots disabled, then verifies the
+foreground process and title. An existing current read avoids a second driver
+read. The same window permission and control checks apply. Inspect a new page
+first to learn its title and content. A title match alone cannot establish its
+contents.
+
 For a measurement during a shared desktop turn, call
 `get_shared_desktop_status` with `include_diagnostics: true`. The status
 read does not capture the screen. The counters cover that turn only. Keep
@@ -42,6 +50,18 @@ Missing fields mean the relevant observation was unavailable.
 | `delivery.imagesSubmitted` | Tool images included in successful requests observed by the chat-completions driver, including resends of an image. Native providers can manage their own image delivery. |
 | `results` | Text bytes before and after filtering, maximum text-block size, detected inline image strings, typed images and shortened or repeated observations on supported paths. |
 | `sectionBytes`, `delivery` | Instruction byte counts by section and provider delivery mode. Context bytes measure the temporary instruction body only. |
+| `delivery.stableSectionsChanged` | Names of stable instruction sections whose content or order changed since the last measured prompt for this bot and thread. An empty array also covers a first observation or a cold process. |
+| `delivery.toolMenu` | Chat Completions only. `beforeBytes` and `listedBytes` measure serialized function definitions before and after the driver's local shaping. A remote proxy may already have shortened its list. `searched` counts servers offering a search directory. |
+| `context.supplied` | Text bytes and image count supplied by OpenBot to the adapter. Separate transcript bytes appear only when supplied separately. |
+| `context.lastChat`, `context.chatPasses` | The most recent successful Chat Completions request's content bytes by role, tool-call JSON bytes, image count and number of successful completions this turn. Excludes protocol framing, image bytes and hidden provider context. |
+| `context.samples`, `context.peakTokens`, `context.largestIncrease` | Provider context updates, peak reported occupancy and largest positive increase between consecutive updates. An update can cover multiple operations. |
+| `context.warnings` | Local flags for occupancy reaching 85% or an increase of at least both 4,096 tokens and 10% of the reported window. These flags persist through a later drop in occupancy and trigger no AI requests. |
+| `cache` | `uncachedInput` and `hitPercent` use the provider's reported input and cached subset. Missing or inconsistent counters leave this field absent. |
+
+For several turns with valid counters, divide the sum of cached input by
+the sum of input for the same turns. The input total can include the same
+context on many model passes. Compare the latest context occupancy separately.
+Billing depends on the provider.
 
 Step spans can contain up to 64 usage samples. Claude reports calls.
 Codex reports changes to cumulative usage. Some ACP providers expose only
@@ -55,8 +75,9 @@ an image, page text, tool arguments or prompt text.
 ## Context safeguards
 
 A warm session can reuse instructions or receive just the changed
-temporary sections. Permission or memory changes, removed sections and
-new sessions require a full applicable update. The receipt records
+temporary sections. Availability, active routines and recent activity can
+also be cleared individually. Permission or memory changes and new sessions
+require a full applicable update. The receipt records
 fingerprints. A changed provider session or lost receipt cannot establish
 delivery of earlier rules.
 

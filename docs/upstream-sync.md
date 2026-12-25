@@ -126,3 +126,35 @@ with this fork at `6fd06d8e8`. The 0.1.156 release is reserved for this
 fork's optimizations. Defer all upstream ports, including context sizing and
 image changes, to the next release review. Recheck applicability against the
 shared VPS gateway and local provider integrations before porting.
+
+## Tool definitions and conversation context — 25 December 2026 (UTC)
+
+Fetched `milind-soni/OpenMausBot` at `acf6b78c649876a96b88b6cb9d3f53edfbbfd11a`
+(0.1.217). Checked the proposed 0.1.216 reference `36f373d31` against
+OpenBot `fdaa3fa9e`, which has the same source tree as `5152162fb`.
+The applicable changes are included in OpenBot 0.1.157.
+
+- Adapted tool description compaction, Claude per-tool deferral, custom MCP
+  catalog search and context window recognition. Search uses this fork's
+  permission checks, held results and scoped proxies. Data and Pages reuse
+  the bot's exclusion list. Other optional groups from upstream depend on
+  integrations absent from this fork.
+- Scoped the 55,000-byte target to older native Antigravity ACP clients.
+  [Google's CLI issue](https://github.com/google-antigravity/antigravity-cli/issues/1530)
+  describes lazy discovery from 1.5.26. The standalone ACP driver retains its
+  own discovery behavior. Protected descriptions and tool names take precedence
+  when a server cannot fit its share.
+- Added stable section change tracking, bounded connector catalog reuse,
+  smaller routine browser observations, and selective reuse of working
+  context in Chat Completions. Kept durable messages, explicit user requests,
+  permission controls, shared desktop checks and provider-managed history.
+  Skipped upstream hosting, meeting integrations and model-based summaries.
+- Kept the shared VPS checks specific to this fork. Returning to a known
+  title can combine a text read of the assigned window with foreground
+  verification. Multi-term lookup operates on one authorized saved result.
+  The chat driver can reuse tool order and compiled argument checks while
+  still applying the live selection. Context warnings use local measurements.
+- Checked the affected drivers, gate, browser result handling, tool selection,
+  prompt delivery and usage with automated tests. Two turns in an isolated
+  fake-provider conversation verified reuse of unchanged instructions. The
+  packaged server smoke test passed. Live provider token savings are unmeasured.

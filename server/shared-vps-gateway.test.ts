@@ -506,6 +506,44 @@ describe("assigned browser observation", () => {
       expect(f.counts).toMatchObject({ requested: 1, captured: 0, reused: 1, imagesReturned: 1 });
     } finally { f.close(); }
   });
+  it("combines text inspection with foreground proof only under the assigned identity and access rules", async () => {
+    const f = desktopTrial();
+    const args = { title: "University", window_id: 456 };
+    try {
+      await f.rpc("open_bot_browser", { prepare_only: true });
+      await f.rpc("open_bot_browser");
+      await expect(f.rpc("verify_visible_page", { ...args, window_id: 654 })).resolves.toMatchObject({ isError: true });
+      await expect(f.gateway.rpc({ ...target, openBrowser: f.openBrowser, browsing: f.browsing,
+        toolScope: { deny: ["mcp:computer:get_window_state"] } }, f.a.caller,
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "verify_visible_page", arguments: args } }))
+        .resolves.toMatchObject({ isError: true });
+      expect(f.calls).toEqual([]);
+      await expect(f.rpc("verify_visible_page", args)).resolves.toMatchObject({ content: [{ text: expect.stringContaining('"window_id":456') }] });
+      expect(f.parameters).toEqual([{ ...window, include_screenshot: false }]);
+      await expect(f.rpc("verify_visible_page", args)).resolves.toMatchObject({ content: [{ text: expect.stringContaining("Confirmed") }] });
+      expect(f.counts).toMatchObject({ windowReads: 1, foregroundConfirmed: 2, requested: 0, captured: 0 });
+      await f.rpc("press_key", { ...window, key: "Return", delivery_mode: "foreground" });
+      await expect(f.rpc("verify_visible_page", { ...args, title: "Wrong" })).resolves.toMatchObject({ isError: true });
+      expect(f.counts).toMatchObject({ windowReads: 2, foregroundConfirmed: 2, requested: 0 });
+    } finally { f.close(); }
+  });
+
+  it("refuses combined verification on empty state and after an ownership change", async () => {
+    for (const empty of [true, false]) {
+      const f = desktopTrial("desktop", empty);
+      try {
+        await f.rpc("open_bot_browser", { prepare_only: true });
+        await f.rpc("open_bot_browser");
+        if (!empty) vi.spyOn(f.openBrowser, "checkForeground").mockImplementation(async () => {
+          await f.seat.take("gcp", "person-lease-for-testing");
+          return "page";
+        });
+        await expect(f.rpc("verify_visible_page", { title: "University", window_id: 456 })).resolves.toMatchObject({ isError: true });
+        expect(f.counts).toMatchObject({ windowReads: 1, foregroundConfirmed: 0, captured: 0 });
+      } finally { f.close(); }
+    }
+  });
+
   it("prepares once, reads five times and verifies foreground without capturing images", async () => {
     const f = desktopTrial();
     try {

@@ -11,7 +11,10 @@ export const desktopBrowserTool = {
 export const verifyPageTool = {
   name: "verify_visible_page",
   description: "After get_window_state, verify this bot's foreground browser. Give a distinctive part of the displayed title. For a browser launch alone, about:blank can confirm the window. Website requests require the requested page.",
-  inputSchema: { type: "object", properties: { title: { type: "string", minLength: 2, maxLength: 150 } }, required: ["title"], additionalProperties: false },
+  inputSchema: { type: "object", properties: {
+    title: { type: "string", minLength: 2, maxLength: 150 },
+    window_id: { type: "integer", minimum: 1, description: "For a previously observed title, refresh missing text state and verify the assigned window in one call." },
+  }, required: ["title"], additionalProperties: false },
 };
 
 // XFCE's active window is independent of the window Cua inspected. Check both the XID and the process start time against PID reuse.
@@ -93,6 +96,7 @@ export function createSharedBrowser(input: {
     return error("Desktop control ended before the browser could open.");
   };
   return Object.assign(open, {
+    readTarget: () => opened && { pid: opened.pid, window_id: opened.window },
     info: () => opened && { browser, fallback, window: opened.window },
     targets: (args: Record<string, unknown>) => !!opened && String(args.window_id) === String(opened.window) &&
       (args.pid == null || String(args.pid) === String(opened.pid)),

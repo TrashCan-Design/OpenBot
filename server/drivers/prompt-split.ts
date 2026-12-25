@@ -110,7 +110,8 @@ export function splitSessionPrompt(
   const { receipt, patch } = contextDelivery(optimization, volatile, previous?.sections,
     full || perTurnVolatile || previous?.volatile !== fingerprints.volatile, full || perTurnVolatile);
   if (full) {
-    return { text: fullSystem ? fullSystem + "\n\n" + text : text, receipt: { ...fingerprints, ...receipt, turnsSinceFull: 0 } };
+    const instructions = fullSystem ?? (stable + volatile);
+    return { text: withContextNote(instructions, text), receipt: { ...fingerprints, ...receipt, turnsSinceFull: 0 } };
   }
   const note = previous.volatile === fingerprints.volatile && !perTurnVolatile
     ? ""

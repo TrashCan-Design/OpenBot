@@ -295,6 +295,22 @@ describe("mcp-gate", () => {
 
   const selected = { OMB_GATE_TOOL_SCOPE: JSON.stringify({ allow: ["mcp:shop:read"] }), OMB_GATE_BUDGET: "0" };
 
+  it("finishes pagination before offering scoped search and runs only the selected target", async () => {
+    start({}, { ...selected, OMB_GATE_SEARCH_CHARS: "1" }, SCOPED_UPSTREAM);
+    send({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    const listed = JSON.parse(await nextLine()).result;
+    expect(listed.nextCursor).toBeUndefined();
+    expect(listed.tools.map((t: { name: string }) => t.name)).toEqual(["search_tools", "describe_tool", "call_tool"]);
+    const run = async (id: number, name: string) => {
+      send({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "call_tool", arguments: { name, arguments: {} } } });
+      return JSON.parse(await nextLine()).result;
+    };
+    expect((await run(2, "write")).content[0].text).toContain("search_tools");
+    expect(existsSync(join(scratch, "reply.json.calls"))).toBe(false);
+    expect((await run(3, "read")).content[0].text).toBe("executed");
+    expect(readFileSync(join(scratch, "reply.json.calls"), "utf8")).toBe("read\n");
+  });
+
   it("filters each catalog page and rejects a withheld call before upstream execution", async () => {
     start({}, selected, SCOPED_UPSTREAM);
     send({ jsonrpc: "2.0", id: 1, method: "tools/list" });

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
+import { processRunning as alive } from "./testing/cleanup.ts";
 import type { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 
@@ -17,20 +17,6 @@ function reportedPid(stdout: Readable): Promise<number> {
       resolve(Number(String(chunk).trim()));
     });
   });
-}
-
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    if (process.platform !== "linux") return true;
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const state = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0];
-    if (!state) throw new Error("Unreadable Linux process state");
-    return state !== "Z" && state !== "X";
-  } catch (error) {
-    if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
-    throw error;
-  }
 }
 
 describe("killCliTree", () => {

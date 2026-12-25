@@ -1,3 +1,4 @@
+import type { CatalogTool } from "./mcp-directory.ts";
 import { Ajv, type ErrorObject, type ValidateFunction } from "ajv";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import formats from "ajv-formats";
@@ -78,4 +79,36 @@ export function lenientToolValidator(schema: unknown): ValidateFunction | null {
   } catch {
     return null;
   }
+}
+
+const validators = new WeakMap<CatalogTool, ValidateFunction | null>();
+export function argumentProblems(tool: CatalogTool, args: Json): string[] | undefined {
+  let validate = validators.get(tool);
+  if (validate === undefined) {
+    validate = lenientToolValidator(tool.inputSchema);
+    validators.set(tool, validate);
+  }
+  if (!validate) return undefined;
+  try { return validate(args) ? undefined : schemaProblems(validate.errors); }
+  catch { return undefined; }
+}
+
+type ToolCheck = (args: unknown) => boolean;
+const checks = new Map<string, ToolCheck>();
+
+export function cachedToolCheck(schema: Record<string, unknown>): ToolCheck {
+  const wire = JSON.stringify(schema);
+  const hit = checks.get(wire);
+  if (hit) return hit;
+  const validate = compileToolSchema(JSON.parse(wire));
+  if ("$async" in validate) throw new Error("Asynchronous tool validation is unsupported");
+  const check = (args: unknown) => {
+    try { return validate(args) === true; }
+    finally { validate.errors = null; }
+  };
+  if (wire.length <= 16_384) {
+    if (checks.size >= 96) checks.delete(checks.keys().next().value!);
+    checks.set(wire, check);
+  }
+  return check;
 }

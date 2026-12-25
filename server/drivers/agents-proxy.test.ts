@@ -197,7 +197,7 @@ beforeAll(async () => {
     }
     if (req.method === "GET" && req.url?.startsWith("/api/internal/tool-result?")) {
       const url = new URL(req.url, "http://fixture");
-      const result = savedToolResults.read(savedOwner, url.searchParams.get("id") ?? "", Number(url.searchParams.get("offset")));
+      const result = savedToolResults.lookup(savedOwner, url.searchParams.get("id") ?? "", Number(url.searchParams.get("offset")), url.searchParams.getAll("find"));
       res.writeHead(result ? 200 : 404, { "content-type": "application/json" });
       return res.end(JSON.stringify(result ?? { error: "saved result unavailable" }));
     }
@@ -593,6 +593,9 @@ describe("agents-proxy MCP surface", () => {
       expect(page.result.isError).toBeFalsy();
       expect(page.result.content[0].text).toContain("Fixture-");
       expect(page.result.content[0].text.length).toBeLessThan(17_000);
+      const hits = await callTool("tool_result_read", { id, find_many: ["Fixture-67", "Fixture-74", "no-match"] });
+      expect(JSON.parse(hits.result.content[0].text)).toMatchObject({ firstOffsets: [expect.any(Number), expect.any(Number), null] });
+      expect((await callTool("tool_result_read", { id, find: "x", find_many: ["x", "y"] })).result.isError).toBe(true);
       const writes = savedResultWrites;
       for (const offset of [-1, 0.5, "0"]) {
         expect((await callTool("tool_result_read", { id, offset })).result.isError).toBe(true);

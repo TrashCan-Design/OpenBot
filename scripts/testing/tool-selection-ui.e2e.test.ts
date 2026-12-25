@@ -62,6 +62,15 @@ interface SavedBot { id: string; name: string; toolScope?: { allow?: string[]; d
     await mode("custom");
     await fill("Allow (one per line)", "native:*\nmcp:mail:read_notes");
     await fill("Exclude (one per line)", "mcp:mail:send");
+    const denied = 'document.querySelector(\'textarea[aria-label="Exclude (one per line)"]\')';
+    for (const group of ["Data", "Pages"]) {
+      await evaluate(`[...${denied}.closest('fieldset').querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(group)}).click()`);
+    }
+    expect((await evaluate(`${denied}.value`)).split("\n")).toEqual([
+      "mcp:mail:send", "mcp:data:*", "mcp:agents:show_html", "mcp:agents:update_html", "mcp:agents:publish_page", "mcp:agents:unpublish_page",
+    ]);
+    expect(await scope()).toBeUndefined();
+    await fill("Exclude (one per line)", "mcp:mail:send");
     await click("Save tool selection");
     const selected = { allow: ["native:*", "mcp:mail:read_notes"], deny: ["mcp:mail:send"] };
     await expect.poll(() => scope()).toEqual(selected);

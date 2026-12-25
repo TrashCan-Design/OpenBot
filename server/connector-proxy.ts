@@ -1,3 +1,4 @@
+import { fitListResult, readShare, TOOL_BYTES_ENV } from "./tool-list-budget.ts";
 // Connection requests become OpenBot chat cards: the agent never authors an auth URL and credentials never pass
 // through its transcript. stdout is the MCP transport: never log there.
 import readline from "node:readline";
@@ -35,6 +36,7 @@ const SERVICE_SLUGS = parseConnectorServiceSlugsEnv(
 );
 const SCHEMA_PROFILE = toolSchemaProfileFromEnv(process.env);
 const TOOL_LIMIT = toolLimitFromEnv(process.env);
+const TOOL_BYTES = readShare(process.env[TOOL_BYTES_ENV]);
 const APP_TOOLS = parseAppToolsEnv(
   process.env.OPENBOT_CONNECTOR_APP_TOOLS ?? process.env[APP_TOOLS_ENV],
 );
@@ -267,9 +269,9 @@ function withArgumentNotes(name: string, response: Json, changed: readonly strin
 }
 
 function fittedList(frame: Json): Json {
-  if ((!SCHEMA_PROFILE && TOOL_LIMIT === undefined) || !("result" in frame)) return frame;
+  if ((!SCHEMA_PROFILE && TOOL_LIMIT === undefined && TOOL_BYTES === undefined) || !("result" in frame)) return frame;
   const log = (line: string) => process.stderr.write(`connector-proxy: ${line}\n`);
-  return { ...frame, result: capToolListResult(fitToolListResult(frame.result, SCHEMA_PROFILE, log), TOOL_LIMIT, log) };
+  return { ...frame, result: fitListResult(capToolListResult(fitToolListResult(frame.result, SCHEMA_PROFILE, log), TOOL_LIMIT, log), TOOL_BYTES) };
 }
 
 async function handle(received: Json): Promise<void> {

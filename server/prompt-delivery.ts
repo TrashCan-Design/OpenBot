@@ -14,19 +14,25 @@ export function contextDelivery(optimization: TurnOptimization | undefined, vola
   const aligned = parts && parts.map(p => p.text).join("") === volatile && new Set(parts.map(p => p.id)).size === parts.length;
   const sections = aligned ? parts.map(p => ({ id: p.id, hash: createHash("sha256").update(p.text).digest("hex") })) : undefined;
   const receipt = validSections(sections) ? { sections } : {};
-  const comparable = aligned && sections && previous && sections.length === previous.length &&
-    sections.every((part, index) => part.id === previous[index]?.id);
-  const changed = comparable ? parts.filter((_, index) => sections![index]!.hash !== previous![index]!.hash) : undefined;
+  const before = new Map(previous?.map(part => [part.id, part.hash]));
+  const current = new Map(receipt.sections?.map(part => [part.id, part.hash]));
+  const retained = [...before.keys()].filter(id => current.has(id));
+  const comparable = previous && receipt.sections && before.size === previous.length &&
+    [...current.keys()].filter(id => before.has(id)).every((id, index) => retained[index] === id);
+  const removed = [...before.keys()].filter(id => !current.has(id));
+  const changed = comparable && parts ? parts.filter(part => before.get(part.id) !== current.get(part.id)) : undefined;
   let patch: string | undefined;
-  if (send && !full && changed?.length && changed.every(p => ["availability", "active-routines", "device-place", "plan", "recent"].includes(p.id))) {
+  const replaceable = ["availability", "active-routines", "recent"];
+  if (send && !full && changed && (changed.length || removed.length) && removed.every(id => replaceable.includes(id)) &&
+    changed.every(p => replaceable.includes(p.id) || (before.has(p.id) && ["device-place", "plan"].includes(p.id)))) {
     const note = "OpenBot context update. Replace only the following previous sections. All other instructions and restrictions still apply.\n" +
-      changed.map(p => "[" + p.id + "] " + p.text.trim()).join("\n");
+      [...removed.map(id => "[" + id + "] Cleared."), ...changed.map(p => "[" + p.id + "] " + p.text.trim())].join("\n");
     if (Buffer.byteLength(note) < Buffer.byteLength(volatile)) patch = note;
   }
   if (optimization) Object.assign(optimization.delivery, {
     context: !send ? "unchanged" : patch ? "delta" : volatile ? "full" : "cleared",
     sentContextBytes: send ? Buffer.byteLength(patch ?? volatile) : 0,
-    changedSections: changed?.length,
+    changedSections: changed ? changed.length + removed.length : undefined,
   });
   return { receipt, patch };
 }
