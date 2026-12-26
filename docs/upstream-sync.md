@@ -158,3 +158,62 @@ The applicable changes are included in OpenBot 0.1.157.
   prompt delivery and usage with automated tests. Two turns in an isolated
   fake-provider conversation verified reuse of unchanged instructions. The
   packaged server smoke test passed. Live provider token savings are unmeasured.
+
+## Codex tool catalogs and turn usage — 26 December 2026 (UTC)
+
+Compared OpenBot `b951e2cac` with `milind-soni/OpenMausBot` at
+`f85029a0e2c635cf3162be4a859484def4d30f59` (0.1.219).
+
+- Adapted upstream's process-local Codex Apps and Plugins switches and
+  literal MCP key handling. This fork also disables personal Codex MCP
+  entries for unrestricted bot turns. OpenBot registrations keep their
+  existing selection, approval and credential controls.
+- Extended lazy tool lookup to large optional catalogs in native Codex.
+  Agents, Browser and Computer stay directly addressable. Tool names and
+  protected descriptions can exceed the 16,000-byte compaction target.
+  Surface selection already belongs to the volatile prompt in this fork.
+- Kept the fork's process cleanup. The upstream Windows shutdown changes
+  depend on a different CLI tree and warm worker lifecycle. Skipped
+  upstream hosting and meeting integrations.
+- Verified start and resume against Codex CLI 0.179.0 using a loopback
+  provider, synthetic responses and disposable homes. In a separate CLI
+  probe with only Agents and Data, the first greeting request was 47,778
+  bytes in both configurations. A full catalog lookup yielded a subsequent
+  request of 83,568 bytes before compaction and 72,250 after. Returning
+  names only gave 49,385 bytes with the new configuration. These are JSON
+  request sizes without the full bot prompt. No live token or billing
+  measurements were taken.
+- In Codex CLI 0.179.0 a thread-level MCP table could re-enable personal
+  servers disabled at launch. Kept those exclusions through start and
+  resume and checked for extra project servers in the effective settings.
+  Disposable MCP processes confirmed that only the registered fixture
+  started in the scoped and unrestricted test cases.
+
+### Direct chat, CLI tool lists and desktop recovery
+
+Reviewed the same upstream commit `f85029a0e2c635cf3162be4a859484def4d30f59`
+against this fork's direct chat, CLI and self-hosted desktop paths.
+
+- Adapted the split between core and optional tool lists for direct chat.
+  Data, HighLevel and Device use a searchable menu when large. Existing
+  custom servers keep their context share. The menu checks the original
+  arguments and presents the underlying operation for approval.
+- Reserve space for both team and personal app directories on crowded
+  menus. Each action keeps its own server identity for approval.
+- Enabled the existing Agents bridge by default on the eight direct chat
+  drivers. A tool selection or an explicit opt-out keeps individual tool
+  names. Outbound tools retain their existing approval checks. The final
+  tool order now includes the optional question tool.
+- The built-in Computer and Browser lists target 16,000 bytes each. Managed
+  CLI proxies on the shared stdio path also use this target. Kept the
+  version-specific Antigravity path, Claude's own checks and the separate
+  Codex launch policy. No changes to credentials or reasoning levels.
+- A local direct-chat fixture used the default Agents list, Data, Obscura
+  and the recorded desktop input schemas. Serialized tool definitions fell
+  from 68 entries and 48,507 bytes to 46 entries and 27,314 bytes, excluding
+  the optional question tool. This measures one menu before provider
+  processing. Model token use and costs depend on the actual request.
+- Shared VPS handback, cold status checks and wake behavior use fork-local
+  fixes. The healthy shared status fixture uses one paired Docker inspection
+  and one in-container check. Ownership, image, isolation and health checks
+  still gate readiness. No hosted infrastructure was added.

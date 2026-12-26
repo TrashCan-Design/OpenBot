@@ -3,6 +3,7 @@ import { schemaBytes } from "./tool-schema-profile.ts";
 
 type Json = Record<string, unknown>;
 export type ListedTool = { name: string; description?: string; inputSchema?: unknown };
+export const BUILTIN_TOOL_BYTES = 16_000;
 export const TOOL_BYTES_ENV = "OMB_TOOL_BYTES";
 export const TOOL_BYTES_HEADER = "x-omb-tool-bytes";
 

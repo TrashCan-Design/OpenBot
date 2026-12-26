@@ -1,4 +1,4 @@
-import { TOOL_BYTES_ENV, TOOL_BYTES_HEADER } from "../tool-list-budget.ts";
+import { BUILTIN_TOOL_BYTES, readShare, TOOL_BYTES_ENV, TOOL_BYTES_HEADER } from "../tool-list-budget.ts";
 // The stdio MCP servers a turn hands an agent (harness proxies and the person's own), shared by the ACP
 // family and Muse Code so the owner's tool selection applies alike.
 import type { SendTurnInput } from "../contracts.ts";
@@ -23,12 +23,18 @@ export interface TurnStdioMcpServer {
 /** URL servers always go through OpenBot's remote proxy: agents' own MCP clients add capability
  * fields strict servers refuse. Under a schema profile OpenBot fits every tool list: its own proxies and gates read
  * the profile, and the person's stdio servers go through a gate. */
-export function turnStdioMcpServers(turn: SendTurnInput, options: { schemaProfile?: ToolSchemaProfileId; toolBudget?: number; browserLookup?: boolean } = {}): TurnStdioMcpServer[] {
+export function turnStdioMcpServers(turn: SendTurnInput, options: { schemaProfile?: ToolSchemaProfileId; toolBudget?: number; browserLookup?: boolean; sessionBudget?: boolean } = {}): TurnStdioMcpServer[] {
   const { schemaProfile, toolBudget } = options;
   const servers: TurnStdioMcpServer[] = [];
   const observedCommands = new Map<string, AppMount>();
   const add = (name: string, server: { command: string; args: string[]; env?: Record<string, string> } | undefined) => {
-    if (server) servers.push({ name, command: server.command, args: server.args, env: server.env ?? {} });
+    if (!server) return;
+    const args = server.args ?? [];
+    const env = { ...server.env };
+    if (!options.sessionBudget && args.some(arg => LIMITING_PROXY.test(arg))) {
+      env[TOOL_BYTES_ENV] = String(Math.min(readShare(env[TOOL_BYTES_ENV]) ?? BUILTIN_TOOL_BYTES, BUILTIN_TOOL_BYTES));
+    }
+    servers.push({ name, command: server.command, args, env });
   };
   add("agents", turn.integrations?.agents);
   add("composio", turn.integrations?.composio);
@@ -127,7 +133,7 @@ export function ownMcpOverHttp(server: TurnStdioMcpServer): { url: string; heade
 export function acpMcpServers(turn: SendTurnInput, options: { http?: boolean; engine?: string; toolBudget?: number } = {}): AcpMcpServer[] {
   const schemaProfile = toolSchemaProfileFor({ engine: options.engine })?.id;
   const browserLookup = options.engine === "antigravityAgent" && turn.browserLookup;
-  return turnStdioMcpServers(turn, { schemaProfile, toolBudget: options.toolBudget, browserLookup }).map((server) => {
+  return turnStdioMcpServers(turn, { schemaProfile, toolBudget: options.toolBudget, browserLookup, sessionBudget: options.engine === "antigravityAgent" }).map((server) => {
     const own = options.http ? ownMcpOverHttp(server) : null;
     const pairs = (record: Record<string, string>) => Object.entries(record).map(([name, value]) => ({ name, value: String(value) }));
     return own ? { type: "http", name: server.name, url: own.url, headers: pairs(own.headers) } : { ...server, env: pairs(server.env) };

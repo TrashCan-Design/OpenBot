@@ -15,7 +15,6 @@ import { openKeySettings } from "./keys/key-focus";
 import { cn } from "@/lib/cn";
 import { useCaptionChrome } from "@/components/DesktopCapabilities";
 import { usePageVisible } from "@/lib/page-visible";
-import { listenLiveFrames } from "@/lib/live-events";
 import { CloudScreenPreview } from "./CloudScreenPreview";
 import { useCloudPreview } from "./useCloudPreview";
 import { CloudBackendPicker } from "./CloudBackendPicker";
@@ -252,7 +251,7 @@ export function ComputerPanel({
       vpsReplacementPending.current = null;
     };
   }, [viewerConnectionKey, state.config?.vps?.sshAlias, bot.vpsAlias]);
-  const [controlPending, setControlPending] = useState(false);
+  const [requestingControl, setRequestingControl] = useState(false);
   const [viewerOpen, setViewerOpen] = useState(false);
   const [error, setError] = useState<Error | string | null>(null);
   const errorText = panelErrorText(error);
@@ -609,26 +608,17 @@ export function ComputerPanel({
   useEffect(() => { if (liveTarget) void loadLiveDesktop(); }, [liveTarget]);
 
   const pageVisible = usePageVisible();
-  const lastLiveAt = useRef(0);
+  const controlPending = requestingControl || takeover.handingBack;
+  const previewSession = JSON.stringify([viewerConnectionKey, state.config?.vps?.sshAlias, bot.vpsAlias]);
+  const watchCloud = panelView === "computer" && cloudPreviewReady && !viewerOpen && !liveHere && !takeover.handingBack && pageVisible;
   const previewActive = bot.busy || observing || (sharedVps && Boolean(vpsStatus?.sharedDesktop?.controller));
   const previewBusy = useRef(previewActive);
   useEffect(() => { previewBusy.current = previewActive; }, [previewActive]);
-  useEffect(() => {
-    lastLiveAt.current = 0;
-    if (!cloudPreviewReady) return;
-    return listenLiveFrames({
-      onFrame: (frame) => {
-        if (frame.kind !== "screen" || frame.botId !== bot.id || frame.threadId !== bot.threadId) return;
-        lastLiveAt.current = Date.now();
-        setPolledFrame({ png: frame.png, mime: frame.mime ?? "image/png" });
-        setPreviewError(null);
-        setPreviewRefreshing(false);
-      },
-    });
-  }, [cloudPreviewReady, bot.id, bot.threadId]);
-
-  useCloudPreview({ active: panelView === "computer" && cloudPreviewReady && !viewerOpen && !liveHere && pageVisible && !pending && !controlPending,
-    threadPath, shared: sharedVps, busy: previewBusy, lastLiveAt, previewRetry, setPolledFrame, setPreviewError, setPreviewRefreshing });
+  useCloudPreview({
+    active: watchCloud, polling: !pending && !controlPending, botId: bot.id, threadId: bot.threadId,
+    threadPath, session: previewSession, shared: sharedVps, busy: previewBusy, previewRetry,
+    setPolledFrame, setPreviewError, setPreviewRefreshing,
+  });
 
   useEffect(() => {
     if (panelView !== "computer" || phase !== "vm" || !computerStatusCurrent || viewerOpen || liveHere || !pageVisible) return;
@@ -737,7 +727,7 @@ export function ComputerPanel({
   }, [panelView, requestControl, setNativeBrowserControl]);
 
   const controlAction = useCallback(async (action: ComputerControlAction): Promise<boolean> => {
-    setControlPending(true);
+    setRequestingControl(true);
     setError(null);
     try {
       await transitionControl(action);
@@ -746,7 +736,7 @@ export function ComputerPanel({
       setError(cause instanceof Error ? cause.message : String(cause));
       return false;
     } finally {
-      setControlPending(false);
+      setRequestingControl(false);
     }
   }, [transitionControl]);
 
@@ -766,7 +756,7 @@ export function ComputerPanel({
     desktopJoin.current = controller;
     const ownsConnection = () => !controller.signal.aborted && viewerConnection.current === viewerConnectionKey;
     setPending("join");
-    setControlPending(true);
+    setRequestingControl(true);
     setError(null);
     try {
       await openProviderDesktop({
@@ -780,27 +770,32 @@ export function ComputerPanel({
       if (desktopJoin.current === controller) {
         desktopJoin.current = null;
         setPending(null);
-        setControlPending(false);
+        setRequestingControl(false);
       }
     }
   };
 
   const takeControl = async (expand = false) => {
+    if (takeover.handingBack) return;
     if (needsRecovery) return openVmSettings();
     if (!liveTarget) return cloudPreviewReady ? openDesktop() : undefined;
     if (takeover.here) return takeover.setExpanded(expand || takeover.expanded);
-    setControlPending(true);
+    setRequestingControl(true);
     setError(null);
     try {
       await takeover.take(expand);
     } catch (cause) {
       setError(cause instanceof Error ? cause : String(cause));
     } finally {
-      setControlPending(false);
+      setRequestingControl(false);
     }
   };
 
-  const openPreview = (expand = false) => sharedVps && !takeover.here ? setObserveSession(viewerConnectionKey) : void takeControl(expand);
+  const openPreview = (expand = false) => {
+    if (takeover.handingBack) return;
+    if (sharedVps && !takeover.here) setObserveSession(viewerConnectionKey);
+    else void takeControl(expand);
+  };
 
   const handBack = async () => {
     setError(null);
@@ -946,7 +941,7 @@ export function ComputerPanel({
     <button
       type="button"
       onClick={takeover.waiting ? takeover.leave : () => void takeControl()}
-      disabled={!takeover.waiting && (controlPending || pending !== null || takeover.handingBack)}
+      disabled={!takeover.waiting && (controlPending || pending !== null)}
       className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-control py-2 text-[13px] text-ink hover:bg-raised-hover disabled:opacity-50"
       title={needsRecovery ? t("computer.shared.openSettings") : takeover.waiting ? undefined : t("computer.takeControlTitle")}
     >
@@ -1239,7 +1234,6 @@ export function ComputerPanel({
               expanded={observing} onExpandedChange={() => setObserveSession(null)} onTakeControl={inputPaused ? undefined : () => void takeControl(true)}
               onOpen={() => openPreview()}
               onRetry={(discardFrame) => {
-                lastLiveAt.current = 0;
                 if (discardFrame) setPolledFrame(null);
                 setPreviewError(null);
                 setPreviewRefreshing(true);
@@ -1453,7 +1447,7 @@ export function ComputerPanel({
             </div>
             <button
               onClick={() => void handBack()}
-              disabled={controlPending || takeover.handingBack}
+              disabled={controlPending}
               className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg bg-accent py-2 text-[13px] font-medium text-white hover:brightness-110 disabled:opacity-50"
             >
               <Hand size={14} />

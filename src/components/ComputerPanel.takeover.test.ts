@@ -5,12 +5,14 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Action, AppState, Bot, InstanceInfo } from "@/state/store";
+import { publishLiveFrame } from "@/lib/live-events";
 import { answerSignIn } from "@/lib/sign-in";
 import { closeAllNativeDesktopViewers, closeNativeDesktopViewerForBot, nativeDesktopViewerForBot, openNativeDesktopViewer } from "@/lib/remote-desktop";
 
 const fixture = vi.hoisted(() => ({
   dispatch: vi.fn(),
   held: false,
+  releaseReply: null as Promise<void> | null,
   controlRead: null as Promise<void> | null,
   stopReply: null as Promise<void> | null,
   answerReply: null as Promise<void> | null,
@@ -45,7 +47,7 @@ vi.mock("./DesktopCapabilities", async (importOriginal) => ({
 }));
 vi.mock("@/lib/interface-mode", () => ({ useAdvancedMode: () => fixture.advanced, setAdvancedMode: () => {} }));
 vi.mock("./CloudScreenPreview", () => ({
-  CloudScreenPreview: ({ onOpen, expanded, onTakeControl }: { onOpen: () => void; expanded: boolean; onTakeControl: () => void }) => createElement("div", { "data-preview": "", "data-expanded": String(expanded) },
+  CloudScreenPreview: ({ onOpen, expanded, onTakeControl, src }: { src: string | null; onOpen: () => void; expanded: boolean; onTakeControl: () => void }) => createElement("div", { "data-preview": "", "data-frame": src, "data-expanded": String(expanded) },
     createElement("button", { onClick: onOpen }, "preview"), expanded && createElement("button", { onClick: onTakeControl }, "Take control from preview")),
 }));
 vi.mock("./LiveDesktop", () => ({
@@ -78,6 +80,7 @@ vi.mock("@/state/store", async (importOriginal) => ({
         return { held: true, helpReason: null, ...(body.controlLeaseId ? { owned: owned && fixture.owned, acquired: owned } : {}) };
       }
       if (body.action === "renew" || body.action === "check") return { held: fixture.held, owned: fixture.held && fixture.owned };
+      await fixture.releaseReply;
       fixture.held = false;
       return { held: false, helpReason: null };
     }
@@ -202,6 +205,7 @@ beforeEach(() => {
   });
   fixture.held = false;
   fixture.controlRead = null;
+  fixture.releaseReply = null;
   fixture.stopReply = null;
   fixture.answerReply = null;
   fixture.owned = true;
@@ -460,6 +464,29 @@ describe("taking control of other computers", () => {
     expect(fixture.controls[0]).toMatchObject({ reclaim: true, action: "take" });
     expect(fixture.controls.map(control => control.action)).toEqual(["take"]);
     expect(liveDesktop()!.dataset.expanded).toBe("true");
+  });
+
+  it("waits for handback and immediately requests a fresh shared preview despite a recent frame", async () => {
+    fixture.sharedStatus = true;
+    await open(makeBot({ computer: "cloud", vpsDesktopMode: "shared" }));
+    const frame = { kind: "screen" as const, botId: "scout", threadId: "thread" };
+    flushSync(() => publishLiveFrame({ ...frame, surface: "computer", png: "BEFORE" }));
+    flushSync(() => publishLiveFrame({ ...frame, surface: "browser", png: "BROWSER" }));
+    expect(document.querySelector("[data-preview]")?.getAttribute("data-frame")).toContain("BEFORE");
+    await press("Take control");
+    await shownLive();
+    flushSync(() => fixture.live!.onReady(true));
+    const captures = () => fixture.posts.filter(path => path.endsWith("/screenshot")).length;
+    const before = captures();
+    let release!: () => void;
+    fixture.releaseReply = new Promise(resolve => { release = resolve; });
+    await press("Hand control back");
+    expect(captures()).toBe(before);
+    expect(button("Take control")?.disabled).toBe(true);
+    release();
+    await settle();
+    expect(captures()).toBe(before + 1);
+    expect(button("Take control")?.disabled).toBe(false);
   });
 
   it("a VPS is driven in place too, and handing back closes its viewer tunnel", async () => {

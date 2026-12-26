@@ -72,6 +72,18 @@ describe("computerPrompt", () => {
 });
 
 describe("buildSystemPrompt", () => {
+  it("keeps Codex tool discovery stable across surface changes", () => {
+    const build = (text: string, driverKind: string) => buildSystemPrompt("Bot", "", [
+      { id: "plan", label: "Surface", text },
+    ], undefined, { driverKind });
+    const first = build(" Auto", "codex");
+    const pinned = build(" Shared desktop", "codex");
+    expect(first.stable).toContain("ALL_TOOLS.map(t => t.name)");
+    expect(pinned.stable).toBe(first.stable);
+    expect(pinned.volatile).toBe(" Shared desktop");
+    expect(build(" Auto", "claude").stable).not.toContain("ALL_TOOLS");
+  });
+
   it("keeps shared context stable and omits an empty user profile", () => {
     for (const profile of [undefined, {}, { aboutMe: " \n" }]) {
       expect(userProfileSystemPrompt(profile)).toBe("");

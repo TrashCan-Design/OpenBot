@@ -92,13 +92,16 @@ describe("the agents tool bridge switch", () => {
 });
 
 describe("which engines a turn is bridged on", () => {
-  // The default is no bridge: an engine is bridged only where the harness
+  // An engine is bridged only where the harness
   // pre-approves the whole agents server, passes no pattern that names it,
   // and everything else the engine reads about a tool's name can be read too.
   it.each([
     // the chat-completions runtime, by every driver that runs on it
     ["openai-compat"], ["cerebras"], ["greenference"], ["grok"], ["groq"], ["meta"], ["minimax"], ["mistral"],
   ])("bridges %s", (driverKind) => {
+    expect(agentsToolBridgeEnv({}, bot, { driverKind }, {})).toEqual(on);
+    expect(agentsToolBridgeEnv({ features: { agentsToolBridge: false } }, bot, { driverKind }, {})).toEqual(off);
+    expect(agentsToolBridgeEnv({}, { toolScope: { deny: ["mcp:agents:vm_exec"] } }, { driverKind }, {})).toEqual(off);
     expect(engineBridgeRefusal(ON, { driverKind }, {}, HOST)).toBeNull();
     expect(agentsToolBridgeEnv(ON, bot, { driverKind }, {})).toEqual(on);
   });
@@ -512,9 +515,9 @@ describe("a bot on a local model gets the bridge without the switch", () => {
     expect(agentsToolBridgeRefusal({}, onOllama, onServer("https://openrouter.ai/api/v1"), {})).toBeNull();
   });
 
-  it("not on a hosted model", () => {
-    expect(agentsToolBridgeRefusal({}, { modelSelection: { model: "gpt-5" } }, onServer("https://openrouter.ai/api/v1"), {})).toBe("the switch is off");
-    expect(agentsToolBridgeRefusal({}, {}, { driverKind: "grok", config: { url: "http://127.0.0.1:1/v1" } }, {})).toBe("the switch is off");
+  it("uses the same safe default for a remote endpoint and leaves CLI permissions intact", () => {
+    expect(agentsToolBridgeRefusal({}, { modelSelection: { model: "gpt-5" } }, onServer("https://openrouter.ai/api/v1"), {})).toBeNull();
+    expect(agentsToolBridgeRefusal({}, {}, { driverKind: "grokAgent" }, {})).toBe("the switch is off");
   });
 
   it("not when the operator's variable says no", () => {

@@ -320,6 +320,28 @@ describe("VPS computer", () => {
     expect(() => vpsSshTunnelArgs("production-vps", 45678, "203.0.113.8")).toThrow(/private/);
   });
 
+  it("checks a healthy shared desktop in two remote commands and fails closed on an incomplete probe", async () => {
+    const botId = "openbot-shared-desktop:production-vps";
+    const fake = fixture({ botId, memory: 6 * 1024 ** 3, hostConfig: { PidsLimit: PIDS_LIMIT } });
+    const image = await fake.runner(["", "", "image", "inspect", VPS_IMAGE]);
+    const detail = await fake.runner(["", "", "inspect", vpsContainerName(botId)]);
+    const calls: string[][] = [];
+    let result = "desktop-ready";
+    const runner: VpsCommandRunner = async args => {
+      calls.push(args.slice(2));
+      if (args[2] === "inspect") return { stdout: JSON.stringify([...JSON.parse(image.stdout), ...JSON.parse(detail.stdout)]), stderr: "" };
+      return { stdout: result, stderr: "" };
+    };
+    expect((await vpsComputerStatus(CONFIG, botId, runner)).ready).toBe(true);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toEqual(["inspect", VPS_IMAGE, vpsContainerName(botId)]);
+    expect(calls[1]).toContain(CONTAINER_ID);
+    expect(calls[1]).toContain("/opt/venv/bin/python");
+    result = "";
+    expect((await vpsComputerStatus(CONFIG, botId, runner)).ready).toBe(false);
+    expect((await vpsComputerStatus(CONFIG, botId, fixture({ botId, container: false }).runner))).toMatchObject({ ready: false, image: true, container: "missing" });
+  });
+
   it("reports a ready container only when image, labels, isolation, mounts, network, and Cua pass", async () => {
     const fake = fixture();
     const status = await vpsComputerStatus(CONFIG, BOT_ID, fake.runner);

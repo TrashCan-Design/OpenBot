@@ -1,33 +1,53 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
+import { listenLiveFrames } from "@/lib/live-events";
 import { api, ApiError } from "@/state/store";
 import { isRemoteScreenshotContention } from "@/lib/remote-desktop";
 import { LocalizedPanelError } from "@/lib/computer-messages";
 import { desktopRequest } from "@/lib/desktop-request";
 
-export function useCloudPreview({ active, threadPath, shared, busy, lastLiveAt, previewRetry, setPolledFrame, setPreviewError, setPreviewRefreshing }: {
+export function useCloudPreview({ active, polling, botId, threadId, threadPath, session, shared, busy, previewRetry, setPolledFrame, setPreviewError, setPreviewRefreshing }: {
   active: boolean;
+  polling: boolean;
+  botId: string;
+  threadId: string;
+  session: string;
   shared: boolean;
   threadPath: (suffix: string) => string;
   busy: RefObject<boolean | undefined>;
-  lastLiveAt: RefObject<number>;
   previewRetry: number;
   setPolledFrame: (frame: { png: string; mime: string }) => void;
   setPreviewError: (error: Error | null) => void;
   setPreviewRefreshing: (refreshing: boolean) => void;
 }) {
+  const lastLiveAt = useRef(0);
   useEffect(() => {
+    lastLiveAt.current = 0;
     if (!active) return;
+    return listenLiveFrames({
+      onFrame: (frame) => {
+        if (frame.kind !== "screen" || frame.surface === "browser" || frame.botId !== botId || frame.threadId !== threadId) return;
+        lastLiveAt.current = Date.now();
+        setPolledFrame({ png: frame.png, mime: frame.mime ?? "image/png" });
+        setPreviewError(null);
+        setPreviewRefreshing(false);
+      },
+    });
+  }, [active, botId, threadId, session, previewRetry, setPolledFrame, setPreviewError, setPreviewRefreshing]);
+
+  useEffect(() => {
+    if (!active || !polling) return;
     let inFlight = false;
     let lastAttemptAt = -Infinity;
     let retryDelay: number | null = null;
     let contentionSince: number | null = null;
     const controller = new AbortController();
     setPreviewError(null);
-    setPreviewRefreshing(true);
+    const hasLiveFrame = () => busy.current && lastLiveAt.current > 0 && Date.now() - lastLiveAt.current < 10_000;
+    setPreviewRefreshing(!hasLiveFrame());
     const shoot = async () => {
       if (inFlight || controller.signal.aborted) return;
       if (Date.now() - lastAttemptAt < (retryDelay ?? (busy.current ? 4000 : 30_000))) return;
-      if (busy.current && Date.now() - lastLiveAt.current < 10_000) return;
+      if (hasLiveFrame()) return;
       inFlight = true;
       retryDelay = null;
       const startedAt = Date.now();
@@ -46,9 +66,10 @@ export function useCloudPreview({ active, threadPath, shared, busy, lastLiveAt, 
       } catch (e) {
         if (!controller.signal.aborted && lastLiveAt.current <= startedAt) {
           if (e instanceof ApiError && isRemoteScreenshotContention(e)) {
-            retryDelay = shared ? 5000 : 1000;
             contentionSince ??= Date.now();
-            const prolonged = Date.now() - contentionSince >= 10_000;
+            const waiting = Date.now() - contentionSince;
+            retryDelay = shared ? Math.min(5_000, 1_000 + waiting) : 1_000;
+            const prolonged = waiting >= 10_000;
             setPreviewError(prolonged ? e : null);
             setPreviewRefreshing(!prolonged);
           } else {
@@ -70,5 +91,5 @@ export function useCloudPreview({ active, threadPath, shared, busy, lastLiveAt, 
       controller.abort();
       clearInterval(timer);
     };
-  }, [active, threadPath, shared, previewRetry, busy, lastLiveAt, setPolledFrame, setPreviewError, setPreviewRefreshing]);
+  }, [active, polling, threadPath, session, shared, previewRetry, busy, setPolledFrame, setPreviewError, setPreviewRefreshing]);
 }

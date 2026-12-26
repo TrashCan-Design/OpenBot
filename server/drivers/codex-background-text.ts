@@ -60,7 +60,7 @@ export async function runCodexBackgroundRoute(route: CodexBackgroundRoute, run: 
 /** Features off (codex-cli 0.160.1 `codex features list`); an older Codex ignores unknown names. */
 const BACKGROUND_FEATURES_OFF = [
   "shell_tool", "unified_exec", "shell_snapshot", "view_image", "image_generation",
-  "apps", "plugins", "remote_plugin", "multi_agent", "hooks", "memories", "goals",
+  "remote_plugin", "multi_agent", "hooks", "memories", "goals",
   "skill_mcp_dependency_install", "tool_suggest", "sleep_tool", "daemon_auto_start",
 ] as const;
 

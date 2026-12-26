@@ -282,7 +282,7 @@ const startMcpServers = async (): Promise<Record<string, McpStartup>> => {
 };
 
 const threadReply = (response: unknown) => {
-  if (!process.env.FAKE_CODEX_RESTORED_USAGE) return out(response);
+  if (process.env.FAKE_CODEX_RESTORED_USAGE !== "1") return out(response);
   const restored = {
     jsonrpc: "2.0", method: "thread/tokenUsage/updated",
     params: { threadId: nativeThreadId, turnId: nativeTurnId,
@@ -355,7 +355,7 @@ const finishTurn = () => {
   notify("thread/tokenUsage/updated", { tokenUsage: {
     total: { inputTokens: carried.inputTokens + 7, cachedInputTokens: carried.cachedInputTokens + 4, outputTokens: carried.outputTokens + 3,
       ...(process.env.FAKE_CODEX_RESTORED_USAGE ? { reasoningOutputTokens: 7 } : {}) },
-    last: { inputTokens: 7, cachedInputTokens: 4, outputTokens: 3 },
+    last: { inputTokens: 7, cachedInputTokens: 4, outputTokens: 3, reasoningOutputTokens: 2 },
     modelContextWindow: 272000,
   } });
   if (process.env.FAKE_CODEX_ROLLOUT) {
@@ -522,7 +522,7 @@ process.stdin.on("data", (chunk) => {
                   approvals_reviewer: "auto_review",
                   sandbox_mode: "read-only",
                   mcp_servers: process.env.FAKE_CODEX_MCP_OVERRIDES === "1" ? mcpOverrides : process.env.FAKE_CODEX_MCP_CONFIG ? JSON.parse(process.env.FAKE_CODEX_MCP_CONFIG) : {
-                    harmless_name: { env: { DISPLAY_LABEL: "innocuous-config-secret-7a9c" } }, ...mcpMounts(),
+                    harmless_name: { enabled: false, env: { DISPLAY_LABEL: "innocuous-config-secret-7a9c" } }, ...mcpMounts(),
                   },
                 }),
               developer_instructions: process.env.FAKE_CODEX_INSTRUCTIONS ?? null,

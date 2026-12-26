@@ -1493,7 +1493,7 @@ describe("a turn with the person's Windows computer, the built-in browser and th
     expect(f.recorder.events.filter((event) => event.type === "runtime.notice" || event.type === "runtime.error")).toEqual([]);
   });
 
-  it("lists fewer built-in tools when they still overflow, says which, and runs the turn", async () => {
+  it("keeps overflowing built-in catalogs reachable and leaves room for ask_user", async () => {
     const f = await fixture((_body, response) => answer(response));
     const warn = console.warn;
     console.warn = () => {};
@@ -1502,10 +1502,10 @@ describe("a turn with the person's Windows computer, the built-in browser and th
       expect(await f.completed()).toMatchObject({ ok: true });
     } finally { console.warn = warn; }
     const names = f.requests[0].tools!.map((tool) => tool.function.name);
-    expect(names).toHaveLength(128);
+    expect(names.length).toBeLessThanOrEqual(128);
     expect(names.at(-1)).toBe("ask_user");
-    expect(f.recorder.events).toContainEqual(expect.objectContaining({ type: "runtime.notice",
-      message: `"data" listed 2 of 5 tools, "device" listed 0 of 23 tools to fit the model's 128-tool limit; the rest are left out of this turn.` }));
+    expect(names).toEqual(expect.arrayContaining(["composio_call_tool", "data_table_5", "device_call_tool"]));
+    expect(f.recorder.events.some(event => event.type === "runtime.notice" && event.message.includes("left out"))).toBe(false);
     expect(f.recorder.events.some((event) => event.type === "runtime.error")).toBe(false);
   });
 });

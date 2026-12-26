@@ -149,6 +149,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     recorder = recordEvents(instance.adapter);
   };
 
+  const gateConfig = (mount: string) => `OMB_GATE_CONFIG_${createHash("sha256").update(mount).digest("hex")}`;
   const record = (mount: string) => `OMB_REMOTE_MCP_CONFIG_${createHash("sha256").update(mount).digest("hex")}`;
 
   beforeEach(() => {
@@ -200,13 +201,15 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(JSON.stringify(seen.argv)).not.toContain("https://example.test/notes");
     const before = seen.calls.filter((call: { method: string }) => call.method === "turn/start").length;
     expect(before).toBe(1);
-    expect(Object.keys(seen.calls.find((call: { method: string }) => call.method === "thread/start").params.config.mcp_servers)).toEqual(["notes_openmausbot"]);
+    const started = seen.calls.find((call: { method: string }) => call.method === "thread/start").params.config.mcp_servers;
+    expect(Object.keys(started)).toEqual(["notes", "notes_openmausbot"]);
+    expect(started.notes).toEqual({ enabled: false });
     expect(seen.calls.find((call: { method: string }) => call.method === "thread/start").params.config.mcp_servers.notes_openmausbot.default_tools_approval_mode).toBe("prompt");
     recorder.events.length = 0;
     await instance.adapter.sendTurn({ threadId: "scope-mcp", text: "Continue", resumeCursor: "old-session", toolScope: { allow: ["native:*", "mcp:notes:read"] }, integrations: { custom: { notes: { type: "sse", url: "https://example.test/notes", headers: {} } } } });
     await recorder.until((event) => event.type === "turn.completed");
     const restored = JSON.parse(readFileSync(dump, "utf8"));
-    expect(Object.keys(restored.calls.find((call: { method: string }) => call.method === "thread/resume").params.config.mcp_servers)).toEqual(["notes_openmausbot"]);
+    expect(restored.calls.find((call: { method: string }) => call.method === "thread/resume").params.config.mcp_servers).toEqual(started);
     expect(restored.calls.find((call: { method: string }) => call.method === "thread/resume").params.config.mcp_servers.notes_openmausbot.default_tools_approval_mode).toBe("prompt");
   });
 
@@ -218,12 +221,14 @@ describe("CodexDriver turns (fake app-server)", () => {
     await recorder.until((event) => event.type === "turn.completed");
     const seen = JSON.parse(readFileSync(dump, "utf8"));
     expect(seen.argv).toContain("mcp_servers.notes.enabled=false");
-    expect(Object.keys(seen.calls.find((call: { method: string }) => call.method === "thread/start").params.config.mcp_servers)).toEqual(["notes_openmausbot"]);
+    const mounted = seen.calls.find((call: { method: string }) => call.method === "thread/start").params.config.mcp_servers;
+    expect(Object.keys(mounted)).toEqual(["notes", "notes_openmausbot"]);
+    expect(mounted.notes).toEqual({ enabled: false });
   });
 
   it("refuses a scoped prompt when effective Codex configuration still has an ambient MCP server", async () => {
     const dump = join(scratch, "scope-ambient.json"); process.env.FAKE_CODEX_DUMP = dump;
-    await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex") } });
+    await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_CONFIG: JSON.stringify({ ambient: { command: "unselected" } }) } });
     await instance.adapter.sendTurn({ threadId: "scope-ambient", text: "Must not run", toolScope: { allow: ["native:*"] } });
     await recorder.until((event) => event.type === "turn.completed");
     const seen = existsSync(dump) ? JSON.parse(readFileSync(dump, "utf8")) : { calls: [] };
@@ -1102,6 +1107,57 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     expect(seen.env.OMB_COMMS_TOKEN).toBe("peer-comms-secret");
   });
 
+  it("keeps personal tools out of an unrestricted greeting and budgets the bot's own servers", async () => {
+    const dump = join(scratch, "greeting.json");
+    const config = join(scratch, "config.toml");
+    const original = '[mcp_servers.personal]\ncommand = "personal-mcp"\n';
+    writeFileSync(config, original);
+    await create({ environment: { CODEX_HOME: scratch, FAKE_CODEX_MCP_OVERRIDES: "1", FAKE_CODEX_DUMP: dump } });
+    const server = (name: string) => ({ command: process.execPath, args: [name], env: {} });
+    await instance.adapter.sendTurn({ threadId: "greeting", text: "Hello", integrations: {
+      agents: server("agents"), localComputer: server("computer"), browser: server("browser"), data: server("data"),
+      device: server("device"), highlevel: server("highlevel"), phone: server("phone"),
+    } });
+    expect(await recorder.until(e => e.type === "turn.completed")).toMatchObject({ ok: true });
+    const { argv, env } = JSON.parse(readFileSync(dump, "utf8"));
+    expect(argv).toEqual(expect.arrayContaining(["features.apps=false", "features.plugins=false", "mcp_servers.personal.enabled=false"]));
+    expect(argv).not.toContain("features.tool_search=false");
+    expect(readFileSync(config, "utf8")).toBe(original);
+    expect(env.OMB_TOOL_BYTES).toBe("16000");
+    for (const name of ["agents", "browser", "computer", "data"]) {
+      expect(argv.find((a: string) => a.startsWith(`mcp_servers.${name}.env_vars=`))).toContain("OMB_TOOL_BYTES");
+    }
+    for (const name of ["agents", "computer", "browser"]) expect(env[gateConfig(name)]).toBeUndefined();
+    for (const name of ["data", "device", "highlevel", "openmausbot_phone"]) {
+      expect(JSON.parse(env[gateConfig(name)]).OMB_GATE_SEARCH_CHARS).toBe("4096");
+    }
+  });
+
+  it("stops before prompting if a personal MCP server ignored the override", async () => {
+    writeFileSync(join(scratch, "config.toml"), '[mcp_servers.unwanted]\ncommand = "personal-mcp"\n');
+    await create({ environment: { CODEX_HOME: scratch, FAKE_CODEX_MCP_CONFIG: JSON.stringify({ unwanted: { enabled: true } }) } });
+    await instance.adapter.sendTurn({ threadId: "config", text: "Hello" });
+    expect(await recorder.until(e => e.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(recorder.events.some(e => e.type === "runtime.error" && e.message.includes("inherited MCP server"))).toBe(true);
+    expect(recorder.events.some(e => e.type === "session.started")).toBe(false);
+  });
+
+  it.each([undefined, "prior-session"])("disables project and personal servers together without copying their settings on %s", async resumeCursor => {
+    const dump = join(scratch, "layered.json");
+    writeFileSync(join(scratch, "config.toml"), '[mcp_servers."my.tools"]\ncommand = "personal"\n');
+    const config = { "project.tools": { command: "project", env: { TOKEN: "fixture-private" } } };
+    await create({ mode: "resume", environment: {
+      CODEX_HOME: scratch, FAKE_CODEX_MCP_CONFIG: JSON.stringify(config), FAKE_CODEX_DUMP: dump,
+    } });
+    await instance.adapter.sendTurn({ threadId: "project", text: "Hello", resumeCursor });
+    expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: true });
+    const { calls } = JSON.parse(readFileSync(dump, "utf8"));
+    const method = resumeCursor ? "thread/resume" : "thread/start";
+    expect(calls.find((call: { method: string }) => call.method === method).params.config.mcp_servers).toEqual({
+      "my.tools": { enabled: false }, "project.tools": { enabled: false },
+    });
+  });
+
   it("mounts custom MCP servers on-request while built-ins stay pre-quieted", async () => {
     await create();
     const dump = join(scratch, "custom-mcp.json");
@@ -1126,9 +1182,12 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     const seen = JSON.parse(readFileSync(dump, "utf8"));
     const argv = seen.argv.join(" ");
     expect(argv).toContain("mcp_servers.notes.command");
-    expect(argv).toContain("NOTES_TOKEN");
+    expect(argv).toContain(gateConfig("notes"));
     expect(argv).not.toContain("tok-notes");
-    expect(seen.env.NOTES_TOKEN).toBe("tok-notes");
+    expect(seen.env.NOTES_TOKEN).toBeUndefined();
+    const gate = JSON.parse(seen.env[gateConfig("notes")]);
+    expect(JSON.parse(gate.OMB_GATE_UPSTREAM).env).toEqual({ NOTES_TOKEN: "tok-notes" });
+    expect(gate.OMB_GATE_SEARCH_CHARS).toBe("4096");
     expect(argv).toContain('mcp_servers.openmausbot_connectors.default_tools_approval_mode');
     expect(argv).not.toContain('mcp_servers.notes.default_tools_approval_mode');
   });
@@ -1158,7 +1217,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     expect(argv).toContain("mcp_servers.notes.command");
   });
 
-  it("does not mount a second copy of a server the user's config.toml already runs, as one brought in from there", async () => {
+  it("disables the inherited copy and mounts the registry copy exactly once even for an identical command", async () => {
     const codexHome = join(scratch, "same-server-codex-home");
     mkdirSync(codexHome, { recursive: true });
     writeFileSync(join(codexHome, "config.toml"), '[mcp_servers.sentry]\ncommand = "npx"\nargs = ["-y", "@sentry/mcp-server"]\n');
@@ -1173,7 +1232,9 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     });
     await recorder.until((event) => event.type === "turn.completed");
     const argv = JSON.parse(readFileSync(dump, "utf8")).argv.join(" ");
-    expect(argv).not.toContain("mcp_servers.sentry_openmausbot");
+    expect(argv).toContain("mcp_servers.sentry.enabled=false");
+    expect(argv.match(/mcp_servers\.sentry_openmausbot\.command=/g)).toHaveLength(1);
+    expect(argv).toContain(gateConfig("sentry_openmausbot"));
     expect(argv).not.toContain("mcp_servers.sentry.command");
     expect(argv).toContain("mcp_servers.notes.command");
   });
@@ -1197,7 +1258,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     expect(argv).not.toContain("docs.example");
     const settings = JSON.parse(seen.env[record("docs")]);
     expect(JSON.parse(settings.OMB_REMOTE_MCP_SERVER)).toEqual(docs);
-    expect(settings.OMB_REMOTE_MCP_DIRECTORY).toBeUndefined();
+    expect(JSON.parse(settings.OMB_REMOTE_MCP_DIRECTORY)).toEqual({ name: "docs", chars: 4096 });
     expect(Object.keys(seen.env).filter((name) => name.startsWith("OMB_MCP_HEADER_"))).toEqual([]);
     expect(JSON.parse(seen.env[record("legacy")]).OMB_REMOTE_MCP_SERVER).toBe(JSON.stringify(legacy));
     expect(argv).not.toContain("mcp_servers.docs.default_tools_approval_mode");
@@ -1206,7 +1267,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     expect(thread.params.config["shell_environment_policy.exclude"]).toEqual(["OMB_REMOTE_MCP_CONFIG_*", "ELECTRON_RUN_AS_NODE"]);
   });
 
-  it("mounts app servers through their observers and leaves the others as they were", async () => {
+  it("keeps app observers isolated when optional servers use search", async () => {
     await create();
     const dump = join(scratch, "app-mcp.json");
     process.env.FAKE_CODEX_DUMP = dump;
@@ -1225,7 +1286,9 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     expect(gate).not.toHaveProperty("OMB_GATE_TOOL_SCOPE");
     expect(argv).not.toContain("board-secret");
     expect(JSON.parse(JSON.parse(seen.env[record("draw")]).OMB_REMOTE_MCP_APPS)).toEqual({ server: "draw", ...mount, extension: false });
-    expect(argv).toContain('mcp_servers.notes.command="notes-mcp"');
+    const notesGate = JSON.parse(seen.env[gateConfig("notes")]);
+    expect(JSON.parse(notesGate.OMB_GATE_UPSTREAM)).toEqual(notes);
+    expect(notesGate).not.toHaveProperty("OMB_GATE_APPS");
     expect(seen.argv).toContain("features.shell_snapshot=false");
     const thread = seen.calls.find((call: { method: string }) => call.method === "thread/start");
     expect(thread.params.config["shell_environment_policy.exclude"]).toEqual(expect.arrayContaining(["OMB_GATE_CONFIG_*", "OMB_REMOTE_MCP_CONFIG_*"]));
@@ -1331,9 +1394,13 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     const seen = JSON.parse(readFileSync(dump, "utf8"));
     expect(seen.argv).toContain("features.shell_snapshot=false");
     expect(seen.calls.find((call: { method: string }) => call.method === "thread/start").params.config["shell_environment_policy.exclude"]).toEqual([
-      "USER_SECRET_*", "OMB_REMOTE_MCP_CONFIG_*",
-      "ELECTRON_RUN_AS_NODE", "GITHUB_PERSONAL_ACCESS_TOKEN", "OMB_COMMS_TOKEN", "OMB_CONNECTORS_TOKEN", "OMB_PHONE_TOKEN", "OMB_TOOL_BYTES", "OVERRIDDEN",
+      "USER_SECRET_*", "OMB_GATE_CONFIG_*", "OMB_REMOTE_MCP_CONFIG_*",
+      "ELECTRON_RUN_AS_NODE", "OMB_COMMS_TOKEN", "OMB_CONNECTORS_TOKEN", "OMB_TOOL_BYTES",
     ]);
+    expect(seen.env.GITHUB_PERSONAL_ACCESS_TOKEN).toBeUndefined();
+    expect(seen.env.OMB_PHONE_TOKEN).toBeUndefined();
+    expect(seen.env.OVERRIDDEN).not.toBe("server");
+    expect(JSON.parse(JSON.parse(seen.env[gateConfig("notes")]).OMB_GATE_UPSTREAM).env.OVERRIDDEN).toBe("server");
   });
 
   it("keeps working with a Codex that cannot say whether snapshots are off, connector records still excluded", async () => {
@@ -1525,12 +1592,12 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       await recorder.until((event) => event.type === "turn.completed");
     });
 
-    it("leaves the same names alone off a plan, where the server is mounted whole", async () => {
+    it("asks about the resolved call on native Codex too", async () => {
       process.env.FAKE_CODEX_APPROVAL_REQUEST = elicitation("call_tool", { name: "payments_list", arguments: {} });
       await create({ mode: "approval" });
       await instance.adapter.sendTurn({ threadId: "t-own-call", text: "go", integrations: { custom: { whop } } });
       const opened = await recorder.until((event) => event.type === "request.opened");
-      expect(opened).toMatchObject({ tool: "call_tool", summary: 'Allow the whop MCP server to run tool "call_tool"?' });
+      expect(opened).toMatchObject({ tool: "payments_list", summary: 'Allow the whop MCP server to run tool "payments_list"?' });
       await instance.adapter.respondToRequest("t-own-call", opened.requestId!, { behavior: "deny" });
       await recorder.until((event) => event.type === "turn.completed");
     });
@@ -3652,6 +3719,16 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       delete process.env.FAKE_CODEX_RETRY_SCALE;
     }
   }, 20_000);
+  it("uses the first last-call counters when a resumed thread omits its restored total", async () => {
+    await create({ mode: "resume", environment: { FAKE_CODEX_RESTORED_USAGE: "omit-baseline" } });
+    await instance.adapter.sendTurn({ threadId: "unannounced", text: "hi", resumeCursor: "codex-thread-1" });
+    const completed = await recorder.until(e => e.type === "turn.completed");
+    expect(completed).toMatchObject({ ok: true, usage: { input: 7, output: 3, cachedInput: 4, reasoning: 2 } });
+    expect(recorder.events.find(e => e.type === "thread.token-usage.updated")).toMatchObject({
+      input: 107, output: 13, baseline: { input: 100, output: 10, cachedInput: 50, reasoning: 5 },
+    });
+  });
+
   it.each(["start", "resume"] as const)(
     "banks this turn's usage after a coalesced thread/%s response and restored usage notification",
     async (mode) => {

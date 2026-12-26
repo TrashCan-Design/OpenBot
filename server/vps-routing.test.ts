@@ -111,6 +111,11 @@ if [ -f "$FAKE_DOCKER_DIR/hold" ]; then
   : > "$FAKE_DOCKER_DIR/started"
   while [ -f "$FAKE_DOCKER_DIR/hold" ]; do sleep 0.05; done
 fi
+if [ -f "$FAKE_DOCKER_DIR/fail-inspect-once" ] && { [ "$3" = "image" ] || [ "$3" = "inspect" ]; }; then
+  rm "$FAKE_DOCKER_DIR/fail-inspect-once"
+  echo "ssh: connection reset by peer" >&2
+  exit 1
+fi
 case "$*" in
   *" exec -u cua "*" -I -c "*"wnck_screen_get_active_window"*)
     if [ -f "$FAKE_DOCKER_DIR/text-browser" ]; then
@@ -135,13 +140,9 @@ case "$*" in
     if [ -f "$FAKE_DOCKER_DIR/container.name.$alias" ]; then name=$(cat "$FAKE_DOCKER_DIR/container.name.$alias"); else name=$(cat "$FAKE_DOCKER_DIR/container.name"); fi
     sed "s|__NAME__|$name|g" "$FAKE_DOCKER_DIR/container.json.tpl" ;;
   *" image inspect "*)
-    if [ -f "$FAKE_DOCKER_DIR/fail-inspect-once" ]; then
-      rm "$FAKE_DOCKER_DIR/fail-inspect-once"
-      echo "ssh: connection reset by peer" >&2
-      exit 1
-    fi
     cat "$FAKE_DOCKER_DIR/image.json" ;;
   *" exec "*" mcp "*) exec "/usr/bin/env" node "$FAKE_DOCKER_DIR/cua-mcp.mjs" ;;
+  *" exec "*" -I -S -c "*"desktop-ready"*) echo "desktop-ready" ;;
   *" exec "*"--version"*) echo "cua-driver ${CUA_DRIVER_VERSION}" ;;
   *" exec "*"--screenshot-out-file"*)
     : > "$FAKE_DOCKER_DIR/capture-started"
@@ -321,7 +322,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       expect(result.status).toBe(200);
       expect(result.body).toMatchObject({ backend: "vps", ready: true, container: "running" });
       const calls = readFileSync(dockerLog, "utf8").slice(offset);
-      expect(calls.match(/ image inspect /g)).toHaveLength(2);
+      expect(calls.split("\n").filter(line => line.includes(` inspect ${VPS_IMAGE}`))).toHaveLength(2);
+      expect(existsSync(marker)).toBe(false);
       expect(calls).not.toMatch(/ssh:\/\/production-vps (run|start|stop|rm|pull|build) /);
     } finally { rmSync(marker, { force: true }); }
   });

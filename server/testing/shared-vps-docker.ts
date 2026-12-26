@@ -68,6 +68,7 @@ if (command === "image") {
   }
 } else if (command === "exec") {
   if (args.at(-1) === "--version") out(`cua-driver ${CUA_DRIVER_VERSION}`);
+  else if (args.at(-1) === `cua-driver ${CUA_DRIVER_VERSION}`) out("desktop-ready");
   else if (args.includes("health_report")) out({ schema_version: "1", overall: "ok", checks: [] });
   else out("{}");
 } else {

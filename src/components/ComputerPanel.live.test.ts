@@ -21,8 +21,12 @@ vi.mock("./DesktopCapabilities", async (importOriginal) => ({
   }),
 }));
 vi.mock("@/lib/interface-mode", () => ({ useAdvancedMode: () => false, setAdvancedMode: () => {} }));
+vi.mock("@/lib/session", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/session")>(),
+  readSessionState: async () => ({ kind: "loopback" }),
+}));
 vi.mock("./CloudScreenPreview", () => ({
-  CloudScreenPreview: ({ src }: { src: string | null }) => createElement("img", { "data-preview": "", src: src ?? "" }),
+  CloudScreenPreview: ({ src }: { src: string | null }) => createElement("img", { "data-preview": "", src: src ?? undefined }),
 }));
 vi.mock("./AndroidDevicePanel", () => ({ AndroidDevicePanel: () => null, useAndroidUsbDevices: () => ({ devices: [] }) }));
 vi.mock("./BrowserPanel", () => ({ BrowserPanel: () => null }));
@@ -112,10 +116,11 @@ describe("Computer panel live frames", () => {
     expect(captured.posts).toBe(1);
   });
 
-  it("ignores frames from another conversation or another bot", async () => {
+  it("ignores browser frames and frames from another conversation or another bot", async () => {
     flushSync(() => {
       screen({ threadId: "sibling", png: "SIBLING" });
       screen({ botId: "other", png: "OTHER" });
+      publishLiveFrame({ kind: "screen", surface: "browser", botId: "bot", threadId: "thread", png: "BROWSER" });
     });
     await settle();
     expect(preview()).toBe("data:image/jpeg;base64,LIVE5");

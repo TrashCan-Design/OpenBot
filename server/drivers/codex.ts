@@ -1,5 +1,6 @@
+import { CodexTurnUsage } from "./codex-turn-usage.ts";
 import { codexToolSearch } from "./codex-tool-search.ts";
-import { TOOL_BYTES_ENV } from "../tool-list-budget.ts";
+import { BUILTIN_TOOL_BYTES, TOOL_BYTES_ENV } from "../tool-list-budget.ts";
 import { codexToolSurfaceArgs } from "./codex-tool-surface.ts";
 import { codexShellDisabled, GUEST_CONFINED_CODEX_ARGS } from "./codex-guest.ts";
 import { TEAM_TOOLS_FAILED, teamToolsFailed } from "./team-tools.ts";
@@ -10,8 +11,8 @@ import { mkdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { assertCodexMcpRegistration, CODEX_COMPUTER_FAILED, mountMcpServer, resolveCodexMcpServer, type McpApprovalMode } from "./codex-mcp.ts";
-import { codexConfigMcp, codexConfigRunsServer, mountedMcpServerName } from "./codex-mcp-names.ts";
+import { assertCodexMcpRegistration, CODEX_COMPUTER_FAILED, codexThreadMcpExclusions, mountMcpServer, resolveCodexMcpServer, type McpApprovalMode } from "./codex-mcp.ts";
+import { codexConfigMcpServerNames, codexMcpDisableArgs, mountedMcpServerName } from "./codex-mcp-names.ts";
 
 import { DATA_DIR, stripWorkspaceCredentialEnv } from "../config.ts";
 import { laterStartup, openStartupModelCatalog, writeStartupModelCache } from "../startup-model-catalog.ts";
@@ -650,7 +651,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // A guest-driven turn: no shell, no file reads (-c wins over config files).
           ...(turn.guestConfined ? GUEST_CONFINED_CODEX_ARGS : [])];
         const baseEnv = new Map(Object.entries(env).filter(([, value]) => value !== undefined));
-        const codexConfig = codexConfigMcp(env, config.cli), declaredInCodexConfig = codexConfig.names;
+        const declaredInCodexConfig = codexConfigMcpServerNames(env, config.cli);
+        appServerArgs.push(...codexMcpDisableArgs(declaredInCodexConfig));
         const takenMcpNames = new Set([...declaredInCodexConfig, ...Object.keys(turn.integrations?.custom ?? {})]);
         const logicalMcpNames = new Map<string, string>();
         let computerMount: string | undefined;
@@ -664,11 +666,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const literalEnvs = new Map<string, Record<string, string>>();
         const scopedServer = (name: string, mountName: string, server: McpServerSpec): StdioMcpSpec | null => {
           if (!canUseMcpServer(turn.toolScope, name)) return null;
-          if (server === turn.integrations?.agents) server = { ...server, env: { ...server.env, [TOOL_BYTES_ENV]: "32000" } };
           // Every URL server goes through OpenBot's remote proxy: Codex's own client adds fields
           // strict servers refuse (codex-cli 0.160.1 sends elicitation.form/url; rmcp 3.2 can add
-          // schemaValidation), and Codex does not speak SSE. A plan turn has no hosted tool_search.
-          const searchChars = plan ? searchShare(name, server) : undefined;
+          // schemaValidation), and Codex does not speak SSE.
+          const searchChars = searchShare(name, server);
           const directory = searchChars !== undefined && "url" in server;
           const apps = appMountFor(name, turn);
           if (turn.toolScope === undefined && !("url" in server) && !apps && searchChars === undefined) return resolveCodexMcpServer(server, env);
@@ -691,6 +692,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           const mountName = mountedMcpServerName(desiredName, takenMcpNames);
           const selected = scopedServer(name, mountName, server);
           if (selected) {
+            if (server === turn.integrations?.agents || server === turn.integrations?.localComputer ||
+              server === turn.integrations?.browser || server === turn.integrations?.data) {
+              selected.env = { ...selected.env, [TOOL_BYTES_ENV]: String(BUILTIN_TOOL_BYTES) };
+            }
             takenMcpNames.add(mountName); logicalMcpNames.set(mountName, name);
             selectedMcp.set(mountName, selected);
             selectedApprovals.set(mountName, approval);
@@ -718,10 +723,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         for (const name of ["data", "highlevel", "device"] as const) if (turn.integrations?.[name]) mountSelected(name, name, turn.integrations[name]);
         // A `-c` override merges with a same-named server in config.toml, and stdio over url is
         // "invalid configuration" that kills the turn, so such a server mounts under its own name.
-        if (turn.toolScope !== undefined) {
-          for (const name of declaredInCodexConfig) appServerArgs.push("-c", `mcp_servers.${name}.enabled=false`);
-        }
-        for (const [name, server] of Object.entries(turn.integrations?.custom ?? {}).filter(([name, server]) => turn.toolScope !== undefined || !codexConfigRunsServer(codexConfig, name, server))) {
+        for (const [name, server] of Object.entries(turn.integrations?.custom ?? {})) {
           takenMcpNames.delete(name);
           if (declaredInCodexConfig.has(name) || selectedMcp.has(name)) takenMcpNames.add(name);
           const mountName = mountedMcpServerName(name, takenMcpNames);
@@ -739,16 +741,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           ...PRIVATE_ENV_FAMILIES.filter((family) => mountedEnv.some((name) => name.startsWith(family))).map((family) => `${family}*`),
           ...mountedEnv.filter((name) => !PRIVATE_ENV_FAMILIES.some((family) => name.startsWith(family))).sort(),
         ])];
-        // Records this turn writes never run without proof that shell snapshots are off.
-        const provenPrivateEnv = turn.toolScope !== undefined || directoryMounts.size > 0;
+        const provenPrivateEnv = turn.toolScope !== undefined || privateEnv.includes("OMB_GATE_CONFIG_*") || (plan && directoryMounts.size > 0);
         if (privateEnv.length && turn.toolScope === undefined) appServerArgs.push("-c", "features.shell_snapshot=false");
-
-        const selectionConfig: { config?: Record<string, unknown> } = turn.toolScope === undefined ? {} : { config: { mcp_servers: Object.fromEntries(
-          [...selectedMcp].map(([name, server]) => [name, {
-            ...(name === computerMount ? { startup_timeout_sec: computerStartupSeconds } : {}),
-            command: server.command, args: server.args, env_vars: Object.keys(server.env), env: {}, default_tools_approval_mode: selectedApprovals.get(name) ?? "prompt",
-          }]),
-        ) } };
 
         const commandCwd = permissionLaunchCwd(turn.cwd ?? homedir());
         const releaseSlot = tryCodexLaunchSlot() ?? await waitForLaunchSlot(attempt);
@@ -773,9 +767,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         lastText: "",
         sawStreamDelta: false,
         streamed: false,
-        // codex reports token usage as a running total for the app-server process.
-        usage: undefined as { input: number; output: number; cachedInput?: number } | undefined,
-        usageBaseline: undefined as { input: number; output: number; cachedInput: number; reasoning?: number } | undefined,
+        usage: new CodexTurnUsage(),
       };
 
       const asks = new Map<string, CodexAsk>();
@@ -809,7 +801,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             resolve: (v) => {
               clearTimeout(timer);
               if (method === "thread/start" || method === "thread/resume") {
-                if (method === "thread/start") state.usageBaseline = { input: 0, output: 0, cachedInput: 0, reasoning: 0 };
+                if (method === "thread/start") state.usage.start();
                 // Notifications can follow the thread response in one stdout chunk.
                 const returnedId = v?.thread?.id;
                 const requestedId = method === "thread/resume"
@@ -884,7 +876,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           if (stopped) active.delete(threadId);
           if (completed) return;
           completed = true;
-          emit({ ...base(threadId, turnId), type: "turn.completed", ok, stopReason, cost: null, ...(state.usage ? { usage: state.usage } : {}) });
+          emit({ ...base(threadId, turnId), type: "turn.completed", ok, stopReason, cost: null, ...(state.usage.current ? { usage: state.usage.current } : {}) });
         };
         completeStoppedTurn = () => complete(true);
         if (await stop()) return;
@@ -1130,9 +1122,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           if (!codexThreadId || p.threadId !== codexThreadId) return;
           if (!startingNativeTurn && !codexTurnId && msg.method === "thread/tokenUsage/updated" && p.tokenUsage?.total) {
             // A total reported before this turn exists is what the process carried in: the baseline.
-            const t = p.tokenUsage.total;
-            state.usageBaseline = { input: t.inputTokens ?? 0, output: t.outputTokens ?? 0, cachedInput: t.cachedInputTokens ?? 0,
-              ...(typeof t.reasoningOutputTokens === "number" ? { reasoning: t.reasoningOutputTokens } : {}) };
+            state.usage.restore(p.tokenUsage.total);
             return;
           }
           if (!codexTurnId) {
@@ -1252,38 +1242,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             break;
           }
           case "thread/tokenUsage/updated": {
-            // `total` covers this app-server process, `last` the latest model call; codex's inputTokens
-            // already includes cachedInputTokens.
-            const t = p.tokenUsage?.total;
-            const last = p.tokenUsage?.last;
-            const baseline = !state.usage && state.usageBaseline;
-            const shape = (u: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number }) => ({
-              input: u.inputTokens ?? 0, output: u.outputTokens ?? 0, cachedInput: u.cachedInputTokens ?? 0,
-            });
-            if (t) {
-              const b = state.usageBaseline ?? { input: 0, output: 0, cachedInput: 0 };
-              const now = shape(t);
-              state.usage = {
-                input: Math.max(0, now.input - b.input),
-                output: Math.max(0, now.output - b.output),
-                ...(typeof t.cachedInputTokens === "number" ? { cachedInput: Math.max(0, now.cachedInput - b.cachedInput) } : {}),
-              };
-            } else if (last) {
-              state.usage = { input: last.inputTokens ?? 0, output: last.outputTokens ?? 0, ...(typeof last.cachedInputTokens === "number" ? { cachedInput: last.cachedInputTokens } : {}) };
-            }
-            if (t) {
-              const window = p.tokenUsage?.modelContextWindow;
-              emit({
-                ...base(threadId, turnId),
-                type: "thread.token-usage.updated",
-                ...(baseline ? { baseline } : {}),
-                input: t.inputTokens ?? 0,
-                output: t.outputTokens ?? 0, ...(typeof t.reasoningOutputTokens === "number" ? { reasoning: t.reasoningOutputTokens } : {}),
-                ...(typeof t.cachedInputTokens === "number" ? { cachedInput: t.cachedInputTokens } : {}),
-                ...(last && typeof last.inputTokens === "number" ? { contextTokens: last.inputTokens } : {}),
-                ...(typeof window === "number" && window > 0 ? { contextWindow: window } : {}),
-              });
-            }
+            const usage = state.usage.update(p.tokenUsage ?? {});
+            if (turn.optimization) turn.optimization.delivery.codexBaseline = state.usage.source;
+            if (usage) emit({ ...base(threadId, turnId), type: "thread.token-usage.updated", ...usage });
             break;
           }
           case "turn/completed": {
@@ -1433,6 +1394,20 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             throw new Error("Codex could not disable inherited shell snapshots. No prompt was sent.");
           }
         }
+        const scoped = turn.toolScope !== undefined;
+        assertCodexMcpRegistration(effectiveConfig, selectedMcp, selectedApprovals, scoped, computerMount, declaredInCodexConfig);
+        const exclusions = codexThreadMcpExclusions(effectiveConfig, selectedMcp, declaredInCodexConfig, scoped);
+        const selectionConfig: { config?: Record<string, unknown> } = {};
+        if (exclusions) {
+          selectionConfig.config = { mcp_servers: { ...exclusions, ...Object.fromEntries(
+            [...selectedMcp].map(([name, server]) => [name, {
+              ...(name === computerMount ? { startup_timeout_sec: computerStartupSeconds } : {}),
+              ...(logicalMcpNames.get(name) === "agents" ? { tool_timeout_sec: AGENTS_TOOL_TIMEOUT_SECONDS } : {}),
+              command: server.command, args: server.args, env_vars: Object.keys(server.env),
+              env: literalEnvs.get(name) ?? {}, default_tools_approval_mode: selectedApprovals.get(name) ?? "prompt",
+            }]),
+          ) } };
+        }
         if (privateEnv.length || plan) {
           const rawPolicy = (effectiveConfig as { shell_environment_policy?: unknown } | null)?.shell_environment_policy;
           if (rawPolicy !== undefined && (!rawPolicy || typeof rawPolicy !== "object" || Array.isArray(rawPolicy))) {
@@ -1441,7 +1416,6 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           selectionConfig.config = { ...selectionConfig.config,
             ...extendShellExclusions((rawPolicy ?? {}) as Record<string, unknown>, [...(plan ? ["OPENMAUSBOT_CHATGPT_TOKEN"] : []), ...privateEnv]) };
         }
-        assertCodexMcpRegistration(effectiveConfig, selectedMcp, selectedApprovals, turn.toolScope !== undefined, computerMount);
         // A Codex that did not take the overrides runs nothing for a guest.
         if (turn.guestConfined && !codexShellDisabled(effectiveConfig)) {
           throw new Error(`This Codex could not turn its shell off, so it can't run this turn. Update Codex, or switch this bot to Claude.${turn.confinedWhy ? ` ${turn.confinedWhy}` : ""}`);

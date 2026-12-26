@@ -53,6 +53,8 @@ export interface TraceTool {
 export interface TraceStep {
   kind: "step";
   id: string;
+  /** Distinct reported input increments that agree with the corresponding last-call prompt size. */
+  meteredInputs?: number[];
   startedAt: number;
   endedAt?: number;
   tokens?: TraceTokens;
