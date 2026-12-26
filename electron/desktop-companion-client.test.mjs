@@ -7,6 +7,7 @@ import path from "node:path";
 import {
   DESKTOP_COMPANION_FIELD,
   desktopCompanionAccess,
+  desktopCompanionApiTimeoutMs,
   desktopCompanionRendererArguments,
   desktopCompanionProxyTarget,
   normalizeTailscaleCompanionEndpoint,
@@ -18,6 +19,8 @@ import {
   withDesktopCompanionAccess,
   withoutDesktopCompanionAccess,
 } from "./desktop-companion-client.mjs";
+import { cleanupCompanionOriginEndpoint, createCompanionOriginEndpoint, createCompanionOriginGateway } from "./companion-origin-gateway.mjs";
+import { createProxyHandler, proxyHeadersTimeoutMs } from "../companion/src/proxy.ts";
 
 const token = `omb_${"a".repeat(43)}`;
 // The one opaque label the control plane puts in front of a managed domain.
@@ -40,18 +43,166 @@ afterEach(async () => {
   for (const directory of tempDirs.splice(0)) fs.rmSync(directory, { recursive: true, force: true });
 });
 
+describe("desktop companion request deadlines", () => {
+  it("gives only POST shared local computer startup exactly 120 seconds", () => {
+    expect(desktopCompanionApiTimeoutMs("/api/local-computer/start", "POST")).toBe(120_000);
+    expect(desktopCompanionApiTimeoutMs("/api/local-computer/start?threadId=t", "POST")).toBe(120_000);
+    for (const method of ["GET", "PUT", "DELETE"]) {
+      expect(desktopCompanionApiTimeoutMs("/api/local-computer/start", method)).toBe(30_000);
+    }
+    expect(desktopCompanionApiTimeoutMs("/api/local-computer/start/extra", "POST")).toBe(30_000);
+    expect(desktopCompanionApiTimeoutMs("/api/local-computer/starting", "POST")).toBe(30_000);
+  });
+
+  it("allows an administrator's shared VPS replacement to pull and build before the desktop starts", () => {
+    expect(desktopCompanionApiTimeoutMs("/api/bots/b1/computer/replace", "POST")).toBe(1_800_000);
+    expect(desktopCompanionApiTimeoutMs("/api/bots/b1/computer/replace", "GET")).toBe(30_000);
+    expect(desktopCompanionApiTimeoutMs("/api/bots/b1/computer/replace/extra", "POST")).toBe(30_000);
+  });
+
+  it.each([
+    ["POST", "/api/bots/b1/computer/join", 205000],
+    ["POST", "/api/bots/b1/computer/provision?threadId=t", 205000],
+    ["POST", "/api/bots/b1/local-computer/join?threadId=t", 205000],
+    ["POST", "/api/bots/b1/local-computer/run", 205000],
+    ["POST", "/api/bots/b1/local-computer/start", 205000],
+    ["POST", "/api/bots/b1/computer/control?threadId=t", 125000],
+    ["POST", "/api/bots/b1/computer/viewer-close?viewerId=fixture", 125000],
+    ["POST", "/api/bots/b1/computer/screenshot?threadId=t", 95000],
+    ["GET", "/api/bots/b1/computer/join", 30000],
+    ["GET", "/api/bots/b1/computer/control", 30000],
+    ["GET", "/api/bots/b1/computer/viewer-close", 30000],
+    ["GET", "/api/bots/b1/computer/screenshot", 30000],
+    ["POST", "/api/bots/b1/computer/join/extra", 30000],
+    ["POST", "/api/bots/b1/computer/provisioning", 30000],
+    ["POST", "/api/bots/b1/local-computer/start/extra", 30000],
+    ["POST", "/api/bots/b1/computer/control-extra", 30000],
+    ["POST", "/api/bots/b1/computer/viewer-close/extra", 30000],
+    ["POST", "/api/bots/b1/computer/screenshot/extra", 30000],
+    ["POST", "/api/unknown", 30000],
+  ])("agrees across Electron and Companion for %s %s", (method, url, expected) => {
+    expect(desktopCompanionApiTimeoutMs(url, method)).toBe(expected);
+    expect(proxyHeadersTimeoutMs(url, undefined, method)).toBe(expected);
+  });
+
+  it("waits for delayed desktop control through the real Electron relay, origin gateway, private socket and Companion proxy", async () => {
+    const endpoint = createCompanionOriginEndpoint(), calls = [], ownedServers = [];
+    let gateway, proxy, delayedResponse, failure;
+    const listen = (server, address) => new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(address, () => { server.off("error", reject); resolve(server.address()); });
+    });
+    const close = server => new Promise((resolve, reject) => {
+      server.closeAllConnections?.();
+      server.close(error => error && error.code !== "ERR_SERVER_NOT_RUNNING" ? reject(error) : resolve());
+    });
+    const body = { action: "renew", controlLeaseId: "fixture-owned-lease-0123456789" }, route = "/api/bots/b1/computer/control?threadId=t", mutationToken = "fixture-harness-control";
+    try {
+      const harness = createServer((request, response) => {
+        const chunks = [];
+        request.on("data", chunk => chunks.push(chunk));
+        request.on("end", () => {
+          calls.push({ path: request.url, method: request.method, headers: request.headers, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+          delayedResponse = setTimeout(() => {
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify({ held: true, owned: true }));
+          }, 31000);
+        });
+      });
+      ownedServers.push(harness);
+      const harnessAddress = await listen(harness, { host: "127.0.0.1", port: 0 });
+      proxy = createProxyHandler({ harnessPort: harnessAddress.port, mutationToken: () => mutationToken,
+        authenticate: candidate => candidate === token ? { id: deviceId, cloudDesktopAccess: true, browserControlAccess: true } : null,
+        redeem: () => ({ error: "Fixture pairing disabled" }), serverName: () => "Fixture computer" });
+      const sidecar = createServer(proxy); ownedServers.push(sidecar); await listen(sidecar, endpoint.socketPath);
+      gateway = createCompanionOriginGateway({ target: endpoint, originPort: 0 });
+      const gatewayAddress = await gateway.start();
+      const gatewayOrigin = `http://127.0.0.1:${gatewayAddress.port}`;
+      const renderer = createServer((request, response) => proxyDesktopCompanionApi(request, response, { ...access, endpoint: gatewayOrigin }));
+      ownedServers.push(renderer); const rendererAddress = await listen(renderer, { host: "127.0.0.1", port: 0 });
+      const unauthenticated = await fetch(`${gatewayOrigin}${route}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      expect(unauthenticated.status).toBe(401); await unauthenticated.arrayBuffer(); expect(calls).toHaveLength(0);
+      const started = performance.now();
+      const response = await fetch(`http://127.0.0.1:${rendererAddress.port}${route}`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(45000),
+      });
+      expect(response.status).toBe(200); expect(await response.json()).toEqual({ held: true, owned: true });
+      expect(performance.now() - started).toBeGreaterThanOrEqual(31000);
+      expect(calls).toHaveLength(1); expect(calls[0]).toMatchObject({ path: route, method: "POST", body });
+      expect(calls[0].headers.authorization).toBeUndefined();
+      expect(calls[0].headers["x-openmausbot-companion-auth"]).toBe(mutationToken);
+      expect(calls[0].headers["x-openmausbot-companion-device"]).toBe(deviceId);
+    } catch (error) { failure = error; }
+    const cleaned = await Promise.allSettled([
+      Promise.resolve().then(() => { clearTimeout(delayedResponse); return proxy?.closeViewers(); }),
+      Promise.resolve().then(() => gateway?.close()),
+      ...ownedServers.map(close),
+    ]);
+    cleanupCompanionOriginEndpoint(endpoint);
+    if (failure) throw failure;
+    expect(cleaned.every(result => result.status === "fulfilled")).toBe(true);
+    if (endpoint.directory) expect(fs.existsSync(endpoint.directory)).toBe(false);
+  }, 50000);
+});
+
+describe("desktop companion download headers", () => {
+  it.each([true, false])("preserves folder detection and file bodies (folder=%s)", async (folder) => {
+    let received;
+    const body = folder ? JSON.stringify({ name: "fixture", entries: [{ name: "report.txt", bytes: 12 }], truncated: false }) : "fixture file";
+    const remote = createServer((req, res) => {
+      received = req.headers;
+      req.resume();
+      res.writeHead(200, {
+        "content-type": folder ? "application/json" : "text/plain",
+        "content-length": Buffer.byteLength(body),
+        "content-disposition": 'attachment; filename="fixture.txt"',
+        "cache-control": "private, no-store",
+        ...(folder ? { "x-openmausbot-folder": "1" } : {}),
+        "x-fixture-private": "not-forwarded",
+      });
+      res.end(body);
+    });
+    servers.push(remote);
+    await new Promise(resolve => remote.listen(0, "127.0.0.1", resolve));
+    const relay = createServer((req, res) => proxyDesktopCompanionApi(req, res, {
+      ...access, endpoint: `http://127.0.0.1:${remote.address().port}`,
+    }));
+    servers.push(relay);
+    await new Promise(resolve => relay.listen(0, "127.0.0.1", resolve));
+
+    const response = await fetch(`http://127.0.0.1:${relay.address().port}/api/threads/t1/messages/m1/file`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer renderer-cannot-override", origin: "http://renderer.invalid" },
+      body: JSON.stringify({ path: "/workspace/fixture", ...(folder ? { listFolder: true } : {}) }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-openmausbot-folder")).toBe(folder ? "1" : null);
+    expect(response.headers.get("content-type")).toBe(folder ? "application/json" : "text/plain");
+    expect(response.headers.get("content-disposition")).toBe('attachment; filename="fixture.txt"');
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("x-fixture-private")).toBeNull();
+    expect(await response.text()).toBe(body);
+    expect(received.authorization).toBe(`Bearer ${token}`);
+    expect(received.origin).toBeUndefined();
+  });
+});
+
 describe("desktop companion endpoint", () => {
   it("preserves the local-origin boundary while marking companion client mode", () => {
     expect(desktopCompanionRendererArguments("http://127.0.0.1:8799", null)).toEqual([
+      "--openbot-local-origin=http://127.0.0.1:8799",
       "--omb-local-origin=http://127.0.0.1:8799",
     ]);
     expect(desktopCompanionRendererArguments("http://127.0.0.1:8798", access)).toEqual([
+      "--openbot-local-origin=http://127.0.0.1:8798",
       "--omb-local-origin=http://127.0.0.1:8798",
+      "--openbot-remote-client",
       "--openmausbot-remote-client",
     ]);
   });
 
   it("accepts managed HTTPS and cleartext only for Tailscale MagicDNS", () => {
+    expect(normalizeDesktopCompanionEndpoint(`${LABEL}.openbot.com`)).toBe("");
     expect(normalizeTailscaleCompanionEndpoint("host.example-tailnet.ts.net")).toBe(
       "http://host.example-tailnet.ts.net:8810",
     );
@@ -105,9 +256,13 @@ describe("desktop companion endpoint", () => {
   });
 
   it("validates, adds, and removes the encrypted credential document field", () => {
-    const hostedAccess = { ...access, endpoint: `https://${LABEL}.openmausbot.com` };
+    const hostedAccess = { ...access, endpoint: `https://${LABEL}.openmausbot.com`, token: `openbot_${"a".repeat(43)}` };
     expect(desktopCompanionAccess({ [DESKTOP_COMPANION_FIELD]: hostedAccess })).toEqual(
       hostedAccess,
+    );
+    const legacyHostedAccess = { ...access, endpoint: `https://${LABEL}.openmausbot.com` };
+    expect(desktopCompanionAccess({ [DESKTOP_COMPANION_FIELD]: legacyHostedAccess })).toEqual(
+      legacyHostedAccess,
     );
     const secondDomain = { ...access, endpoint: `https://${LABEL}.mausbot.si` };
     expect(desktopCompanionAccess({ [DESKTOP_COMPANION_FIELD]: secondDomain })).toEqual(
@@ -198,7 +353,7 @@ describe("desktop companion pairing", () => {
         requestId: "request-https-03",
         fetchImpl,
       }),
-    ).rejects.toThrow("OpenMausBot HTTPS companion address");
+    ).rejects.toThrow("OpenBot HTTPS companion address");
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 

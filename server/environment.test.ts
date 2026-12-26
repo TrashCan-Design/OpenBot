@@ -34,9 +34,8 @@ function loadEnvironmentIdInChild(dataDir: string): Promise<string> {
 }
 
 function importComputerProvidersInChild(dataDir: string): Promise<void> {
-  const boatUrl = new URL("./boat.ts", import.meta.url).href;
   const vpsUrl = new URL("./vps-computer.ts", import.meta.url).href;
-  const source = `await import(${JSON.stringify(boatUrl)}); await import(${JSON.stringify(vpsUrl)});`;
+  const source = `await import(${JSON.stringify(vpsUrl)});`;
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
@@ -62,9 +61,16 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
   delete process.env.OMB_APP_VERSION;
   delete process.env.OMB_ENVIRONMENT_LABEL;
+  delete process.env.OPENBOT_ENVIRONMENT_LABEL;
 });
 
 describe("environment identity", () => {
+  it("prefers the primary environment label while preserving legacy input", () => {
+    process.env.OMB_ENVIRONMENT_LABEL = "Legacy computer";
+    expect(environmentDescriptor({ environmentId: "fixture", desktopManaged: false }).label).toBe("Legacy computer");
+    process.env.OPENBOT_ENVIRONMENT_LABEL = "Current computer";
+    expect(environmentDescriptor({ environmentId: "fixture", desktopManaged: false }).label).toBe("Current computer");
+  });
   it("creates the id once, owner-only, and keeps it across restarts", () => {
     const dir = mkdtempSync(join(tmpdir(), "omb-env-"));
     dirs.push(dir);

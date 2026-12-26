@@ -71,6 +71,19 @@ describe("thread resource ownership", () => {
 });
 
 describe("computer wait queue", () => {
+  it("tracks only the generation actually queued for a computer", () => {
+    const leases = new TurnResources();
+    const replacement = { ...a, generation: "replacement" };
+    expect(leases.isWaiting(a)).toBe(false);
+    leases.startWaiting("computer:vm:shared", a);
+    expect(leases.isWaiting(a)).toBe(true);
+    expect(leases.isWaiting(replacement)).toBe(false);
+    leases.stopWaiting("computer:vm:shared", replacement);
+    expect(leases.isWaiting(a)).toBe(true);
+    leases.release(a);
+    expect(leases.isWaiting(a)).toBe(false);
+  });
+
   it("grants a released seat to position 1 in arrival order", () => {
     const leases = new TurnResources();
     const first = { threadId: "w1", generation: "1" };

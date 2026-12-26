@@ -2,17 +2,20 @@
 // docker standing in for a VPS: a bot's old desktop is never swapped for the person's own computer, an old Local VM updates
 // itself while nothing uses it and keeps its sign-ins, and a turn that needs that desktop waits for it.
 import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import WebSocket from "ws";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { HOST_WHILE_UPDATING, LOCAL_VM_UPDATING, LOCAL_VM_UPDATING_PROBLEM, VPS_OUTDATED_HINT } from "./desktop-updates.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { VPS_CONTAINER_LABEL, VPS_MANAGED_LABEL, vpsContainerName } from "./vps-computer.ts";
+import { sharedVpsOwnerId } from "./shared-vps.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const OLD_DESKTOP = { containers: ["shared"], outdated: ["shared"], imageMissing: true, holdPull: true };
@@ -20,9 +23,11 @@ const OLD_DESKTOP = { containers: ["shared"], outdated: ["shared"], imageMissing
 // Two VPS hosts that answer like Docker over SSH: neither has the image for this release, old-vps holds a bot's container on
 // the previous one and new-vps none. The sealed server gives its children no system folder on PATH, and sed lives there.
 const FAKE_DOCKER = `#!/bin/sh
-PATH="/usr/bin:/bin:$PATH"
-printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
+PATH="$PATH:/usr/bin:/bin"
+FAKE_DOCKER_DIR=\${0%/*}
+printf '%s\\n' "$*" >> "$FAKE_DOCKER_DIR/docker.log"
 case "$*" in
+  "-H ssh://shared-fixture "*) shift 2; FAKE_SHARED_VPS_STATE="$FAKE_DOCKER_DIR/shared-vps.json" exec node server/testing/shared-vps-docker.ts "$@" ;;
   *" image inspect "*) echo "Error response from daemon: No such image: openmausbot" >&2; exit 1 ;;
   *" container ls "*) ;;
   "-H ssh://old-vps inspect "*) for arg in "$@"; do name="$arg"; done; sed "s|__NAME__|$name|g" "$FAKE_DOCKER_DIR/vps-container.json" ;;
@@ -47,12 +52,14 @@ describe.skipIf(process.platform === "win32")("a bot's old desktop after an app 
   let output = "";
   let child: ChildProcess | null = null;
   let base = "";
+  let ownerHeaders: Record<string, string> = {};
+  let restoreFixture: (() => void) | undefined;
 
   const vm = (state: Record<string, unknown>) => writeFileAtomic(stateFile, JSON.stringify(state));
   const readVm = () => JSON.parse(readFileSync(stateFile, "utf8"));
   const api = async (method: string, path: string, body?: unknown) => {
     const response = await fetch(base + path, {
-      method, headers: { "content-type": "application/json" },
+      method, headers: { "content-type": "application/json", ...ownerHeaders },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     return { status: response.status, body: await response.json() as any };
@@ -94,9 +101,10 @@ describe.skipIf(process.platform === "win32")("a bot's old desktop after an app 
   };
   const actions = () => (readVm().actions ?? []).map((entry: { action: string }) => entry.action) as string[];
 
-  async function start() {
+  async function start(ownerToken?: string) {
     const port = await freePortBlock([0, 1]);
     base = `http://127.0.0.1:${port}`;
+    ownerHeaders = ownerToken ? { "x-openmausbot-desktop-owner": ownerToken, origin: base } : {};
     output = "";
     // Started as the desktop app starts its own server, so this computer really is on offer and must still be withheld.
     const proc = spawn(process.execPath, ["--import", pathToFileURL(join(ROOT, "server/testing/group-local-vm-hooks.mjs")).href,
@@ -106,9 +114,10 @@ describe.skipIf(process.platform === "win32")("a bot's old desktop after an app 
         HOME: home, USERPROFILE: home, OMB_DATA_DIR: data,
         APPDATA: join(home, "appdata"), LOCALAPPDATA: join(home, "localappdata"),
         TEMP: home, TMP: home, TMPDIR: home,
+        ...(ownerToken ? { OMB_DESKTOP_PARENT: "1", OMB_TEST_DESKTOP_OWNER_TOKEN: ownerToken } : {}),
         OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1), OMB_STATIC_DIR: join(home, "static"), OMB_TEST_VM_STATE: stateFile,
         OMB_TEST_DESKTOP_CUA_CONNECTION: join(home, "user-data", "cua-connection.json"), OMB_EXTRA_PATH: fakeBin,
-        FAKE_DOCKER_DIR: fakeBin, FAKE_DOCKER_LOG: join(fakeBin, "docker.log"), OMB_TEST_SEALED_PATH: "1",
+        OMB_TEST_SEALED_PATH: "1",
       }, stdio: ["ignore", "pipe", "pipe"],
     });
     child = proc;
@@ -133,7 +142,7 @@ describe.skipIf(process.platform === "win32")("a bot's old desktop after an app 
     rmSync(finishFile, { force: true });
   }
 
-  beforeAll(() => {
+  function initializeFixture() {
     home = mkdtempSync(join(tmpdir(), "omb-desktop-updates-"));
     data = join(home, "data");
     stateFile = join(home, "vm.json");
@@ -158,7 +167,13 @@ describe.skipIf(process.platform === "win32")("a bot's old desktop after an app 
       driver: "claudeAgent", config: { cli: join(ROOT, "server/testing/fake-claude-cli.ts") },
       environment: { FAKE_CLAUDE_MODE: "slow", FAKE_CLAUDE_DUMP: dumpFile, FAKE_CLAUDE_SLOW_FINISH_GATE: finishFile },
     } } }));
-  });
+  }
+  function isolateFixture() {
+    const previous = { home, data, stateFile, dumpFile, finishFile, fakeBin };
+    restoreFixture = () => { ({ home, data, stateFile, dumpFile, finishFile, fakeBin } = previous); };
+    initializeFixture();
+  }
+  beforeAll(initializeFixture);
   afterAll(async () => {
     await stop();
     if (home) await removeTempDir(home);
@@ -166,6 +181,11 @@ describe.skipIf(process.platform === "win32")("a bot's old desktop after an app 
   afterEach(async () => {
     await stop();
     rmSync(dumpFile, { force: true });
+    if (restoreFixture) {
+      await removeTempDir(home);
+      restoreFixture();
+      restoreFixture = undefined;
+    }
   });
 
   it("gives an Auto chat no computer and a plain note, updates the desktop by itself keeping sign-ins, then uses it", async () => {
@@ -268,6 +288,161 @@ describe.skipIf(process.platform === "win32")("a bot's old desktop after an app 
     expect(actions()).toEqual(["stop", "rescue", "remove"]);
   }, 60_000);
 
+  it.each([false, true])("replaces a confirmed idle shared VPS desktop with pinned image available=%s", async image => {
+    isolateFixture();
+    vm({ noContainers: true });
+    const name = vpsContainerName(sharedVpsOwnerId("shared-fixture"));
+    const id = "c".repeat(64);
+    writeFileSync(join(fakeBin, "shared-vps.json"), JSON.stringify({ name, id, exists: true, image, current: false, running: true }));
+    rmSync(join(fakeBin, "docker.log"), { force: true });
+    await start();
+    await apiOk("PUT", "/api/config", { vps: { sshAlias: "shared-fixture" } });
+    const bots = [];
+    for (const name of ["Shared update one", "Shared update two"]) {
+      const { bot } = await apiOk("POST", "/api/bots", { name, browser: false });
+      await apiOk("PATCH", `/api/bots/${bot.id}`, { cloudBackend: "vps", vpsDesktopMode: "shared", computer: "cloud" });
+      bots.push(bot);
+    }
+    const path = `/api/bots/${bots[0].id}/computer`;
+    const before = await apiOk("GET", path);
+    expect(before).toMatchObject({ managed: true, ready: false, container_name: name, container_id: id, image, imageMatches: false });
+    expect((await api("POST", `${path}/remove`, {})).status).toBe(409);
+    const replace = (body: unknown) => api("POST", `${path}/replace`, body);
+    expect((await replace({ confirmName: "wrong-name", containerId: id })).status).toBe(400);
+    expect((await replace({ confirmName: name, containerId: "b".repeat(64) })).status).toBe(409);
+    const lease = "shared-desktop-update-fixture-lease";
+    await apiOk("POST", `${path}/control`, { action: "take", controlLeaseId: lease });
+    const busy = await replace({ confirmName: name, containerId: id });
+    expect(busy.status, JSON.stringify(busy.body)).toBe(409);
+    await apiOk("POST", `${path}/control`, { action: "release", controlLeaseId: lease });
+    const log = () => readFileSync(join(fakeBin, "docker.log"), "utf8").split("\n").filter(Boolean);
+    expect(log().filter(line => /\b(rm|run|pull|build)\b/.test(line))).toEqual([]);
+    const replaced = await replace({ confirmName: name, containerId: id });
+    expect(replaced.status, JSON.stringify(replaced.body)).toBe(200);
+    expect(replaced.body, JSON.stringify(replaced.body)).toMatchObject({ ready: true, managed: true, imageMatches: true, container_name: name, container_id: "e".repeat(64) });
+    for (const bot of bots) {
+      const status = await apiOk("GET", `/api/bots/${bot.id}/computer`);
+      expect(status).toMatchObject({ ready: true, container_name: name, container_id: replaced.body.container_id });
+    }
+    expect(log().filter(line => /\bpull\b/.test(line))).toHaveLength(image ? 0 : 1);
+    expect(log().filter(line => /\bbuild\b/.test(line))).toHaveLength(image ? 0 : 1);
+    expect(log().filter(line => /\brm -f\b/.test(line))).toEqual([`-H ssh://shared-fixture rm -f ${id}`]);
+    expect(log().filter(line => /\brun -d\b/.test(line))).toHaveLength(1);
+    const provisioned = await apiOk("POST", `${path}/provision`, {});
+    expect(provisioned.container_id).toBe(replaced.body.container_id);
+    expect(log().filter(line => /\bbuild\b/.test(line))).toHaveLength(image ? 0 : 1);
+    const saved = (await apiOk("GET", "/api/bots?messages=0")).bots;
+    for (const bot of bots) expect(saved.find((item: any) => item.id === bot.id)).toMatchObject({ computer: "cloud", cloudBackend: "vps", vpsDesktopMode: "shared" });
+  }, 60_000);
+
+  it("opens the live screen when a healthy desktop's fresh Docker inspection takes over two seconds", async () => {
+    isolateFixture();
+    vm({ noContainers: true });
+    const guest = { name: vpsContainerName(sharedVpsOwnerId("shared-fixture")), id: "c".repeat(64), exists: true, image: true, current: true, running: true };
+    const state = join(fakeBin, "shared-vps.json");
+    writeFileSync(state, JSON.stringify(guest));
+    await start("x".repeat(43));
+    await apiOk("PUT", "/api/config", { vps: { sshAlias: "shared-fixture" } });
+    const { bot } = await apiOk("POST", "/api/bots", { name: "Slow viewer", browser: false });
+    await apiOk("PATCH", `/api/bots/${bot.id}`, { cloudBackend: "vps", vpsDesktopMode: "shared", computer: "cloud" });
+    const path = `/api/bots/${bot.id}/computer`;
+    expect(await apiOk("GET", path)).toMatchObject({ ready: true, imageMatches: true });
+    const controlLeaseId = "3".repeat(36);
+    await apiOk("POST", `${path}/control`, { action: "take", controlLeaseId });
+    const { socketPath } = await apiOk("POST", `${path}/join?controlLeaseId=${controlLeaseId}`, {});
+    expect(await apiOk("GET", "/" + socketPath.replace("/websockify", ""))).toMatchObject({ shared: true });
+    writeFileSync(state, JSON.stringify({ ...guest, viewerDelayMs: 2_300 }));
+    const viewer = new WebSocket(`${base.replace(/^http/, "ws")}/${socketPath}`, { headers: ownerHeaders, handshakeTimeout: 10_000 });
+    try {
+      const [greeting] = await once(viewer, "message", { signal: AbortSignal.timeout(10_000) });
+      expect(greeting.toString()).toBe("RFB 003.008\n");
+      const closed = once(viewer, "close");
+      expect(await apiOk("POST", `${path}/control`, { action: "release", controlLeaseId })).toMatchObject({ released: true, held: false });
+      await closed;
+      expect(await apiOk("GET", path)).toMatchObject({ container_id: guest.id, sharedDesktop: { controller: null, recovering: false } });
+    } finally { viewer.terminate(); }
+  }, 45_000);
+
+  it("recovers an interrupted loopback viewer and leaves no viewer lock on clean shutdown", async () => {
+    isolateFixture();
+    vm({ noContainers: true });
+    const name = vpsContainerName(sharedVpsOwnerId("shared-fixture")), id = "c".repeat(64);
+    const journal = join(data, "shared-vps-operations.json");
+    const operations = () => JSON.parse(readFileSync(journal, "utf8")).operations;
+    writeFileSync(join(fakeBin, "shared-vps.json"), JSON.stringify({ name, id, exists: true, image: true, current: true, running: true }));
+    await start();
+    await apiOk("PUT", "/api/config", { vps: { sshAlias: "shared-fixture" } });
+    const { bot } = await apiOk("POST", "/api/bots", { name: "Viewer fixture", browser: false });
+    await apiOk("PATCH", `/api/bots/${bot.id}`, { cloudBackend: "vps", vpsDesktopMode: "shared", computer: "cloud" });
+    const path = `/api/bots/${bot.id}/computer`;
+    const take = (controlLeaseId: string) => api("POST", `${path}/control`, { action: "take", controlLeaseId });
+    const attach = async (controlLeaseId: string) => {
+      const { socketPath } = await apiOk("POST", `${path}/join?controlLeaseId=${controlLeaseId}`, {});
+      const viewer = new WebSocket(`${base.replace(/^http/, "ws")}/${socketPath}`, { handshakeTimeout: 10_000 });
+      await once(viewer, "open");
+      expect(operations()).toMatchObject([{ owner: `shared-vps-person:shared-fixture:loopback:${controlLeaseId}`, target: "" }]);
+      return viewer;
+    };
+    const first = "1".repeat(36), second = "2".repeat(36);
+    expect((await take(first)).body).toMatchObject({ owned: true });
+    expect(existsSync(journal)).toBe(false);
+    const interrupted = await attach(first);
+    await Promise.all([once(interrupted, "close", { signal: AbortSignal.timeout(10_000) }), waitForExit(child!, { signal: "SIGKILL" })]);
+    child = null;
+    expect(operations()).toHaveLength(1);
+    await start();
+    const status = await apiOk("GET", path);
+    expect(status.sharedDesktop).toMatchObject({ controller: null, recovering: true, needsRecovery: true, recoveryCause: "viewer" });
+    expect(JSON.stringify(status.sharedDesktop)).not.toContain(first);
+    expect((await take(second)).status).toBe(409);
+    expect((await api("POST", `${path}/recover`, {})).status).toBe(400);
+    expect(operations()).toHaveLength(1);
+    await apiOk("POST", `${path}/recover`, { confirmStop: true });
+    expect(operations()).toEqual([]);
+    expect(await apiOk("GET", path)).toMatchObject({ ready: true, container_id: id, sharedDesktop: { recovering: false } });
+    expect((await take(second)).body).toMatchObject({ owned: true });
+    expect(operations()).toEqual([]);
+    const clean = await attach(second);
+    await Promise.all([once(clean, "close", { signal: AbortSignal.timeout(10_000) }), stop()]);
+    expect(operations()).toEqual([]);
+    const log = readFileSync(join(fakeBin, "docker.log"), "utf8").split("\n");
+    expect(log.filter(line => /^-H ssh:\/\/shared-fixture (rm|run|stop|start) /.test(line))).toEqual([
+      `-H ssh://shared-fixture stop ${id}`, `-H ssh://shared-fixture start ${id}`,
+    ]);
+  }, 60_000);
+
+  it("refuses shared VPS replacement while an unresolved operation needs recovery", async () => {
+    isolateFixture();
+    vm({ noContainers: true });
+    const name = vpsContainerName(sharedVpsOwnerId("shared-fixture")), id = "c".repeat(64);
+    const journal = join(data, "shared-vps-operations.json");
+    writeFileSync(join(fakeBin, "shared-vps.json"), JSON.stringify({ name, id, exists: true, image: true, current: false, running: true }));
+    writeFileSync(journal, JSON.stringify({ version: 1, operations: [{ id: "abandoned-update-action", alias: "shared-fixture", owner: "fixture", target: id }] }));
+    rmSync(join(fakeBin, "docker.log"), { force: true });
+    try {
+      await start();
+      await apiOk("PUT", "/api/config", { vps: { sshAlias: "shared-fixture" } });
+      const { bot } = await apiOk("POST", "/api/bots", { name: "Recover shared desktop", browser: false });
+      await apiOk("PATCH", `/api/bots/${bot.id}`, { cloudBackend: "vps", vpsDesktopMode: "shared", computer: "cloud" });
+      const path = `/api/bots/${bot.id}/computer`;
+      expect((await apiOk("GET", path)).sharedDesktop.recovering).toBe(true);
+      const refused = await api("POST", `${path}/replace`, { confirmName: name, containerId: id });
+      expect(refused.status, JSON.stringify(refused.body)).toBe(409);
+      expect(refused.body.error).toMatch(/recover/i);
+      const log = existsSync(join(fakeBin, "docker.log")) ? readFileSync(join(fakeBin, "docker.log"), "utf8") : "";
+      expect(log.split("\n").filter(line => /\b(rm|run|pull|build|start|stop)\b/.test(line))).toEqual([]);
+      expect(JSON.parse(readFileSync(journal, "utf8")).operations).toHaveLength(1);
+      expect((await api("POST", `${path}/recover`, {})).status).toBe(400);
+      await apiOk("POST", `${path}/recover`, { confirmStop: true });
+      expect(await apiOk("GET", path)).toMatchObject({ container: "stopped", container_id: id, sharedDesktop: { recovering: false } });
+      expect(readFileSync(join(fakeBin, "docker.log"), "utf8").split("\n").filter(line => /\b(rm|run|start|stop)\b/.test(line))).toEqual([`-H ssh://shared-fixture stop ${id}`]);
+      expect(await apiOk("POST", `${path}/replace`, { confirmName: name, containerId: id })).toMatchObject({ ready: true, imageMatches: true });
+    } finally {
+      await stop();
+      rmSync(journal, { force: true });
+    }
+  }, 60_000);
+
   // A bot on its own server while the default is new-vps: a check made on the default would find nothing there to update.
   it.each([
     { server: "the default VPS", name: "Old VPS Bot", defaultAlias: "old-vps", botAlias: undefined },
@@ -279,7 +454,7 @@ describe.skipIf(process.platform === "win32")("a bot's old desktop after an app 
     await start();
     expect((await api("PUT", "/api/config", { vps: { sshAlias: defaultAlias } })).status).toBe(200);
     const { bot } = await apiOk("POST", "/api/bots", { name, browser: false });
-    await apiOk("PATCH", `/api/bots/${bot.id}`, { cloudBackend: "vps", computer: null, ...(botAlias ? { vpsAlias: botAlias } : {}) });
+    await apiOk("PATCH", `/api/bots/${bot.id}`, { cloudBackend: "vps", vpsDesktopMode: "per-bot", computer: null, ...(botAlias ? { vpsAlias: botAlias } : {}) });
     const threadId = await send(bot.id, "Check the VPS desktop.");
     const sent = await dumpFor("Check the VPS desktop.");
     expect(sent.mcpConfig?.mcpServers?.computer, "this computer must not stand in for the VPS").toBeUndefined();

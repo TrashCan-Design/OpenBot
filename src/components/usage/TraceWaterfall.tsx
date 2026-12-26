@@ -68,6 +68,7 @@ function tokenLine(node: TraceNode): string | null {
   const tokens = node.kind === "turn" || node.kind === "step" ? node.tokens : undefined;
   if (!tokens) return node.kind === "step" ? t("trace.partialHint") : null;
   const lines = [t("trace.tokensHover", { input: formatTokens(tokens.input), cached: formatTokens(tokens.cachedInput), output: formatTokens(tokens.output) })];
+  if (node.kind === "step" && node.meteredInputs) lines.push(node.meteredInputs.map(n => n.toLocaleString()).join(" + "));
   if (tokens.cacheWrite) lines.push(t("trace.cacheWrite", { tokens: formatTokens(tokens.cacheWrite) }));
   if (tokens.reasoning) lines.push(t("trace.reasoning", { tokens: formatTokens(tokens.reasoning) }));
   const context = node.kind === "turn" || node.kind === "step" ? node : null;
@@ -96,6 +97,7 @@ function RowName({ row, models }: { row: TraceRow; models: readonly InstanceInfo
       icon = <StepIcon />;
       name = t("trace.step");
       detail = node.tokens ? t("trace.stepTokens", { tokens: formatTokens(node.tokens.output) }) : undefined;
+      if (node.meteredInputs) detail = [t("trace.meteredInputs", { count: node.meteredInputs.length }), detail].filter(Boolean).join(" · ");
       break;
     case "group":
       icon = <ToolIcon icon={node.icon} app={node.app} catalog={catalog} error={failed} />;

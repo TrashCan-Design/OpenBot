@@ -10,6 +10,9 @@ import { ClaudeDriver } from "./claude.ts";
 import { CodexDriver } from "./codex.ts";
 import { OpenAICompatDriver } from "./openai-compat.ts";
 import { PiDriver } from "./pi.ts";
+import { GrokDriver } from "./grok.ts";
+import { GroqDriver } from "./groq.ts";
+import { CerebrasDriver } from "./cerebras.ts";
 
 const created: ProviderInstance[] = [];
 const onBoat = (instance: ProviderInstance) =>
@@ -69,6 +72,21 @@ describe("typed capability fields for the cloud computer", () => {
       config: PiDriver.defaultConfig(),
     }));
     expect(onBoat(pi)).toBe(true);
+  });
+
+  it("enables Grok and text-only Groq tools while honoring tools-off and keeping Cerebras restricted", async () => {
+    for (const tools of [true, false]) {
+      const grok = await keep(GrokDriver.create({ instanceId: `caps-grok-${tools}`, displayName: "Grok", environment: {}, enabled: true,
+        config: { ...GrokDriver.defaultConfig(), tools } }));
+      expect(onBoat(grok)).toBe(tools);
+      const groq = await keep(GroqDriver.create({ instanceId: `caps-groq-${tools}`, displayName: "Groq", environment: { GROQ_API_KEY: "" }, enabled: true,
+        config: { ...GroqDriver.defaultConfig(), tools } }));
+      expect(onBoat(groq)).toBe(tools);
+      expect(groq.adapter.capabilities).toMatchObject({ nativeImageInput: false, images: false, localComputerMcp: tools, browserMcp: tools });
+    }
+    const cerebras = await keep(CerebrasDriver.create({ instanceId: "caps-cerebras", displayName: "Cerebras", environment: {}, enabled: true,
+      config: CerebrasDriver.defaultConfig() }));
+    expect(onBoat(cerebras)).toBe(false);
   });
 
   it("registers no driver that runs a turn somewhere other than its own engine", async () => {

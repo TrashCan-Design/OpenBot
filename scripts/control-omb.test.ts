@@ -5,9 +5,24 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
 
-import { verificationServerEnvironment } from "./control-omb.ts";
+import { verificationServerEnvironment, verificationBrowserEnvironment } from "./control-omb.ts";
 
 const childEnv = (parentEnv: NodeJS.ProcessEnv) => verificationServerEnvironment(parentEnv, join(tmpdir(), "omb-fixture-env"), 9100);
+
+describe("explicit native fixture components", () => {
+  it("grants only caller-selected native paths without importing ambient credentials or browser flags", () => {
+    const parent = { OPENBOT_OBSCURA_BIN: "/unsafe/ambient", OPENBOT_RESOURCES_PATH: "/unsafe/resources", GITHUB_TOKEN: "secret", NO_PROXY: "*" };
+    const isolated = childEnv(parent);
+    for (const name of Object.keys(parent)) expect(isolated).not.toHaveProperty(name);
+    const explicit = verificationBrowserEnvironment({ binaryPath: "/verified/agent-browser", executablePath: "/verified/chrome", native: { obscuraBinaryPath: "/verified/obscura", resourcesPath: "/verified/Resources", runtimeBinaryPath: "/usr/bin/docker" } });
+    expect(explicit).toEqual({ OMB_AGENT_BROWSER_PATH: "/verified/agent-browser", AGENT_BROWSER_EXECUTABLE_PATH: "/verified/chrome", OPENBOT_AGENT_BROWSER_PATH: "/verified/agent-browser", OPENBOT_OBSCURA_BIN: "/verified/obscura", OPENBOT_RESOURCES_PATH: "/verified/Resources", OMB_EXTRA_PATH: "/usr/bin" });
+  });
+  it("rejects ambiguous native paths and leaves legacy callers unchanged", () => {
+    const options = { binaryPath: "/verified/agent-browser", executablePath: "/verified/chrome" };
+    expect(verificationBrowserEnvironment(options)).toEqual({ OMB_AGENT_BROWSER_PATH: options.binaryPath, AGENT_BROWSER_EXECUTABLE_PATH: options.executablePath });
+    expect(() => verificationBrowserEnvironment({ ...options, native: { obscuraBinaryPath: "obscura", resourcesPath: "/verified", runtimeBinaryPath: "/usr/bin/docker" } })).toThrow(/absolute/);
+  });
+});
 
 describe("a fixture driven from a real browser", () => {
   it("trusts this machine's browsers as `pnpm dev` does, unless the caller tests the sign-in", () => {
@@ -57,16 +72,5 @@ describe("the fixture's X research relay", () => {
     }
     expect(childEnv({ OMB_TREG_URL: " http://127.0.0.1:4300 " })).toMatchObject({ OMB_TREG_URL: "http://127.0.0.1:4300" });
     for (const url of ["https://treg.to", "http://localhost:4300", "http://127.0.0.1:4300/x", ""]) expect(childEnv({ OMB_TREG_URL: url }), url).not.toHaveProperty("OMB_TREG_URL");
-  });
-});
-
-describe("the fixture's @devs reports", () => {
-  it("go to a loopback fake endpoint, else to a closed port: never to the MausBot team", () => {
-    const closed = "http://127.0.0.1:9/api/bug-reports";
-    expect(childEnv({ OMB_BUG_REPORT_URL: " http://127.0.0.1:4400/api/bug-reports " }).OMB_BUG_REPORT_URL).toBe("http://127.0.0.1:4400/api/bug-reports");
-    for (const url of ["https://cloud.openmausbot.com/api/bug-reports", "http://localhost:4400/api/bug-reports", "http://192.0.2.1:4400/x", "http://127.0.0.1:4400/../x?y", ""]) {
-      expect(childEnv({ OMB_BUG_REPORT_URL: url }).OMB_BUG_REPORT_URL, url).toBe(closed);
-    }
-    expect(childEnv({}).OMB_BUG_REPORT_URL).toBe(closed);
   });
 });

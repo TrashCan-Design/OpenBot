@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { RelayPorts, RelayTimeout, captureFrame, relay, relayTarget, typeText } from "./browser-relay.ts";
+import { RelayPorts, RelayTimeout, captureFrame, relay, relayTarget, runCommand, typeText } from "./browser-relay.ts";
 import { FakeRelay } from "./testing/fake-relay.ts";
 
 const relays: FakeRelay[] = [];
@@ -101,6 +101,27 @@ describe("the engine's loopback command relay", () => {
 });
 
 describe("preview frames over the relay", () => {
+  it("does not capture after authority changes during real relay discovery", async () => {
+    const daemon = await fake();
+    let active = true;
+    class RevokingPorts extends RelayPorts {
+      override async probe(target: Parameters<RelayPorts["probe"]>[0]) { const result = await super.probe(target); active = false; return result; }
+    }
+    await expect(captureFrame(new RevokingPorts(), daemon.target, () => { if (!active) throw new Error("revoked"); })).rejects.toThrow(/revoked/);
+    expect(daemon.actions()).not.toContain("screenshot");
+  });
+
+  it("does not dispatch input after authority changes during real port discovery", async () => {
+    const daemon = await fake();
+    let active = true;
+    class RevokingPorts extends RelayPorts {
+      override async port(target: Parameters<RelayPorts["port"]>[0]) { const result = await super.port(target); active = false; return result; }
+    }
+    await expect(runCommand(new RevokingPorts(), daemon.target, { action: "keyboard", subaction: "insertText", text: "private fixture" }, 1000, () => { if (!active) throw new Error("revoked"); })).rejects.toThrow(/revoked/);
+    expect(daemon.typed).toEqual([]);
+    expect(daemon.actions()).not.toContain("keyboard");
+  });
+
   it("returns the picture the daemon wrote, and leaves no file behind", async () => {
     const daemon = await fake();
     const before = readdirSync(tmpdir()).filter((name) => name.startsWith("openmausbot-browser-")).length;

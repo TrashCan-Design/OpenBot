@@ -37,6 +37,7 @@ describe("file and process probes", () => {
     writeFileSync(join(dir, "r.txt"), "abc");
     expect(await fileStamp(join(dir, "r.txt"))).toEqual({ size: 3, mtimeMs: expect.any(Number) });
     expect(await fileStamp(join(dir, "none.txt"))).toBeNull();
+    await expect(fileStamp("bad\0path")).rejects.toMatchObject({ code: "ERR_INVALID_ARG_VALUE" });
   });
   it("sees a change in size or modification time and a file that appears, never a missing file", () => {
     expect(fileChanged({ size: 3, mtimeMs: 1 }, { size: 4, mtimeMs: 1 })).toBe(true);

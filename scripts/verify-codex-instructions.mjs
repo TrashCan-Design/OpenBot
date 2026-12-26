@@ -82,9 +82,10 @@ try {
         const method = cursor ? 'thread/resume' : 'thread/start';
         const t = await rpc(method, { ...(cursor ? { threadId: cursor } : { cwd, model: 'gpt-5.6-sol', ephemeral: false }), ...(process.env.PROBE_BEFORE ? {} : { developerInstructions }), approvalPolicy: 'never', sandbox: 'read-only' });
         cursor = t.thread.id;
-        if (!process.env.PROBE_BEFORE)
-            await syncCodexInstructions("native-probe", cursor, developerInstructions, index > 0, rpc);
+        const receipt = process.env.PROBE_BEFORE ? null
+            : await syncCodexInstructions("native-probe", cursor, developerInstructions, "", index > 0, rpc);
         await rpc('turn/start', { threadId: cursor, input: [{ type: 'text', text: (process.env.PROBE_BEFORE ? instructions + '\n\n' : '') + (index === 0 ? 'Remember ALPHA.' : 'Continue ' + index) }] });
+        receipt?.commitVolatile?.();
         const completed = await event('turn/completed');
         assert.equal(completed.params?.turn?.status, 'completed');
         console.log(JSON.stringify({ index, method, status: completed.params?.turn?.status, captures: captures.length }));

@@ -187,12 +187,14 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "tool_result_read",
-    description: "Read a missing portion of an oversized agents-tool result using the saved id and next offset from its notice. Returns at most 16,000 characters, only from this bot in this conversation. Use only when the preview is insufficient; do not load every page by default. Results expire after one hour, on app restart, or under cache pressure. This never reruns the original action.",
+    description: "Read this bot’s saved result without repeating an action. Up to 16,000 chars. Expires within an hour or sooner.",
     inputSchema: {
       type: "object", additionalProperties: false,
       properties: {
-        id: { type: "string", description: "Saved result id copied from the truncation notice." },
-        offset: { type: "integer", minimum: 0, description: "Character offset copied from the previous result's notice. Defaults to 0." },
+        id: { type: "string", description: "Id from the notice." },
+        find: { type: "string", minLength: 1, maxLength: 120, description: "Exact text from offset." },
+        find_many: { type: "array", minItems: 2, maxItems: 6, items: { type: "string", minLength: 1, maxLength: 120 }, description: "First exact matches in one read. Omit find." },
+        offset: { type: "integer", minimum: 0, description: "Character offset, default 0." },
       },
       required: ["id"],
     },

@@ -1,7 +1,7 @@
 // Mid-turn sends wait here off the transcript (else they become the active leaf mid-turn) and survive Stop: stop-then-steer is the feature.
 
 import { newId } from "./contracts.ts";
-import { chatFollowups, saveChatFollowup, settleChatFollowups } from "./message-db.ts";
+import { chatFollowups, saveChatFollowup, settleChatFollowups, transitionHeldFollowups } from "./message-db.ts";
 import { drainCoalesceHead } from "./admission.ts";
 import { spokenLineFields } from "./live-call-record.ts";
 import { workOriginSchema, type WorkOrigin } from "./peer-provenance.ts";
@@ -42,6 +42,7 @@ interface QueueEntry {
     /** The person's row already in the transcript, steered into a turn that was stopped before it read it: it runs as
      * it is, never as a second copy. */
     rowId?: string;
+    queuePosition?: number;
   }>;
 }
 
@@ -53,6 +54,13 @@ export interface HeldSteerQueue {
   botId: string;
   threadId: string;
   items: QueueEntry["items"];
+}
+
+const steering = new Map<string, HeldSteerQueue>();
+
+export function trackSteeredDelivery(held: HeldSteerQueue): () => void {
+  steering.set(held.threadId, held);
+  return () => steering.delete(held.threadId);
 }
 
 export function restoreSteeredMessages(): void {
@@ -73,6 +81,7 @@ export function restoreSteeredMessages(): void {
     });
     queues.set(row.threadId, entry);
   }
+  for (const entry of queues.values()) entry.items.sort((a, b) => (a.queuePosition ?? 0) - (b.queuePosition ?? 0));
 }
 const listeners = new Set<() => void>();
 const changed = () => {
@@ -130,11 +139,12 @@ export function queueSteeredMessage(
     ...(options.relay ? { relay: options.relay } : {}),
     ...(options.rowId ? { rowId: options.rowId } : {}),
   };
-  saveChatFollowup({ id, kind: "bot", ownerId: botId, threadId, payload: item });
-  // `first`: ahead of everything queued but the person's own messages sent before it.
-  const ahead = options.first ? entry.items.findIndex((other) => other.peerAsk !== undefined || other.unattended === true || other.queuedAt > item.queuedAt) : -1;
-  if (ahead < 0) entry.items.push(item);
-  else entry.items.splice(ahead, 0, item);
+  const items = entry.items.slice();
+  const ahead = options.first ? items.findIndex((other) => other.peerAsk !== undefined || other.unattended === true || other.queuedAt > item.queuedAt) : -1;
+  if (ahead < 0) items.push(item);
+  else items.splice(ahead, 0, item);
+  saveChatFollowup({ id, kind: "bot", ownerId: botId, threadId, payload: item }, items.map((queued) => queued.messageId));
+  entry.items = items;
   queues.set(threadId, entry);
   changed();
   return { id };
@@ -176,6 +186,7 @@ export function drainSteeredMessages(
 ): void {
   // deleting only the entry being visited is safe under Map iteration
   for (const [threadId, entry] of queues) {
+    if (steering.has(threadId)) continue;
     const bot = store.projectBotForTask
       ? store.projectBotForTask(entry.botId, threadId)
       : store.bot(entry.botId);
@@ -251,9 +262,10 @@ export function queuedSteeredMessage(
   threadId: string,
   sendId: string,
 ): { id: string; text: string; replyToId?: string; reason?: SteerQueueReason } | null {
+  const held = steering.get(threadId);
   const entry = queues.get(threadId);
-  if (!entry || entry.botId !== botId) return null;
-  const item = entry.items.find((candidate) => candidate.sendId === sendId);
+  const item = (held?.botId === botId ? held.items.find(candidate => candidate.sendId === sendId) : undefined)
+    ?? (entry?.botId === botId ? entry.items.find(candidate => candidate.sendId === sendId) : undefined);
   return item ? { id: item.messageId, text: item.text, replyToId: item.replyToId, ...(item.reason ? { reason: item.reason } : {}) } : null;
 }
 
@@ -274,7 +286,8 @@ export function cancelSteeredMessage(botId: string, messageId: string, expectedT
 /** The entry leaves first, so a racing settle cannot also dispatch these words; the caller must restore or settle it. */
 export function holdSteeredQueue(botId: string, threadId: string, queueId: string): HeldSteerQueue | null {
   const entry = queues.get(threadId);
-  if (!entry || entry.botId !== botId || !entry.items.some((item) => item.messageId === queueId)) return null;
+  if (steering.has(threadId) || !entry || entry.botId !== botId || !entry.items.some((item) => item.messageId === queueId)) return null;
+  transitionHeldFollowups(entry.items.map(item => item.messageId), "dispatching");
   queues.delete(threadId);
   changed();
   return { botId, threadId, items: entry.items };
@@ -283,9 +296,11 @@ export function holdSteeredQueue(botId: string, threadId: string, queueId: strin
 export function restoreHeldSteeredQueue(held: HeldSteerQueue): void {
   const existing = queues.get(held.threadId);
   if (existing && existing.botId !== held.botId) throw new Error("queued task belongs to another bot");
+  const items = existing ? [...held.items, ...existing.items] : held.items;
+  transitionHeldFollowups(held.items.map(item => item.messageId), "pending", items.map(item => item.messageId));
   queues.set(held.threadId, {
     botId: held.botId,
-    items: existing ? [...held.items, ...existing.items] : held.items,
+    items,
   });
   changed();
 }

@@ -626,7 +626,7 @@ it("names a new routine thread with the local dispatch date and time", async () 
 describe("cron routines use the existing persistent scheduler", () => {
   const start = Date.parse("2026-09-13T08:00:00Z");
   const monthly = { type: "cron" as const, expression: "0 9 1 * *", timeZone: "UTC" };
-  const input = (schedule = monthly) => ({ name: "Monthly report", prompt: "Write the report", botId: "maus-1", schedule });
+  const input = (schedule: RoutineSchedule = monthly) => ({ name: "Monthly report", prompt: "Write the report", botId: "maus-1", schedule });
 
   it("normalizes, clones and reloads cron definitions without shifting the cursor", () => {
     const h = harness(start);
@@ -771,7 +771,12 @@ describe("cron routines use the existing persistent scheduler", () => {
     const h = harness(start);
     const routine = h.manager.create(input());
     const before = readFileSync(h.options.file!, "utf8");
-    for (const schedule of [{ ...monthly, expression: "0 9 31 2 *" }, { ...monthly, timeZone: "Mars/Olympus" }, { ...monthly, expression: "0 0 9 * * *" }]) {
+    for (const schedule of [
+      { ...monthly, expression: "0 9 31 2 *" },
+      { ...monthly, timeZone: "Mars/Olympus" },
+      { ...monthly, expression: "0 0 9 * * *" },
+      { type: "once" as const, at: 9_000_000_000_000_000 },
+    ]) {
       expect(() => h.manager.create(input(schedule))).toThrow(RoutineScheduleError);
       try { h.manager.update(routine.id, { schedule }); throw new Error("expected rejection"); }
       catch (error) { expect(error).toMatchObject({ status: 400 }); }
@@ -1443,7 +1448,7 @@ describe("RoutineManager", () => {
     // A second restart while that second start runs fails it.
     const again = new RoutineManager(h.options);
     expect(again.listRuns()).toMatchObject([
-      { routineId: routine.id, status: "failed", retried: "restarted", threadId: "thread-1", error: "OpenMausBot restarted while this routine was running" },
+      { routineId: routine.id, status: "failed", retried: "restarted", threadId: "thread-1", error: "OpenBot restarted while this routine was running" },
     ]);
     expect(failureWasPersistedBeforeCallback).toBe(true);
     expect(cut).toHaveLength(2);
@@ -1453,7 +1458,7 @@ describe("RoutineManager", () => {
         routineName: "Morning brief",
         status: "failed",
         threadId: "thread-1",
-        error: "OpenMausBot restarted while this routine was running",
+        error: "OpenBot restarted while this routine was running",
       },
     ]);
     expect(new RoutineManager(h.options).listRuns()).toHaveLength(1);
@@ -2273,6 +2278,34 @@ describe("RoutineManager", () => {
         detail: "Stopped after reaching the 5-minute run limit",
       },
     }]);
+  });
+
+  it("keeps the report it delivered when a later empty item arrives before its limit stops it", async () => {
+    const h = harness();
+    const routine = h.manager.create({
+      name: "Bounded check",
+      prompt: "Check the queue",
+      botId: "maus-timeout",
+      schedule: { type: "daily", time: "23:59", weekdays: [1] },
+      timeoutMinutes: 5,
+    });
+    const run = h.manager.runNow(routine.id)!;
+    await h.manager.tick();
+    const startedAt = h.manager.listRuns().find((candidate) => candidate.id === run.id)?.startedAt;
+    const say = (itemId: string, text: string) => h.manager.handleRuntimeEvent({ eventId: itemId, provider: "fake", threadId: "thread-1", createdAt: new Date().toISOString(), type: "item.completed", itemType: "assistant_text", itemId, text } as Parameters<typeof h.manager.handleRuntimeEvent>[0]);
+    say("reply", "The invoice is issued and validated.");
+    say("blank", "   ");
+    say("empty", "");
+
+    h.setNow(startedAt! + 5 * 60_000);
+    await h.manager.tick();
+
+    expect(h.manager.listRuns().find((candidate) => candidate.id === run.id)).toMatchObject({
+      status: "failed",
+      partial: true,
+      output: "The invoice is issued and validated.",
+      error: "Stopped after reaching the 5-minute run limit",
+    });
   });
 
   it("distinguishes direct bot work from room goals coordinated by the same bot", async () => {
@@ -3829,7 +3862,7 @@ describe("routine paths that cannot exist where the routine runs", () => {
     h.manager.update(routine.id, { prompt: routine.prompt });
     h.manager.runNow(routine.id);
     await h.manager.tick();
-    expect(h.started[0]!.prompt).toContain("[OpenMausBot: this run is on a Linux computer, where C:\\Users\\Ada\\Reports\\weekly.xlsx cannot exist.");
+    expect(h.started[0]!.prompt).toContain("[OpenBot: this run is on a Linux computer, where C:\\Users\\Ada\\Reports\\weekly.xlsx cannot exist.");
     expect(JSON.parse(readFileSync(h.options.file!, "utf8")).routines[0]).not.toHaveProperty("warning");
   });
 });

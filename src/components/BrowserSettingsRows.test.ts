@@ -5,13 +5,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLocale } from "@/lib/i18n";
-import { NewBrowserSettings } from "./BrowserSettingsRows";
+import { BuiltInBrowserRow, NewBrowserSettings } from "./BrowserSettingsRows";
 
 const fixture = vi.hoisted(() => ({
   config: undefined as Record<string, unknown> | undefined,
   api: vi.fn(),
   dispatch: vi.fn(),
 }));
+vi.mock("@/lib/use-owner-or-admin", () => ({ useOwnerOrAdmin: () => true }));
 vi.mock("@/state/store", () => ({
   api: fixture.api,
   useStore: () => ({ state: { config: fixture.config }, dispatch: fixture.dispatch }),
@@ -36,6 +37,18 @@ beforeEach(() => {
 afterEach(() => {
   flushSync(() => root.unmount());
   host.remove();
+});
+
+it("requires confirmation before resetting browser compatibility and does not touch sign-ins", async () => {
+  fixture.api.mockResolvedValue({ reset: true });
+  flushSync(() => root.render(createElement(BuiltInBrowserRow)));
+  const reset = Array.from(host.querySelectorAll("button")).find(button => button.textContent === "Reset")!;
+  flushSync(() => reset.click());
+  expect(fixture.api).not.toHaveBeenCalled();
+  expect(reset.textContent).toBe("Confirm reset");
+  flushSync(() => reset.click());
+  await vi.waitFor(() => expect(host.textContent).toContain("Cleared"));
+  expect(fixture.api).toHaveBeenCalledExactlyOnceWith("/api/browser-engine/reset-compatibility", { method: "POST", body: JSON.stringify({ confirm: true }) });
 });
 
 describe("New browser setting", () => {

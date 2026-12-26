@@ -5,7 +5,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
-import { createServer, type Server } from "node:net";
 
 const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }));
 vi.mock("node:child_process", async () => ({
@@ -27,6 +26,10 @@ import {
 import { PIDS_LIMIT } from "./container-limits.ts";
 import type { AppConfig } from "./config.ts";
 import {
+  OPENBOT_VPS_CONTAINER_LABEL,
+  OPENBOT_VPS_ENVIRONMENT_LABEL,
+  OPENBOT_VPS_MANAGED_LABEL,
+  OPENBOT_VPS_VIEWER_LABEL,
   VPS_CONTAINER_LABEL,
   VPS_ENVIRONMENT_LABEL,
   VPS_IMAGE,
@@ -50,6 +53,8 @@ import {
   vpsUnavailableHint,
   inspectVpsForAuto,
   reuseVps,
+  replaceSharedVpsComputer,
+  stopOutdatedSharedVps,
   type VpsCommandRunner,
 } from "./vps-computer.ts";
 
@@ -69,6 +74,7 @@ const hasPillow = (() => {
 })();
 
 function fixture({
+  botId = BOT_ID,
   image = true,
   container = true,
   running = true,
@@ -76,6 +82,7 @@ function fixture({
   mounts = false,
   publicPorts = false,
   publishAllPorts = false,
+  actualPorts,
   deviceRequests = false,
   networkMode = "default",
   containerImageId = IMAGE_ID,
@@ -91,12 +98,15 @@ function fixture({
   desktopProbeFails = false,
   securityOpt = [],
   memory = 4 * 1024 * 1024 * 1024,
+  hostBytes = 8 * 1024 * 1024 * 1024,
   restartPolicyName = "unless-stopped",
   hostConfig = {},
   cgroupnsMode,
   imageLabelsMatch = true,
   environmentId = null,
+  containerLabels,
 }: {
+  botId?: string;
   image?: boolean;
   container?: boolean;
   running?: boolean;
@@ -104,6 +114,7 @@ function fixture({
   mounts?: boolean;
   publicPorts?: boolean;
   publishAllPorts?: boolean;
+  actualPorts?: Record<string, unknown[] | null>;
   deviceRequests?: boolean;
   networkMode?: string;
   containerImageId?: string;
@@ -119,13 +130,15 @@ function fixture({
   desktopProbeFails?: boolean;
   securityOpt?: string[];
   memory?: number;
+  hostBytes?: number;
   restartPolicyName?: string;
   hostConfig?: Record<string, unknown>;
   cgroupnsMode?: string;
   imageLabelsMatch?: boolean;
   environmentId?: string | null;
+  containerLabels?: Record<string, string>;
 } = {}) {
-  const name = vpsContainerName(BOT_ID);
+  const name = vpsContainerName(botId);
   const provisioningArgs = vpsContainerRunArgs(name);
   const argValue = (flag: string) => {
     const index = provisioningArgs.indexOf(flag);
@@ -133,10 +146,11 @@ function fixture({
     return provisioningArgs.find((arg) => arg.startsWith(`${flag}=`))?.slice(flag.length + 1) ?? "";
   };
   const calls: Array<{ args: string[]; options?: { input?: string; timeoutMs?: number } }> = [];
-  const state = { image, container, running, imageLabelsMatch, inspectedImageId, containerImageId };
+  const state = { image, container, running, imageLabelsMatch, inspectedImageId, containerImageId, containerId };
   const runner: VpsCommandRunner = async (args, options) => {
     calls.push({ args, options });
     const command = args[2];
+    if (command === "info") return { stdout: `${hostBytes}\n`, stderr: "" };
     if (command === "image") {
       // The real daemon phrases a clean absence this way; anything else reads as a transport failure.
       if (!state.image) throw new Error(`Error: No such image: ${VPS_IMAGE}`);
@@ -160,7 +174,7 @@ function fixture({
           Config: {
             Image: state.image ? VPS_IMAGE : "old-image",
             Env: [`VNC_PW=${argValue("VNC_PW") || "viewer-secret"}`],
-            Labels: {
+            Labels: containerLabels ?? {
               [VPS_MANAGED_LABEL]: managed ? "1" : "0",
               [VPS_CONTAINER_LABEL]: managed ? name : "other-container",
               [MANAGED_LABEL]: "1",
@@ -171,7 +185,7 @@ function fixture({
               ...(environmentId ? { [VPS_ENVIRONMENT_LABEL]: environmentId } : {}),
             },
           },
-           Id: containerId,
+           Id: state.containerId,
           Image: state.image ? state.containerImageId : "old-image-id",
           HostConfig: {
             Binds: mounts ? ["/host:/container"] : [],
@@ -201,17 +215,18 @@ function fixture({
             ...hostConfig,
           },
           NetworkSettings: {
+            Ports: actualPorts,
             Networks: { [networkMode === "default" ? "bridge" : networkMode]: { IPAddress: "172.17.0.5" } },
           },
           Mounts: mounts ? [{ Source: "/host", Destination: "/container" }] : [],
-          State: { Running: state.running },
+          State: { Running: state.running, Status: state.running ? "running" : "exited" },
         }]),
         stderr: "",
       };
     }
     if (command === "exec") {
       if (screenshotCaptureFails && args.includes("--screenshot-out-file")) throw new Error("capture failed");
-      if (args.includes("openmausbot-preview")) return { stdout: screenshotValid ? screenshot.toString("base64") : "not-an-image", stderr: "" };
+      if (args.includes("openbot-preview")) return { stdout: screenshotValid ? screenshot.toString("base64") : "not-an-image", stderr: "" };
       if (args.includes("tail")) {
         return { stdout: "X display :1 did not become ready within 45 seconds\n", stderr: "" };
       }
@@ -283,7 +298,7 @@ describe("VPS computer", () => {
   it("uses a deterministic, bot-id-derived managed container name", () => {
     expect(vpsContainerName(BOT_ID)).toBe(vpsContainerName(BOT_ID));
     expect(vpsContainerName(BOT_ID)).not.toBe(vpsContainerName("another-bot"));
-    expect(vpsContainerName(BOT_ID)).toMatch(/^openmausbot-vps-[a-z0-9-]+$/);
+    expect(vpsContainerName(BOT_ID)).toMatch(/^openbot-vps-[a-z0-9-]+$/);
   });
 
   it("passes the SSH target as one validated Docker argv value", () => {
@@ -303,6 +318,28 @@ describe("VPS computer", () => {
     expect(vpsSshTunnelArgs("production-vps", 45678, "172.17.0.5", null)[0]).toBe("-N");
     expect(() => vpsSshTunnelArgs("production-vps", 80, "172.17.0.5")).toThrow(/port/);
     expect(() => vpsSshTunnelArgs("production-vps", 45678, "203.0.113.8")).toThrow(/private/);
+  });
+
+  it("checks a healthy shared desktop in two remote commands and fails closed on an incomplete probe", async () => {
+    const botId = "openbot-shared-desktop:production-vps";
+    const fake = fixture({ botId, memory: 6 * 1024 ** 3, hostConfig: { PidsLimit: PIDS_LIMIT } });
+    const image = await fake.runner(["", "", "image", "inspect", VPS_IMAGE]);
+    const detail = await fake.runner(["", "", "inspect", vpsContainerName(botId)]);
+    const calls: string[][] = [];
+    let result = "desktop-ready";
+    const runner: VpsCommandRunner = async args => {
+      calls.push(args.slice(2));
+      if (args[2] === "inspect") return { stdout: JSON.stringify([...JSON.parse(image.stdout), ...JSON.parse(detail.stdout)]), stderr: "" };
+      return { stdout: result, stderr: "" };
+    };
+    expect((await vpsComputerStatus(CONFIG, botId, runner)).ready).toBe(true);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toEqual(["inspect", VPS_IMAGE, vpsContainerName(botId)]);
+    expect(calls[1]).toContain(CONTAINER_ID);
+    expect(calls[1]).toContain("/opt/venv/bin/python");
+    result = "";
+    expect((await vpsComputerStatus(CONFIG, botId, runner)).ready).toBe(false);
+    expect((await vpsComputerStatus(CONFIG, botId, fixture({ botId, container: false }).runner))).toMatchObject({ ready: false, image: true, container: "missing" });
   });
 
   it("reports a ready container only when image, labels, isolation, mounts, network, and Cua pass", async () => {
@@ -333,8 +370,26 @@ describe("VPS computer", () => {
     expect(probes.every(({ args }) => !args.includes(fake.name))).toBe(true);
     expect(probes.every(({ args }) => args.includes(`DISPLAY=${DISPLAY}`))).toBe(true);
     expect(probes.every(({ args }) => args.includes("CUA_DRIVER_RS_TELEMETRY_ENABLED=0"))).toBe(true);
-    expect(fake.calls.some(({ args }) => args.includes("openmausbot-preview"))).toBe(false);
+    expect(fake.calls.some(({ args }) => args.includes("openbot-preview"))).toBe(false);
     expect(fake.calls.some(({ args }) => args.includes("--screenshot-out-file"))).toBe(false);
+  });
+
+  it("recognizes a container created with primary OpenBot labels (com.openbot.*)", async () => {
+    const name = vpsContainerName(BOT_ID);
+    const fake = fixture({
+      containerLabels: {
+        [OPENBOT_VPS_MANAGED_LABEL]: "1",
+        [OPENBOT_VPS_CONTAINER_LABEL]: name,
+        [OPENBOT_VPS_VIEWER_LABEL]: "1",
+        [MANAGED_LABEL]: "1",
+        [DRIVER_LABEL]: CUA_DRIVER_VERSION,
+        [BASE_IMAGE_LABEL]: BASE_IMAGE_DIGEST,
+        [IMAGE_LAYER_LABEL]: IMAGE_LAYER_VERSION,
+      },
+    });
+    const status = await vpsComputerStatus(CONFIG, BOT_ID, fake.runner);
+    expect(status.managed).toBe(true);
+    expect(status.imageMatches).toBe(true);
   });
 
   it.each([
@@ -379,6 +434,11 @@ describe("VPS computer", () => {
     const publicPorts = await vpsComputerStatus(CONFIG, BOT_ID, fixture({ publicPorts: true }).runner);
     expect(publicPorts.ready).toBe(false);
     expect(publicPorts.network).toBe("unsafe");
+
+    const actualPublished = await vpsComputerStatus(CONFIG, BOT_ID, fixture({ actualPorts: { "6901/tcp": [{ HostIp: "127.0.0.1", HostPort: "45000" }] } }).runner);
+    expect(actualPublished.ready).toBe(false); expect(actualPublished.network).toBe("unsafe");
+    const exposedOnly = await vpsComputerStatus(CONFIG, BOT_ID, fixture({ actualPorts: { "6901/tcp": null } }).runner);
+    expect(exposedOnly.network).toBe("private");
 
     const publishedAll = await vpsComputerStatus(CONFIG, BOT_ID, fixture({ publishAllPorts: true }).runner);
     expect(publishedAll.ready).toBe(false);
@@ -454,13 +514,28 @@ describe("VPS computer", () => {
     const status = await vpsComputerAction("provision", CONFIG, BOT_ID, provision.runner);
     expect(status.ready).toBe(true);
     const run = provision.calls.find(({ args }) => args[2] === "run")?.args ?? [];
-    expect(run).toContain("--memory");
+    expect(run[run.indexOf("--memory") + 1]).toBe("4g");
+    expect(run[run.indexOf("--memory-swap") + 1]).toBe("4g");
+    const shared = fixture({ image: false, container: false });
+    await vpsComputerAction("provision", CONFIG, "openbot-shared-desktop:production", shared.runner);
+    const sharedRun = shared.calls.find(({ args }) => args[2] === "run")?.args ?? [];
+    expect(sharedRun[sharedRun.indexOf("--memory") + 1]).toBe("6g");
+    expect(sharedRun[sharedRun.indexOf("--memory-swap") + 1]).toBe("6g");
+    const tight = fixture({ image: false, container: false, hostBytes: 7 * 1024 * 1024 * 1024 });
+    await vpsComputerAction("provision", CONFIG, "openbot-shared-desktop:tight", tight.runner);
+    const tightRun = tight.calls.find(({ args }) => args[2] === "run")?.args ?? [];
+    expect(tightRun[tightRun.indexOf("--memory") + 1]).toBe("4g");
+    expect(shared.calls.some(({ args }) => args[2] === "rm")).toBe(false);
     expect(run[run.indexOf("--pids-limit") + 1], "Firefox needs room for its threads").toBe(String(PIDS_LIMIT));
     expect(run).toContain("--ipc");
     expect(run[run.indexOf("--ipc") + 1]).toBe("private");
     expect(run).toContain("--cgroupns");
     expect(run[run.indexOf("--cgroupns") + 1]).toBe("private");
     expect(run.at(-1)).toBe(IMAGE_ID);
+    expect(run.join(" ")).toContain(`--label ${OPENBOT_VPS_MANAGED_LABEL}=1`);
+    expect(run.find((arg) => arg.startsWith(`${OPENBOT_VPS_ENVIRONMENT_LABEL}=`)))
+      .toMatch(/^com\.openbot\.environment=[0-9a-f-]{36}$/i);
+    expect(run.join(" ")).toContain(`--label ${OPENBOT_VPS_VIEWER_LABEL}=1`);
     expect(run.join(" ")).toContain(`--label ${VPS_MANAGED_LABEL}=1`);
     expect(run.find((arg) => arg.startsWith(`${VPS_ENVIRONMENT_LABEL}=`)))
       .toMatch(/^com\.openmausbot\.environment=[0-9a-f-]{36}$/i);
@@ -624,6 +699,8 @@ describe("VPS computer", () => {
     expect(connection.args.slice(-2)).toEqual(["production-vps", vpsContainerName(BOT_ID)]);
     expect(connection.env).toEqual({ ELECTRON_RUN_AS_NODE: "1" });
     expect(vpsComputerMcp(CONFIG, BOT_ID, CONTAINER_ID).args.slice(-2)).toEqual(["production-vps", CONTAINER_ID]);
+    expect(vpsComputerMcp(CONFIG, BOT_ID, CONTAINER_ID).env.OMB_VPS_RECONNECT).toBeUndefined();
+    expect(vpsComputerMcp(CONFIG, BOT_ID, CONTAINER_ID, true).env.OMB_VPS_RECONNECT).toBe("1");
     expect(vpsContainerMcpArgs("production-vps", vpsContainerName(BOT_ID))).toEqual([
       "-H",
       "ssh://production-vps",
@@ -652,12 +729,12 @@ describe("VPS computer", () => {
     const frame = await vpsComputerScreenshot(CONFIG, BOT_ID, fake.runner);
     expect(frame).toEqual({ png: screenshot.toString("base64"), format: "png" });
     expect(fake.calls.some(({ args }) => args.includes("get_desktop_state"))).toBe(true);
-    const transfer = fake.calls.find(({ args }) => args.includes("openmausbot-preview"))!.args;
+    const transfer = fake.calls.find(({ args }) => args.includes("openbot-preview"))!.args;
     expect(transfer.slice(2)).toEqual([
       "exec", "-u", "cua", "-e", "HOME=/home/cua", CONTAINER_ID,
-      "sh", "-c", expect.stringContaining('quality=70'), "openmausbot-preview", "/tmp/openmausbot-vps-preview.png",
+      "sh", "-c", expect.stringContaining('quality=75'), "openbot-preview", "/tmp/openbot-vps-preview.png",
     ]);
-    expect(transfer[transfer.indexOf("-c") + 1]).toContain("image.thumbnail((1280, 1280))");
+    expect(transfer[transfer.indexOf("-c") + 1]).toContain("image.thumbnail((1280, 720))");
     expect(fake.calls.some(({ args }) => args.includes("rm") && args.includes("-f"))).toBe(true);
 
     await expect(vpsComputerScreenshot(CONFIG, BOT_ID, fixture({ screenshotValid: false }).runner)).rejects.toThrow(/incomplete/);
@@ -667,36 +744,50 @@ describe("VPS computer", () => {
     expect(failedCapture.calls.some(({ args }) => args.includes("rm") && args.includes("-f"))).toBe(true);
   });
 
-  it.skipIf(!hasPillow)("transfers real JPEG previews at quality 70, within 1280px without upscaling", async () => {
+  it("strips the JPEG transfer prefix before validating or returning frame bytes", async () => {
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.alloc(600), Buffer.from([0xff, 0xd9])]);
+    const fake = fixture();
+    const capture = (image: Buffer): VpsCommandRunner => async (args, options) => args.includes("openbot-preview")
+      ? { stdout: `jpeg:${image.toString("base64")}`, stderr: "" }
+      : fake.runner(args, options);
+    const frame = await vpsComputerScreenshot(CONFIG, BOT_ID, capture(jpeg));
+    expect(frame).toEqual({ png: jpeg.toString("base64"), format: "jpeg" });
+    expect(Buffer.from(frame.png, "base64").equals(jpeg)).toBe(true);
+    await expect(vpsComputerScreenshot(CONFIG, BOT_ID, capture(jpeg.subarray(0, -2)))).rejects.toMatchObject({ status: 502 });
+    expect(fake.calls.filter(({ args }) => args.includes("rm") && args.includes("-f"))).toHaveLength(2);
+  });
+
+  it.skipIf(!hasPillow)("transfers real prefixed JPEG previews at quality 75, within 1280x720 without upscaling", async () => {
     const fake = fixture();
     await vpsComputerScreenshot(CONFIG, BOT_ID, fake.runner);
-    const transfer = fake.calls.find(({ args }) => args.includes("openmausbot-preview"))!.args;
+    const transfer = fake.calls.find(({ args }) => args.includes("openbot-preview"))!.args;
     // The exact in-container script with only the local Pillow interpreter and a disposable image swapped in; no Docker or SSH.
     const script = transfer[transfer.indexOf("-c") + 1].replace("/opt/venv/bin/python", "python3");
     const scratch = mkdtempSync(join(tmpdir(), "omb-vps-preview-image-"));
     try {
-      for (const [width, height, expected] of [[2560, 1600, [1280, 800]], [1600, 2560, [800, 1280]], [320, 200, [320, 200]]] as const) {
+      for (const [width, height, expected] of [[2560, 1600, [1152, 720]], [1600, 2560, [450, 720]], [320, 200, [320, 200]]] as const) {
         const original = execFileSync("python3", ["-I", "-c", `from PIL import Image; import sys; Image.effect_noise((${width}, ${height}), 64).convert("RGBA").save(sys.stdout.buffer, format="PNG")`], { maxBuffer: 32 * 1024 * 1024 });
         const path = join(scratch, "preview.png");
         writeFileSync(path, original);
-        const encoded = execFileSync("sh", ["-c", script, "openmausbot-preview", path], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
-        const jpeg = Buffer.from(encoded, "base64");
+        const encoded = execFileSync("sh", ["-c", script, "openbot-preview", path], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+        expect(encoded.startsWith("jpeg:")).toBe(true);
+        const jpeg = Buffer.from(encoded.slice(5), "base64");
         const decoded = execFileSync("python3", ["-I", "-c", [
           "from PIL import Image",
           "import io, json, sys",
           "image = Image.open(io.BytesIO(sys.stdin.buffer.read()))",
           "image.load()",
           "reference = io.BytesIO()",
-          "Image.new('RGB', (1, 1)).save(reference, format='JPEG', quality=70)",
-          "print(json.dumps(dict(format=image.format, size=image.size, mode=image.mode, quality70=image.quantization == Image.open(reference).quantization)))",
+          "Image.new('RGB', (1, 1)).save(reference, format='JPEG', quality=75)",
+          "print(json.dumps(dict(format=image.format, size=image.size, mode=image.mode, quality75=image.quantization == Image.open(reference).quantization)))",
         ].join("\n")], { input: jpeg, encoding: "utf8" });
-        expect(JSON.parse(decoded)).toEqual({ format: "JPEG", size: expected, mode: "RGB", quality70: true });
+        expect(JSON.parse(decoded)).toEqual({ format: "JPEG", size: expected, mode: "RGB", quality75: true });
         expect(jpeg.length).toBeLessThan(original.length / 2);
         expect(readFileSync(path).equals(original)).toBe(true);
-        const frame = await vpsComputerScreenshot(CONFIG, BOT_ID, async (args, options) => args.includes("openmausbot-preview")
+        const frame = await vpsComputerScreenshot(CONFIG, BOT_ID, async (args, options) => args.includes("openbot-preview")
           ? { stdout: encoded, stderr: "" }
           : fake.runner(args, options));
-        expect(frame).toEqual({ png: encoded, format: "jpeg" });
+        expect(frame).toEqual({ png: encoded.slice(5), format: "jpeg" });
       }
     } finally { rmSync(scratch, { recursive: true, force: true }); }
   });
@@ -704,7 +795,7 @@ describe("VPS computer", () => {
   it.skipIf(process.platform === "win32")("falls back to the original PNG when conversion is unavailable or fails", async () => {
     const fake = fixture();
     await vpsComputerScreenshot(CONFIG, BOT_ID, fake.runner);
-    const transfer = fake.calls.find(({ args }) => args.includes("openmausbot-preview"))!.args;
+    const transfer = fake.calls.find(({ args }) => args.includes("openbot-preview"))!.args;
     const originalScript = transfer[transfer.indexOf("-c") + 1];
     const scratch = mkdtempSync(join(tmpdir(), "omb-vps-preview-fallback-"));
     try {
@@ -712,7 +803,7 @@ describe("VPS computer", () => {
       writeFileSync(path, screenshot);
       for (const interpreter of [join(scratch, "missing-python"), "false"]) {
         const script = originalScript.replace("/opt/venv/bin/python", interpreter);
-        const encoded = execFileSync("sh", ["-c", script, "openmausbot-preview", path], { encoding: "utf8" });
+        const encoded = execFileSync("sh", ["-c", script, "openbot-preview", path], { encoding: "utf8" });
         expect(encoded).toBe(screenshot.toString("base64"));
       }
     } finally { rmSync(scratch, { recursive: true, force: true }); }
@@ -736,7 +827,7 @@ describe("VPS computer", () => {
     const frames = await Promise.all([first, second]);
     expect(frames[0]).toEqual(frames[1]);
     expect(fake.calls.filter(({ args }) => args.includes("--screenshot-out-file"))).toHaveLength(1);
-    expect(fake.calls.filter(({ args }) => args.includes("openmausbot-preview"))).toHaveLength(1);
+    expect(fake.calls.filter(({ args }) => args.includes("openbot-preview"))).toHaveLength(1);
     expect(fake.calls.filter(({ args }) => args.includes("rm"))).toHaveLength(1);
     expect(vpsLifecycleBusy()).toBe(false);
   });
@@ -760,7 +851,7 @@ describe("VPS computer", () => {
     await first;
     for (const alias of ["first-preview-vps", "second-preview-vps"]) {
       expect(fake.calls.filter(({ args }) => args[1] === `ssh://${alias}` && args.includes("--screenshot-out-file"))).toHaveLength(1);
-      expect(fake.calls.filter(({ args }) => args[1] === `ssh://${alias}` && args.includes("openmausbot-preview"))).toHaveLength(1);
+      expect(fake.calls.filter(({ args }) => args[1] === `ssh://${alias}` && args.includes("openbot-preview"))).toHaveLength(1);
     }
   });
 
@@ -772,7 +863,7 @@ describe("VPS computer", () => {
       const runner: VpsCommandRunner = async (args, options) => {
         const timeoutMs = options?.timeoutMs ?? 120_000;
         calls.push({ args, timeoutMs });
-        if (args.includes("openmausbot-preview") || args.includes("rm")) {
+        if (args.includes("openbot-preview") || args.includes("rm")) {
           // Like defaultRunner: time out, terminate, then wait its 6s kill grace before settling.
           await new Promise((resolve) => setTimeout(resolve, timeoutMs + 6_000));
           throw new Error("Docker-over-SSH command timed out");
@@ -785,7 +876,7 @@ describe("VPS computer", () => {
       const first = vpsComputerScreenshot(CONFIG, BOT_ID, runner).finally(() => { settled = true; });
       const rejected = expect(first).rejects.toMatchObject({ status: 504 });
       await vi.advanceTimersByTimeAsync(35_000);
-      expect(calls.find(({ args }) => args.includes("openmausbot-preview"))?.timeoutMs).toBe(13_000);
+      expect(calls.find(({ args }) => args.includes("openbot-preview"))?.timeoutMs).toBe(13_000);
       expect(calls.find(({ args }) => args.includes("rm"))?.timeoutMs).toBe(4_000);
       expect(vpsLifecycleBusy()).toBe(true);
       expect(settled).toBe(false);
@@ -1049,7 +1140,7 @@ describe("VPS computer", () => {
     expect(rebuilt.ready).toBe(true);
   });
 
-  it("never removes a container OpenMausBot did not create", async () => {
+  it("never removes a container OpenBot did not create", async () => {
     const unowned = fixture({ managed: false });
     await expect(vpsComputerAction("remove", CONFIG, BOT_ID, unowned.runner)).rejects.toThrow(/did not create/);
     expect(unowned.calls.some(({ args }) => args[2] === "rm")).toBe(false);
@@ -1122,7 +1213,9 @@ describe("VPS computer", () => {
         return status;
       });
       await vi.advanceTimersByTimeAsync(120_000);
-      expect((await pending).ready).toBe(false);
+      const status = await pending;
+      expect(status.ready).toBe(false);
+      expect(status.daemonUp).toBe(true);
       expect(finishedAt - startedAt).toBeLessThanOrEqual(60_000);
       expect(desktopTimeouts).toHaveLength(2);
       expect(desktopTimeouts[1]).toBeLessThan(20_000);
@@ -1182,75 +1275,290 @@ describe("VPS computer", () => {
   });
 });
 
-// A real loopback listener stands in for SSH; no host or remote daemon is used.
-describe("remote desktop tunnel ownership", () => {
-  async function openFixture() {
-    let server: Server | undefined;
-    const child = Object.assign(new EventEmitter(), {
-      exitCode: null as number | null, killed: false, stderr: new PassThrough(),
-      kill: vi.fn(() => { child.killed = true; server?.close(); child.emit("close", 0); return true; }),
-    });
-    spawnMock.mockImplementation((_binary, args: string[]) => {
-      const port = Number(args[args.indexOf("-L") + 1].split(":")[1]);
-      server = createServer(socket => socket.end()).listen(port, "127.0.0.1");
-      return child;
-    });
-    const runner = fixture().runner;
+describe("private VPS desktop bridge ownership", () => {
+  it("retains multiple tabs and reclaims only the unused endpoint after reconnect grace", async () => {
+    await vpsComputerJoin(CONFIG, BOT_ID, fixture().runner, true);
+    const connection = (await vpsDesktopConnection(BOT_ID))!; expect(connection.password).toBeTruthy();
     try {
-      await vpsComputerJoin(CONFIG, BOT_ID, runner, true);
-      return { child, runner };
-    } catch (error) { child.kill(); throw error; }
+      const secondConnection = (await vpsDesktopConnection(BOT_ID))!;
+      const first = connection.retain(), second = secondConnection.retain();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      first(); first(); await vi.advanceTimersByTimeAsync(30_001); expect(connection.live()).toBe(false); expect(secondConnection.live()).toBe(true);
+      second(); await vi.advanceTimersByTimeAsync(15_000); const fresh = (await vpsDesktopConnection(BOT_ID))!, reconnected = fresh.retain();
+      await vi.advanceTimersByTimeAsync(30_001); expect(fresh.live()).toBe(true);
+      reconnected(); await vi.advanceTimersByTimeAsync(30_001); expect(fresh.live()).toBe(false);
+      expect(await vpsDesktopConnection(BOT_ID)).toBeUndefined();
+    } finally { vi.useRealTimers(); await closeAllVpsDesktopTunnels(); }
+  });
+
+  it("keeps remote tabs when the native owner closes and native use when a remote tab leaves", async () => {
+    const runner = fixture().runner; await vpsComputerJoin(CONFIG, BOT_ID, runner, true);
+    const connection = (await vpsDesktopConnection(BOT_ID))!, release = connection.retain();
+    try {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await vpsComputerJoin(CONFIG, BOT_ID, runner); release();
+      await vi.advanceTimersByTimeAsync(30_001); const fresh = (await vpsDesktopConnection(BOT_ID))!; expect(fresh.live()).toBe(true);
+      const remote = fresh.retain(); expect(closeVpsDesktopTunnel(BOT_ID)).toEqual({ closed: false });
+      expect(fresh.live()).toBe(true); remote(); await vi.advanceTimersByTimeAsync(30_001); expect(fresh.live()).toBe(false);
+    } finally { vi.useRealTimers(); await closeAllVpsDesktopTunnels(); }
+  });
+
+  it("reinspects before reuse and revokes an endpoint when alias, immutable guest or caller authority changes", async () => {
+    const cfg = { vps: { sshAlias: "first-vps" } }, first = fixture(); let authorized = true;
+    const current = () => { if (!authorized) throw new Error("viewer revoked"); };
+    try {
+      await vpsComputerJoin(cfg, BOT_ID, first.runner, true, current); const old = (await vpsDesktopConnection(BOT_ID, current))!;
+      const inspected = first.calls.filter(call => call.args[2] === "inspect").length;
+      await vpsComputerJoin(cfg, BOT_ID, first.runner, true, current);
+      expect(first.calls.filter(call => call.args[2] === "inspect").length).toBeGreaterThan(inspected);
+      cfg.vps.sshAlias = "second-vps"; expect(old.live()).toBe(false);
+      await vpsComputerJoin(cfg, BOT_ID, first.runner, true, current); const next = (await vpsDesktopConnection(BOT_ID, current))!;
+      expect(old.live()).toBe(false); expect(next.live()).toBe(true);
+      await vpsComputerJoin(cfg, BOT_ID, fixture({ containerId: "f".repeat(64) }).runner, true, current);
+      expect(next.live()).toBe(false); const latest = (await vpsDesktopConnection(BOT_ID, current))!;
+      authorized = false; expect(latest.live()).toBe(false); expect(() => latest.retain()).toThrow("revoked");
+    } finally { await closeAllVpsDesktopTunnels(); }
+  });
+
+  it("concurrent joins retain one inspected immutable endpoint", async () => {
+    const fake = fixture(); let release!: () => void, inspections = 0;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const runner: VpsCommandRunner = async (args, options) => { if (args[2] === "inspect" && ++inspections === 1) await gate; return fake.runner(args, options); };
+    try {
+      const first = vpsComputerJoin(CONFIG, BOT_ID, runner, true), second = vpsComputerJoin(CONFIG, BOT_ID, runner, false);
+      const winner = await second; release(); expect(await first).toEqual(winner);
+      expect((await vpsDesktopConnection(BOT_ID))?.live()).toBe(true);
+    } finally { release(); await closeAllVpsDesktopTunnels(); }
+  });
+});
+
+it("ends join publication independently from each later viewer lease", async () => {
+  let publishing = true, firstLease = true, secondLease = true;
+  const publish = () => { if (!publishing) throw new Error("HTTP response ended"); };
+  const firstCurrent = () => { if (!firstLease) throw new Error("first lease ended"); };
+  const secondCurrent = () => { if (!secondLease) throw new Error("second lease ended"); };
+  try {
+    await vpsComputerJoin(CONFIG, BOT_ID, fixture().runner, true, publish, () => {}); publishing = false;
+    const first = (await vpsDesktopConnection(BOT_ID, firstCurrent))!, releaseFirst = first.retain();
+    expect(first.live()).toBe(true);
+    firstLease = false;
+    const second = (await vpsDesktopConnection(BOT_ID, secondCurrent))!, releaseSecond = second.retain();
+    expect(first.live()).toBe(false); expect(second.live()).toBe(true);
+    releaseFirst(); expect(second.live()).toBe(true); secondLease = false; expect(second.live()).toBe(false); releaseSecond();
+  } finally { await closeAllVpsDesktopTunnels(); }
+});
+
+describe("explicit shared VPS image replacement", () => {
+  const sharedId = "openbot-shared-desktop:production-vps";
+  const replacementId = "c".repeat(64);
+  const newImageId = `sha256:${"d".repeat(64)}`;
+  function replacementFixture(options: Parameters<typeof fixture>[0] = {}) {
+    const fake = fixture({ image: false, botId: sharedId, containerImageId: `sha256:${"e".repeat(64)}`, rebuiltImageId: newImageId, ...options });
+    const runner: VpsCommandRunner = async (args, commandOptions) => {
+      const result = await fake.runner(args, commandOptions);
+      if (args[2] === "run") {
+        fake.state.containerId = replacementId;
+        return { stdout: `${replacementId}\n`, stderr: "" };
+      }
+      return result;
+    };
+    return { ...fake, runner };
   }
 
-  it("retains multiple tabs, survives reconnect, then reclaims the idle tunnel", async () => {
-    const { child } = await openFixture();
-    try {
-      const connection = vpsDesktopConnection(BOT_ID)!;
-      expect(connection.password).toBeTruthy();
-      const first = connection.retain();
-      const second = connection.retain();
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      first(); first();
-      await vi.advanceTimersByTimeAsync(30_001);
-      expect(child.killed).toBe(false);
-      second();
-      await vi.advanceTimersByTimeAsync(15_000);
-      const reconnected = connection.retain();
-      await vi.advanceTimersByTimeAsync(30_001);
-      expect(connection.live()).toBe(true);
-      reconnected();
-      await vi.advanceTimersByTimeAsync(30_001);
-      expect(child.kill).toHaveBeenCalledTimes(1);
-      expect(connection.live()).toBe(false);
-      expect(vpsDesktopConnection(BOT_ID)).toBeUndefined();
-    } finally { closeAllVpsDesktopTunnels(); vi.useRealTimers(); }
+  it.each([true, false])("recovers an obsolete desktop without starting or deleting it (running=%s)", async running => {
+    const fake = replacementFixture({ running });
+    await stopOutdatedSharedVps(CONFIG, CONTAINER_ID, fake.runner);
+    expect(fake.calls.filter(({ args }) => ["stop", "start", "rm", "run"].includes(args[2]!)).map(({ args }) => args.slice(2)))
+      .toEqual(running ? [["stop", CONTAINER_ID]] : []);
   });
 
-  it("does not close a native owner's tunnel when a remote tab leaves", async () => {
-    const { child, runner } = await openFixture();
-    try {
-      const release = vpsDesktopConnection(BOT_ID)!.retain();
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const native = await vpsComputerJoin(CONFIG, BOT_ID, runner);
-      expect(native.joinUrl).toMatch(/^http:\/\/127\.0\.0\.1:/);
-      release();
-      await vi.advanceTimersByTimeAsync(30_001);
-      expect(child.killed).toBe(false);
-      closeAllVpsDesktopTunnels();
-      expect(child.kill).toHaveBeenCalledTimes(1);
-    } finally { closeAllVpsDesktopTunnels(); vi.useRealTimers(); }
+  it("rejects recovery if ownership, identity or final stopped state cannot be verified", async () => {
+    for (const options of [{ managed: false }, { containerId: replacementId }, { image: true, containerImageId: IMAGE_ID }]) {
+      const fake = replacementFixture(options);
+      await expect(stopOutdatedSharedVps(CONFIG, CONTAINER_ID, fake.runner)).rejects.toThrow("identity or image");
+      expect(fake.calls.some(({ args }) => args[2] === "stop")).toBe(false);
+    }
+    const fake = replacementFixture();
+    await expect(stopOutdatedSharedVps(CONFIG, CONTAINER_ID, async (args, options) => {
+      if (args[2] === "inspect" && args[3] === CONTAINER_ID) return { stdout: JSON.stringify([{ Id: CONTAINER_ID, State: { Running: false, Status: "restarting" } }]), stderr: "" };
+      return fake.runner(args, options);
+    })).rejects.toThrow("not confirmed stopped");
   });
-  it("keeps remote tabs connected when the native viewer closes", async () => {
-    const { child, runner } = await openFixture();
-    try {
-      const release = vpsDesktopConnection(BOT_ID)!.retain();
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      await vpsComputerJoin(CONFIG, BOT_ID, runner);
-      expect(closeVpsDesktopTunnel(BOT_ID)).toEqual({ closed: false });
-      expect(child.killed).toBe(false);
-      release();
-      await vi.advanceTimersByTimeAsync(30_001);
-      expect(child.kill).toHaveBeenCalledTimes(1);
-    } finally { closeAllVpsDesktopTunnels(); vi.useRealTimers(); }
+
+  it("builds and verifies before removing the exact old identity, then starts the pinned hardened shared desktop", async () => {
+    const fake = replacementFixture({ image: false });
+    const status = await replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, fake.runner);
+    expect(status.ready).toBe(true);
+    expect(status.container_id).toBe(replacementId);
+    const commands = fake.calls.map(({ args }) => args[2]);
+    expect(commands.indexOf("build")).toBeLessThan(commands.indexOf("rm"));
+    expect(fake.calls.find(({ args }) => args[2] === "build")?.options?.input).toContain(`FROM ${BASE_IMAGE}`);
+    expect(fake.calls.find(({ args }) => args[2] === "rm")?.args.slice(2)).toEqual(["rm", "-f", CONTAINER_ID]);
+    const run = fake.calls.find(({ args }) => args[2] === "run")!.args;
+    expect(run.at(-1)).toBe(newImageId);
+    expect(run).toContain("ALL");
+    expect(run).toContain("private");
+    expect(run[run.indexOf("--memory") + 1]).toBe("6g");
+    expect(run).not.toContain("--publish");
+    expect(run).not.toContain("--mount");
   });
+
+  it.each(["pull", "build"])("preserves the old cold desktop when %s fails without replaying", async (failure) => {
+    const fake = replacementFixture({ image: false });
+    let attempts = 0;
+    const runner: VpsCommandRunner = (args, options) => {
+      if (args[2] === failure) { attempts++; throw new Error("connection lost"); }
+      return fake.runner(args, options);
+    };
+    await expect(replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, runner)).rejects.toThrow("connection lost");
+    expect(attempts).toBe(1);
+    expect(fake.state.container).toBe(true);
+    expect(fake.calls.some(({ args }) => ["rm", "run", "stop"].includes(args[2]))).toBe(false);
+  });
+
+  it.each([
+    { managed: false },
+    { environmentId: "another-environment" },
+    { containerId: "f".repeat(64) },
+    { container: false },
+    { image: true, containerImageId: IMAGE_ID },
+  ])("refuses replacement of a mismatched or current desktop %j", async (options) => {
+    const fake = replacementFixture(options);
+    await expect(replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, fake.runner)).rejects.toThrow();
+    expect(fake.calls.some(({ args }) => ["pull", "build", "rm", "run"].includes(args[2]))).toBe(false);
+  });
+
+  it("requires the shared desktop identity and full immutable confirmation", async () => {
+    const fake = replacementFixture();
+    for (const [bot, id] of [[BOT_ID, CONTAINER_ID], [sharedId, CONTAINER_ID.slice(0, 12)]]) {
+      await expect(replaceSharedVpsComputer(CONFIG, bot, id, () => {}, fake.runner)).rejects.toThrow(/full container identity/);
+    }
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it.each(["identity", "image", "labels", "cancel"])("revalidates %s after the build before removal", async (change) => {
+    const fake = replacementFixture();
+    let canceled = false;
+    const runner: VpsCommandRunner = async (args, options) => {
+      const result = await fake.runner(args, options);
+      if (args[2] === "build") {
+        if (change === "identity") fake.state.containerId = "f".repeat(64);
+        if (change === "image") fake.state.inspectedImageId = "unverified-image";
+        if (change === "labels") fake.state.imageLabelsMatch = false;
+        if (change === "cancel") canceled = true;
+      }
+      return result;
+    };
+    await expect(replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => { if (canceled) throw new Error("stale request"); }, runner)).rejects.toThrow();
+    expect(fake.state.container).toBe(true);
+    expect(fake.calls.some(({ args }) => ["rm", "run"].includes(args[2]))).toBe(false);
+  });
+
+  it("checks the old identity again after memory discovery", async () => {
+    const fake = replacementFixture();
+    const runner: VpsCommandRunner = async (args, options) => {
+      const result = await fake.runner(args, options);
+      if (args[2] === "info") fake.state.containerId = "f".repeat(64);
+      return result;
+    };
+    await expect(replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, runner)).rejects.toThrow(/identity changed/);
+    expect(fake.calls.some(({ args }) => args[2] === "rm")).toBe(false);
+  });
+
+  it("finishes the authorized creation after removal even when the client disconnects", async () => {
+    const fake = replacementFixture();
+    let disconnected = false;
+    const runner: VpsCommandRunner = async (args, options) => {
+      const result = await fake.runner(args, options);
+      if (args[2] === "rm") disconnected = true;
+      return result;
+    };
+    const status = await replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => { if (disconnected) throw new Error("client disconnected"); }, runner);
+    expect(status.ready).toBe(true);
+  });
+
+  it.each(["rm", "run"])("does not replay an uncertain %s or perform a fallback", async (failure) => {
+    const fake = replacementFixture();
+    let attempts = 0;
+    const runner: VpsCommandRunner = async (args, options) => {
+      const result = await fake.runner(args, options);
+      if (args[2] === failure) { attempts++; throw new Error("connection lost"); }
+      return result;
+    };
+    await expect(replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, runner)).rejects.toThrow("connection lost");
+    expect(attempts).toBe(1);
+    if (failure === "rm") expect(fake.calls.some(({ args }) => args[2] === "run")).toBe(false);
+  });
+
+  it("rejects a changed replacement identity instead of claiming readiness", async () => {
+    const fake = replacementFixture();
+    const runner: VpsCommandRunner = async (args, options) => {
+      const result = await fake.runner(args, options);
+      if (args[2] === "run") fake.state.containerId = "f".repeat(64);
+      return result;
+    };
+    await expect(replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, runner)).rejects.toThrow(/identity or image changed/);
+  });
+
+  it("reuses an already verified pinned image without a network pull or rebuild", async () => {
+    const fake = replacementFixture({ image: true });
+    expect((await replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, fake.runner)).ready).toBe(true);
+    expect(fake.calls.some(({ args }) => ["pull", "build"].includes(args[2]))).toBe(false);
+    expect(fake.calls.find(({ args }) => args[2] === "run")?.args.at(-1)).toBe(IMAGE_ID);
+  });
+
+  it("retains an old desktop when building restores its already correct image identity", async () => {
+    const fake = replacementFixture({ containerImageId: newImageId });
+    expect((await replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, fake.runner)).ready).toBe(true);
+    expect(fake.calls.some(({ args }) => ["rm", "run"].includes(args[2]))).toBe(false);
+  });
+
+  it("refuses deletion if the pinned image changes during memory discovery", async () => {
+    const fake = replacementFixture();
+    const runner: VpsCommandRunner = async (args, options) => {
+      const result = await fake.runner(args, options);
+      if (args[2] === "info") fake.state.inspectedImageId = `sha256:${"f".repeat(64)}`;
+      return result;
+    };
+    await expect(replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, runner)).rejects.toThrow(/image changed/);
+    expect(fake.calls.some(({ args }) => args[2] === "rm")).toBe(false);
+  });
+
+  it("serializes a second explicit replacement and rejects its stale confirmation", async () => {
+    const fake = replacementFixture();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let entered!: () => void;
+    const building = new Promise<void>((resolve) => { entered = resolve; });
+    const runner: VpsCommandRunner = async (args, options) => {
+      if (args[2] === "build") { entered(); await gate; }
+      return fake.runner(args, options);
+    };
+    const first = replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, runner);
+    await building;
+    const second = replaceSharedVpsComputer(CONFIG, sharedId, CONTAINER_ID, () => {}, runner);
+    const rejected = expect(second).rejects.toThrow(/identity changed/);
+    release();
+    expect((await first).ready).toBe(true);
+    await rejected;
+    expect(fake.calls.filter(({ args }) => args[2] === "rm")).toHaveLength(1);
+    expect(fake.calls.filter(({ args }) => args[2] === "run")).toHaveLength(1);
+  });
+});
+
+it.each([false, true])("inspects shared viewer identity in one call and rejects exposed ports (public %s)", async publicPorts => {
+  const botId = "openbot-shared-desktop:production-vps";
+  const fake = fixture({ botId, publicPorts });
+  const runner = vi.fn<VpsCommandRunner>(async args => {
+    expect(args.slice(2)).toEqual(["inspect", VPS_IMAGE, vpsContainerName(botId)]);
+    const image = await fake.runner([...args.slice(0, 2), "image", "inspect", VPS_IMAGE]);
+    const container = await fake.runner([...args.slice(0, 2), "inspect", vpsContainerName(botId)]);
+    return { stdout: JSON.stringify([...JSON.parse(image.stdout), ...JSON.parse(container.stdout)]), stderr: "" };
+  });
+  try {
+    const join = vpsComputerJoin(CONFIG, botId, runner, true);
+    if (publicPorts) await expect(join).rejects.toThrow(/network|ports/);
+    else await expect(join).resolves.toMatchObject({ state: "running" });
+    expect(runner).toHaveBeenCalledTimes(1);
+  } finally { await closeAllVpsDesktopTunnels(botId); }
 });

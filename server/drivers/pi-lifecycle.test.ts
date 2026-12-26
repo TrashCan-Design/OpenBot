@@ -1,10 +1,11 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { botBox } from "../bot-box/box.ts";
 import { ensureDirs } from "../config.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
@@ -158,6 +159,25 @@ it("preserves cancellation when the CLI closes after termination timed out", asy
   }
 });
 
+it("makes the private turn MCP configuration available inside the bot box", async () => {
+  const wrap = vi.spyOn(botBox, "wrap").mockReturnValue(null);
+  try {
+    await instance.adapter.sendTurn({ threadId: "boxed-mcp", text: "wait" });
+    await events.until((event) => event.type === "item.started");
+    const request = wrap.mock.calls.map(([req]) => req).find(({ env }) => env.OPENBOT_MCP_CONFIG || env.OMB_MCP_CONFIG);
+    const configPath = request?.env.OPENBOT_MCP_CONFIG ?? request?.env.OMB_MCP_CONFIG;
+    expect(configPath).toBeDefined();
+    expect(request?.rw).toEqual([dirname(configPath!)]);
+    expect(JSON.parse(readFileSync(configPath!, "utf8"))).toMatchObject({ askUser: true, mcpServers: {} });
+    if (process.platform !== "win32") expect(statSync(configPath!).mode & 0o777).toBe(0o600);
+    await instance.adapter.interruptTurn("boxed-mcp");
+    await events.until((event) => event.type === "turn.completed");
+    expect(existsSync(dirname(configPath!))).toBe(false);
+  } finally {
+    wrap.mockRestore();
+  }
+});
+
 it("fails a refused model change without sending the prompt", async () => {
   await instance.adapter.sendTurn({ threadId: "refused-model", text: "hello", model: "fixture/refused" });
   const completed = await events.until((event) => event.type === "turn.completed");
@@ -205,6 +225,32 @@ it("retains the completion fallback when no continuation or maintenance arrives"
     vi.useRealTimers();
   }
   expect(await events.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true, stopReason: "end_turn" });
+});
+
+it("finishes the Windows exit grace after the completion clock returns to real time", async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const terminate = procs.killCliTree;
+  const kill = vi.spyOn(procs, "killCliTree").mockImplementation((child, timeout) => {
+    expect(child.stdin?.writableEnded).toBe(false);
+    Object.defineProperty(process, "platform", platform);
+    return terminate(child, timeout);
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    await instance.adapter.sendTurn({ threadId: "windows-clock", text: "maintenance:legacy" });
+    await events.until((event) => event.type === "content.delta" && event.delta === "maintenance-ready");
+    Object.defineProperty(process, "platform", { value: "win32" });
+    await vi.advanceTimersByTimeAsync(60_001);
+    vi.useRealTimers();
+    expect(await events.until((event) => event.type === "turn.completed"))
+      .toMatchObject({ ok: true, stopReason: "end_turn" });
+    expect(kill).toHaveBeenCalledOnce();
+    expect(instance.adapter.hasSession("windows-clock")).toBe(false);
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    vi.useRealTimers();
+    kill.mockRestore();
+  }
 });
 
 it.each(["toolUse", "tool_use", "tool_calls"])("accumulates usage across %s rounds without counting duplicate fields", async (reason) => {

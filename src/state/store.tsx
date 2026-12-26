@@ -125,7 +125,7 @@ export type SecretRequestCardData = Omit<import("../../shared/wire").SecretReque
 
 export type ComputerControlState = { held: boolean; helpReason: string | null; help?: import("../../shared/wire").ComputerHelpRef | null };
 
-export interface Message extends Pick<import("../../shared/wire").WireMessage, "widget" | "app" | "fromApp" | "pointed" | "routedBy" | "quickModel" | "automation" | "publishedPage" | "sender" | "setupSuggestion" | "helperIntro" | "helperFollowup" | "setupOffer" | "savedSteps" | "setupChoices" | "setupChoicesPending" | "setupChoicesUpdating" | "setupRequest" | "relay" | "inbox" | "sentDirectly" | "doneWhen" | "bugReport"> {
+export interface Message extends Pick<import("../../shared/wire").WireMessage, "taskProgress" | "widget" | "app" | "fromApp" | "pointed" | "routedBy" | "quickModel" | "automation" | "publishedPage" | "sender" | "setupSuggestion" | "helperIntro" | "helperFollowup" | "setupOffer" | "savedSteps" | "setupChoices" | "setupChoicesPending" | "setupChoicesUpdating" | "setupRequest" | "relay" | "inbox" | "sentDirectly" | "doneWhen"> {
   id: string;
   role: "bot" | "user";
   kind: "text" | "options" | "activity" | "screen" | "connector" | "secret" | "signin" | "routine.run" | "goal.run" | "digest" | "compaction" | "call" | "widget" | "app";
@@ -307,7 +307,7 @@ export interface Bot extends DefaultBotFields, Pick<WireBot, "mascotFaceColor" |
   modelSelection: ModelSelection;
   computer?: "cloud" | "vm" | "local" | "browser" | "off";
   cloudBackend?: CloudBackend;
-  autoStartVps?: boolean;
+  autoStartVps?: boolean; vpsDesktopMode?: "per-bot" | "shared";
   vpsAlias?: string;
   cwd?: string;
   autoApprove?: boolean;
@@ -330,7 +330,7 @@ export interface Bot extends DefaultBotFields, Pick<WireBot, "mascotFaceColor" |
   composio?: boolean;
   connectorTools?: Record<string, ConnectorToolGrant>;
   connectorScopes?: { apps: Record<string, "read" | "write"> }; phoneApps?: import("../../shared/phone-apps").PhoneApps;
-  outbound?: { policy: "ask" | "allow"; dailyCap: number };
+  outbound?: { policy: "ask" | "allow" };
   fallback?: Array<{ instanceId: string; model: string }>;
   browser?: boolean;
   recordBrowserSteps?: boolean;
@@ -2078,16 +2078,11 @@ export async function loadSnapshotBoundary<Key extends string>(
   peripherals: readonly PeripheralSnapshotLoad<Key>[],
   onPeripheralFailure: (part: PeripheralSnapshotLoad<Key>, error: Error) => void,
 ): Promise<boolean> {
-  const [chat, ...settledPeripherals] = await Promise.allSettled([
-    loadChat(),
-    ...peripherals.map((part) => part.load()),
-  ]);
-  settledPeripherals.forEach((result, index) => {
-    if (result.status === "rejected") {
-      onPeripheralFailure(peripherals[index]!, normalizeSnapshotFailure(result.reason));
-    }
-  });
-  return chat.status === "fulfilled";
+  const chat = loadChat();
+  for (const part of peripherals) {
+    void part.load().catch(error => onPeripheralFailure(part, normalizeSnapshotFailure(error)));
+  }
+  return chat.then(() => true, () => false);
 }
 
 export function runtimeFrameAction(event: RuntimeEvent): Action | null {
@@ -3023,13 +3018,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       refresh.attempt += 1;
       refresh.timer = setTimeout(() => {
         refresh.timer = null;
-        const retry = () => void loadPeripheral(part, true).catch((nextError) => schedulePeripheralRetry(part, nextError));
+        const retry = () => void loadPeripheral(part).catch((nextError) => schedulePeripheralRetry(part, nextError));
         // A Cloud home asleep: retry once it is awake again, never wake it for this.
         if (!cloudAsleep()) return retry();
         const stop = onCloudPower((asleep) => { if (!asleep) { stop(); if (alive) retry(); } });
       }, delay);
     };
-    const loadPeripheral = async (part: PeripheralPart, protectLiveFrames: boolean): Promise<void> => {
+    const loadPeripheral = async (part: PeripheralPart): Promise<void> => {
       const refresh = refreshState(part.key);
       if (refresh.timer) {
         clearTimeout(refresh.timer);
@@ -3040,8 +3035,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       try {
         const apply = await part.request();
         if (!alive || refresh.generation !== generation) return;
-        // A retry must never replace a live patch that arrived after its request began.
-        if (protectLiveFrames && refresh.version !== version) {
+        if (refresh.version !== version) {
           schedulePeripheralRetry(part);
           return;
         }
@@ -3086,7 +3080,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         });
       const peripherals = peripheralParts.map((part) => ({
         key: part.key,
-        load: () => loadPeripheral(part, false),
+        load: () => loadPeripheral(part),
       }));
       const chatReady = await loadSnapshotBoundary(chat, peripherals, (failed, error) => {
         const part = partByKey.get(failed.key);
@@ -3193,6 +3187,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "notify":
+          bumpPeripheralVersion("notifications");
           // The wrapped dispatch: only it PATCHes unread:false back to the server.
           showNotification(
             frame.notification,
@@ -3275,7 +3270,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           {
             const instances = partByKey.get("instances");
             if (instances) {
-              void loadPeripheral(instances, true).catch((error) =>
+              void loadPeripheral(instances).catch((error) =>
                 schedulePeripheralRetry(instances, error),
               );
             }

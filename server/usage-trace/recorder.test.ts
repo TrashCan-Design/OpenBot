@@ -33,6 +33,21 @@ const completed = (thread: string, turn: string, ms: number, ok = true, extra: R
   event(thread, turn, ms, { type: "turn.completed", ok, usage: { input: 900, output: 60, cachedInput: 400 }, ...extra });
 
 describe("trace recorder", () => {
+  it("preserves two metered passes inside one step without billing the resumed prefix again", () => {
+    const recorder = createTraceRecorder({ dataDir: dataDir(), now: () => T0 + 200 });
+    recorder.observe(started("bot", "turn", 0, "codex"));
+    recorder.observe(usage("bot", "turn", 100, {
+      baseline: { input: 100, output: 10, cachedInput: 0, reasoning: 1 },
+      input: 128154, cachedInput: 127967, output: 128, reasoning: 43, contextTokens: 128054,
+    }, "codex"));
+    recorder.observe(usage("bot", "turn", 200, {
+      input: 256417, cachedInput: 256018, output: 189, reasoning: 74, contextTokens: 128263,
+    }, "codex"));
+    expect(recorder.liveTurns()[0]?.spans[0]).toMatchObject({ samples: [
+      { input: 128054, uncachedInput: 87, output: 118, reasoning: 42 },
+      { input: 128263, uncachedInput: 212, output: 61, reasoning: 31, growth: 209 },
+    ] });
+  });
   it("times each AI step and tool from the engine's own events and hands the turn to its usage row", async () => {
     const dir = dataDir();
     const recorder = createTraceRecorder({ dataDir: dir });
@@ -54,6 +69,8 @@ describe("trace recorder", () => {
     const spans = (await readSpans(dir, daysBetween(T0, T0 + 10_000), new Set(["chief:t1"]))).get("chief:t1")!;
     const steps = spans.filter((span) => span.kind === "step");
     expect(steps.map((step) => [step.startedAt - T0, step.endedAt! - T0])).toEqual([[0, 2_100], [7_500, 9_500]]);
+    expect(steps[0]?.samples).toMatchObject([{ kind: "call", uncachedInput: 100, output: 40 }]);
+    expect(steps[1]?.samples).toMatchObject([{ kind: "call", growth: 80 }]);
     expect(steps[0]).toMatchObject({ tokens: { input: 500, cachedInput: 400, output: 40, cacheWrite: 20 } });
     expect(spans.find((span) => span.kind === "tool")).toMatchObject({
       name: "WebSearch", detail: "pricing pages", startedAt: T0 + 2_100, endedAt: T0 + 7_500, status: "ok", timedBy: "engine",
@@ -125,6 +142,40 @@ describe("trace recorder", () => {
       .toEqual([[0, 1_000], [2_000, 3_000], [3_400, 5_000]]);
   });
 
+  it("pairs namespaced bridge receipts while keeping simultaneous equal calls distinct", () => {
+    const recorder = createTraceRecorder({ dataDir: dataDir(), now: () => T0 + 5_000 });
+    recorder.observe(started("bot", "t", 0, "grok"));
+    recorder.observe(tool("bot", "t", 100, "a", "agents_use_tool", { name: "list_bots" }));
+    recorder.observe(tool("bot", "t", 200, "b", "mcp__agents__use_tool", { name: "list_bots" }));
+    recorder.receipt("bot", { name: "list_bots", startedAt: T0 + 210, endedAt: T0 + 300, ok: false });
+    recorder.receipt("bot", { name: "list_bots", startedAt: T0 + 110, endedAt: T0 + 450, ok: true });
+    recorder.observe(done("bot", "t", 470, "a"));
+    recorder.observe(done("bot", "t", 480, "b", false));
+    const tools = recorder.liveTurns()[0]!.spans.filter(span => span.kind === "tool");
+    expect(tools).toMatchObject([{ timedBy: "omb", status: "ok" }, { timedBy: "omb", status: "error" }]);
+  });
+
+  it("pairs desktop labels and MCP receipts one to one, including delayed ACP events", () => {
+    const recorder = createTraceRecorder({ dataDir: dataDir(), now: () => T0 + 20_000 });
+    recorder.observe(started("bot", "t", 0, "antigravity"));
+    recorder.observe(tool("bot", "t", 100, "a", "Running mcp_computer_get_desktop_state"));
+    recorder.receipt("bot", { name: "get_desktop_state", startedAt: T0 + 120, endedAt: T0 + 200, ok: true });
+    recorder.observe(done("bot", "t", 230, "a"));
+    recorder.receipt("bot", { name: "get_desktop_state", startedAt: T0 + 300, endedAt: T0 + 6_000, ok: false, error: "No image" });
+    recorder.observe(tool("bot", "t", 6_100, "b", "Get desktop state"));
+    recorder.observe(done("bot", "t", 6_200, "b", false));
+    recorder.observe(tool("bot", "t", 6_250, "c", "computer.list_apps"));
+    recorder.receipt("bot", { name: "list_apps", startedAt: T0 + 6_300, endedAt: T0 + 6_400, ok: true });
+    recorder.observe(done("bot", "t", 6_450, "c"));
+    recorder.observe(tool("bot", "t", 6_500, "d", "List apps"));
+    recorder.observe(done("bot", "t", 6_600, "d"));
+    const tools = recorder.liveTurns()[0]!.spans.filter(span => span.kind === "tool");
+    expect(tools.map(span => span.kind === "tool" && span.timedBy)).toEqual(["omb", "omb", "omb", "engine"]);
+    expect(tools[1]).toMatchObject({ status: "error", error: "No image" });
+    recorder.observe(completed("bot", "t", 7_000));
+    expect(recorder.settle("bot")).toMatchObject({ tools: 4, toolErrors: 1 });
+  });
+
   it("times the browser, computer and app calls OMB answers itself, and reads their failure from the answer", async () => {
     const recorder = createTraceRecorder({ dataDir: dataDir() });
     recorder.observe(event("bot", "t1", Date.now() - T0, { type: "turn.started" }));
@@ -171,6 +222,39 @@ describe("trace recorder", () => {
     await flushSpans(dir);
     const t1 = (await readSpans(dir, daysBetween(T0, T0), new Set(["bot:t1"]))).get("bot:t1")!;
     expect(t1.find((span) => span.kind === "tool")).toMatchObject({ status: "ended", endedAt: T0 + 500 });
+  });
+
+  it("uses the native resume baseline to count the first Codex step exactly once", () => {
+    const recorder = createTraceRecorder({ dataDir: dataDir(), now: () => T0 + 4_000 });
+    recorder.observe(started("bot", "earlier", 0, "codex"));
+    recorder.observe(usage("bot", "earlier", 100, { input: 200, output: 80, reasoning: 20 }, "codex"));
+    recorder.observe(completed("bot", "earlier", 200));
+    recorder.settle("bot");
+    recorder.observe(started("bot", "resume", 300, "codex"));
+    recorder.observe(usage("bot", "resume", 500, {
+      baseline: { input: 540181, output: 1262, cachedInput: 500000, reasoning: 714 },
+      input: 600181, output: 1450, cachedInput: 550000, reasoning: 847,
+    }, "codex"));
+    expect(recorder.liveTurns()[0]!.spans[0]).toMatchObject({ tokens: { input: 60000, output: 188, cachedInput: 50000, reasoning: 133 } });
+    recorder.observe(tool("bot", "resume", 600, "op", "browser_navigate"));
+    recorder.observe(done("bot", "resume", 700, "op"));
+    recorder.observe(usage("bot", "resume", 800, { input: 1985872, output: 6720, cachedInput: 1878160, reasoning: 2519 }, "codex"));
+    recorder.observe(completed("bot", "resume", 900));
+    expect(recorder.settle("bot")).toMatchObject({ reasoning: 1805, steps: 2 });
+  });
+
+  it("preserves reported Antigravity prompt totals even after a watchdog cancellation", () => {
+    const recorder = createTraceRecorder({ dataDir: dataDir() });
+    recorder.observe(started("bot", "turn", 0, "antigravityAgent"));
+    recorder.observe(usage("bot", "turn", 100, { input: 0, output: 0, contextTokens: 107385 }, "antigravityAgent"));
+    recorder.observe(event("bot", "turn", 200, { type: "runtime.error", message: "OpenBot stopped the turn." }, "antigravityAgent"));
+    recorder.observe(completed("bot", "turn", 300, false, {
+      stopReason: "tool_timeout",
+      usage: { input: 411881, output: 4562, cachedInput: 349497, reasoning: 3978, cacheWrite: 0 },
+    }));
+    expect(recorder.settle("bot")).toMatchObject({
+      reasoning: 3978, cacheWrite: 0, usageStatus: "complete", contextTokens: 107385, outcome: { status: "interrupted" },
+    });
   });
 
   it("takes each Codex turn's share of the thread's running total", () => {

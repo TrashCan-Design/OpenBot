@@ -8,6 +8,21 @@ its model. This is useful for local models with a small context window.
   the tools in Allow. An empty Allow list selects **no tools**.
 - Uncheck **Only allow listed tools** to keep the current catalog except for
   tools in Exclude. Exclude always wins.
+- In Custom selection, choose **Data** or **Pages** beside Exclude to add the
+  group's selectors. This turns off access to those tools for this bot once
+  saved. To restore access, remove the corresponding lines and save again.
+
+On supported engines, large optional tool catalogs can appear as
+`search_tools`, `describe_tool` and `call_tool`. Use the original server and
+tool names in your selection. Search lists only allowed tools. Calling one
+still requires the same permissions and approvals as a direct call.
+
+Chat Completions keeps the tool order stable within a conversation when
+the same names are available. OpenBot applies the current selection and
+schemas first. Removed tools stay removed. The validation cache holds
+compiled schema checks only and grants no permissions. A selection that
+excludes widgets, thread management or conversation search also omits the
+corresponding optional guidance.
 
 Enter one selector per line, then choose **Save tool selection**. Changes take
 effect on the next turn. Finish the bot's active tasks before saving. A failed
@@ -70,7 +85,7 @@ Grok uses those two helpers to discover and call the selected MCP tools.
 Their results and calls are checked against the same original selectors.
 Pi sends the selected MCP schemas directly to the model.
 
-**OpenMausBot's own tools** sit on the server named `agents`. A few of them do
+**OpenBot's own tools** sit on the server named `agents`. A few of them do
 several things, and each of those things has a name of its own, which a
 selector can use. `trigger`, `delete_trigger` and `trigger_info` also cover
 everything they do by their own names; for the other tools, the tool's name

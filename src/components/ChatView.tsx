@@ -109,7 +109,7 @@ import { groupTranscript, isStatusActivity, turnDurations, workedLabel } from "@
 import { StatusActivityRow } from "@/components/StatusActivityRow";
 import { CancelledTurnRow } from "./CancelledTurnRow";
 import { ActivityRun } from "./ActivityRun";
-import { TurnNarrationRun } from "./TurnNarrationRun";
+import { ThinkingText, TurnNarrationRun } from "./TurnNarrationRun";
 import { BubbleEditor } from "./BubbleEditor";
 import { ReplyBlocks } from "./ReplyBlocks";
 import { webhookMessageView } from "@/lib/webhook-message";
@@ -131,6 +131,7 @@ import { formattedReplyWidth, isFormattedReply, splitReplyBlocks } from "@/lib/f
 import { otherSpeaker } from "@/lib/own-profile";
 import { latestFailure, latestReply, type TranscriptSnapshot } from "@/lib/transcript-announcer";
 import { pendingApprovals } from "./PendingApproval";
+import { EarlierMessages } from "./EarlierMessages";
 import { TranscriptAnnouncer } from "./TranscriptAnnouncer";
 import { JumpToLatestButton } from "./JumpToLatestButton";
 import { isBotTextRow, joinedCorners, needsStamp, quietRow, simpleRowLayout, SIMPLE_BOT_BUBBLE, SIMPLE_BUBBLE_MAX, SIMPLE_BUBBLE_TEXT, SIMPLE_STACKED, SIMPLE_USER_BUBBLE, type BubbleJoin } from "./chat-bubble";
@@ -686,8 +687,8 @@ const MessagesList = memo(function MessagesList({
   onReply: (message: Message) => void;
 }) {
   const { botId, threadId, botName, botColor, bots, busy, hasMore, focus, showToolCalls, locale, simple = false } = useChatRows();
-  // A finished turn keeps the bot's progress lines and folds only its tool steps under "Worked for", in both modes.
-  const items = useMemo(() => groupTranscript(messages), [messages, locale]);
+  // A turn's narration and finished tools sit in one Thinking section. The answer stays outside it.
+  const items = useMemo(() => groupTranscript(messages, busy), [messages, locale, busy]);
   const newestMessageId = messages.at(-1)?.id;
   let newestUserMessageId: string | undefined;
   for (let i = messages.length - 1; i >= 0 && !newestUserMessageId; i--) {
@@ -713,15 +714,15 @@ const MessagesList = memo(function MessagesList({
         const newDay = needsStamp(prev, first, simple);
         const divider = dividerAbove(item.kind === "message" ? [item.message] : item.messages);
         if (item.kind === "turn" || item.kind === "run") {
-          if (!showToolCalls) return divider && <div key={item.id} className="contents">{divider}</div>;
+          if (!showToolCalls && (item.kind === "run" || !item.messages.some((step) => step.kind === "text"))) return divider && <div key={item.id} className="contents">{divider}</div>;
           const forceOpen = item.messages.some((step) => step.id === focusedId);
-          const steps = item.messages.map((step) => <div key={step.id} className="contents" data-mid={step.id}><ActivityChip message={step} place={place} /></div>);
+          const steps = item.messages.flatMap((step) => step.kind !== "text" && !showToolCalls ? [] : [<div key={step.id} className="contents" data-mid={step.id}>{step.kind === "text" ? <ThinkingText text={step.text ?? ""} /> : <ActivityChip message={step} place={place} />}</div>]);
           return (
             <div key={item.id} className="contents">
               {newDay && <DaySeparator at={first.at} today={today} simple={simple} />}
               {divider}
               {item.kind === "turn"
-                ? <TurnNarrationRun label={item.label} title={t("chat.run.showSteps")} forceOpen={forceOpen}>{steps}</TurnNarrationRun>
+                ? <TurnNarrationRun label={item.label} title={t("chat.run.showSteps")} forceOpen={forceOpen} threadId={threadId} turnId={item.turnId}>{steps}</TurnNarrationRun>
                 : <ActivityRun messages={item.messages} forceOpen={forceOpen}>{steps}</ActivityRun>}
             </div>
           );
@@ -874,7 +875,8 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
     transcriptKey,
     following,
     windowedMessages,
-    hiddenCount,
+    hasEarlier,
+    showEarlier,
     laterCount,
     olderPending,
     showLater,
@@ -1179,14 +1181,10 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
           aria-live="off"
           aria-label={t("chat.conversationWith", { name: bot.name })}
         >
-          {olderPending ? (
-            <div className="flex items-center justify-center gap-2 py-3 text-xs text-ink-tertiary">
-              <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-accent border-t-transparent" />
-              <span>{t("chat.loadingEarlier")}</span>
-            </div>
-          ) : hiddenCount > 0 || bot.hasMore ? (
-            <div ref={topSentinelRef} className="h-2 w-full pointer-events-none" aria-hidden="true" />
-          ) : null}
+          <EarlierMessages
+            pending={olderPending} hasEarlier={hasEarlier} onLoad={showEarlier}
+            sentinelRef={topSentinelRef} loadingColor="text-ink-tertiary"
+          />
           {windowedMessages.length === 0 && !bot.busy && <EmptyChat bot={bot} />}
           <ChatRowsContext.Provider value={rows}>
             <MessagesList

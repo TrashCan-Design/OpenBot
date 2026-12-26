@@ -58,10 +58,27 @@ test("Files channels answer this computer's own window only, and share only a fo
   assert.equal(await handlers.get("files:pick")({}), null);
   await assert.rejects(handlers.get("files:check")({}, "not a list"));
   await handlers.get("files:open")({}, { outputs: true });
-  assert.deepEqual(opened, [join(dir, "documents", "MausBot")]);
+  assert.deepEqual(opened, [join(dir, "documents", "OpenBot")]);
   // before-quit runs twice when quitting: closing again must not throw.
   installed.close();
   assert.doesNotThrow(() => installed.close());
+});
+
+test("Files starts when the Documents folder can't be found, and keeps bot outputs in the home folder's Documents", async (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "omb-files-documents-")));
+  const handlers = new Map(), opened = [];
+  const installed = installCloudFiles({
+    app: { getPath: (name) => { if (name === "documents") throw new Error("Failed to get 'documents' path"); return join(dir, name); } },
+    ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) }, dialog: {},
+    shell: { trashItem: async () => {}, openPath: async (folder) => { opened.push(folder); return ""; } }, powerMonitor: { on: () => {} },
+    fetch: async () => { throw new Error("offline"); }, localWorkspaceOnly: (_channel, handler) => handler, send: () => {}, cloudOrigin: () => null,
+    cloudAccount: () => ({ openDashboard: async () => {} }), localDataDir: join(dir, "home", ".openbot"),
+  });
+  t.after(() => { installed.close(); rmSync(dir, { recursive: true, force: true }); });
+  const outputs = join(dir, "home", "Documents", "OpenBot");
+  assert.equal((await handlers.get("files:state")({})).outputs.dir, outputs);
+  await handlers.get("files:open")({}, { outputs: true });
+  assert.deepEqual(opened, [outputs]);
 });
 
 test("a folder added on the Files page is lent, read only, and Stop sharing takes it back from lending", async (t) => {

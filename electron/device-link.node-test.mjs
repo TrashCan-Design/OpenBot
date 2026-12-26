@@ -245,20 +245,35 @@ async function cloudEnd(t, { greet = true, answerPings = true } = {}) {
 test("the link signs in like the poll, takes My Cloud's word for this computer's public address, and ends when asked", async (t) => {
   const end = await cloudEnd(t);
   const stop = new AbortController();
+  t.after(() => stop.abort());
   let opened = 0;
   const connects = [];
-  const running = runDeviceLink({ url: end.url, headers: { cookie: "omb_session=s", "x-omb-computer-secret": "a".repeat(64) }, signal: stop.signal, onOpen: () => opened++, openMs: 100,
+  const running = runDeviceLink({ url: end.url, headers: { cookie: "omb_session=s", "x-omb-computer-secret": "a".repeat(64) }, signal: stop.signal, onOpen: () => opened++,
     egress: { interfaces: () => ({}), resolve: async () => [{ address: SEEN_AS, family: 4 }], connect: (options) => { connects.push(options); return tcpConnect(1, "127.0.0.1"); } } });
   await until(() => end.sessions.length === 1 && opened === 1, "the link to open");
   assert.equal(end.sessions[0].headers.cookie, "omb_session=s");
   assert.equal(end.sessions[0].headers["x-omb-computer-secret"], "a".repeat(64));
-  await delay(250); // past the opening limit: a link that opened is not ended by it
   assert.deepEqual(await end.sessions[0].mux.open({ host: "home-router.test", port: 443 }), { refused: "home-network" }, "the home's own public address is home");
   assert.equal(connects.length, 0);
   stop.abort();
   assert.deepEqual(await running, { code: 1000, reason: "stopped" });
   assert.equal(linkUrl("https://omb-u-1.fly.dev", "/api/shared-computers/c/link"), "wss://omb-u-1.fly.dev/api/shared-computers/c/link");
   assert.equal(linkUrl("http://127.0.0.1:9", "/x"), "ws://127.0.0.1:9/x");
+});
+
+test("an open link survives its opening deadline until explicitly stopped", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const stop = new AbortController();
+  let socket;
+  class TestSocket {
+    constructor() { socket = this; }
+    close() {}
+  }
+  const running = runDeviceLink({ url: "ws://127.0.0.1:9/link", WebSocket: TestSocket, signal: stop.signal, openMs: 100 });
+  socket.onopen();
+  t.mock.timers.tick(101);
+  stop.abort();
+  assert.deepEqual(await running, { code: 1000, reason: "stopped" });
 });
 
 test("a My Cloud that stops answering ends the link here within the silence limit, so nothing hangs on it", async (t) => {

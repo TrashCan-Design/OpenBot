@@ -3,6 +3,7 @@ import { useState } from "react";
 import { browserAvailable, browserUnavailableReason, builtInBrowserEnabled } from "@/lib/feature-flags";
 import { t } from "@/lib/i18n";
 import { api, useStore, type ConfigStatus } from "@/state/store";
+import { AdminOnly } from "./AdminOnly";
 import { SettingRow, Switch } from "./SettingsPrimitives";
 
 export function BuiltInBrowserRow() {
@@ -31,17 +32,17 @@ export function BuiltInBrowserRow() {
     }
   };
 
-  return (
+  return (<>
     <SettingRow
-    title={t("settings.experimental.browserAria")}
-    subtitle={desktopBrowser
+      title={t("settings.experimental.browserAria")}
+      subtitle={desktopBrowser
         ? browser
         ? t("settings.experimental.browserOn")
         : t("settings.experimental.browserOff")
         : browserBlockedOnWindows
         ? t("settings.experimental.browserWindows")
         : browserUnavailableReason(state.config)}
-    message={error ? <p role="alert" className="text-danger">{error}</p> : null}
+      message={error ? <p role="alert" className="text-danger">{error}</p> : null}
     >
       <Switch
           checked={browser}
@@ -51,13 +52,36 @@ export function BuiltInBrowserRow() {
           className="disabled:cursor-wait disabled:opacity-50"
       />
     </SettingRow>
+    <AdminOnly><BrowserCompatibilityRow /></AdminOnly>
+  </>);
+}
+
+function BrowserCompatibilityRow() {
+  const [status, setStatus] = useState<"idle" | "confirm" | "saving" | "done" | "error">("idle");
+  const clear = async () => {
+    if (status !== "confirm") { setStatus("confirm"); return; }
+    setStatus("saving");
+    try {
+      await api("/api/browser-engine/reset-compatibility", { method: "POST", body: JSON.stringify({ confirm: true }) });
+      setStatus("done");
+    } catch { setStatus("error"); }
+  };
+  return (
+    <SettingRow title="Browser compatibility" subtitle="Forget which browsers worked on each site for all bots. Sign-ins stay intact."
+      message={status === "error" ? <p role="alert">{t("settings.experimental.error")}</p> : status === "done" ? <p role="status">Cleared</p> : null}>
+      <button type="button" className="shrink-0 rounded-lg bg-control px-3 py-2 text-sm text-ink hover:brightness-110" disabled={status === "saving"}
+        onClick={() => void clear()} onBlur={() => { if (status === "confirm") setStatus("idle"); }}>
+        {status === "confirm" ? "Confirm reset" : "Reset"}
+      </button>
+    </SettingRow>
   );
 }
 
 /** browserEngine.engine: the bots' browsers run on OpenBot's own Chrome driver instead of agent-browser. */
 export function NewBrowserSettings() {
   const { state, dispatch } = useStore();
-  const on = state.config?.browserEngine?.engine === "chrome";
+  const engine = state.config?.browserEngine;
+  const on = engine?.engine === "chrome";
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -93,6 +117,7 @@ export function NewBrowserSettings() {
           className="disabled:cursor-wait disabled:opacity-50"
         />
       </div>
+      {engine?.engine === "dual" ? <p className="mt-2 text-[12px] text-ink-secondary" role="status">{[engine.native?.obscura.available ? "Obscura 0.2.8" : engine.native?.obscura.missing.join(", "), engine.native?.qutebrowser.available ? "Qutebrowser" : engine.native?.qutebrowser.missing.join(", ")].filter(Boolean).join(" · ") || engine.reason}</p> : null}
       {error ? <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p> : null}
     </div>
   );

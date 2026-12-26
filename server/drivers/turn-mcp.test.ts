@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { SendTurnInput } from "../contracts.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { AGENTS_ENV_HEADER } from "../routes/own-mcp-http-path.ts";
+import { TOOL_BYTES_ENV, TOOL_BYTES_HEADER } from "../tool-list-budget.ts";
 import { TOOL_LIMIT_ENV, TOOL_LIMIT_HEADER } from "../tool-count-limit.ts";
 import { TOOL_SCHEMA_PROFILE_ENV } from "../tool-schema-profile.ts";
 import { agentsToolList } from "./agents-mcp.ts";
@@ -24,7 +25,23 @@ const turn = (extra: Partial<SendTurnInput> = {}): SendTurnInput => ({
   ...extra,
 } as SendTurnInput);
 
-describe("OpenMausBot's own MCP servers for an engine that reaches servers by URL", () => {
+describe("OpenBot's own MCP servers for an engine that reaches servers by URL", () => {
+  it("omits desktop enumeration for Antigravity browser lookups but keeps handoff tools and explicit selections", () => {
+    const computer = { command: process.execPath, args: ["computer.js"], env: {} };
+    const integrations = { ...turn().integrations, localComputer: computer };
+    const lookup = turn({ integrations, browserLookup: true });
+    const mounted = (input: SendTurnInput) => acpMcpServers(input, { engine: "antigravityAgent" }).find(server => server.name === "computer");
+    const scope = (input: SendTurnInput) => {
+      const server = mounted(input);
+      if (!server || !("env" in server)) throw new Error("Missing computer server");
+      return server.env.find(item => item.name === "OMB_GATE_TOOL_SCOPE")?.value;
+    };
+    expect(JSON.parse(scope(lookup)!)).toEqual({ deny: ["mcp:computer:list_apps", "mcp:computer:list_windows"] });
+    expect(scope({ ...lookup, toolScope: { allow: ["mcp:computer:list_apps"] } })).toBe(JSON.stringify({ allow: ["mcp:computer:list_apps"] }));
+    expect(scope({ ...lookup, browserLookup: false })).toBeUndefined();
+    expect(scope({ ...lookup, integrations: { localComputer: computer } })).toBeUndefined();
+  });
+
   it("turns each own proxy into this server's endpoint with the same capability, and leaves the person's servers as they are", () => {
     const servers = acpMcpServers(turn(), { http: true });
     expect(servers.map((server) => [server.name, "url" in server ? server.url : server.command])).toEqual([
@@ -38,8 +55,18 @@ describe("OpenMausBot's own MCP servers for an engine that reaches servers by UR
     const header = (name: string) => agents.headers.find((entry) => entry.name === name)?.value;
     expect(header("authorization")).toBe("Bearer agents-capability");
     expect(JSON.parse(Buffer.from(header(AGENTS_ENV_HEADER)!, "base64url").toString("utf8")))
-      .toEqual({ OMB_BOT_ID: "chief", OMB_THREAD_ID: "t1", OMB_CHIEF_OF_STAFF: "1" });
-    expect((servers[1] as { headers: unknown }).headers).toEqual([{ name: "authorization", value: "Bearer browser-capability" }]);
+      .toEqual({ OMB_BOT_ID: "chief", OMB_THREAD_ID: "t1", OMB_CHIEF_OF_STAFF: "1", [TOOL_BYTES_ENV]: "16000" });
+    expect((servers[1] as { headers: unknown }).headers).toEqual([{ name: "authorization", value: "Bearer browser-capability" }, { name: TOOL_BYTES_HEADER, value: "16000" }]);
+  });
+
+  it("reduces only built-in proxy lists, respects tighter budgets and keeps Antigravity session sizing separate", () => {
+    const input = turn();
+    input.integrations!.data!.env[TOOL_BYTES_ENV] = "5000";
+    const sizes = (engine: string) => acpMcpServers(input, { engine }).map(server =>
+      "env" in server ? server.env.find(pair => pair.name === TOOL_BYTES_ENV)?.value : undefined);
+    expect(sizes("geminiAgent")).toEqual(["16000", "16000", "5000", undefined]);
+    expect(sizes("antigravityAgent")).toEqual([undefined, undefined, "5000", undefined]);
+    expect(input.integrations!.agents!.env[TOOL_BYTES_ENV]).toBeUndefined();
   });
 
   it("keeps every proxy process for an engine that does not, and for any server behind a tool-selection gate", () => {

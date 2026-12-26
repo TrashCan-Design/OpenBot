@@ -31,7 +31,7 @@ type ChatRequest = {
 };
 
 // The chat drivers keep the system message to the stable half of the prompt, so the provider's cached prefix survives a memory write.
-const CONTEXT_NOTE = "Context from OpenMausBot updated since this conversation started; it replaces any earlier copy:";
+const CONTEXT_NOTE = "Context from OpenBot updated since this conversation started; it replaces any earlier copy:";
 const MEMORY = "Your memory (MEMORY.md):\n# Memory\n- Fixture prefers concise replies.";
 // Team availability changes whenever a teammate starts or finishes, so it must never reach the cached system message.
 const AVAILABILITY = "Team availability";
@@ -174,7 +174,8 @@ it.each(["openaiCompat", "groq", "meta"] as const)("%s runs structured MCP calls
       const first = delivered(requests[before]!);
       expectMemoryInTurn(requests[before]!, "Write the verification artifact if a structured tool is requested.");
       if (mode === "ordinary") {
-        // the earlier modes' bots are this bot's teammates
+        const names = requests[before]!.tools!.map(t => t.function.name);
+        expect(names).toEqual(expect.arrayContaining(["agents_find_tool", "agents_use_tool", "agents_tool_result_read", "data_search_tools", "data_call_tool", "ask_user"]));
         expect(first.system).not.toContain(AVAILABILITY);
         expect(first.turn).toContain(AVAILABILITY);
       }
@@ -185,6 +186,7 @@ it.each(["openaiCompat", "groq", "meta"] as const)("%s runs structured MCP calls
         expect(requests).toHaveLength(before + (mode === "announced" ? 3 : 2));
         const continued = requests.at(-1)!;
         if (mode !== "announced") expect(delivered(continued)).toEqual(first);
+        expect(continued.tools).toEqual(requests[before]!.tools);
         const result = continued.messages.find((message) => message.role === "tool");
         expect(result?.tool_call_id).toBe("fixture-call");
         expect(continued.messages.some((message) => message.role === "assistant" && message.tool_calls?.some((call) => call.id === result?.tool_call_id))).toBe(true);

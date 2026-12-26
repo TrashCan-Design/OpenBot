@@ -78,7 +78,7 @@ describe("browser tool shaping", () => {
     const text = "line of accessibility tree\n".repeat(4_000);
     const shaped = shapeBrowserToolResult({ content: [{ type: "text", text }], structuredContent: {} }, { toolName: "agent_browser_snapshot" }) as { content: Array<{ text: string }> };
     expect(shaped.content[0].text.length).toBeLessThan(DEFAULT_BROWSER_RESULT_BUDGET + 600);
-    expect(shaped.content[0].text).toContain("TRUNCATED by OpenMausBot");
+    expect(shaped.content[0].text).toContain("TRUNCATED by OpenBot");
     expect(shaped.content[0].text).toContain("agent_browser_get_text");
     const custom = shapeBrowserToolResult({ content: [{ type: "text", text }] }, { budget: 1_000 }) as { content: Array<{ text: string }> };
     expect(custom.content[0].text.length).toBeLessThan(1_600);
@@ -194,4 +194,12 @@ describe("held secrets in browser results", () => {
     const blob = { type: "resource", resource: { uri: "file:///x", blob: secret } };
     expect(scrubBrowserResult({ content: [image, blob] }, scrub)).toEqual({ content: [image, blob] });
   });
+});
+
+it("keeps larger explicit reads and errors while bounding routine browser state", () => {
+  const text = "Detail row\n".repeat(2_000);
+  const shape = (toolName: string, isError = false) => (shapeBrowserToolResult({ content: [{ type: "text", text }], isError }, { toolName }) as { content: Array<{ text: string }> }).content[0]!.text;
+  expect(shape("agent_browser_snapshot")).toContain("TRUNCATED by OpenBot");
+  expect(shape("agent_browser_read")).not.toContain("TRUNCATED by OpenBot");
+  expect(shape("agent_browser_snapshot", true)).not.toContain("TRUNCATED by OpenBot");
 });

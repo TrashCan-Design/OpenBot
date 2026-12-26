@@ -9,13 +9,15 @@
 // MCP servers) and then holds the turn open, so the turn's capability is
 // still good while this test starts the dumped agents server itself and
 // talks to it the way the engine would. Nothing here touches a person's
-// OpenMausBot: the server, its data and its home are the fixture's.
+// OpenBot: the server, its data and its home are the fixture's.
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb } from "../scripts/control-omb.ts";
 import type { WireMessage } from "../shared/wire.ts";
 import { createToolBridge, type BridgeTool } from "./drivers/agents-bridge.ts";
+import { availableTools, catalogProfileFromEnv } from "./drivers/agents-catalog.ts";
+import { DEFER_TOOLS_ENV, withDeferMarks } from "./drivers/agents-claude-defer.ts";
 import { gateServer } from "./mcp-gate-config.ts";
 import { AGENTS_TOOL_BRIDGE_PROMPT } from "./system-prompt.ts";
 import { turnEvidence } from "./turn-outcome.ts";
@@ -114,12 +116,14 @@ it("keeps a turn on the whole catalog until the switch is on, then mounts the br
     const unbridged = before.mcpConfig.mcpServers.agents!;
     expect(unbridged.env.OMB_AGENTS_TOOL_BRIDGE).toBe("0");
     expect(before.systemPrompt).not.toContain("find_tool");
-    let whole: BridgeTool[] = [];
+    expect(unbridged.env[DEFER_TOOLS_ENV]).toBe("1");
+    const whole = availableTools(catalogProfileFromEnv(unbridged.env));
     await withServer(unbridged, async (ask) => {
-      whole = (await ask("tools/list")).result!.tools!;
-      expect(whole.map((tool) => tool.name)).toEqual(expect.arrayContaining(["coordinate_bots", "trigger", "trigger_info", "session_search"]));
-      expect(whole.map((tool) => tool.name)).not.toEqual(expect.arrayContaining(["find_tool"]));
-      expect(whole.length).toBeGreaterThan(25);
+      const list = await ask("tools/list");
+      expect(JSON.stringify(list.result!.tools)).toBe(JSON.stringify(withDeferMarks(whole, false)));
+      expect(namesOf(list)).toEqual(expect.arrayContaining(["coordinate_bots", "trigger", "trigger_info", "session_search"]));
+      expect(namesOf(list)).not.toContain("find_tool");
+      expect(namesOf(list).length).toBeGreaterThan(25);
       // the bridge's two names mean nothing to a turn that does not have it
       expect((await call(ask, "use_tool", { name: "list_triggers" })).error).toEqual({ code: -32602, message: "Unknown tool: use_tool" });
     });
@@ -145,7 +149,6 @@ it("keeps a turn on the whole catalog until the switch is on, then mounts the br
     // was handed answers through the fixture's own harness.
     await withServer(bridged, async (ask) => {
       const list = await ask("tools/list");
-      // exactly what the bridge makes of this turn's own unbridged list
       expect(JSON.stringify(list.result!.tools)).toBe(JSON.stringify(createToolBridge(whole).listed));
       expect(namesOf(list).slice(-2)).toEqual(["find_tool", "use_tool"]);
       expect(namesOf(list)).toEqual(expect.arrayContaining(["coordinate_bots", "post_to_room", "memory_update", "request_sign_in"]));

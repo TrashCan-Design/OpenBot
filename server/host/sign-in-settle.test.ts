@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { ComputerControl } from "../computer-control.ts";
+import { releaseUnscopedComputerControl } from "./computer-control-request.ts";
 
 import type { HandoffView } from "../coordinator.ts";
 import type { BotRecord, Message } from "../store.ts";
@@ -28,7 +30,7 @@ function world(parked?: Partial<HandoffView>) {
     releaseComputer: () => {},
     computerKey: () => "computer",
   };
-  return { settle: createSignInSettle(deps), add, rows: () => rows, answered, released, handedBack };
+  return { deps, settle: createSignInSettle(deps), add, rows: () => rows, answered, released, handedBack };
 }
 
 const card = (site = "notion.so") => ({ kind: "signin" as const, text: `Sign in to ${site}`, signIn: { url: `https://${site}`, site, place: "browser" as const } });
@@ -71,4 +73,20 @@ describe("a sign-in settled without the person pressing Done", () => {
     w.settle.verified("dachs", "work", 0);
     expect(w.rows().filter((row) => row.signIn).map((row) => [row.signIn!.site, row.signIn!.done ?? false])).toEqual([["notion.so", true], ["github.com", false]]);
   });
+});
+
+
+it("settles an older computer sign-in card without releasing a shared desktop's captured lease", () => {
+  const controls = new ComputerControl(), key = "computer:vps:fixture:openbot-browser-profile-owner", w = world();
+  controls.acquireLease(key, "new-viewer", { armed: true });
+  w.deps.settleHelp = () => [key];
+  w.deps.releaseComputer = target => releaseUnscopedComputerControl(controls, target);
+  const message = w.add({ ...card(), signIn: { ...card().signIn, place: "vm" } });
+  expect(w.settle.settle("dachs", "work", message.id, "done").status).toBe(200);
+  expect(w.rows()[0]!.signIn?.done).toBe(true);
+  expect(controls.ownsLease(key, "new-viewer")).toBe(true);
+  const ordinary = "ordinary-bot"; controls.take(ordinary);
+  releaseUnscopedComputerControl(controls, ordinary);
+  expect(controls.snapshot(ordinary).held).toBe(false);
+  controls.releaseLease(key, "new-viewer");
 });

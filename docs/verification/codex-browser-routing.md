@@ -1,11 +1,21 @@
 # Codex browser routing
 
-Codex bot processes use OpenMausBot's selected browser/desktop bridge. Process-local overrides disable the bundled desktop-only browser/computer plugins; they do not uninstall plugins, change the user's Codex configuration, or disable native web search.
+Codex bot processes use OpenBot's selected browser and desktop tools. OpenBot
+disables Codex Apps, Plugins and inherited personal MCP servers for the bot
+process. Register a personal MCP server in OpenBot to make it available to
+the bot. The standalone Codex configuration and native web search setting
+stay unchanged.
+
+Agents, Browser and Computer list tools directly. Large Data, device, phone,
+high-level and custom catalogs expose `search_tools`, `describe_tool` and
+`call_tool`. Verify that an approved tool remains callable by its exact name
+and that the directory excludes tools outside the bot's selection.
 
 ## Regression checks
 
 ```sh
 pnpm exec vitest run server/browser-runtime.test.ts server/harness-mcp-proxy.test.ts server/surface.test.ts server/drivers/codex.test.ts scripts/testing/native-search-evidence.test.ts
+pnpm exec vitest run server/drivers/codex-tool-search.test.ts server/drivers/codex-mcp-names.test.ts server/mcp-gate.test.ts server/mcp-remote-proxy.test.ts
 pnpm exec tsc --noEmit -p tsconfig.server.json
 ```
 

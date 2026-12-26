@@ -8,8 +8,11 @@ type Flow = {
   flowId: string | null;
   expiresAt: number;
   busy: boolean;
-  starting: boolean;
   revoked: boolean;
+  pending: Set<Promise<void>>;
+  retirementError?: { error: unknown };
+  cleanup?: Promise<void>;
+  cleanupFailed?: boolean;
 };
 
 const failure = (message: string, status: number) => Object.assign(new Error(message), { status });
@@ -31,18 +34,18 @@ export class ProviderAuthSessions {
   async start(instance: LoginInstance, owner: string): Promise<ProviderAuthenticationStart> {
     if (!instance.startAuthentication) throw failure("Account setup is unavailable for this provider.", 404);
     const existing = this.flows.get(instance.instanceId);
-    if (existing && (existing.busy || (existing.owner !== owner && existing.expiresAt > Date.now()))) {
+    if (existing && (existing.busy || existing.cleanup || (existing.owner !== owner && existing.expiresAt > Date.now()))) {
       throw failure("A sign-in is already in progress. Finish or cancel it in the browser that started it, or wait for it to expire.", 409);
     }
     const resuming = existing && existing.owner === owner && existing.expiresAt > Date.now() && !existing.revoked;
-    const flow: Flow = resuming ? existing : { instance, owner, flowId: null, expiresAt: Date.now() + 15 * 60_000, busy: false, starting: false, revoked: false };
+    const flow: Flow = resuming ? existing : { instance, owner, flowId: null, expiresAt: Date.now() + 15 * 60_000, busy: false, pending: new Set(), revoked: false };
     flow.busy = true;
-    flow.starting = true;
+    const settled = this.begin(flow);
     this.flows.set(instance.instanceId, flow);
     try {
       const result = await instance.startAuthentication();
       if (flow.revoked || this.flows.get(instance.instanceId) !== flow) {
-        await instance.cancelAuthentication?.();
+        try { await instance.cancelAuthentication?.(); } catch (error) { flow.retirementError = { error }; throw error; }
         throw failure("Sign-in cancelled because the session or provider changed.", 409);
       }
       flow.flowId = result.flowId;
@@ -54,12 +57,19 @@ export class ProviderAuthSessions {
       }
       return result;
     } catch (error) {
-      if ((!resuming || flow.revoked) && this.flows.get(instance.instanceId) === flow) this.flows.delete(instance.instanceId);
+      if ((!resuming || flow.revoked) && !flow.cleanup && this.flows.get(instance.instanceId) === flow) this.flows.delete(instance.instanceId);
       throw error;
     } finally {
       flow.busy = false;
-      flow.starting = false;
+      settled();
     }
+  }
+
+  private begin(flow: Flow): () => void {
+    let resolve!: () => void;
+    const done = new Promise<void>(settled => { resolve = settled; });
+    flow.pending.add(done);
+    return () => { flow.pending.delete(done); resolve(); };
   }
 
   private owned(instanceId: string, owner: string, flowId: string): Flow {
@@ -74,45 +84,54 @@ export class ProviderAuthSessions {
   async status(instanceId: string, owner: string, flowId: string) {
     const flow = this.owned(instanceId, owner, flowId);
     if (!flow.instance.getAuthentication) throw failure("Sign-in status is unavailable for this provider.", 404);
-    const status = await flow.instance.getAuthentication(flowId);
-    if (flow.revoked) throw failure("This sign-in session ended.", 404);
-    if (status.phase !== "waiting") flow.expiresAt = 0;
-    if (status.phase === "succeeded") this.signedIn(instanceId);
-    return status;
+    flow.busy = true;
+    const settled = this.begin(flow);
+    try {
+      const status = await flow.instance.getAuthentication(flowId);
+      if (flow.revoked || this.flows.get(instanceId) !== flow) throw failure("This sign-in session ended.", 404);
+      if (status.phase !== "waiting") flow.expiresAt = 0;
+      if (status.phase === "succeeded") this.signedIn(instanceId);
+      return status;
+    } finally { flow.busy = false; settled(); }
   }
 
   async complete(instanceId: string, owner: string, flowId: string, callbackUrl: string) {
     const flow = this.owned(instanceId, owner, flowId);
     if (!flow.instance.completeAuthentication) throw failure("This provider does not use a callback URL.", 400);
     flow.busy = true;
+    const settled = this.begin(flow);
     try {
       await flow.instance.completeAuthentication(flowId, callbackUrl);
+      if (flow.revoked || this.flows.get(instanceId) !== flow) throw failure("This sign-in session ended.", 409);
       if (this.flows.get(instanceId) === flow) this.flows.delete(instanceId);
       this.signedIn(instanceId);
-    } finally { flow.busy = false; }
+    } finally { flow.busy = false; settled(); }
   }
 
   async cancel(instanceId: string, owner: string, flowId: string) {
     const flow = this.owned(instanceId, owner, flowId);
     flow.busy = true;
+    const settled = this.begin(flow);
     try { await flow.instance.cancelAuthentication?.(); }
-    finally { flow.busy = false; flow.expiresAt = 0; }
+    finally { flow.busy = false; flow.expiresAt = 0; settled(); }
   }
 
   /** Never pulls a login another admin is completing, and no one may start one while the credential is being removed. */
   async signOut(instance: LoginInstance, owner: string): Promise<void> {
     if (!instance.signOut) throw failure("Sign-out is unavailable for this provider.", 404);
     const existing = this.flows.get(instance.instanceId);
-    if (existing && (existing.busy || (existing.owner !== owner && existing.expiresAt > Date.now() && !existing.revoked))) {
+    if (existing && (existing.busy || existing.cleanup || (existing.owner !== owner && existing.expiresAt > Date.now() && !existing.revoked))) {
       throw failure("A sign-in is in progress. Finish or cancel it in the browser that started it, or wait for it to expire.", 409);
     }
-    const flow: Flow = { instance, owner, flowId: null, expiresAt: Date.now() + 60_000, busy: true, starting: false, revoked: false };
+    const flow: Flow = { instance, owner, flowId: null, expiresAt: Date.now() + 60_000, busy: true, pending: new Set(), revoked: false };
     this.flows.set(instance.instanceId, flow);
+    const settled = this.begin(flow);
     try {
       if (existing) await existing.instance.cancelAuthentication?.();
       await instance.signOut();
     } finally {
-      if (this.flows.get(instance.instanceId) === flow) this.flows.delete(instance.instanceId);
+      if (!flow.cleanup && this.flows.get(instance.instanceId) === flow) this.flows.delete(instance.instanceId);
+      settled();
     }
   }
 
@@ -120,23 +139,30 @@ export class ProviderAuthSessions {
     for (const [id, flow] of this.flows) {
       if (flow.owner !== owner) continue;
       flow.revoked = true;
-      // A pending start owns its eventual cancellation: keep the reservation so another browser cannot race into this auth home.
-      if (flow.starting) continue;
-      flow.busy = true;
-      void Promise.resolve().then(() => flow.instance.cancelAuthentication?.()).catch(() => {}).finally(() => {
-        if (this.flows.get(id) === flow) this.flows.delete(id);
-      });
+      void this.clearInstance(id).catch(() => {});
     }
   }
 
-  clear(): void {
+  async clear(): Promise<void> {
     for (const flow of this.flows.values()) flow.revoked = true;
-    this.flows.clear();
+    await Promise.all([...this.flows.keys()].map(id => this.clearInstance(id)));
   }
 
-  clearInstance(instanceId: string): void {
+  async clearInstance(instanceId: string): Promise<void> {
     const flow = this.flows.get(instanceId);
-    if (flow) flow.revoked = true;
-    this.flows.delete(instanceId);
+    if (!flow) return;
+    flow.revoked = true;
+    flow.busy = true;
+    if (!flow.cleanup || flow.cleanupFailed) {
+      flow.cleanupFailed = false;
+      flow.retirementError = undefined;
+      flow.cleanup = Promise.resolve().then(async () => {
+        await flow.instance.cancelAuthentication?.();
+        while (flow.pending.size) await Promise.all(flow.pending);
+        if (flow.retirementError) throw flow.retirementError.error;
+        if (this.flows.get(instanceId) === flow) this.flows.delete(instanceId);
+      }).catch(error => { flow.cleanupFailed = true; throw error; });
+    }
+    await flow.cleanup;
   }
 }

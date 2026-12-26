@@ -3,8 +3,9 @@
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { TurnOptimization } from "../turn-optimization.ts";
 import { ensureDirs, NATIVE_DIR } from "../config.ts";
 import type { RuntimeEvent, SendTurnInput } from "../contracts.ts";
 import { GrokDriver } from "./grok.ts";
@@ -19,7 +20,7 @@ afterEach(() => vi.unstubAllGlobals());
 const sse = (body: string) => new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
 
 /** `body` is every request's stream, or a factory per chat completion (the catalog fetch then gets a 404). */
-async function runTurn(body: string | (() => Response), driver: "openai-compat" | "minimax" = "openai-compat") {
+async function runTurn(body: string | (() => Response), driver: "openai-compat" | "minimax" = "openai-compat", optimization?: TurnOptimization) {
   vi.stubGlobal("fetch", vi.fn(async (url: string | URL) => typeof body === "string" ? sse(body)
     : String(url).endsWith("/chat/completions") ? body() : new Response("", { status: 404 })));
   const instance = driver === "minimax"
@@ -35,13 +36,26 @@ async function runTurn(body: string | (() => Response), driver: "openai-compat" 
       });
   const events: RuntimeEvent[] = [];
   instance.adapter.onEvent((event) => events.push(event));
-  await instance.adapter.sendTurn({ threadId: "thread", text: "hi" });
+  await instance.adapter.sendTurn({ threadId: "thread", text: "hi", optimization });
   await vi.waitFor(() => {
     if (!events.some((event) => event.type === "turn.completed")) throw new Error("turn still running");
   });
   await instance.dispose();
   return events;
 }
+
+it.each([100, 0, 121, undefined])("carries only valid prompt cache counts on normal chat turns (%s)", async cached => {
+  const optimization = new TurnOptimization("a", { sections: [], stable: "", volatile: "" }, false);
+  const events = await runTurn(() => Response.json({
+    choices: [{ message: { content: "done" }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 120, completion_tokens: 20, prompt_tokens_details: { cached_tokens: cached } },
+  }), "openai-compat", optimization);
+  expect(optimization.usage().optimization.context).toMatchObject({ chatPasses: 1, lastChat: { bytes: { user: 2 }, images: 0 } });
+  const update = events.find(e => e.type === "thread.token-usage.updated");
+  expect(update).toMatchObject({ input: 120, output: 20, contextTokens: 140 });
+  if (cached === undefined || cached > 120) expect(update).not.toHaveProperty("cachedInput");
+  else expect(update).toMatchObject({ cachedInput: cached });
+});
 
 describe("createOpenAIChatRuntime one-shot usage", () => {
   const fixture = async (body: unknown) => {
@@ -897,6 +911,8 @@ describe("createOpenAIChatRuntime HTTP error text", () => {
 });
 
 describe("createOpenAIChatRuntime rejected keys", () => {
+  beforeEach(() => { process.env.FAKE_OPENAI_COMPAT_RETRY_SCALE = "0.001"; });
+  afterEach(() => { delete process.env.FAKE_OPENAI_COMPAT_RETRY_SCALE; });
   const create = (key: string) => OpenAICompatDriver.create({
     instanceId: "openaiCompat", displayName: "Other", enabled: true,
     config: OpenAICompatDriver.decodeConfig({ url: "https://rejected-key.invalid/v1" }),

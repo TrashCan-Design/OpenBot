@@ -96,7 +96,7 @@ export interface StdioServerOptions {
   nodeEnv?: Record<string, string>;
   execPath?: string;
   sourceEnv?: NodeJS.ProcessEnv | Record<string, string | undefined>;
-  directory?: { name: string; toolScope?: ToolScope };
+  directory?: { name: string; toolScope?: ToolScope; chars?: number };
   configEnvName?: string;
   apps?: AppMount;
 }
@@ -114,7 +114,7 @@ export function mcpStdioServer(server: unknown, options: StdioServerOptions = {}
   if (options.directory) {
     const scope = parseToolScope(options.directory.toolScope);
     if (!/^[a-z][a-z0-9_-]{0,31}$/.test(options.directory.name) || !scope.ok) throw new Error("Invalid MCP tool search configuration.");
-    directory = JSON.stringify({ name: options.directory.name, ...(scope.scope ? { toolScope: scope.scope } : {}) });
+    directory = JSON.stringify({ name: options.directory.name, chars: options.directory.chars, ...(scope.scope ? { toolScope: scope.scope } : {}) });
   }
   const settings = {
     OMB_REMOTE_MCP_SERVER: JSON.stringify(remote),
@@ -143,6 +143,7 @@ export function gateServer(input: {
   execPath?: string;
   configEnvName?: string;
   directory?: boolean;
+  searchChars?: number;
   sourceEnv?: NodeJS.ProcessEnv | Record<string, string | undefined>;
   gateRemote?: boolean;
   apps?: AppMount;
@@ -156,13 +157,14 @@ export function gateServer(input: {
   if (!parsed.ok) throw new Error(parsed.error);
   const scoped = parsed.scope !== undefined;
   const remote = remoteMcpSpec(server) !== undefined;
-  if (budget <= 0 && !scoped && !apps && !schemaProfile && !limitsTools) return null;
+  const search = !remote && input.searchChars !== undefined;
+  if (budget <= 0 && !scoped && !apps && !schemaProfile && !limitsTools && !search) return null;
   const directory = input.directory === true && remote;
   const proxyOptions = {
     nodeEnv: input.nodeEnv,
     execPath: input.execPath,
     sourceEnv: input.sourceEnv,
-    ...(directory ? { directory: { name, ...(scoped ? { toolScope: parsed.scope } : {}) } } : {}),
+    ...(directory ? { directory: { name, chars: input.searchChars, ...(scoped ? { toolScope: parsed.scope } : {}) } } : {}),
     ...(apps && remote ? { apps } : {}),
   };
   if (!scoped && remote && !(input.gateRemote === true && budget > 0)) {
@@ -185,9 +187,10 @@ export function gateServer(input: {
     OMB_GATE_BUDGET: String(budget),
     ...(scoped ? { OMB_GATE_TOOL_SCOPE: JSON.stringify(parsed.scope) } : {}),
     ...(directory ? { OMB_GATE_DIRECTORY: "1" } : {}),
+    ...(search ? { OMB_GATE_SEARCH_CHARS: String(input.searchChars) } : {}),
     ...(apps && !remote ? { [GATE_APPS_ENV]: JSON.stringify(apps) } : {}),
   };
-  if (input.configEnvName && ((!scoped && !(apps && !remote)) || !/^OMB_GATE_CONFIG_[a-f0-9]{64}$/.test(input.configEnvName))) {
+  if (input.configEnvName && ((!scoped && !search && !(apps && !remote)) || !/^OMB_GATE_CONFIG_[a-f0-9]{64}$/.test(input.configEnvName))) {
     throw new Error("Invalid private MCP gate configuration.");
   }
   return {

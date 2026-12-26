@@ -1,27 +1,29 @@
 // @vitest-environment happy-dom
 // The live desktop's own lifecycle, with the connection played by the test.
-import { createElement } from "react";
+import { act, createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-type Events = { connected(): void; disconnected(): void };
+type Events = { connected(): void; disconnected(): void; stage(stage: string): void };
 const fixture = vi.hoisted(() => ({
   attempts: [] as Array<{ target: string; events: Events; client: { focus: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> } }>,
   refuse: false,
+  stall: false,
   typed: [] as string[],
 }));
 vi.mock("@/lib/desktop-connection", () => ({
+  DesktopUnreachable: class extends Error {},
   connectDesktop: async (_screen: HTMLElement, target: string, options: { events: Events }) => {
-    if (fixture.refuse) throw new Error("unreachable");
+    if (fixture.refuse) throw new Error("https://private:secret@vps/?token=fixture-secret");
+    if (fixture.stall) return new Promise(() => {});
     const client = { focus: vi.fn(), disconnect: vi.fn() };
     fixture.attempts.push({ target, events: options.events, client });
     return client;
   },
   typeOnDesktop: (_client: unknown, text: string) => fixture.typed.push(text),
 }));
-vi.mock("./DesktopCapabilities", async (importOriginal) => ({
-  ...await importOriginal<typeof import("./DesktopCapabilities")>(),
+vi.mock("./DesktopCapabilities", () => ({
   useCaptionChrome: () => ({ padClass: undefined, dragProps: {}, noDragStyle: undefined }),
   useDesktopCapabilities: () => ({ ready: true, capabilities: { windowChrome: "native" } }),
 }));
@@ -33,19 +35,22 @@ const draw = (patch: Partial<typeof props> = {}) => {
   props = { ...props, ...patch };
   flushSync(() => root.render(createElement(LiveDesktop, props)));
 };
-const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0)); };
+const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+const settle = () => advance(0);
 const state = () => document.querySelector<HTMLElement>("[data-live-desktop]")?.dataset.state;
 const button = (label: string) => [...document.querySelectorAll("button")].find((candidate) => candidate.textContent?.trim() === label || candidate.getAttribute("aria-label") === label);
 
 beforeEach(async () => {
+  vi.useFakeTimers();
   fixture.attempts = [];
+  fixture.stall = false;
   fixture.refuse = false;
   fixture.typed = [];
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
   props = {
-    target: "local/shared", threadId: "thread", name: "Scout", poster: null, expanded: false,
+    target: "local/shared", threadId: "thread", botId: "scout", controlLeaseId: "fixture-lease-0123456789", name: "Scout", poster: null, expanded: false,
     onExpandedChange: vi.fn(), onHandBack: vi.fn(), handingBack: false, onUnreachable: vi.fn(),
   };
   draw();
@@ -65,24 +70,70 @@ describe("the live desktop", () => {
     expect(fixture.attempts[0]!.client.focus).toHaveBeenCalled();
   });
 
-  it("a desktop that never answers is reported, so the computer goes back to the bot", () => {
+  it("retries an initial failure and shows a redacted actionable diagnostic before unreachable", async () => {
     flushSync(() => fixture.attempts[0]!.events.disconnected());
+    expect(props.onUnreachable).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("Check the VPS connection and retry");
+    await advance(1_000); await settle();
+    flushSync(() => fixture.attempts[1]!.events.disconnected());
+    expect(props.onUnreachable).not.toHaveBeenCalled();
+    await advance(5_000);
+    expect(props.onUnreachable).toHaveBeenCalledTimes(1);
+    expect(props.onUnreachable).toHaveBeenCalledWith(expect.objectContaining({ key: "desktopViewer.connectionFailed" }));
+  });
+
+  it("bounds a stalled connection and retries once", async () => {
+    fixture.stall = true;
+    draw({ target: "vps/stalled" }); await settle();
+    await advance(45_000); await settle();
+    expect(state()).toBe("disconnected");
+    expect(document.body.textContent).toContain("connection timeout");
+    expect(props.onUnreachable).not.toHaveBeenCalled();
+    await advance(1_000); await advance(45_000); await settle();
+    expect(props.onUnreachable).not.toHaveBeenCalled();
+    await advance(5_000);
     expect(props.onUnreachable).toHaveBeenCalledTimes(1);
   });
 
-  it("a connection the server refuses is reported the same way", async () => {
-    root.unmount();
+  it("does not expose raw rejection details", async () => {
     fixture.refuse = true;
-    const container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-    draw({ onUnreachable: vi.fn() });
+    draw({ target: "vps/refused" }); await settle();
+    expect(document.body.textContent).toContain("Private connection details were omitted");
+    expect(document.body.textContent).not.toMatch(/fixture-secret|private:secret|https:/);
+  });
+
+  it.each([
+    ["socket", "open the live viewer connection"],
+    ["greeting", "VNC service didn’t answer"],
+    ["negotiation", "VNC service answered"],
+    ["authentication", "rejected the viewer’s sign-in"],
+    ["frame", "first live image"],
+  ])("reports the shared viewer failure at %s after retry", async (stage, message) => {
+    draw({ shared: true, target: "vps/scout" });
     await settle();
-    expect(props.onUnreachable).toHaveBeenCalledTimes(1);
+    flushSync(() => fixture.attempts.at(-1)!.events.disconnected());
+    await advance(1_000);
+    await settle();
+    const retry = fixture.attempts.at(-1)!;
+    retry.events.stage(stage);
+    flushSync(() => retry.events.disconnected());
+    const { panelErrorText } = await import("@/lib/computer-messages");
+    expect(panelErrorText(vi.mocked(props.onUnreachable).mock.calls[0]![0])).toContain(message);
+  });
+
+  it("ignores old callbacks and pending retries after changing conversation", async () => {
+    const old = fixture.attempts[0]!;
+    flushSync(() => old.events.disconnected());
+    draw({ threadId: "replacement" }); await settle();
+    flushSync(() => { old.events.connected(); old.events.disconnected(); });
+    expect(state()).toBe("connecting");
+    await advance(2_000); await settle();
+    expect(fixture.attempts).toHaveLength(2);
+    expect(props.onUnreachable).not.toHaveBeenCalled();
   });
 
   it("a drop mid-session reconnects once by itself, then offers Reconnect", async () => {
-    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const wait = async (ms: number) => { await advance(ms); await settle(); };
     flushSync(() => fixture.attempts[0]!.events.connected());
     flushSync(() => fixture.attempts[0]!.events.disconnected());
     expect(state()).toBe("disconnected");
@@ -125,4 +176,28 @@ describe("the live desktop", () => {
     flushSync(() => button("Hand control back")!.click());
     expect(props.onHandBack).toHaveBeenCalledTimes(1);
   });
+});
+
+it("ends a shared takeover when the automatic reconnect fails after a live frame", async () => {
+  const onReady = vi.fn();
+  draw({ shared: true, target: "vps/scout", onReady });
+  await settle();
+  const first = fixture.attempts.at(-1)!;
+  flushSync(() => first.events.connected());
+  expect(onReady).toHaveBeenLastCalledWith(true);
+  draw({ suspended: true });
+  expect(onReady).toHaveBeenLastCalledWith(false);
+  expect(first.client).toMatchObject({ viewOnly: true });
+  draw({ suspended: false });
+  expect(first.client).toMatchObject({ viewOnly: false });
+  flushSync(() => first.events.disconnected());
+  expect(state()).toBe("connecting");
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  await advance(1_200);
+  await settle();
+  const retry = fixture.attempts.at(-1)!;
+  expect(retry).not.toBe(first);
+  flushSync(() => retry.events.disconnected());
+  expect(props.onUnreachable).toHaveBeenCalledOnce();
+  expect(onReady).toHaveBeenLastCalledWith(false);
 });

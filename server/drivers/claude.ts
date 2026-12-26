@@ -1,5 +1,6 @@
 // Claude Code over stream-json both ways: prompt on stdin, one retained CLI process per thread,
 // each turn settled by the CLI's own `result` frame.
+import { claudeAgentsMount } from "./agents-claude-defer.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
@@ -43,6 +44,7 @@ import { claudeApiErrorMessage, claudeLimitFacts, claudeLimitRefusal, claudeUsag
 import { TEAM_TOOLS_FAILED, failedCustomMcp, teamToolsFailed } from "./team-tools.ts";
 import { engineIdleMs, sessionIdlePolicy } from "./session-idle.ts";
 import { promptHalves, withVolatileNote } from "./prompt-split.ts";
+import { contextDelivery, type SectionReceipt } from "../prompt-delivery.ts";
 import { parseVersionTriple, versionAtLeast } from "./acp/version-probe.ts";
 import {
   applyClaudeInject,
@@ -56,7 +58,7 @@ import type { KeepWarmContract } from "./claude-keepwarm.ts"; import { claudeFor
 import { BACKGROUND_CALL_TIMEOUT_MS, backgroundCallArgs, spawnBackgroundCall } from "./claude-background.ts";
 import { permissionLaunchCwd, shellRequest } from "./permission-command.ts"; import { readToolPaths } from "../own-file-reads.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts"; import { OWN_APPS_SERVER } from "../../shared/own-apps.ts";
-import { extractMcpImages } from "../mcp-tool-images.ts"; import { claudeToolDraft } from "./tool-progress.ts";
+import { extractMcpImages } from "../mcp-tool-images.ts"; import { turnRequestsScreenshot } from "../screenshot-request.ts"; import { claudeToolDraft } from "./tool-progress.ts";
 import {
   ASK_USER_QUESTION_TOOL,
   ASK_USER_TOOL,
@@ -884,6 +886,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       argsKey: string;
       /** the volatile half the conversation holds; null once a compaction may have summarized it away */
       volatile: string | null;
+      sections?: SectionReceipt;
       sessionId: string | null;
       /** `init` arrived; before it the CLI took nothing, so a resume retry is safe */
       sawInit: boolean;
@@ -897,6 +900,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         retryAbort: AbortController;
         settled: boolean;
         sawStreamDelta: boolean;
+        sawTool: boolean;
         /** sent to a warm process that has not yet sent this turn's `init`; if it exits first it
          * never took the prompt */
         awaitingInit?: boolean;
@@ -945,14 +949,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       s.broker = undefined;
       broker?.close();
       appendNative(threadId, { dir: "out", source: "claude.session", msg: { close: why } });
-      // stdin EOF is the CLI's exit signal; give it a moment, then insist
-      try {
-        s.child.stdin.end();
-      } catch {}
-      const kill = setTimeout(() => {
-        stopSession(s);
-      }, 5_000);
-      kill.unref?.();
+      // EOF can remove the root before taskkill /T sees the helpers on Stop or auth recovery.
+      if (process.platform !== "win32" || (why !== "interrupted" && why !== "authentication required")) {
+        try { s.child.stdin.end(); } catch {}
+      } else if (why === "authentication required") return stopSession(s);
+      setTimeout(() => stopSession(s), 5_000).unref();
     };
     const armIdle = (threadId: string) => {
       const s = sessions.get(threadId);
@@ -1111,8 +1112,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       }
       // Pre-allowed, or the CLI's own ListAgents look-alike shadows it.
       if (turn.integrations?.agents) {
-        // Claude waits for always-loaded tools before building the prompt.
-        mcpServers.agents = { ...turn.integrations.agents, alwaysLoad: true };
+        mcpServers.agents = claudeAgentsMount(turn.integrations.agents);
         allowed.push("mcp__agents");
       }
       if (turn.integrations?.phone) {
@@ -1241,7 +1241,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const live = sessions.get(threadId);
       if (!turn.sessionReset && live && !live.turn && !live.closing && live.child.exitCode === null && live.argsKey === argsKey && (!sessionId || sessionId === live.sessionId)) {
         if (live.idleTimer) clearTimeout(live.idleTimer);
-        live.turn = { turnId, input: turn, retryAbort, settled: false, sawStreamDelta: false, awaitingInit: true, pendingSteers: new Set(), deferred: null, continuationGrace: null, continuationSilence: null };
+        live.turn = { turnId, input: turn, retryAbort, settled: false, sawStreamDelta: false, sawTool: false, awaitingInit: true, pendingSteers: new Set(), deferred: null, continuationGrace: null, continuationSilence: null };
         active.set(threadId, { stop: () => {
           if (live.turn) live.turn.stopRequested = true;
           closeSession(threadId, "interrupted");
@@ -1251,9 +1251,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         }, turnId, broker: live.broker });
         emit({ ...base(threadId, turnId), type: "turn.started" });
         const volatile = turn.systemVolatile ?? "";
-        const message = !turn.mentionTurn && (volatile === live.volatile || (live.volatile === null && !volatile.trim()))
-          ? promptMsg
-          : claudeUserMessage(withVolatileNote(turn.text, volatile, live.volatile === null), turn.images);
+        const send = Boolean(turn.mentionTurn) || (live.volatile === null ? !!volatile.trim() : volatile !== live.volatile);
+        const { receipt, patch } = contextDelivery(turn.optimization, volatile, live.sections, send, live.volatile === null || !!turn.mentionTurn);
+        const message = send ? claudeUserMessage(withVolatileNote(turn.text, volatile, live.volatile === null, patch), turn.images) : promptMsg;
+        if (turn.optimization) Object.assign(turn.optimization.delivery, { mode: "warm", stable: "unchanged" });
+        live.sections = receipt.sections;
         live.volatile = volatile;
         const running = live.turn;
         // A warm process can exit just as the next turn is written; its close resumes this turn.
@@ -1268,6 +1270,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (live) closeSession(threadId, turn.sessionReset ? "context reset" : "spawn contract changed");
       // A new process gets the stable half only; the volatile half rides its first message, so a relaunch reuses the cached prefix.
       const halves = promptHalves(turn);
+      const { receipt } = contextDelivery(turn.optimization, halves.volatile, undefined, !!halves.volatile.trim(), true);
+      if (turn.optimization) Object.assign(turn.optimization.delivery, { mode: sessionId ? "resumed" : "new", stable: "full" });
       const launchSystem = halves.stable ?? turn.system;
 
       // Until sessions.set() below, this turn owns every launch resource and must release it on failure.
@@ -1391,11 +1395,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         systemPromptPath,
         argsKey,
         volatile: turn.systemVolatile ?? "",
+        sections: receipt.sections,
         sessionId: sessionId ?? newSessionId,
         sawInit: false,
         nativePermissionMode: null,
         replaysUserMessages,
-        turn: { turnId, input: turn, retryAbort, settled: false, sawStreamDelta: false, pendingSteers: new Set(), deferred: null, continuationGrace: null, continuationSilence: null },
+        turn: { turnId, input: turn, retryAbort, settled: false, sawStreamDelta: false, sawTool: false, pendingSteers: new Set(), deferred: null, continuationGrace: null, continuationSilence: null },
         idleTimer: null,
         closing: false,
         stderr: "",
@@ -1569,6 +1574,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             }
             for (const b of Array.isArray(msg.content) ? msg.content : []) {
               if (b.type === "tool_use") {
+                if (session.turn) session.turn.sawTool = true;
                 emit({
                   ...base(threadId, currentTurnId()),
                   type: "item.started",
@@ -1603,9 +1609,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             }
             for (const b of Array.isArray(o.message?.content) ? o.message.content : []) {
               if (b.type === "tool_result") {
+                if (session.turn) session.turn.sawTool = true;
                 emit({ ...base(threadId, currentTurnId()), type: "item.completed", itemType: "tool", itemId: b.tool_use_id, ok: !b.is_error, output: toolDetailPreview(b.content) });
-                for (const img of extractMcpImages(b.content)) {
-                  emit({ ...base(threadId, currentTurnId()), type: "item.completed", itemType: "assistant_image", data: img.data });
+                if (turnRequestsScreenshot(session.turn?.input)) {
+                  for (const img of extractMcpImages(b.content)) {
+                    emit({ ...base(threadId, currentTurnId()), type: "item.completed", itemType: "assistant_image", data: img.data });
+                  }
                 }
               }
             }
@@ -1758,6 +1767,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               code !== 0 &&
               verdict.transient &&
               !session.turn.sawStreamDelta &&
+              !session.turn.sawTool &&
               retry.attempt < RETRY_MAX_ATTEMPTS - 1
             ))
           ) {
@@ -1908,7 +1918,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         stopSession(session);
       };
       active.set(threadId, { stop, turnId, broker });
-      emit({ ...base(threadId, turnId), type: "turn.started" });
+      if (!relaunch) emit({ ...base(threadId, turnId), type: "turn.started" });
 
       // Prompt over stdin, never argv (ARG_MAX); stdin stays open for steers and the next turn.
       if (!(await writeUser(session, threadId, halves.stable !== null && halves.volatile.trim() ? claudeUserMessage(withVolatileNote(turn.text, halves.volatile, true), turn.images) : promptMsg))) {

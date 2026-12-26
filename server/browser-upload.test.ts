@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -78,6 +78,52 @@ describe("the name a page sees", () => {
     const [staged] = await namedUploadPaths([{ file, name: "Report.csv" }], join(base, "uploads"));
     writeFileSync(file, "changed");
     expect(readFileSync(staged!).equals(Buffer.alloc(size, 0x61))).toBe(true);
+  });
+
+  it.each([25 * 1024 * 1024 + 1, 100 * 1024 * 1024])("stages all %i bytes within the file and batch limits", async (size) => {
+    const { base, workspace } = folders();
+    const file = join(workspace, "report.bin");
+    writeFileSync(file, "boundary upload");
+    truncateSync(file, size);
+    const [staged] = await namedUploadPaths([{ file, name: "Report.bin" }], join(base, "uploads"));
+    expect(staged).not.toBe(file);
+    expect(basename(staged!)).toBe("Report.bin");
+    expect(statSync(staged!).size).toBe(size);
+    expect(readFileSync(staged!).equals(readFileSync(file))).toBe(true);
+  });
+
+  it("stages a batch totaling exactly 100 MiB with each file intact", async () => {
+    const { base, workspace } = folders();
+    const files = [40, 60].map((mib) => {
+      const file = join(workspace, `${mib}.bin`);
+      writeFileSync(file, `batch ${mib}`);
+      truncateSync(file, mib * 1024 * 1024);
+      return { file, name: `Report-${mib}.bin` };
+    });
+    const staged = await namedUploadPaths(files, join(base, "uploads"));
+    expect(staged).toHaveLength(files.length);
+    for (let index = 0; index < files.length; index++) {
+      const source = files[index]!;
+      expect(staged[index]).not.toBe(source.file);
+      expect(basename(staged[index]!)).toBe(source.name);
+      expect(readFileSync(staged[index]!).equals(readFileSync(source.file))).toBe(true);
+    }
+  });
+
+  it.each(["file", "batch"] as const)("refuses a %s one byte over 100 MiB without leaving staged files", async (kind) => {
+    const { base, workspace } = folders();
+    const folder = join(base, "uploads");
+    mkdirSync(folder);
+    const sizes = kind === "file" ? [100 * 1024 * 1024 + 1] : [50 * 1024 * 1024, 50 * 1024 * 1024 + 1];
+    const files = sizes.map((size, index) => {
+      const file = join(workspace, `source-${index}.bin`);
+      writeFileSync(file, `source ${index}`);
+      truncateSync(file, size);
+      return { file, name: `Report-${index}.bin` };
+    });
+    await expect(namedUploadPaths(files, folder)).rejects.toThrow(`Uploads are limited to 100 MiB per ${kind}.`);
+    expect(readdirSync(folder)).toEqual([]);
+    expect(files.map(({ file }) => statSync(file).size)).toEqual(sizes);
   });
 
   it.skipIf(process.platform === "win32")("refuses a file replaced by a symlink after the allowlist check", async () => {

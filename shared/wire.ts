@@ -9,9 +9,9 @@ import type { TurnDigest } from "./digest.ts";
 import type { BotAvatarCrop, MascotFaceColor } from "./bot-avatar.ts";
 import type { BotBodyId } from "./bot-body.ts";
 import type { ReplyStyle } from "./reply-style.ts";
-import type { CredentialTargetId, CUSTOM_SECRET_TARGET, SecretDelivery } from "./credential-request.ts";
+import type { SecretRequestCardData } from "./credential-request.ts";
 import type { TeamSetupRequest } from "./team-setup.ts"; import type { DefaultBotFields, HelperIntroField } from "./default-bot.ts";
-import type { SetupCardFields } from "./setup-card.ts"; import type { BugReportField } from "./devs-report-status.ts"; import type { BotAccessFields } from "./bot-access.ts";
+import type { SetupCardFields } from "./setup-card.ts"; import type { BotAccessFields } from "./bot-access.ts";
 import type { RoutineRequestCardData } from "./routine-request.ts"; import type { SavedStepsMark } from "./saved-steps.ts";
 import type { WebhookRequestCardData } from "./webhook-request.ts"; import type { WaitCardField, WaitLineField } from "./wait-request.ts"; import type { ComputerAskField } from "./computer-ask.ts";
 import type { AppEventAttempt, AppTrigger, AppTriggerRequestCardData, AppTriggerService } from "./app-triggers.ts";
@@ -312,8 +312,8 @@ export interface WireBot extends DefaultBotFields, BotAccessFields {
   computer?: Surface | "off";
   /** Which cloud computer backs computer: "cloud"; absent means Boat. */
   cloudBackend?: CloudBackend;
-  /** Auto mode may prepare/start this bot's managed VPS container. */
-  autoStartVps?: boolean;
+  /** Auto mode may prepare this bot's VPS. Shared mode uses one installation desktop on the default SSH host. */
+  autoStartVps?: boolean; vpsDesktopMode?: "per-bot" | "shared";
   /** This bot's own SSH config alias for its managed VPS computer; absent
    * means the default server from Settings → API keys. */
   vpsAlias?: string;
@@ -373,7 +373,7 @@ export interface WireBot extends DefaultBotFields, BotAccessFields {
    * none. Grants never travel in shareable exports. */
   connectorTools?: Record<string, ConnectorToolGrant>;
   connectorScopes?: { apps: Record<string, "read" | "write"> };
-  outbound?: { policy: "ask" | "allow"; dailyCap: number };
+  outbound?: { policy: "ask" | "allow" };
   /** Which of a paired phone's apps this bot may use; absent: every bot may use what the phone allows (shared/phone-apps.ts). */
   phoneApps?: import("./phone-apps.ts").PhoneApps;
   /** Ordered backups used only by opt-in, pre-prompt startup recovery. */
@@ -442,8 +442,19 @@ export type CardAnswerer = (
 /** Opens every compaction summary written without a model (recent excerpts only); the chat labels stored records by it. */
 export const EXCERPT_SUMMARY_HEADER = "Historical excerpts in chronological order; newer corrections override older requests. These excerpts may omit earlier details.";
 
+/** A checkpoint belongs to one user request. Reading it never authorizes execution. */
+export interface TaskProgress {
+  sourceId: string;
+  round: number;
+  objectives: {
+    id: string;
+    state: "pending" | "completed" | "partial" | "failed" | "blocked" | "unverified";
+  }[];
+  outcome: "accounted" | "incomplete" | "interrupted" | "waiting" | "no-progress" | "limit";
+}
+
 /** One transcript line, serialized as stored. */
-export interface WireMessage extends HelperIntroField, SetupCardFields, WaitLineField, BugReportField {
+export interface WireMessage extends HelperIntroField, SetupCardFields, WaitLineField {
   roomRequest?: { id: string; phase: "request" | "result" };
   id: string;
   role: "bot" | "user";
@@ -460,7 +471,7 @@ export interface WireMessage extends HelperIntroField, SetupCardFields, WaitLine
   /** Renderers receive only the allowlisted /api/attachments URL. `file`
    * entries are opened through the message-scoped file route, never by path. */
   attachments?: Array<
-    | { kind: "image"; path: string; mime: string; name?: string }
+    | { kind: "image"; path: string; mime: string; name?: string; fromTool?: boolean }
     | { kind: "file"; path: string; mime: string; name: string }
     /** `text` is the words the note speaks (secret-redacted when stored): clients show it behind a
      * collapsed transcript, never as message body, and the model's replay folds it back after `text`. */
@@ -544,6 +555,8 @@ export interface WireMessage extends HelperIntroField, SetupCardFields, WaitLine
   requestMessageId?: string;
   /** Provider completion outcome, independent of whether it emitted text. */
   turnSucceeded?: boolean;
+  /** Measurable objectives on this reply's conversation branch. No prompt or tool payloads. */
+  taskProgress?: TaskProgress;
   /** An exact request was stopped; a restart must not revive an old result. */
   requestCancelled?: boolean;
   /** Set before execution and cleared only after the request's verified
@@ -737,34 +750,7 @@ export interface ConnectorCardData {
   stopped?: boolean;
 }
 
-export interface SecretRequestCardData {
-  /** Fixed allowlisted credential id, never a config path; CUSTOM_SECRET_TARGET: a secret the bot names, kept off Settings. */
-  target: CredentialTargetId | typeof CUSTOM_SECRET_TARGET;
-  label: string;
-  description: string;
-  placeholder: string;
-  helpUrl: string;
-  /** A custom secret's use the person agrees to: "ref", OpenBot's own tools only; "file", the bot's commands. */
-  delivery?: SecretDelivery;
-  /** A custom secret: the bot's own words on why; `description` adds what the bot may do with it, and helpUrl is empty. */
-  reason?: string;
-  /** A file secret's Local VM target key, when the asking turn ran in one. */
-  vm?: string;
-  /** When a custom secret was saved; its file goes a day later. */
-  savedAt?: number;
-  requestKey: string;
-  phoneOperationId?: string;
-  provided?: boolean;
-  dismissed?: boolean;
-  /** A newer request for the same credential replaced this card; it no
-   * longer offers entry and cannot be provided or dismissed. */
-  superseded?: boolean;
-  resumed?: boolean;
-  error?: string;
-  /** Stop ended the turn this card paused: it offers no entry, and a key
-   * saved afterwards is kept but continues nothing. */
-  stopped?: boolean;
-}
+export type { SecretRequestCardData } from "./credential-request.ts";
 
 /** A bot asked the person to sign in to a website themselves: they type the
  * password into the page, or save a login the server fills for the bot. The
@@ -936,28 +922,7 @@ export type SteerQueueReason = "capacity" | "group-turn";
  * `bot.queued` frame carries them: threadId → queued items. */
 export type BotQueuedMessages = Record<string, Array<{ queueId: string; text: string; reason?: SteerQueueReason }>>;
 
-/** Skills library browse surface: one row per library entry, with the bots
- * currently assigned to it. Version is null for locally imported skills. */
-export interface SkillsLibrarySkillWire {
-  name: string;
-  description: string;
-  source: string;
-  enabled: boolean;
-  everyBot: boolean;
-  tags: string[];
-  version: string | null;
-  importedAt: string;
-  license?: string;
-  compatibility?: string;
-  warnings: string[];
-  assignedBots: Array<{ id: string; name: string }>;
-}
-
-/** PUT body for a bot's assignment list: the full list, applied
- * idempotently. */
-export interface BotAssignedSkillsWire {
-  skills: string[];
-}
+export type { SkillsLibrarySkillWire, BotAssignedSkillsWire } from "./skills-wire.ts";
 
 export type ServerFrame =
   | { kind: "sections"; sections: string[] }

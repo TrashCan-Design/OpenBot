@@ -19,7 +19,6 @@ import { callComputerAskTool, COMPUTER_ASK_TOOL_NAMES } from "./agents-computer-
 import { callOpenBotTool, MAUSBOT_TOOL_NAMES } from "./agents-mausbot-tools.ts";
 import { callPageTool, PAGE_TOOL_NAMES } from "./agents-pages-tools.ts";
 import { callPersonTool, PERSON_TOOL_NAMES } from "./agents-person-tools.ts";
-import { callDevsTool, DEVS_TOOL_NAMES } from "./agents-devs-tools.ts";
 
 export interface ToolCallContext {
   botId: string;
@@ -217,7 +216,6 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
   if (MAUSBOT_TOOL_NAMES.has(name)) return callOpenBotTool(name, args, context);
   if (PAGE_TOOL_NAMES.has(name)) return callPageTool(name, args, context);
   if (PERSON_TOOL_NAMES.has(name)) return callPersonTool(name, args, context);
-  if (DEVS_TOOL_NAMES.has(name)) return callDevsTool(name, args, context);
   if (TRIGGER_TOOL_NAMES.has(name)) return callTriggerTool(name, args, context);
   if (WAIT_TOOL_NAMES.has(name)) return callWaitTool(name, args, context);
   if (COMPUTER_ASK_TOOL_NAMES.has(name)) return callComputerAskTool(args, context);
@@ -235,12 +233,21 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
     return { text: JSON.stringify(result) };
   }
   if (name === "tool_result_read") {
-    if (typeof args.id !== "string" || !/^r-[0-9a-f-]{36}$/.test(args.id) ||
+    if ((args.find !== undefined && (typeof args.find !== "string" || !args.find.trim() || args.find.length > 120)) ||
+      typeof args.id !== "string" || !/^r-[0-9a-f-]{36}$/.test(args.id) ||
       (args.offset !== undefined && (!Number.isSafeInteger(args.offset) || Number(args.offset) < 0))) {
       return { text: "Use the saved result id and a non-negative integer offset from its notice.", isError: true };
     }
-    const r = await api(`/api/internal/tool-result?id=${encodeURIComponent(args.id)}&offset=${args.offset ?? 0}`, { signal: AbortSignal.timeout(3_000) });
-    const text = String(r.text ?? "");
+    const terms = args.find_many;
+    if (terms !== undefined && (args.find !== undefined || !Array.isArray(terms) || terms.length < 2 || terms.length > 6 ||
+        terms.some(t => typeof t !== "string" || !t.trim() || t.length > 120))) {
+      return { text: "Use find or find_many with 2 to 6 exact terms.", isError: true };
+    }
+    const query = new URLSearchParams({ id: args.id, offset: String(args.offset ?? 0) });
+    for (const term of terms ?? (typeof args.find === "string" ? [args.find] : [])) query.append("find", term);
+    const r = await api("/api/internal/tool-result?" + query, { signal: AbortSignal.timeout(3_000) });
+    if (terms) return { text: JSON.stringify(r) };
+    const text = r.found === false ? "No exact match in the retained text from this offset." : String(r.text ?? "");
     return { text: `${text}\n\n[${Number(r.nextOffset) < Number(r.length)
       ? `Read more with tool_result_read id "${args.id}" and offset ${r.nextOffset}.`
       : `End of retained result.${r.truncated ? " The original tail exceeded the storage limit and was omitted." : ""}`}]` };

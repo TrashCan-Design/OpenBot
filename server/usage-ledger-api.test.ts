@@ -45,6 +45,8 @@ describe("usage ledger through real turns", () => {
     const file = join(session.info.dataDir, "usage", `${new Date().toISOString().slice(0, 7)}.jsonl`);
     await expect.poll(() => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").length : 0), { timeout: 10_000 }).toBe(2);
     const rows = readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+    expect(rows.map(row => row.appVersion)).toEqual([version, version]);
     expect(rows[0]).toMatchObject({
       botId, botName: "Ledger probe", instanceId: "claude", driverKind: "claudeAgent", costUsd: 0.01, trigger: { kind: "owner" },
     });

@@ -108,11 +108,11 @@ afterEach(() => {
 });
 
 describe("the Simple composer in a bot chat", () => {
-  it("is one pill: a round + with three rows, the field, and one round button in the bot's tone", () => {
+  it("keeps a separate text field between the add and call controls", () => {
     render({ bot });
     expect(plus()?.getAttribute("aria-label")).toBe("Add");
-    const pill = container.querySelector('[data-tour="composer"]')!.className.split(" ");
-    expect(pill).toEqual(expect.arrayContaining(["rounded-[22px]", "bg-composer", "p-2", "ring-[0.5px]", "hover:ring-ink/[0.22]", "focus-within:ring-ink/[0.22]",
+    const pill = container.querySelector('.mention-editor')!.className.split(" ");
+    expect(pill).toEqual(expect.arrayContaining(["rounded-[22px]", "bg-composer", "ring-[0.5px]", "hover:ring-ink/[0.22]", "focus-within:ring-ink/[0.22]",
       "[transition:border-radius_300ms,box-shadow_150ms]"]));
     expect(pill.filter((name) => name.startsWith("shadow"))).toEqual(["shadow-[0_2px_8px_-1px_rgb(0_0_0/0.05),0_1px_2px_rgb(0_0_0/0.03),0_0_0_1px_rgb(228_228_228/0.04)]"]);
     expect(container.querySelector("[data-composer-row]")!.className).not.toContain("flex-wrap");
@@ -158,12 +158,33 @@ describe("the Simple composer in a bot chat", () => {
     expect(send.getAttribute("title")).toBe("Sends when Atlas is done");
   });
 
+  it("keeps both button groups bottom-aligned at the same height as a desktop draft grows", () => {
+    fixture.advanced = true;
+    render({ bot });
+    const groups = () => ["tools", "actions"].map(name => container.querySelector<HTMLElement>(`[data-composer-${name}]`)!);
+    const classes = groups().map(group => group.className);
+    for (const group of groups()) {
+      expect(group.classList.contains("flex-wrap")).toBe(false);
+      expect(group.className.split(" ")).toEqual(expect.arrayContaining(["shrink-0", "self-end", "h-11", "bg-composer"]));
+    }
+    expect(container.querySelector('[data-tour="composer"]')!.classList.contains("bg-composer")).toBe(false);
+    expect(container.querySelector(".mention-editor")!.classList.contains("bg-composer")).toBe(true);
+    const send = sendButton()!;
+    expect(send.disabled).toBe(true);
+    expect(send.classList.contains("text-ink-tertiary")).toBe(true);
+    expect(send.querySelector("svg")).not.toBeNull();
+    flushSync(() => restoreComposerDraft(`bot:${bot.id}:${bot.threadId}`, { text: "line 1\nline 2\nline 3", attachments: [] }));
+    expect(sendButton()).toBe(send);
+    expect(send.disabled).toBe(false);
+    expect(groups().map(group => group.className)).toEqual(classes);
+  });
+
   it("rounds its corners in from 22 to 18 once the message takes a second line", () => {
     restoreComposerDraft(`bot:${bot.id}:${bot.threadId}`, { text: "one\ntwo", attachments: [] });
     render({ bot });
     const pill = container.querySelector('[data-tour="composer"]')!;
     expect(pill.hasAttribute("data-multiline")).toBe(true);
-    expect(pill.className.split(" ")).toContain("rounded-[18px]");
+    expect(pill.querySelector(".mention-editor")!.className.split(" ")).toContain("rounded-[18px]");
   });
 
   it("sets the composer on plain canvas from its top edge down, with no fade above it", () => {
@@ -290,7 +311,7 @@ describe("the Advanced composer", () => {
     fixture.advanced = true;
     render({ bot });
     expect(plus()).toBeNull();
-    expect(container.querySelector('[data-tour="composer"]')!.className.split(" ")).toEqual(expect.arrayContaining(["rounded-2xl", "bg-composer", "ring-[0.5px]", "shadow-(--shadow-float)"]));
+    expect(container.querySelector('.mention-editor')!.className.split(" ")).toEqual(expect.arrayContaining(["rounded-2xl", "bg-composer", "ring-[0.5px]", "shadow-(--shadow-float)"]));
     expect(container.querySelector('button[aria-label="Attach a file"]')).not.toBeNull();
     expect(container.querySelector('[aria-haspopup="menu"][aria-label$="for Claude"]')).not.toBeNull();
     expect(fixture.call).toMatchObject({ placement: "composer" });

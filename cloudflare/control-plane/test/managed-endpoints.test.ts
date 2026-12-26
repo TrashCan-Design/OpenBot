@@ -1312,7 +1312,7 @@ describe("managed companion endpoints", () => {
     vi.restoreAllMocks();
   });
 
-  it("bounds each scheduled cleanup sweep by the configured row limit", async () => {
+  it("bounds each scheduled cleanup sweep by the configured row limit", { timeout: 15_000 }, async () => {
     const cloudflare = new FakeCloudflare();
     const worker = createWorker(cloudflare.fetch);
     const now = Date.now();

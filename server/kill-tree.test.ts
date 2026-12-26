@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
+import { processRunning as alive } from "./testing/cleanup.ts";
 import type { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 
@@ -17,15 +17,6 @@ function reportedPid(stdout: Readable): Promise<number> {
       resolve(Number(String(chunk).trim()));
     });
   });
-}
-
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 describe("killCliTree", () => {
@@ -91,6 +82,7 @@ describe("killCliTree", () => {
     let helper = 0;
     try {
       helper = await reportedPid(parent.stdout);
+      expect(alive(helper)).toBe(true);
       captureCliTree(parent);
       if (exitFirst) {
         const closed = once(parent, "close");
@@ -98,12 +90,7 @@ describe("killCliTree", () => {
         await closed;
       }
       await expect(killCliTree(parent, 80)).resolves.toBe(true);
-      let running = false;
-      try {
-        const stat = readFileSync(`/proc/${helper}/stat`, "utf8");
-        running = !["Z", "X"].includes(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0]!);
-      } catch {}
-      expect(running).toBe(false);
+      expect(alive(helper)).toBe(false);
     } finally {
       await killCliTree(parent, 0);
       if (helper && alive(helper)) {

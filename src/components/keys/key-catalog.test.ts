@@ -20,6 +20,15 @@ const NOT_A_PERSONS_KEY: Record<string, string> = {
   OMB_BROWSER_CONNECTION: "the app's own browser, not a credential",
   OMB_USER_DATA: "the app's own data folder, not a credential",
   OMB_BOAT_API: "the Boat address, not a credential",
+  BOX_TOKEN: "the retired Boat provider; OpenBot does not offer this key",
+  OMB_CUSTOM_DECIDER_KEY: "a retired custom decision-provider key retained in the child-process denylist",
+  OPENBOT_TOKEN: "headless authentication for an explicitly selected server",
+  OPENMAUSBOT_TOKEN: "legacy headless authentication for an explicitly selected server",
+  OPENBOT_URL: "the headless server address",
+  OPENMAUSBOT_URL: "the legacy headless server address",
+  OPENBOT_CUA_SDK_LIBRARY: "the app's own native driver library",
+  OPENMAUSBOT_CUA_SDK_LIBRARY: "the legacy native driver library setting",
+  OPENMAUSBOT_INTERNAL_DATA_DIR_LEASE: "the app's private data directory lease",
 };
 
 const electron = (file: string) => readFileSync(new URL(`../../../electron/${file}`, import.meta.url), "utf8");
@@ -29,8 +38,9 @@ beforeEach(() => setLocale("en"));
 describe("every credential has one home on the keys page", () => {
   it("files each workspace credential under exactly one row, in one section", () => {
     for (const env of WORKSPACE_CREDENTIAL_ENV) {
-      const rows = KEY_CATALOG.filter((entry) => entry.env.includes(env)).map((entry) => entry.id);
-      if (env in NOT_A_PERSONS_KEY) expect(rows, env).toEqual([]);
+      const canonical = env.startsWith("OPENBOT_") && !(env in NOT_A_PERSONS_KEY) ? `OMB_${env.slice(8)}` : env;
+      const rows = KEY_CATALOG.filter((entry) => entry.env.includes(canonical)).map((entry) => entry.id);
+      if (canonical in NOT_A_PERSONS_KEY) expect(rows, env).toEqual([]);
       else expect(rows, env).toHaveLength(1);
     }
     for (const entry of KEY_CATALOG) expect(KEY_SECTIONS.map((section) => section.id)).toContain(entry.section);
@@ -48,18 +58,21 @@ describe("every credential has one home on the keys page", () => {
     }
     const homed = (name: string) => KEY_CATALOG.some((entry) => entry.target?.slot === name)
       || stored.some((row) => row.name === name && KEY_CATALOG.some((entry) => entry.env.includes(row.env)));
-    for (const name of patched) expect(homed(name), name).toBe(true);
+    for (const name of patched) {
+      expect(homed(name), name).toBe(true);
+    }
   });
 
   // A key saved from a bot's card lands exactly where its Settings row puts it: the same desktop slot, or the same config.
   it("covers every credential a bot can ask for in a chat, saved where Settings saves it", () => {
     const homes: Record<keyof typeof CREDENTIAL_TARGETS, KeyId> = {
-      xaiApiKey: "xai", boxToken: "box", opencodeGoApiKey: "opencodeGo", ttsKey: "elevenlabs", fishAudioKey: "fishAudio",
+      xaiApiKey: "xai", opencodeGoApiKey: "opencodeGo", ttsKey: "elevenlabs", fishAudioKey: "fishAudio",
       openaiImageApiKey: "imageOpenai", onePasswordToken: "onePassword", composioApiKey: "composio", openaiApiKey: "openai",
       anthropicApiKey: "anthropic", openrouterApiKey: "openrouter", mistralApiKey: "mistral", cerebrasApiKey: "cerebras", groqApiKey: "groq",
       greenferenceApiKey: "greenference", metaApiKey: "meta", deepseekApiKey: "deepseek",
     };
     expect(Object.keys(homes).sort()).toEqual(Object.keys(CREDENTIAL_TARGETS).sort());
+    expect(KEY_CATALOG.some((entry) => entry.id === "box")).toBe(false);
     for (const [name, id] of Object.entries(homes) as Array<[keyof typeof CREDENTIAL_TARGETS, KeyId]>) {
       const entry = keyEntry(id);
       if (!entry.target) {
@@ -103,7 +116,7 @@ describe("searching the keys", () => {
   it("matches a provider's name, what the key is for, and its section's title", () => {
     expect(found("fish")).toEqual(["fishAudio"]);
     expect(found("ElevenLabs")).toEqual(["elevenlabs"]);
-    expect(found("Computers and browser")).toEqual(["box", "vps", "onePassword"]);
+    expect(found("Computers and browser")).toEqual(["vps", "onePassword"]);
     expect(found("voice")).toEqual(expect.arrayContaining(["liveCalls", "liveKey", "elevenlabs", "fishAudio"]));
     expect(found("openai")).toEqual(expect.arrayContaining(["openai", "liveCalls", "liveKey", "imageOpenai"]));
     expect(found("gmail")).toEqual(["composio"]);
@@ -114,9 +127,9 @@ describe("searching the keys", () => {
 describe("a key pasted into the wrong row", () => {
   it("names the provider the key belongs to", () => {
     expect(looksLikeOtherKey(keyEntry("openai"), "sk-ant-api03-abcdefghijkl")?.id).toBe("anthropic");
-    expect(looksLikeOtherKey(keyEntry("box"), "sk-proj-abcdefghijkl")?.id).toBe("openai");
+    expect(looksLikeOtherKey(keyEntry("vps"), "sk-proj-abcdefghijkl")?.id).toBe("openai");
     expect(looksLikeOtherKey(keyEntry("liveCalls"), "gsk_abcdefghijkl")?.id).toBe("groq");
-    expect(looksLikeOtherKey(keyEntry("composio"), "boat_abcdefghijkl")?.id).toBe("box");
+    expect(looksLikeOtherKey(keyEntry("composio"), "boat_abcdefghijkl")).toBeNull();
   });
 
   it("stays quiet for the row's own key and for keys with no telling shape", () => {

@@ -16,12 +16,12 @@ vi.mock("@/lib/analytics", () => ({
   setAnalyticsEnabled: () => {},
 }));
 
-describe("Settings → Decision and extraction", () => {
+describe("Settings → Extraction", () => {
   it("is a sidebar item of its own, not a row under Connections", async () => {
     const { SettingsModal } = await import("./SettingsModal");
     const html = renderToStaticMarkup(createElement(StoreProvider, null, createElement(SettingsModal)));
-    expect(html).toContain('<option value="decisionModel">Decision and extraction</option>');
-    expect(html).toMatch(/<button[^>]*>(?:<svg[\s\S]*?<\/svg>)?Decision and extraction<\/button>/);
+    expect(html).toContain('<option value="decisionModel">Extraction</option>');
+    expect(html).toMatch(/<button[^>]*>(?:<svg[\s\S]*?<\/svg>)?Extraction<\/button>/);
   });
 
   it("matches searches for decision, extraction, jev, typesafe, cloudflare, routing and auto", async () => {

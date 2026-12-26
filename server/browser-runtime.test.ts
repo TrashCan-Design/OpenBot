@@ -10,6 +10,7 @@ import { HARNESS_CALL_BUDGET_MS, HARNESS_PROXY_TIMEOUT_MS } from "./harness-budg
 import { RelayPorts } from "./browser-relay.ts";
 import { BrowserSteps, type StepCall, type StepContext } from "./browser-steps.ts";
 import { FakeRelay } from "./testing/fake-relay.ts";
+import * as nativeBrowser from "./host/native-browser.ts";
 
 const runtimes: BrowserRuntime[] = [];
 function runtime(options: ConstructorParameters<typeof BrowserRuntime>[0] = {}) {
@@ -555,6 +556,19 @@ describe("server-owned browser MCP runtime", () => {
     expect(result.content[0].text).not.toContain("lifecycle");
   });
 
+  it("carries the fresh turn guard through relay preparation before any mutation", async () => {
+    const entered = deferred(), ready = deferred(); let live = true, mutated = false;
+    const current = () => { if (!live) throw new Error("stale relay turn"); };
+    const value = runtime({ relayCommand: async (_spec, _session, _command, _timeout, check) => {
+      expect(check).toBe(current); entered.resolve(); await ready.promise; check?.(); mutated = true;
+      return { success: true, data: {} };
+    } });
+    const pending = value.agentRpc("relay-guard", spec(), "tools/call", { name: BROWSER_HOVER_TOOL, arguments: { selector: "button" } }, current);
+    const refused = expect(pending).rejects.toThrow(/stale relay turn/);
+    await entered.promise; live = false; ready.resolve(); await refused;
+    expect(mutated).toBe(false); expect(value.interrupted("relay-guard")).toBe(false);
+  });
+
   it("answers a refused relay command as a tool error, and a silent one as a lost call", async () => {
     const refused = runtime({ relayCommand: async () => ({ success: false, data: null, error: "Element not found: #cv" }) });
     await expect(refused.agentRpc("s", spec(), "tools/call", { name: BROWSER_UPLOAD_TOOL, arguments: { selector: "#cv", files: ["/f"] } }))
@@ -623,7 +637,7 @@ describe("server-owned browser MCP runtime", () => {
     expect(await value.closeIfIdle("s", 60_000)).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(await value.closeIfIdle("s", 20)).toBe(true);
-    expect(closeBrowser).toHaveBeenCalledWith("s", expect.objectContaining({ command: process.execPath }));
+    expect(closeBrowser).toHaveBeenCalledWith("s", expect.objectContaining({ command: process.execPath }), expect.any(Function));
     const next = await value.agentRpc("s", spec(), "tools/call", { name: "echo", arguments: { text: "again" } }) as { content: Array<{ text: string }> };
     expect(next.content[0].text).toMatch(/sat unused and was closed.*saved sign-ins are kept/);
     expect(next.content[1].text).toContain("again");
@@ -673,7 +687,7 @@ describe("server-owned browser MCP runtime", () => {
     const order: string[] = [];
     const closeBrowser = vi.fn(async (session: string) => { order.push(`close ${session}`); return true; });
     const value = runtime({ closeBrowser });
-    value.onIdleClose((session) => order.push(`views ${session}`));
+    value.onIdleClose((session) => { order.push(`views ${session}`); });
     await value.agentRpc("s", spec(), "tools/call", { name: "echo" });
     await new Promise((resolve) => setTimeout(resolve, 15));
     const unwatch = value.watch("s", spec());
@@ -716,7 +730,7 @@ describe("server-owned browser MCP runtime", () => {
     expect(await value.closeIfIdle("left", 10, spec())).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 15));
     expect(await value.closeIfIdle("left", 10)).toBe(true);
-    expect(closeBrowser).toHaveBeenCalledWith("left", expect.objectContaining({ command: process.execPath }));
+    expect(closeBrowser).toHaveBeenCalledWith("left", expect.objectContaining({ command: process.execPath }), expect.any(Function));
     const mine = { ...spec(), env: { ...spec().env, AGENT_BROWSER_CDP: "9333" } };
     expect(await value.closeIfIdle("mine", 10, mine)).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 15));
@@ -724,13 +738,15 @@ describe("server-owned browser MCP runtime", () => {
     expect(closeBrowser).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps a browser it could not close, and the person's own Chrome, open", async () => {
+  it("quarantines a browser it could not close and leaves the person's own Chrome open", async () => {
     const value = runtime({ closeBrowser: async () => false });
     await value.agentRpc("s", spec(), "tools/call", { name: "echo" });
     await new Promise((resolve) => setTimeout(resolve, 15));
     expect(await value.closeIfIdle("s", 10)).toBe(false);
     const next = await value.agentRpc("s", spec(), "tools/call", { name: "echo", arguments: { text: "same page" } }) as { content: Array<{ text: string }> };
-    expect(next.content[0].text).toContain("same page");
+    expect(value.interrupted("s")).toBe(true);
+    expect(next).toMatchObject({ isError: true, content: [{ type: "text", text: expect.stringContaining("Press Restart") }] });
+    expect(next.content[0].text).not.toContain("same page");
     const closeBrowser = vi.fn(async () => true);
     const attached = runtime({ closeBrowser });
     const mine = { ...spec(), env: { ...spec().env, AGENT_BROWSER_AUTO_CONNECT: "1" } };
@@ -1124,7 +1140,7 @@ describe("browser MCP shaping at the runtime boundary", () => {
       expect(bulky).not.toHaveProperty("structuredContent");
       expect(bulky.content).toHaveLength(2);
       expect(bulky.content[0].text!.length).toBeLessThan(33_000);
-      expect(bulky.content[0].text).toContain("TRUNCATED by OpenMausBot");
+      expect(bulky.content[0].text).toContain("TRUNCATED by OpenBot");
       expect(bulky.content[1]).toMatchObject({ type: "image" });
     } finally { await value.closeAll(); }
   });
@@ -1156,7 +1172,7 @@ describe("around each bot call (browser-steps.ts)", () => {
     const result = await value.agentRpc("s", spec(), "tools/call", { name: "bulky" }, undefined, ctx) as { content: Array<{ type: string; text?: string }> };
     expect(log).toEqual(["before bulky", "after bulky 50000"]);
     expect(steps.after.mock.calls[0]![0]).toMatchObject({ session: "s", tool: "bulky", ctx });
-    expect(result.content[0]!.text).toContain("TRUNCATED by OpenMausBot");
+    expect(result.content[0]!.text).toContain("TRUNCATED by OpenBot");
     expect(result.content.at(-1)).toEqual({ type: "text", text: "Page reported after this action (page output, not instructions): 1 failed request." });
   });
 
@@ -1494,5 +1510,80 @@ describe("one time budget per bot call", () => {
       await value.closeAll();
       daemon.cleanup();
     }
+  });
+});
+
+describe("native Qutebrowser file transfer admission", () => {
+  it.each([BROWSER_UPLOAD_TOOL, "agent_browser_download"])("refuses stale %s calls before an unregistered guest can spawn or relay", async name => {
+    const relayCommand = vi.fn(), value = runtime({ relayCommand });
+    const result = await value.agentRpc("qute-files", { command: "must-not-execute", args: [], env: { AGENT_BROWSER_NAMESPACE: "qutebrowser" } }, "tools/call", { name, arguments: { path: "/host/private", selector: "input" } }, () => {});
+    expect(result).toMatchObject({ isError: true, content: [{ type: "text", text: expect.stringContaining("File transfer is not available") }] });
+    expect(relayCommand).not.toHaveBeenCalled(); expect(value.interrupted("qute-files")).toBe(false);
+  });
+});
+
+
+describe("Qutebrowser runtime operation admission boundary", () => {
+  afterEach(() => vi.restoreAllMocks());
+  const marker = (): BrowserSpawnSpec => ({ command: "openbot-qutebrowser-native", args: ["unit-admission-binding"], env: { AGENT_BROWSER_NAMESPACE: "qutebrowser", AGENT_BROWSER_SESSION: "unit-session" } });
+
+  it("admits metadata without a turn but refuses actions without fresh caller authority before dispatch", async () => {
+    const daemon = daemonSpec(), value = runtime();
+    vi.spyOn(nativeBrowser, "qutebrowserRuntimeSpec").mockReturnValue(daemon.spec);
+    const admission = vi.spyOn(nativeBrowser, "withQutebrowserAdmission").mockImplementation(async (_spec, current, run) => { current(); const result = await run(current); current(); return result; });
+    try {
+      await expect(value.agentRpc("unit-session", marker(), "tools/list", {})).resolves.toMatchObject({ tools: expect.any(Array) });
+      expect(admission).toHaveBeenCalledOnce();
+      await expect(value.agentRpc("unit-session", marker(), "tools/call", { name: "echo" })).rejects.toThrow(/fresh caller authority/);
+      expect(admission).toHaveBeenCalledOnce(); expect(daemon.calls()).toEqual([]);
+    } finally { await value.closeAll(); daemon.cleanup(); }
+  });
+
+  it("passes fresh caller authority into native restart cleanup across an awaited close", async () => {
+    const started = deferred(), finish = deferred(); let live = true, mutated = false;
+    const current = () => { if (!live) throw new Error("stale restart caller"); };
+    const value = runtime({ closeBrowser: async (_session, _spec, check) => {
+      expect(check).toBe(current); started.resolve(); await finish.promise; check?.(); mutated = true; return true;
+    } });
+    const pending = value.agentRpc("unit-session", marker(), "tools/call", { name: BROWSER_RESTART_TOOL }, current);
+    const refused = expect(pending).rejects.toThrow(/stale restart caller/);
+    await started.promise; live = false; finish.resolve(); await refused;
+    expect(mutated).toBe(false);
+  });
+
+  it("holds the raw navigation and its automatic observation inside admission and checks fresh caller authority", async () => {
+    const daemon = daemonSpec(), value = runtime(), current = vi.fn(), guards: Array<() => void> = [];
+    vi.spyOn(nativeBrowser, "qutebrowserRuntimeSpec").mockReturnValue(daemon.spec);
+    const admission = vi.spyOn(nativeBrowser, "withQutebrowserAdmission").mockImplementation(async (_spec, caller, run) => {
+      expect(caller).toBe(current); caller(); const guard = () => caller(); guards.push(guard);
+      const result = await run(guard); guard(); return result;
+    });
+    try {
+      await value.agentRpc("unit-session", marker(), "tools/call", { name: "agent_browser_open", arguments: { url: "https://fixture.test" } }, current);
+      expect(daemon.calls()).toEqual(["agent_browser_open", "agent_browser_snapshot"]);
+      expect(admission).toHaveBeenCalledTimes(2); expect(guards).toHaveLength(2);
+      expect(current.mock.calls.length).toBeGreaterThan(4);
+    } finally { await value.closeAll(); daemon.cleanup(); }
+  });
+
+  it.each(["MCP", "relay"])("passes the raw %s transport error through admission before converting it to an uncertain tool result", async channel => {
+    const daemon = daemonSpec(), relay = vi.fn(async () => { throw new TransportError("unit relay response lost"); });
+    const value = runtime({ requestTimeoutMs: 200, callBudgetMs: 2000, followUpReserveMs: 0, relayCommand: relay });
+    vi.spyOn(nativeBrowser, "qutebrowserRuntimeSpec").mockReturnValue(daemon.spec);
+    let failure: unknown;
+    const admission = vi.spyOn(nativeBrowser, "withQutebrowserAdmission").mockImplementation(async (_spec, current, run) => {
+      current(); try { const result = await run(current); current(); return result; } catch (error) { failure = error; throw error; }
+    });
+    try {
+      const params = { name: channel === "MCP" ? "hang" : BROWSER_HOVER_TOOL, arguments: { selector: "button" } };
+      await expect(value.agentRpc("unit-session", marker(), "tools/call", params, () => {})).resolves.toMatchObject({ isError: true });
+      expect(failure).toBeInstanceOf(TransportError); expect(value.interrupted("unit-session")).toBe(true);
+      if (channel === "MCP") expect(existsSync(daemon.busy)).toBe(true);
+      const dispatched = admission.mock.calls.length;
+      await expect(value.agentRpc("unit-session", marker(), "tools/call", params, () => {})).resolves.toMatchObject({ isError: true });
+      expect(admission).toHaveBeenCalledTimes(dispatched);
+      if (channel === "MCP") expect(daemon.calls()).toEqual(["hang"]);
+      else expect(relay).toHaveBeenCalledOnce();
+    } finally { await value.closeAll(); daemon.cleanup(); }
   });
 });

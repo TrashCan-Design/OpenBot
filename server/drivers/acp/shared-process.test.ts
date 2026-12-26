@@ -90,6 +90,16 @@ afterEach(async () => {
 });
 
 describe("ACP threads sharing one agent process", () => {
+  it("isolates concurrent threads in one folder and never lends its MCP registration to another thread", async () => {
+    const f = await fixture();
+    const cwd = join(f.scratch, "same-folder"); mkdirSync(cwd, { recursive: true });
+    const [a, b] = await Promise.all([f.run("thread-a", { cwd }), f.run("thread-b", { cwd })]);
+    expect(a.done).toMatchObject({ ok: true }); expect(b.done).toMatchObject({ ok: true });
+    expect(f.spawned).toHaveLength(2);
+    await f.run("thread-a", { cwd }); expect(f.spawned).toHaveLength(2);
+    await f.run("thread-c", { cwd }); expect(f.spawned).toHaveLength(3);
+  });
+
   it("runs threads with the same spawn contract as separate sessions of one process, each on its own thread", async () => {
     const f = await fixture();
     const [a, b] = await Promise.all([f.run("thread-a"), f.run("thread-b")]);
@@ -166,6 +176,28 @@ describe("ACP threads sharing one agent process", () => {
     } finally {
       if (previous === undefined) delete process.env.OMB_ACP_SHARED_RECYCLE_MS;
       else process.env.OMB_ACP_SHARED_RECYCLE_MS = previous;
+    }
+  });
+
+  it("prefers OPENBOT_ACP_SHARED_RECYCLE_MS over legacy OMB_ACP_SHARED_RECYCLE_MS", async () => {
+    const previousOpenBot = process.env.OPENBOT_ACP_SHARED_RECYCLE_MS;
+    const previousLegacy = process.env.OMB_ACP_SHARED_RECYCLE_MS;
+    process.env.OPENBOT_ACP_SHARED_RECYCLE_MS = "200";
+    process.env.OMB_ACP_SHARED_RECYCLE_MS = "60000";
+    try {
+      const f = await fixture();
+      await f.run("thread-a");
+      await f.run("thread-b");
+      const [first] = f.spawned;
+      expect((await f.run("thread-a", { sessionReset: true })).done).toMatchObject({ ok: true });
+      await exited(first!);
+      expect((await f.run("thread-b")).done).toMatchObject({ ok: true });
+      expect(f.spawned).toHaveLength(2);
+    } finally {
+      if (previousOpenBot === undefined) delete process.env.OPENBOT_ACP_SHARED_RECYCLE_MS;
+      else process.env.OPENBOT_ACP_SHARED_RECYCLE_MS = previousOpenBot;
+      if (previousLegacy === undefined) delete process.env.OMB_ACP_SHARED_RECYCLE_MS;
+      else process.env.OMB_ACP_SHARED_RECYCLE_MS = previousLegacy;
     }
   });
 

@@ -1,14 +1,14 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 import { removeTempDir } from "../testing/cleanup.ts";
 import { forbiddenCommand } from "./cdp/testing/real-chrome.ts";
 import { BROWSER_CONTROL_REFUSAL } from "./control.ts";
 import { REDDIT_REFUSAL } from "./egress/reddit.ts";
 import { BrowserService, type BrowserServiceOptions } from "./service.ts";
-import type { Backend } from "./backends.ts";
+import type { Backend, OpenedBrowser } from "./backends.ts";
 import { FakeBackend, FakeChrome, type FakeDocument, type FakePage } from "./testing/fake-chrome.ts";
 import { TOOL_LIST } from "./tools.ts";
 
@@ -66,7 +66,7 @@ function setup(options: Partial<BrowserServiceOptions> = {}, startUrls?: string[
 }
 
 describe("the bots' browser tools", () => {
-  it("advertises 21 tools and restart_browser, with OpenMausBot's names and no launch settings", async () => {
+  it("advertises 21 tools and restart_browser, with OpenBot's names and no launch settings", async () => {
     const { service, target } = setup();
     const listed = await service.agentRpc(target, "tools/list", {}) as { tools: Array<{ name: string; inputSchema: { properties?: Record<string, unknown> } }> };
     expect(listed.tools.map((tool) => tool.name)).toEqual(TOOL_LIST.map((tool) => tool.name));
@@ -360,6 +360,32 @@ describe("a call the browser never answers", () => {
 });
 
 describe("browsers on one computer", () => {
+  it("retains an uncertain launch when stop races startup and the opened browser cannot close", async () => {
+    let real!: FakeBackend, opened!: OpenedBrowser, release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const backend: Backend = { kind: "local", get caps() { return real.caps; }, open: async request => {
+      opened = await real.open(request);
+      const close = opened.close.bind(opened);
+      opened.close = vi.fn(close).mockRejectedValueOnce(new Error("fixture launch close uncertain"));
+      await gate; return opened;
+    } };
+    const confirmed = vi.fn(), onClosing = vi.fn(() => confirmed);
+    const fixture = setup({ backend: () => backend, onClosing }); real = fixture.backend;
+    const profile = fixture.service.profile(fixture.target);
+    const starting = fixture.service.running(profile), failedStart = expect(starting).rejects.toThrow("launch close uncertain");
+    await vi.waitFor(() => expect(opened).toBeDefined());
+    const closing = fixture.service.close(fixture.target.session), failedClose = expect(closing).rejects.toThrow("launch close uncertain");
+    release(); await Promise.all([failedStart, failedClose]);
+    expect(fixture.service.busy(fixture.target)).toBe(true);
+    expect(profile.control.uncertain).toBe(true);
+    expect(profile.run?.opened).toBe(opened);
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(existsSync(profile.downloadDir)).toBe(true);
+    await fixture.service.close(fixture.target.session);
+    expect(fixture.service.busy(fixture.target)).toBe(false);
+    expect(confirmed).toHaveBeenCalledTimes(1);
+  });
+
   it("closes an unused browser, and its bot hears why on its next call", async () => {
     const { service, call, text, backend } = setup();
     await call("agent_browser_open", { url: "https://example.com/form" });
@@ -498,5 +524,13 @@ describe("browsers on one computer", () => {
     expect(existsSync(profile.downloadDir)).toBe(false);
     expect(service.profiles()).toHaveLength(0);
     expect(dataDir).toBeTruthy();
+  });
+
+  it("reports runs() as false once the underlying browser transport disconnects", async () => {
+    const { service, call, target, backend } = setup();
+    await call("agent_browser_open", { url: "https://example.com/form" });
+    expect(service.runs(target.session)).toBe(true);
+    backend.chrome.close();
+    expect(service.runs(target.session)).toBe(false);
   });
 });

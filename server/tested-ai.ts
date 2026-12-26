@@ -218,14 +218,15 @@ export function createTestedAi(deps: TestedAiDeps) {
     const key = keyOf(subject);
     const current = running.get(subject.instanceId);
     if (current?.key === key) return current.run;
-    const run = checkEngine(engine, deps.timeoutMs === undefined ? {} : { timeoutMs: deps.timeoutMs });
+    const run = checkEngine(engine, { identity: key, timeoutMs: deps.timeoutMs });
     const entry = { key, run };
     running.set(subject.instanceId, entry);
     pending++;
     void run.then(async (check) => {
-      if (running.get(subject.instanceId) === entry) running.delete(subject.instanceId);
-      record(subject.instanceId, key, check);
       try {
+        if (running.get(subject.instanceId) !== entry) return;
+        running.delete(subject.instanceId);
+        if (key === keyOf(subject)) record(subject.instanceId, key, check);
         await deps.changed();
         follow();
       } catch (error) {

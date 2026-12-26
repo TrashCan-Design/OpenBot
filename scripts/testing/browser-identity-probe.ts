@@ -38,8 +38,15 @@ const READ = `async () => ({ ua: navigator.userAgent, brands: navigator.userAgen
 const ACCEPT_CH = "Sec-CH-UA-Full-Version-List, Sec-CH-UA-Platform-Version, Sec-CH-UA-Arch, Sec-CH-UA-Model, Sec-CH-UA-Bitness";
 
 const page = (crossOrigin: string) => `<!doctype html><meta charset="utf-8"><title>identity probe</title>
-<body style="margin:0"><p>identity probe</p><iframe src="${crossOrigin}/frame" style="width:200px;height:60px;border:0"></iframe>
+<body style="margin:0"><p>identity probe</p>
 <script>
+// An iframe in the initial HTML can hold the page's load event past agent-browser 0.37's navigation deadline.
+window.addEventListener('load', () => {
+  const frame = document.createElement('iframe');
+  frame.src = '${crossOrigin}/frame';
+  frame.style.cssText = 'width:200px;height:60px;border:0';
+  document.body.appendChild(frame);
+}, { once: true });
 const read = ${READ};
 const post = (name, body) => fetch('/report/' + name, { method: 'POST', body: JSON.stringify(body) });
 function errorNameReads() {

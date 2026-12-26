@@ -10,6 +10,7 @@ export type BotUpdatePatch = Partial<
     | "notifications"
     | "cloudBackend"
     | "autoStartVps"
+    | "vpsDesktopMode"
     | "color"
     | "mascotExpression"
     | "mascotFaceColor"
@@ -76,6 +77,7 @@ interface BotPatchQueueEntry {
   inFlight: BotUpdatePatch;
   timer: ReturnType<typeof setTimeout> | null;
   running: boolean;
+  leaving: boolean;
   controller: AbortController | null;
   cancelled: boolean;
   idleWaiters: Array<(bot: BotAnnouncement | null) => void>;
@@ -99,7 +101,8 @@ export interface BotPatchQueue {
   enqueue: (botId: string, patch: BotUpdatePatch, fallback: BotAnnouncement) => void;
   flush: (botId: string) => Promise<BotAnnouncement | null>;
   /** Sends every edit still waiting out its pause now: the page is going away. */
-  flushAll: () => void;
+  flushAll: () => boolean;
+  finishSaves: () => Promise<void>;
   overlayFor: (botId: string) => BotStatePatch;
   cancel: (botId: string) => void;
   /** Undo a dispose: StrictMode's dev mount probe runs the cleanup once against the same memoized queue. */
@@ -151,10 +154,12 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
     for (const resolve of entry.idleWaiters.splice(0)) resolve(entry.fallback);
   };
 
-  const drain = async (entry: BotPatchQueueEntry, leaving = false): Promise<void> => {
+  const drain = async (entry: BotPatchQueueEntry): Promise<void> => {
     if (disposed || entry.running || entry.timer !== null || !hasFields(entry.pending)) return;
     entry.running = true;
     const patch = entry.pending;
+    const leaving = entry.leaving;
+    entry.leaving = false;
     entry.pending = {};
     entry.inFlight = patch;
     const controller = new AbortController();
@@ -213,6 +218,7 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
         inFlight: {},
         timer: null,
         running: false,
+        leaving: false,
         controller: null,
         cancelled: false,
         idleWaiters: [],
@@ -256,13 +262,22 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
       return idle;
     },
 
+    async finishSaves() {
+      while (entries.size) await Promise.all([...entries.keys()].map(id => this.flush(id)));
+    },
+
     flushAll() {
+      let needsTime = false;
       for (const entry of entries.values()) {
-        if (entry.timer === null) continue;
-        clearTimeout(entry.timer);
+        if (entry.running) needsTime = true;
+        if (!hasFields(entry.pending)) continue;
+        if (entry.timer !== null) clearTimeout(entry.timer);
         entry.timer = null;
-        void drain(entry, true);
+        entry.leaving = true;
+        if (entry.pending.approvalMode || !keepaliveFits(JSON.stringify(entry.pending))) needsTime = true;
+        void drain(entry);
       }
+      return needsTime;
     },
 
     overlayFor(botId) {
@@ -301,11 +316,25 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
 export const keepaliveFits = (body: string) => new TextEncoder().encode(body).length < 60_000;
 
 /** Saves every edit still waiting at once (`flushAll`) when the page is left; returns the listeners' removal. */
-export function flushWhenLeaving(queue: Pick<BotPatchQueue, "flushAll">, target: Pick<Window, "addEventListener" | "removeEventListener">): () => void {
-  const leaving = () => queue.flushAll();
+export function flushWhenLeaving(queue: Pick<BotPatchQueue, "flushAll" | "finishSaves">, target: Pick<Window, "addEventListener" | "removeEventListener" | "document">): () => void {
+  let quitting = false;
+  const finishSaves = (event: Event) => {
+    const saves: unknown = (event as CustomEvent).detail;
+    if (!Array.isArray(saves)) return;
+    quitting = true;
+    saves.push(queue.finishSaves());
+  };
+  target.addEventListener("openbot:flush-bot-edits", finishSaves);
+  const leaving = (event: Event) => {
+    if (queue.flushAll() && !quitting && event.type === "beforeunload") event.preventDefault();
+  };
+  const hidden = () => { if (target.document.hidden) queue.flushAll(); };
+  target.document.addEventListener("visibilitychange", hidden);
   target.addEventListener("pagehide", leaving);
   target.addEventListener("beforeunload", leaving);
   return () => {
+    target.removeEventListener("openbot:flush-bot-edits", finishSaves);
+    target.document.removeEventListener("visibilitychange", hidden);
     target.removeEventListener("pagehide", leaving);
     target.removeEventListener("beforeunload", leaving);
   };

@@ -1,10 +1,11 @@
+import { processRunning as alive } from "../testing/cleanup.ts";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { crc32 } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { augmentedPath } from "../env-path.ts";
-import { ChatToolSessionError, mountChatTools, trimmedToolsNotice, type ChatToolSession } from "./chat-mcp-tools.ts";
+import { chatMcpEnvironment, ChatToolSessionError, mountChatTools, trimmedToolsNotice, type ChatToolSession } from "./chat-mcp-tools.ts";
 import type { ToolScope } from "../../shared/tool-scope.ts";
 import { catalogServer, CUA_DRIVER_WINDOWS_TOOLS, syntheticToolNames } from "../testing/cua-driver-tools.ts";
 import { startFakeHttpMcp } from "../testing/fake-http-mcp-server.ts";
@@ -12,24 +13,55 @@ import { whopLikeCatalog } from "../testing/whop-like-catalog.ts";
 import { wideSchema } from "../testing/oversized-tool-schema.ts";
 import { schemaBytes, toolSchemaProfile } from "../tool-schema-profile.ts";
 
-const killProbe = vi.hoisted(() => ({ override: false, stopped: false, budgets: [] as number[] }));
+const killProbe = vi.hoisted(() => ({ override: false, stopped: false, budgets: [] as number[], leafScripts: new Set<string>(), leafChildren: new WeakSet<object>() }));
 vi.mock("../procs.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../procs.ts")>();
   return {
     ...actual,
-    // Always runs the real kill for cleanup; the override only forces the verdict and records the budget.
+    spawnCli: (...args: Parameters<typeof actual.spawnCli>) => {
+      const child = actual.spawnCli(...args);
+      if (killProbe.leafScripts.has(args[0])) killProbe.leafChildren.add(child);
+      return child;
+    },
+    // Protocol fixtures marked leaf cannot spawn descendants. Production tree verification has a separate capability check.
     killCliTree: (child: Parameters<typeof actual.killCliTree>[0], budget = 5_000) => {
       killProbe.budgets.push(budget);
-      const run = actual.killCliTree(child, budget);
+      const run = killProbe.leafChildren.has(child) ? new Promise<boolean>(resolve => {
+        if (child.exitCode !== null || child.signalCode !== null) return resolve(true);
+        const timer = setTimeout(() => child.kill("SIGKILL"), 1_000);
+        const deadline = setTimeout(() => { clearTimeout(timer); resolve(false); }, 5_000);
+        child.once("close", () => { clearTimeout(timer); clearTimeout(deadline); resolve(true); });
+        child.kill("SIGTERM");
+      }) : actual.killCliTree(child, budget);
       return killProbe.override ? run.then(() => killProbe.stopped) : run;
     },
   };
 });
 
+const treeCleanupSupported = await (async () => {
+  const { spawnCli, killCliTree } = await import("../procs.ts");
+  const probe = spawnCli(process.execPath, ["-e", "process.exit(0)"], { stdio: ["pipe", "pipe", "pipe"] });
+  await new Promise(resolve => probe.once("close", resolve));
+  return killCliTree(probe, 100);
+})();
+
 const dirs: string[] = [];
 const sessions: ChatToolSession[] = [];
 const controllers: AbortController[] = [];
 const schema = { type: "object", properties: { value: { type: "string" } }, required: ["value"], additionalProperties: false };
+
+describe("configured MCP environment", () => {
+  it("keeps an npm cache that works and preserves an explicit override", () => {
+    const cache = mkdtempSync(join(tmpdir(), "openbot-npm-cache-"));
+    try {
+      const inherited = { npm_config_cache: cache, PATH: "/bin" };
+      expect(chatMcpEnvironment({}, inherited).npm_config_cache).toBe(cache);
+      expect(chatMcpEnvironment({ npm_config_cache: "/tmp/custom-npm-cache" }, inherited).npm_config_cache).toBe("/tmp/custom-npm-cache");
+    } finally {
+      rmSync(cache, { recursive: true, force: true });
+    }
+  });
+});
 
 function fixture(body = "", toolSchema: Record<string, unknown> = schema) {
   const dir = mkdtempSync(join(tmpdir(), "omb-chat-mcp-"));
@@ -62,6 +94,7 @@ function fixture(body = "", toolSchema: Record<string, unknown> = schema) {
     });
   `);
   chmodSync(script, 0o755);
+  if (!body.includes("spawn(")) killProbe.leafScripts.add(script);
   const controller = new AbortController();
   controllers.push(controller);
   const server: { command: string; args: string[]; env: Record<string, string> } = { command: script, args: [], env: { RECEIPT: receipt } };
@@ -88,10 +121,6 @@ async function expectSkipped(f: ReturnType<typeof fixture>, reason: RegExp) {
   } finally { warn.mockRestore(); }
 }
 
-function alive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch { return false; }
-}
-
 afterEach(async () => {
   vi.unstubAllEnvs();
   for (const controller of controllers.splice(0)) controller.abort();
@@ -112,8 +141,41 @@ describe("Chat MCP session", () => {
     const session = await mountChatTools({ data: f.server }, f.controller.signal, false, scope);
     sessions.push(session);
     expect(session.definitions).toEqual([{ type: "function", function: { name: "data_write", description: "Fixture write", parameters: schema } }]);
+    expect(f.read().calls.find((call) => call.method === "initialize")).toMatchObject({ params: { clientInfo: { name: "openbot-chat", version: "1" } } });
     await expect(session.execute("data_write", { value: "query receipt" }, f.controller.signal)).resolves.toEqual({ text: "recorded:query receipt", ok: true });
     expect(f.read().calls.at(-1)).toMatchObject({ method: "tools/call", params: { name: "write", arguments: { value: "query receipt" } } });
+  });
+
+  it.each(["data", "highlevel", "device"] as const)("defers large %s catalogs with the original grants, selection and validation", async server => {
+    const f = fixture(`if (message.method === "tools/list") {
+      reply(message, { tools: [
+        {name:"write",description:"description ".repeat(450),inputSchema:schema},
+        {name:"hidden",inputSchema:schema}
+      ] }); return;
+    }`);
+    const signal = f.controller.signal;
+    const session = await mountChatTools({ [server]: f.server }, signal, false, { allow: [`mcp:${server}:write`] });
+    sessions.push(session);
+    expect(session.definitions.map(d => d.function.name)).toEqual(["search_tools", "describe_tool", "call_tool"].map(name => `${server}_${name}`));
+    const call = `${server}_call_tool`;
+    const input = { name: "write", arguments: { value: "receipt" } };
+    expect(session.view(call, input)).toMatchObject({ ask: true, permissionTool: `mcp__${server}__write`, input: input.arguments });
+    await expect(session.execute(call, { ...input, name: "hidden" }, signal)).rejects.toThrow("selection excludes");
+    expect((await session.execute(call, { name: "write", arguments: { value: 2 } }, signal)).text).toContain("Nothing was run");
+    expect(f.read().calls.filter(c => c.method === "tools/call")).toHaveLength(0);
+    await expect(session.execute(call, input, signal)).resolves.toMatchObject({ ok: true, text: "recorded:receipt" });
+    expect(f.read().calls.at(-1)).toMatchObject({ method: "tools/call", params: input });
+  });
+
+  it.each(["browser", "localComputer"] as const)("fits verbose %s descriptions without losing validation or required fields", async server => {
+    const f = fixture(`if (message.method === "tools/list") {
+      reply(message, {tools:[{name:"click", description:"abc ".repeat(5000), inputSchema:schema}]}); return;
+    }`);
+    const session = await mountChatTools({ [server]: f.server }, f.controller.signal, true);
+    sessions.push(session);
+    expect(Buffer.byteLength(JSON.stringify(session.definitions))).toBeLessThanOrEqual(16_000);
+    expect(session.definitions[0]?.function.parameters.required).toEqual(["value"]);
+    expect(() => session.validate(session.definitions[0]!.function.name, { value: 42 })).toThrow();
   });
 
   it("does not start Data when the owner's tool selection excludes it", async () => {
@@ -193,6 +255,14 @@ describe("Chat MCP session", () => {
     expect(calls).toEqual([dropped ? {} : { url: " " }, { url: "https://example.com" }]);
   });
 
+  it("keeps fresh observations and browser tools while hiding redundant desktop enumeration on web lookups", async () => {
+    const computer = fixture(`if (message.method === "tools/list") { reply(message, {tools:["list_apps","list_windows","get_desktop_state","get_window_state"].map(name => ({name,inputSchema:schema}))}); continue; }`);
+    const browser = fixture(`if (message.method === "tools/list") { reply(message, {tools:[{name:"agent_browser_read",inputSchema:schema}]}); continue; }`);
+    const session = await mountChatTools({ localComputer: computer.server, browser: browser.server }, computer.controller.signal, true, undefined, undefined, undefined, true);
+    sessions.push(session);
+    expect(session.definitions.map(tool => tool.function.name)).toEqual(["computer_get_desktop_state", "computer_get_window_state", "browser_agent_browser_read"]);
+  });
+
   it("shows a model behind Moonshot each schema fitted to its limit, and still checks calls against the full one", async () => {
     const full = wideSchema(110);
     const f = fixture("", full);
@@ -204,7 +274,7 @@ describe("Chat MCP session", () => {
       sessions.push(session);
       const [definition] = session.definitions;
       expect(schemaBytes(definition!.function.parameters)).toBeLessThanOrEqual(12_000);
-      expect(definition!.function.description).toContain("OpenMausBot shortened this tool's parameters to fit Kimi's size limit");
+      expect(definition!.function.description).toContain("OpenBot shortened this tool's parameters to fit Kimi's size limit");
       expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^chat-mcp: audit: kept only the top-level fields of tool "write"'s parameters/));
       expect(() => session.validate("audit_write", { field_000: { label: 5 } })).toThrow("input schema");
       expect(() => session.validate("audit_write", { field_000: { label: "five" } })).not.toThrow();
@@ -269,7 +339,7 @@ describe("Chat MCP session", () => {
 
   it.each([
     ["repeated cursor", `reply(message, {tools:[],nextCursor:"same"});`],
-    ["too many tools", `reply(message, {tools:Array.from({length:129},(_,i)=>({name:"tool"+i,inputSchema:schema}))});`],
+    ["too many tools for discovery", `reply(message, {tools:Array.from({length:2049},(_,i)=>({name:"tool"+i,inputSchema:schema}))});`],
     ["duplicate tool", `reply(message, {tools:[{name:"same",inputSchema:schema},{name:"same",inputSchema:schema}]});`],
     ["invalid RPC", `process.stdout.write('{"result":1}\\n');`],
     ["oversized incomplete frame", `process.stdout.write("x".repeat(2*1024*1024+1));`],
@@ -401,7 +471,7 @@ describe("Chat MCP session", () => {
     expect(result.text).not.toContain("�");
   });
 
-  it.each(["initialize", "tools/list", "tools/call"])("cancels %s and awaits its owned process tree", async (method) => {
+  it.skipIf(!treeCleanupSupported).each(["initialize", "tools/list", "tools/call"])("cancels %s and awaits its owned process tree", async (method) => {
     const f = fixture(`if (message.method === ${JSON.stringify(method)}) {
       const helper = spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:"ignore"});
       helper.on("spawn",()=>writeFileSync(receipt,JSON.stringify({pid:process.pid,helper:helper.pid,calls})));
@@ -440,6 +510,14 @@ describe("Chat MCP shutdown verdict", () => {
       await expect(session.close()).resolves.toBeUndefined();
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("chat-mcp:"));
     } finally { warn.mockRestore(); }
+  });
+
+  it("retains uncertainty after a broken transport has rejected and cleared its pending calls", async () => {
+    const f = fixture(`if (message.method === "tools/call") { process.stdout.write("broken\\n"); continue; }`);
+    const session = await mountChatTools({ custom: { audit: f.server } }, f.controller.signal);
+    killProbe.override = true; killProbe.stopped = false;
+    await expect(session.execute("audit_write", { value: "sent" }, f.controller.signal)).rejects.toBeInstanceOf(ChatToolSessionError);
+    await expect(session.close()).rejects.toThrow("shutdown could not be confirmed");
   });
 
   it("an unconfirmed shutdown still fails close when a call was in flight", async () => {
@@ -493,7 +571,7 @@ describe("Chat MCP shutdown verdict", () => {
 const grantFor = (server: string, tool: string) => expect.stringMatching(new RegExp(`^\\["${server}","[0-9a-f]{64}","${tool}"\\]$`));
 
 describe("Chat MCP approvals by server", () => {
-  it("asks nothing for OpenMausBot's agents server, and grants no session-wide allow on the person's computer", async () => {
+  it("asks nothing for OpenBot's agents server, and grants no session-wide allow on the person's computer", async () => {
     const agents = fixture(); const audit = fixture(); const computer = fixture();
     const session = await mountChatTools({
       agents: agents.server, custom: { audit: audit.server },
@@ -502,8 +580,8 @@ describe("Chat MCP approvals by server", () => {
     sessions.push(session);
     expect(session.definitions.map((tool) => tool.function.name).sort()).toEqual(["agents_write", "audit_write", "computer_write"]);
     expect(session.view("agents_write", { value: "x" })).toEqual({ title: "agents_write", input: { value: "x" }, ask: false });
-    expect(session.view("audit_write", { value: "x" })).toEqual({ title: "audit_write", input: { value: "x" }, ask: true, grant: grantFor("audit", "write") });
-    expect(session.view("computer_write", { value: "x" })).toEqual({ title: "computer_write", input: { value: "x" }, ask: true });
+    expect(session.view("audit_write", { value: "x" })).toEqual({ title: "audit_write", permissionTool: "mcp__audit__write", input: { value: "x" }, ask: true, grant: grantFor("audit", "write") });
+    expect(session.view("computer_write", { value: "x" })).toEqual({ title: "computer_write", permissionTool: "mcp__computer__write", input: { value: "x" }, ask: true });
   });
 
   it("ties an allow to the server as launched: the same server keeps it, a changed one under the same name does not", async () => {
@@ -542,6 +620,23 @@ describe("Chat MCP tool directory", () => {
     } catch (error) { await remote.close(); throw error; }
   }
 
+  it("searches a large command catalog, retaining the original validation, grant and selection", async () => {
+    const f = fixture(`if(message.method === "tools/list"){
+      reply(message,{tools:Array.from({length:160},(_, i)=>({name:"op_"+i, inputSchema:schema}))}); continue;
+    }`);
+    const session = await f.mount(false, false, { deny: ["mcp:audit:op_72"] });
+    expect(session.definitions.map(d => d.function.name)).toEqual(["audit_search_tools", "audit_describe_tool", "audit_call_tool"]);
+    const run = (name: string, args: Record<string, unknown>) => session.execute("audit_" + name, args, f.controller.signal);
+    expect((await run("search_tools", { query: "op_121" })).text).toContain("op_121");
+    expect((await run("describe_tool", { name: "op_121" })).text).toContain("value");
+    const input = { name: "op_121", arguments: { value: "receipt" } };
+    expect(session.view("audit_call_tool", input)).toMatchObject({ ask: true, permissionTool: "mcp__audit__op_121", input: input.arguments });
+    await expect(run("call_tool", { ...input, name: "op_72" })).rejects.toThrow("excludes");
+    expect((await run("call_tool", { ...input, arguments: { value: 1 } })).text).toContain("original input schema");
+    expect((await run("call_tool", input)).text).toContain("recorded:receipt");
+    expect(f.read().calls.filter(c => c.method === "tools/call").map(c => c.params)).toEqual([input]);
+  });
+
   it("searches a 300-tool URL server instead of refusing it at the 128-tool limit", async () => {
     const { remote, controller, session } = await mountWhop();
     try {
@@ -550,7 +645,7 @@ describe("Chat MCP tool directory", () => {
       expect(JSON.parse(search.text).matches[0].name).toBe("payments_list");
       expect(session.view("whop_search_tools", { query: "list payments" })).toEqual({ title: "whop_search_tools", input: { query: "list payments" }, ask: false });
       const args = { name: "payments_list", arguments: { company_id: "biz_1" } };
-      expect(session.view("whop_call_tool", args)).toEqual({ title: "whop_payments_list", input: { company_id: "biz_1" }, ask: true, grant: grantFor("whop", "payments_list") });
+      expect(session.view("whop_call_tool", args)).toEqual({ title: "whop_payments_list", permissionTool: "mcp__whop__payments_list", input: { company_id: "biz_1" }, ask: true, grant: grantFor("whop", "payments_list") });
       await expect(session.execute("whop_call_tool", args, controller.signal)).resolves.toMatchObject({ ok: true, text: "remote execution recorded" });
       expect(remote.calls).toEqual([{ name: "payments_list", arguments: { company_id: "biz_1" } }]);
       const nameless = await session.execute("whop_call_tool", { arguments: {} }, controller.signal);
@@ -587,7 +682,7 @@ describe("Chat MCP tool directory", () => {
       const session = await mountChatTools({ custom: { whop: { type: "http", url: remote.url, headers: {} } } }, controller.signal);
       sessions.push(session);
       expect(session.definitions.map((tool) => tool.function.name)).toEqual(whopLikeCatalog(5).map((tool) => `whop_${tool.name.replace("-", "_")}`));
-      expect(session.view("whop_payments_list", { company_id: "biz_1" })).toEqual({ title: "whop_payments_list", input: { company_id: "biz_1" }, ask: true, grant: grantFor("whop", "payments_list") });
+      expect(session.view("whop_payments_list", { company_id: "biz_1" })).toEqual({ title: "whop_payments_list", permissionTool: "mcp__whop__payments_list", input: { company_id: "biz_1" }, ask: true, grant: grantFor("whop", "payments_list") });
     } finally { await remote.close(); }
   });
 });
@@ -634,23 +729,22 @@ describe("Chat MCP tool limit", () => {
     expect(names).not.toContain("computer_install_ffmpeg");
   });
 
-  it("caps built-ins that still overflow instead of failing the turn, keeping the agents server whole and saying what was left out", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const { session, names } = await mount(windowsTurn(51, {
-        composio: catalog(syntheticToolNames("router", 14)),
-        highlevel: catalog(syntheticToolNames("crm", 20)),
-        device: catalog(syntheticToolNames("phone", 23)),
-      }));
-      expect(names).toHaveLength(127);
-      expect(names).toEqual(expect.arrayContaining(syntheticToolNames("agents_agent", 51)));
-      expect(names).toEqual(expect.arrayContaining(CORE_COMPUTER.map((tool) => `computer_${tool}`)));
-      expect(names.filter((name) => name.startsWith("data_"))).toEqual(["data_table_1", "data_table_2"]);
-      expect(session.skipped).toEqual([]);
-      expect(session.trimmed).toEqual([{ server: "data", listed: 2, of: 5 }, { server: "highlevel", listed: 0, of: 20 }, { server: "device", listed: 0, of: 23 }]);
-      expect(trimmedToolsNotice(session.trimmed)).toBe(`"data" listed 2 of 5 tools, "highlevel" listed 0 of 20 tools, "device" listed 0 of 23 tools to fit the model's 128-tool limit; the rest are left out of this turn.`);
-      expect(trimmedToolsNotice([])).toBeUndefined();
-    } finally { warn.mockRestore(); }
+  it("keeps oversized built-ins reachable without crowding out the agents or computer", async () => {
+    const { session, names } = await mount(windowsTurn(51, {
+      composio: catalog(syntheticToolNames("router", 14)),
+      highlevel: catalog(syntheticToolNames("crm", 20)),
+      device: catalog(syntheticToolNames("phone", 23)),
+    }));
+    expect(names.length + 1).toBeLessThanOrEqual(128);
+    expect(names).toEqual(expect.arrayContaining(syntheticToolNames("agents_agent", 51)));
+    expect(names).toEqual(expect.arrayContaining(CORE_COMPUTER.map((tool) => `computer_${tool}`)));
+    expect(names).toEqual(expect.arrayContaining(syntheticToolNames("data_table", 5)));
+    for (const prefix of ["composio", "highlevel", "device"]) {
+      expect(names.filter(name => name.startsWith(prefix + "_"))).toEqual(["search_tools", "describe_tool", "call_tool"].map(name => prefix + "_" + name));
+    }
+    expect(session.skipped).toEqual([]);
+    expect(session.trimmed).toEqual([]);
+    expect(trimmedToolsNotice([])).toBeUndefined();
   });
 
   it("gives the agents server its whole list before a computer mounted ahead of it", async () => {
@@ -662,15 +756,34 @@ describe("Chat MCP tool limit", () => {
     } finally { warn.mockRestore(); }
   });
 
-  it("still skips a configured server that does not fit beside the built-ins, leaving room for ask_user", async () => {
+  it("keeps team and personal app actions separate when both catalogs need directories", async () => {
+    const { session, names } = await mount(windowsTurn(51, {
+      composio: catalog(syntheticToolNames("router", 14)),
+      composioOwn: catalog(syntheticToolNames("router", 14)),
+      highlevel: catalog(syntheticToolNames("crm", 20)),
+      device: catalog(syntheticToolNames("phone", 23)),
+    }));
+    expect(names.length + 1).toBeLessThanOrEqual(128);
+    for (const server of ["composio", "own_apps"]) {
+      const call = `${server}_call_tool`;
+      expect(names).toContain(call);
+      expect(session.view(call, { name: "router_14", arguments: {} })).toMatchObject({
+        ask: true, permissionTool: `mcp__${server}__router_14`, input: {},
+      });
+    }
+    expect(session.trimmed).toEqual([]);
+  });
+
+  it("searches a configured server that does not fit beside the built-ins, leaving room for ask_user", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const fits = await mount(windowsTurn(42, { custom: { notes: catalog(syntheticToolNames("note", 13)) } }));
       expect(fits.names).toHaveLength(127);
       expect(fits.session.skipped).toEqual([]);
       const over = await mount(windowsTurn(42, { custom: { notes: catalog(syntheticToolNames("note", 14)) } }));
-      expect(over.names).toHaveLength(114);
-      expect(over.session.skipped).toEqual([{ server: "notes", reason: "MCP tool count exceeds the 128-tool limit" }]);
+      expect(over.names).toHaveLength(117);
+      expect(over.names.slice(-3)).toEqual(["notes_search_tools", "notes_describe_tool", "notes_call_tool"]);
+      expect(over.session.skipped).toEqual([]);
       expect(over.session.trimmed).toEqual([]);
     } finally { warn.mockRestore(); }
   });
@@ -803,6 +916,15 @@ describe("Chat MCP schema validation", () => {
     const session = await f.mount();
     expect(() => session.validate("audit_write", {value:[1]})).toThrow("input schema");
     expect(() => session.validate("audit_write", {value:[2]})).not.toThrow();
+  });
+
+  it("keeps valid tools when a neighbor has an unsupported schema", async () => {
+    const f = fixture(`if (message.method === "tools/list") { reply(message, { tools: [{ name: "broken", inputSchema: { type: "object", unsupportedConstraint: true } }, { name: "write", inputSchema: schema }] }); continue; }`);
+    const session = await f.mount();
+    expect(session.definitions.map(tool => tool.function.name)).toEqual(["audit_write"]);
+    expect(session.skipped).toEqual([{ server: "audit", reason: expect.stringContaining("schema could not be validated") }]);
+    expect(() => session.validate("audit_write", { value: 42 })).toThrow("input schema");
+    expect(() => session.validate("audit_write", { value: "ok" })).not.toThrow();
   });
 
   it("accepts GitHub MCP's x-mcp-header annotation and still enforces the schema", async () => {

@@ -59,7 +59,7 @@ it("takes cron through the real routine tools, applying the bot's own routine at
     const current = async () => (await api("GET", "/api/routines")).routines.find((routine: any) => routine.id === routineId);
     expect(await current()).toMatchObject({ schedule, enabled: true, runOn: "maus", overlap: "queue", runOnStartup: true });
     expect(create.subtitle).toContain("Queue one scheduled run");
-    expect(create.subtitle).toContain("On startup: Also runs once each time OpenMausBot starts");
+    expect(create.subtitle).toContain("On startup: Also runs once each time OpenBot starts");
     expect((await current()).nextRunAt).toBe(nextCronRuns(schedule, create.routineRequest.createdAt, 1)[0]);
 
     const cardCount = (await messages()).filter(message => message.card?.routineRequest).length;
@@ -101,8 +101,7 @@ it("takes cron through the real routine tools, applying the bot's own routine at
       name: "Explicit Boat", instructions: "Run on the Boat-hosted agent.", schedule, run_on: "box",
     }, "Try the separate Boat runner without a Boat account.", true);
     const boatResponse = providerEvidence().at(-1).evidence.find((entry: any) => entry.step?.tool === "create_trigger").response;
-    expect(boatResponse.result.content[0].text).toContain('run_on="maus"');
-    expect(boatResponse.result.content[0].text).toContain("self-hosted VPS");
+    expect(boatResponse.result.content[0].text).toContain("Boat is unavailable in OpenBot. Use the bot's configured computer with run_on=maus.");
     const before = await current();
     for (const invalid of [
       { type: "cron", expression: "0 9 1 * *" },

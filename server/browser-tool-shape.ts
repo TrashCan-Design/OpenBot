@@ -10,8 +10,12 @@ export const HARNESS_OWNED_BROWSER_PARAMS: ReadonlySet<string> = new Set([
   "restore", "restoreCheckFn", "restoreCheckText", "restoreCheckUrl", "restoreSave", "screenshotDir", "session", "timeoutMs", "webgpu", "webmcp",
 ]);
 
-/** ~8k tokens: a heavy encyclopedia article's interactive snapshot (21k chars) fits; a whole product page as markdown (79k) does not. */
-export const DEFAULT_BROWSER_RESULT_BUDGET = 32_000;
+export const NAVIGATION_OBSERVATION = "Page observed after navigation. Its refs are current, so act on them without another snapshot. Check this result for redirects, sign-in requirements or page errors before reporting task success:";
+
+export const DEFAULT_BROWSER_RESULT_BUDGET = 16_000;
+export function browserResultBudget(toolName?: string, error?: unknown) {
+  return error || toolName === "agent_browser_read" || toolName === "agent_browser_get_text" ? 32_000 : DEFAULT_BROWSER_RESULT_BUDGET;
+}
 
 const BROWSER_NARROWING_HINT =
   " For a snapshot, pass selector or depth, or set compact; for one value such as a price, use agent_browser_get_text with a selector instead of reading the whole page.";
@@ -52,6 +56,48 @@ export function stripHarnessOwnedArguments(params: unknown): unknown {
   if (!isRecord(params) || !isRecord(params.arguments)) return params;
   const kept = Object.entries(params.arguments).filter(([name]) => !HARNESS_OWNED_BROWSER_PARAMS.has(name));
   return kept.length === Object.keys(params.arguments).length ? params : { ...params, arguments: Object.fromEntries(kept) };
+}
+
+export function profileBrowserArguments(params: unknown, epoch: string): unknown {
+  if (!isRecord(params) || !isRecord(params.arguments)) return params;
+  const decode = (value: unknown, key: string): unknown => {
+    if (Array.isArray(value)) return value.map(item => decode(item, key));
+    if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, decode(item, name)]));
+    if (typeof value !== "string" || !/selector|^ref$|^element$/i.test(key)) return value;
+    const reference = /^@p([a-f0-9]+)_(e\d+)$/.exec(value);
+    if (reference?.[1] === epoch) return `@${reference[2]}`;
+    if (reference || /^@e\d+$/.test(value) || key === "ref" && /^e\d+$/.test(value)) throw new Error("This browser reference belongs to an earlier actor. Take a fresh snapshot before acting; the action did not run.");
+    return value;
+  };
+  return { ...params, arguments: decode(params.arguments, "arguments") };
+}
+
+export function profileBrowserResult(result: unknown, epoch: string): unknown {
+  const tree = (text: string) => text.split("\n").map(line => {
+    if (!/^\s*-\s+\w/.test(line)) return line;
+    let quoted = false, escaped = false, output = "";
+    for (let index = 0; index < line.length; index++) {
+      const char = line[index]!;
+      if (!quoted && char === "[") {
+        const ref = /^\[ref=(e\d+)\]/.exec(line.slice(index));
+        if (ref) { output += `[ref=@p${epoch}_${ref[1]}]`; index += ref[0].length - 1; continue; }
+      }
+      output += char;
+      if (char === '"' && !escaped) quoted = !quoted;
+      escaped = char === "\\" && !escaped;
+    }
+    return output;
+  }).join("\n");
+  const text = (value: string) => {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (isRecord(parsed) && typeof parsed.snapshot === "string") return JSON.stringify({ ...parsed, snapshot: tree(parsed.snapshot) });
+      if (isRecord(parsed) && isRecord(parsed.data) && typeof parsed.data.snapshot === "string") return JSON.stringify({ ...parsed, data: { ...parsed.data, snapshot: tree(parsed.data.snapshot) } });
+    } catch {}
+    return tree(value);
+  };
+  if (!isRecord(result) || !Array.isArray(result.content)) return result;
+  return { ...result, content: result.content.map(part => isRecord(part) && part.type === "text" && typeof part.text === "string" ? { ...part, text: text(part.text) } : part) };
 }
 
 /** agent-browser's `lifecycle` block is ~330 of a click's 420 characters; only a relaunch (pages and refs gone) is kept. */
@@ -147,7 +193,7 @@ export function describePageChange(before: PageState, after: PageState): string 
 
 export function shapeBrowserToolResult(result: unknown, options: { toolName?: string; budget?: number } = {}): unknown {
   if (!isRecord(result) || !Array.isArray(result.content)) return result;
-  const budget = options.budget ?? DEFAULT_BROWSER_RESULT_BUDGET;
+  const budget = options.budget ?? browserResultBudget(options.toolName, result.isError);
   let textParts = 0;
   const content = (result.content as unknown[]).map((part) => {
     if (!isRecord(part) || part.type !== "text" || typeof part.text !== "string") return part;
@@ -168,4 +214,15 @@ export function scrubBrowserResult(result: unknown, scrub: (text: string) => str
   const binary = record.type === "image" || record.type === "audio";
   return Object.fromEntries(Object.entries(record).map(([key, value]) =>
     [key, (binary && key === "data") || key === "blob" ? value : scrubBrowserResult(value, scrub, depth + 1)]));
+}
+
+export function resultChars(result: unknown): number {
+  const content = (result as { content?: unknown } | null)?.content;
+  if (!Array.isArray(content)) return 0;
+  let chars = 0;
+  for (const item of content) {
+    const text = (item as { text?: unknown } | null)?.text;
+    if (typeof text === "string") chars += text.length;
+  }
+  return chars;
 }

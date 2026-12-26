@@ -31,10 +31,18 @@ afterEach(() => {
   vi.restoreAllMocks();
   globalThis.fetch = ORIGINAL_FETCH;
   delete process.env.OPENMAUSBOT_TOKEN;
+  delete process.env.OPENBOT_TOKEN;
   delete process.env.ALLOW_INSECURE_HTTP;
 });
 
 describe("MCP JSON-RPC protocol", () => {
+  it("accepts both server health identities without accepting unrelated apps", async () => {
+    for (const app of ["openbot", "openmausbot"]) {
+      await expect(handleToolCall("get_system_health", {}, async () => ({ app, static: true }))).resolves.toMatchObject({ app, packaged: true });
+    }
+    await expect(handleToolCall("get_system_health", {}, async () => ({ app: "other" }))).rejects.toThrow("not an OpenBot server");
+  });
+
   it("negotiates supported and newer protocol versions", async () => {
     const supported = JSON.parse((await processMcpMessage(JSON.stringify({
       jsonrpc: "2.0",
@@ -315,16 +323,16 @@ describe("MCP tool execution", () => {
 
     await expect(handleToolCall("update_bot_profile", {
       bot_id: "bot-1", name: "Mira",
-    }, fetcher)).rejects.toThrow("OpenMausBot did not return the updated bot");
+    }, fetcher)).rejects.toThrow("OpenBot did not return the updated bot");
     await expect(handleToolCall("update_channel", {
       channel_id: "channel-1", name: "Launch",
-    }, fetcher)).rejects.toThrow("OpenMausBot did not return the updated channel");
+    }, fetcher)).rejects.toThrow("OpenBot did not return the updated channel");
     await expect(handleToolCall("create_task", {
       target_type: "bot", target_id: "bot-1", title: "Fresh",
-    }, fetcher)).rejects.toThrow("OpenMausBot did not return the created task");
+    }, fetcher)).rejects.toThrow("OpenBot did not return the created task");
     await expect(handleToolCall("rename_task", {
       target_type: "bot", target_id: "bot-1", task_id: "task-1", title: "Renamed",
-    }, fetcher)).rejects.toThrow("OpenMausBot did not return the renamed task");
+    }, fetcher)).rejects.toThrow("OpenBot did not return the renamed task");
   });
 
   it("searches with encoded, bounded parameters", async () => {
@@ -665,7 +673,7 @@ describe("waiting on a conversation's job", () => {
     await expect(handleToolCall("wait_for_conversation", { target_type: "bot", target_id: "bot-1" }, answering("not found")))
       .rejects.toThrow("cannot report a conversation's job");
     await expect(handleToolCall("wait_for_conversation", { target_type: "bot", target_id: "bot-1" }, answering('{"error":"no such conversation"}')))
-      .rejects.toThrow('OpenMausBot API error (404): {"error":"no such conversation"}');
+      .rejects.toThrow('OpenBot API error (404): {"error":"no such conversation"}');
   });
 
   it("sends with the caller's send id, returns the receipt, and refuses a malformed id before sending", async () => {
@@ -700,12 +708,25 @@ describe("connection security and discovery", () => {
   });
 
   it("skips a foreign process and discovers the real fallback port", async () => {
-    globalThis.fetch = vi.fn(async (url: any) => {
-      if (String(url).includes(":8799")) return jsonResponse({ app: "not-openmausbot" });
-      if (String(url).includes(":18799")) return jsonResponse({ app: "openmausbot" });
-      throw new Error("unexpected port");
-    }) as any;
-    await expect(probeBaseUrls(["http://127.0.0.1:8799", "http://127.0.0.1:18799"])).resolves.toBe("http://127.0.0.1:18799");
+    for (const app of ["openbot", "openmausbot"]) {
+      globalThis.fetch = vi.fn(async (url: any) => {
+        if (String(url).includes(":8799")) return jsonResponse({ app: "not-openmausbot" });
+        if (String(url).includes(":18799")) return jsonResponse({ app });
+        throw new Error("unexpected port");
+      }) as any;
+      await expect(probeBaseUrls(["http://127.0.0.1:8799", "http://127.0.0.1:18799"])).resolves.toBe("http://127.0.0.1:18799");
+    }
+  });
+
+  it("prefers the primary bearer and never revives a legacy bearer when it is explicitly empty", async () => {
+    process.env.OPENMAUSBOT_TOKEN = "legacy-token";
+    globalThis.fetch = vi.fn(async () => jsonResponse({ ok: true })) as any;
+    for (const [primary, expected] of [["primary-token", "Bearer primary-token"], ["", null]]) {
+      process.env.OPENBOT_TOKEN = primary!;
+      await request("/api/health", {}, "https://fixture.example");
+      const options = (globalThis.fetch as any).mock.calls.at(-1)[1];
+      expect(new Headers(options.headers).get("Authorization")).toBe(expected);
+    }
   });
 
   it("rejects successful non-JSON responses and sends an optional bearer token", async () => {

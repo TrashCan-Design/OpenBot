@@ -66,6 +66,25 @@ it("retains delivery identities after run-history pruning, with a seven-day retr
   expect(reloaded.enqueueWebhook(input).id).not.toBe(first.id);
 });
 
+it("retains an unacknowledged wait delivery through pruning until the wait is durably removed", () => {
+  const h = harness();
+  const event = { ...input, webhookId: "wait:delivery", eventSource: "wait" as const };
+  const first = h.manager.enqueueWebhook(event);
+  const disk = JSON.parse(readFileSync(h.options.file, "utf8"));
+  disk.runs = [];
+  writeFileSync(h.options.file, JSON.stringify(disk));
+  h.advance(week + 1);
+  let pending = true;
+  const options = { ...h.options, waitDeliveryPending: (id: string) => pending && id === "delivery" };
+  const reloaded = new RoutineManager(options);
+  reloaded.enqueueWebhook(input);
+  const again = new RoutineManager(options);
+  expect(again.enqueueWebhook(event)).toEqual({ id: first.id });
+  expect(again.listRuns()).toHaveLength(1);
+  pending = false;
+  expect(again.webhookRunReceipt(event.webhookId, event.deliveryId)).toBeNull();
+});
+
 it("never duplicates unfinished work after the retry window expires", () => {
   const h = harness();
   const first = h.manager.enqueueWebhook(input);

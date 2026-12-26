@@ -27,6 +27,9 @@ const screenshot = frame("Cloud screen connected", "#134e4a");
 const vmScreenshot = `data:image/png;base64,${frame("Local VM connected", "#1e3a8a")}`;
 let mode = "connected";
 let surfaceScenario = "default";
+let panelKind = "computer";
+let controlLease: string | undefined;
+let privateViewer = 0;
 let vmRunning = false;
 let vmDesktopReady = false;
 const vmResumeStatus = () => ({
@@ -42,8 +45,8 @@ const vmResumeStatus = () => ({
 // until explicitly released, so reconnects exercise real lifecycle contention.
 const transport = {
   resetVm: () => { vmRunning = false; vmDesktopReady = false; }, vmStarts: 0, vmReadinessReads: 0, requests: 0, aborted: 0, conflicts: 0, capturing: false,
-  joining: false, duringJoin: 0, controlCalls: 0, opened: 0, abortedJoins: 0,
-  releaseCapture: () => {}, releaseJoin: () => {},
+  opening: false, duringOpen: 0, controlCalls: 0, granted: 0, opened: 0, abortedOpens: 0,
+  releaseCapture: () => {}, releaseOpen: () => {},
   screenshot: `data:image/png;base64,${screenshot}`,
   vmScreenshot, paths: [] as string[], vmRequests: 0, vmPending: false, releaseVm: () => {},
 };
@@ -54,6 +57,10 @@ Object.assign(window, { ogb: { desktopViewer: {
   onState: (listener: (state: { open: boolean; contextId: string }) => void) => {
     viewerListeners.add(listener);
     return () => viewerListeners.delete(listener);
+  },
+  close: async (contextId: string) => {
+    for (const listener of viewerListeners) listener({ open: false, contextId });
+    return true;
   },
   open: async (_url: string, _title: string, contextId: string) => {
     transport.opened++;
@@ -70,7 +77,7 @@ window.fetch = async (input, init) => {
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
     status, headers: { "content-type": "application/json" },
   });
-  if (/^\/api\/bots\/[\w-]+\/computer$/.test(path)) return json({ surface: surfaceScenario === "auto-vm" ? "vm" : "cloud", configured: true, box: { state: "idle" } });
+  if (/^\/api\/bots\/[\w-]+\/computer$/.test(path)) return json({ surface: surfaceScenario === "auto-vm" ? "vm" : "cloud", configured: true, ready: true, managed: true, imageMatches: true, container: "running", problem: null });
   if (path.endsWith("/local-computer/start")) {
     transport.vmStarts++;
     vmRunning = true;
@@ -93,14 +100,13 @@ window.fetch = async (input, init) => {
     }
     return json({ image: vmScreenshot });
   }
-  // The real server refuses provision/sleep while a turn owns the boat.
   if (path.endsWith("/computer/provision")) {
     if (turnActive) return json({ error: CLOUD_COMPUTER_BUSY_ERROR }, 409);
-    return json({ state: "idle" });
+    return json({ configured: true, ready: true, managed: true, imageMatches: true, container: "running", problem: null });
   }
   if (path.endsWith("/computer/screenshot")) {
     transport.requests++;
-    if (transport.joining) transport.duringJoin++;
+    if (transport.opening) transport.duringOpen++;
     const selectedMode = mode;
     if (transport.capturing || selectedMode === "contended") {
       transport.conflicts++;
@@ -135,20 +141,33 @@ window.fetch = async (input, init) => {
     if (selectedMode === "unconfigured") return json({ error: "VPS is not configured" }, 409);
     return json({ png: selectedMode === "corrupt" ? "bm90IGFuIGltYWdl" : screenshot, format: "png" });
   }
-  if (path.endsWith("/computer/control") && init?.method === "POST") {
-    transport.controlCalls++;
-    return json({ held: JSON.parse(String(init.body)).action === "take", helpReason: null });
-  }
-  if (path.endsWith("/computer/join")) {
-    transport.joining = true;
+  const holdOpen = async () => {
+    transport.opening = true;
     await new Promise<void>((resolve, reject) => {
-      const abort = () => { transport.joining = false; transport.abortedJoins++; reject(init?.signal?.reason); };
-      transport.releaseJoin = () => { init?.signal?.removeEventListener("abort", abort); transport.joining = false; resolve(); };
+      const abort = () => { transport.opening = false; transport.abortedOpens++; reject(init?.signal?.reason); };
+      transport.releaseOpen = () => { init?.signal?.removeEventListener("abort", abort); transport.opening = false; resolve(); };
       if (init?.signal?.aborted) abort();
       else init?.signal?.addEventListener("abort", abort, { once: true });
     });
-    return json({ joinUrl: "/vps-viewer/fixture/" });
+  };
+  if (path.endsWith("/computer/control")) {
+    if (init?.method === "POST") {
+      transport.controlCalls++;
+      const body = JSON.parse(String(init.body));
+      if (body.action === "take") {
+        if (panelKind === "computer") await holdOpen();
+        controlLease = body.controlLeaseId; transport.granted++;
+      } else if (body.action === "release" && body.controlLeaseId === controlLease) controlLease = undefined;
+      return json({ held: Boolean(controlLease), owned: Boolean(controlLease && body.controlLeaseId === controlLease), released: !controlLease, helpReason: null });
+    }
+    return json({ held: Boolean(controlLease), helpReason: null });
   }
+  if (path.endsWith("/computer/join")) {
+    if (panelKind === "remote") await holdOpen();
+    return json({ joinUrl: `/vps-viewer/viewer${++privateViewer}${"x".repeat(24)}/vnc.html` });
+  }
+  if (path.startsWith("/api/desktop-viewer/")) return json({ error: "Inline desktop transport is outside this preview fixture" }, 503);
+  if (path.endsWith("/computer/viewer-close")) return json({ closed: true });
   // Never allow the fixture's lifecycle actions to reach a real provider.
   if (path.endsWith("/computer/sleep")) {
     return json({ error: "This fixture tests previews only" }, 409);
@@ -165,7 +184,7 @@ function Fixture() {
   const [scenario, setScenario] = useState("default");
   useEffect(() => {
     if (bot) {
-      dispatch({ type: "updateBot", botId: bot.id, patch: { computer: "cloud", cloudBackend: "box" } });
+      dispatch({ type: "updateBot", botId: bot.id, patch: { computer: "cloud", cloudBackend: "vps", vpsDesktopMode: "shared" } });
       dispatch({ type: "toggleComputer", open: true });
     }
   }, [bot?.id, dispatch]);
@@ -189,7 +208,7 @@ function Fixture() {
       <label>Screenshot response<select aria-label="Screenshot response" defaultValue={mode} onChange={(e) => { mode = e.target.value; }}>
         {["connected", "slow", "held", "contended", "failed", "unconfigured", "corrupt", "timeout"].map((value) => <option key={value}>{value}</option>)}
       </select></label>
-      <label>Panel<select aria-label="Panel" value={panel} onChange={(event) => setPanel(event.target.value)}>
+      <label>Panel<select aria-label="Panel" value={panel} onChange={(event) => { panelKind = event.target.value; setPanel(event.target.value); }}>
         <option value="computer">Computer</option><option value="remote">Remote desktop</option><option value="settings">VM settings</option>
       </select></label>
       {/* Stays mounted while the panel is up, like the chat header's own button. */}
@@ -210,7 +229,7 @@ function Fixture() {
       <button onClick={() => setGeneration((n) => n + 1)}>Reconnect panel</button>
       <button onClick={() => { turnActive = !busy; setBusy(!busy); }}>Busy: {String(busy)}</button>
       <button onClick={() => transport.releaseCapture()}>Release held capture</button>
-      <button onClick={() => transport.releaseJoin()}>Release desktop join</button>
+      <button onClick={() => transport.releaseOpen()}>Release desktop opening</button>
       <button onClick={() => transport.releaseVm()}>Release VM capture</button>
       <button onClick={() => { vmDesktopReady = true; }}>Finish VM startup</button>
       <button disabled={!fixtureBot} onClick={() => fixtureBot && publishLiveFrame({

@@ -763,6 +763,22 @@ class SnapshotEventSource implements LiveEventSourceLike {
 }
 
 describe("replacement snapshot boundary", () => {
+  it("makes chat live before a slow engine check settles and still handles its failure", async () => {
+    const retry = vi.fn();
+    let fail!: (err: Error) => void;
+    const slow = new Promise<void>((_, reject) => { fail = reject; });
+    const ready = loadSnapshotBoundary(async () => {}, [{ key: "instances", load: () => slow }], retry);
+    await expect(ready).resolves.toBe(true);
+    expect(retry).not.toHaveBeenCalled();
+    fail(new Error("slow engine"));
+    await Promise.resolve();
+    expect(retry).toHaveBeenCalledWith(expect.objectContaining({ key: "instances" }), expect.any(Error));
+  });
+
+  it("keeps the stream unhydrated when the chat snapshot fails", async () => {
+    await expect(loadSnapshotBoundary(async () => { throw new Error("no chat"); }, [], vi.fn())).resolves.toBe(false);
+  });
+
   it("flushes bot frames without reconnecting when a peripheral snapshot fails", async () => {
     const sources: SnapshotEventSource[] = [];
     const applied: unknown[] = [];
@@ -2895,6 +2911,22 @@ describe("restoring the open conversation", () => {
       return { stored, stream };
     };
     const hello = () => ({ kind: "hello", resumed: false, cursor: "run:0" });
+
+    it("applies live frames while a slow peripheral loads and discards the older response", async () => {
+      const { stream } = await boot();
+      const immediate = globalThis.fetch;
+      let finish!: (value: Response) => void;
+      const slow = new Promise<Response>(resolve => { finish = resolve; });
+      vi.stubGlobal("fetch", (path: string) => path === "/api/routines" ? slow : immediate(path));
+      stream.send(hello());
+      await settle();
+      stream.send({ kind: "routine", routine: { id: "current", updatedAt: 3 } }, "run:1");
+      await settle();
+      expect(seen.routines.map(routine => routine.id)).toEqual(["current"]);
+      finish(new Response(JSON.stringify({ routines: [{ id: "old", updatedAt: 1 }], runs: [] })));
+      await settle();
+      expect(seen.routines.map(routine => routine.id)).toEqual(["current"]);
+    });
 
     it("the provider remembers each non-empty selection and never an empty one", async () => {
       const { stored, stream } = await boot();
