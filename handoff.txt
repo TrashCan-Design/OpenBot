@@ -11,8 +11,8 @@ The target is codex/windows-installer, which contained merged PR #34 at
 c27f431e64eaa70991873112b7c18d31862c3f98 when the work began.
 
 The application changes for this round are committed and pushed at
-d0d5fcfee568a7a4d83092f6ebfe196f2c5bb939. The documentation update follows
-that commit on the same branch. Use git to find the latest head. No merge,
+d0d5fcfee568a7a4d83092f6ebfe196f2c5bb939. The documentation update and
+Ubuntu test correction follow on this branch. Use git for the latest head. No merge,
 tag, publication, VPS update or user-data change was requested. Do not
 repeat the release bump or open a duplicate PR. Local results appear in
 section 10. The owner asked to stop after the push without monitoring CI.
@@ -976,6 +976,14 @@ readiness. Keep Codex startup validation for browser and gated Data secrets.
      files, updated the setup, release, product and verification guides
      and marked 14 earlier handoffs as archived. Preserve dated evidence
      separately from current instructions. No application code changed.
+  n. PR #35 at d0d5fcfee had one failing Ubuntu test in shard 1/8.
+     Reproduced server/agents-bridge.e2e.test.ts in an isolated fixture.
+     Claude now compacts the advertised Agents catalog. Verify the byte
+     target, ordered tool names and exact advertised schemas with the
+     bridge off and on. Keep the original schemas for discovery and
+     dispatch. The owner accepted the separate Android HTTP 429 for this
+     run and requested one push for the documentation and Ubuntu test
+     correction. No Android changes or manual retry were requested.
 
 10. Verification and latest results
 ====================================
@@ -1060,6 +1068,21 @@ This is focused evidence. No claim of full CI, live VPS performance, real
 account charges, native Windows/macOS, Android device or installer execution.
 No post-push monitoring was requested. A future report should record the
 exact SHA and environment. Never add counts across overlapping reruns.
+
+Documentation and Ubuntu follow-up on Linux
+
+  The documentation, setup, pairing, viewer, usage, workflow and regression
+  selection passed 365 tests in 20 files. Checked the root text references,
+  updated Markdown links, default Compose service names and staged diff.
+  No real deployment was performed.
+
+  The bridge, wire catalogs, proxy, Claude, tool budget and verification
+  documentation selection passed 571 tests in 8 files. The Windows-only
+  permission pipe test was skipped on Linux. The isolated bridge suite
+  passed all three tests with the CI reporters, including the additional
+  assertion that compaction reduces the unbridged definition size.
+  See docs/ci-failure-audit.md for the original failing job. This was a
+  focused reproduction. The complete hosted shard was not rerun locally.
 
 11. Publication procedure and next work
 =======================================

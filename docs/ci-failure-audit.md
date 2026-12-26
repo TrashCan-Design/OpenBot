@@ -1,4 +1,23 @@
-# CI failure audit — 3 November 2026
+# CI failure audit
+
+## PR #35 on 26 December 2026
+
+[Ubuntu Vitest shard 1/8](https://github.com/TrashCan-Design/OpenBot/actions/runs/51953669193/job/160632751701)
+at `d0d5fcfee` had one failure in `server/agents-bridge.e2e.test.ts`.
+The fixture expected the entire original catalog with Claude deferral
+metadata. Claude supplies a 16,000-byte compaction target on managed
+mounts. The isolated reproduction kept all 37 tools and returned exactly
+the fitted catalog. The measured definition size fell from 49,501 to
+23,663 bytes. Protected descriptions and required schema fields can
+prevent a catalog from fitting the target.
+
+The corrected test checks the mount budget, every name in order and the
+serialized advertised list in both bridge modes. It still checks discovery
+against the original schema, runs allowed calls and exercises denials.
+Reproduce with `pnpm exec vitest run server/agents-bridge.e2e.test.ts`.
+The separate Android rate limit was outside the requested fix.
+
+## Historical audit from 3 November 2026
 
 ## Scope and comparison
 
