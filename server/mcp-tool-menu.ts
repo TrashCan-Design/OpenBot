@@ -1,6 +1,7 @@
 import { LISTED_CHARS_MAX, searchesCatalog, type CatalogTool } from "./mcp-directory.ts";
 
 export const DIRECTORY_SIZE = 3;
+export const OPTIONAL_MENU_CHARS = 4_096;
 
 export function menuChars(window?: number) {
   const tokens = window && Number.isFinite(window) && window > 0 ? window : 128_000;

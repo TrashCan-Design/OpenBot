@@ -8,7 +8,7 @@ import { evaluate } from "./testing/github-expression.ts";
 const workflow = parse(readFileSync(new URL("../.github/workflows/package-win.yml", import.meta.url), "utf8"));
 describe("OpenBot Windows build and updater release", () => {
   it("builds installer and release branches on Windows with a read-only build token", () => {
-    expect(workflow.on.push.branches).toEqual(["codex/windows-installer", "release/0.1.143", "release/0.1.144", "release/0.1.145", "release/0.1.146", "release/0.1.147", "release/0.1.148", "release/0.1.148.1", "release/0.1.149", "release/0.1.150", "release/0.1.151", "release/0.1.152", "release/0.1.153", "release/0.1.154", "release/0.1.155", "release/0.1.156", "release/0.1.157"]);
+    expect(workflow.on.push.branches).toEqual(["codex/windows-installer", "release/0.1.143", "release/0.1.144", "release/0.1.145", "release/0.1.146", "release/0.1.147", "release/0.1.148", "release/0.1.148.1", "release/0.1.149", "release/0.1.150", "release/0.1.151", "release/0.1.152", "release/0.1.153", "release/0.1.154", "release/0.1.155", "release/0.1.156", "release/0.1.157", "release/0.1.158"]);
     expect(Object.keys(workflow.on).sort()).toEqual(["push", "workflow_dispatch"]);
     expect(workflow.on.workflow_dispatch.inputs.ref.required).toBe(false);
     expect(workflow.permissions).toEqual({ contents: "read" });

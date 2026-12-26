@@ -12,8 +12,8 @@ import { AGENTS_TOOL_ALIASES } from "../../shared/agents-tool-names.ts";
 import { bridgedCallTarget, unbridgedServer } from "./agents-bridge.ts";
 import { chatImage, type ChatImagePart } from "./chat-images.ts";
 import { lazyCatalogKey, lazyTransport, type ChatTransport } from "./mcp-lazy-catalog.ts";
-import { DIRECTORY_SIZE, menuShares, needsDirectory } from "../mcp-tool-menu.ts";
-import { fitDefinitions } from "../tool-list-budget.ts";
+import { DIRECTORY_SIZE, menuShares, needsDirectory, OPTIONAL_MENU_CHARS } from "../mcp-tool-menu.ts";
+import { BUILTIN_TOOL_BYTES, definitionListBytes, fitDefinitions } from "../tool-list-budget.ts";
 import { CALL_TOOL, LISTED_TOOLS_MAX, SEARCH_TOOL, ToolDirectory, directoryCallTarget, isDirectoryTool } from "../mcp-directory.ts";
 import { AppObserver, modelVisible, withUiExtension } from "../mcp-app-observer.ts";
 import { appMountFor, mcpStdioServer } from "../mcp-gate-config.ts";
@@ -311,18 +311,24 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
   // Security: a selection matches the name in the call, so with one the agents server is never bridged.
   const agentsServer = integrations?.agents && scope !== undefined ? unbridgedServer(integrations.agents) : integrations?.agents;
   if (agentsServer && eligible("agents")) servers.push(["agents", agentsServer]);
+  const directCount = servers.length;
   if (integrations?.composio && eligible("composio")) servers.push(["composio", integrations.composio]);
   if (integrations?.composioOwn && eligible(OWN_APPS_SERVER)) servers.push([OWN_APPS_SERVER, integrations.composioOwn]);
+  const coreCount = servers.length;
   if (integrations?.data && eligible("data")) servers.push(["data", integrations.data]);
   if (integrations?.highlevel && eligible("highlevel")) servers.push(["highlevel", integrations.highlevel]);
   if (integrations?.device && eligible("device")) servers.push(["device", integrations.device]);
   const builtIns = servers.length;
-  const sharesByName = menuShares(Object.keys(integrations?.custom ?? {}).filter(eligible), contextWindow);
+  const builtInNames = new Set(servers.map(([name]) => name));
+  const configuredServers = Object.entries(integrations?.custom ?? {}).filter(([name]) => eligible(name) && !builtInNames.has(name));
+  const sharesByName = menuShares([
+    ...servers.slice(coreCount).map(([name]) => name),
+    ...configuredServers.map(([name]) => name),
+  ], contextWindow);
   let beforeBytes = 2;
   let deferredServers = 0;
   const besideBrowser = servers.some(([, descriptor]) => descriptor === integrations?.browser);
-  for (const [name, server] of Object.entries(integrations?.custom ?? {})) {
-    if (!eligible(name)) continue;
+  for (const [name, server] of configuredServers) {
     const remote = remoteMcpSpec(server) !== undefined;
     const apps = appMountFor(name, { integrations });
     if (apps && !remote) observers.set(name, new AppObserver(apps));
@@ -333,7 +339,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
   }
   if (servers.length > 32) throw new Error("MCP server count exceeds the 32-server limit");
   const clients: ChatTransport[] = [];
-  const skippable = new Set(Object.keys(integrations?.custom ?? {}));
+  const skippable = new Set(configuredServers.map(([name]) => name));
   const skipped: SkippedChatMcpServer[] = [];
   const trimmed: TrimmedChatMcpServer[] = [];
   const started = new Map<string, ChatTransport>();
@@ -367,7 +373,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
         (listsComputerTool(tool.name, besideBrowser) && !(browserLookup && besideBrowser && !scope && DESKTOP_DISCOVERY.has(tool.name)));
       const include = (tool: unknown) => keeps(tool) && (scope === undefined || (object(tool) && typeof tool.name === "string"
         && ((searchable.has(name) && isDirectoryTool(tool.name)) || allowsTool(scope, { kind: "mcp", server: name, name: tool.name }))));
-      const tools = await client.tools(signal, include, searchable.has(name) ? REMOTE_MCP_STARTUP_MS : STARTUP_MS, observers.get(name), index >= builtIns);
+      const tools = await client.tools(signal, include, searchable.has(name) ? REMOTE_MCP_STARTUP_MS : STARTUP_MS, observers.get(name), index >= coreCount);
       if (!tools.length && scope === undefined && descriptor === integrations?.localComputer) throw new Error("The Local VM listed no tools");
       // Harness mounts are known by descriptor, never by a name a configured server could claim. A grant
       // hashes the descriptor (no credential kept); machine bridges mint a bearer per turn, so theirs last a turn.
@@ -375,11 +381,16 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
       return { name, client, launch, builtInBrowser: descriptor === integrations?.browser, agents: descriptor === agentsServer,
         hostComputer: descriptor === integrations?.localComputer && integrations?.localComputer?.scope === "local-computer", tools };
     }));
-    // The agents server keeps its whole list first; a configured server fits in what the built-ins leave, or is skipped.
-    const shares = shareToolBudget(mounts.flatMap((mount, index) => index < builtIns && mount.status === "fulfilled"
+    const reserved = mounts.map((mount, index) => {
+      if (index < directCount || index >= builtIns || mount.status !== "fulfilled" || !mount.value.tools.length) return 0;
+      return index < coreCount ? Math.min(DIRECTORY_SIZE, mount.value.tools.length) : DIRECTORY_SIZE;
+    });
+    let remaining = reserved.reduce<number>((sum, count) => sum + count, 0);
+    const shares = shareToolBudget(mounts.flatMap((mount, index) => index < directCount && mount.status === "fulfilled"
       ? [{ name: String(index), tools: mount.value.tools.length, agents: mount.value.agents }] : [])
-      .sort((a, b) => Number(b.agents) - Number(a.agents)), MCP_TOOL_COUNT);
+      .sort((a, b) => Number(b.agents) - Number(a.agents)), MCP_TOOL_COUNT - remaining);
     for (const [index, mount] of mounts.entries()) {
+      remaining -= reserved[index]!;
       const configured = servers[index]![0];
       if (signal.aborted || closed) throw aborted();
       const skip = async (error: unknown) => {
@@ -406,11 +417,11 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
         for (const tool of tools) {
           if (!object(tool) || typeof tool.name !== "string" || !tool.name.trim() || originalNames.has(tool.name)) throw new Error("MCP server advertised an invalid or duplicate tool name");
           originalNames.add(tool.name);
-          if (index < builtIns && definitions.length + staged.length >= MCP_TOOL_COUNT) throw new Error("MCP tool count exceeds the 128-tool limit");
+          if (index < directCount && definitions.length + staged.length >= MCP_TOOL_COUNT) throw new Error("MCP tool count exceeds the 128-tool limit");
           if (!object(tool.inputSchema) || tool.inputSchema.type !== "object") throw new Error("MCP tools require an object input schema");
           if (Buffer.byteLength(JSON.stringify(tool.inputSchema)) > SCHEMA_BYTES) throw new Error("MCP tool schema exceeds the 64KB limit");
           let schema: RegisteredTool["schema"];
-          const defer = index >= builtIns && !searchable.has(server) && tools.length > LISTED_TOOLS_MAX;
+          const defer = index >= coreCount && !searchable.has(server) && tools.length > LISTED_TOOLS_MAX;
           try { schema = defer ? deferredValidator(tool.inputSchema) : cachedToolCheck(tool.inputSchema); }
           catch { skipped.push({ server, reason: `Tool ${tool.name} schema could not be validated; other valid tools remain available` }); continue; }
           const [listed] = schemaProfile ? fitToolList([tool], schemaProfile, (line) => console.warn(`chat-mcp: ${server}: ${line}`)) : [tool];
@@ -434,8 +445,11 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
         }
         const original = staged.map(entry => ({ name: entry.tool.name, description: entry.definition.function.description, inputSchema: entry.definition.function.parameters }));
         const rawBytes = Buffer.byteLength(JSON.stringify(staged.map(entry => entry.definition))) - 2;
-        if (index >= builtIns && !searchable.has(server) && staged.length &&
-          (needsDirectory(original, sharesByName.get(server)!) || (staged.length > DIRECTORY_SIZE && definitions.length + staged.length > MCP_TOOL_COUNT))) {
+        const chars = sharesByName.get(server);
+        const menuLimit = index < builtIns ? Math.min(chars ?? Infinity, OPTIONAL_MENU_CHARS) : chars;
+        const crowded = staged.length > DIRECTORY_SIZE && definitions.length + staged.length + remaining > MCP_TOOL_COUNT;
+        const optional = index >= directCount && !searchable.has(server) && staged.length > 0;
+        if (optional && (crowded || (index >= coreCount && needsDirectory(original, menuLimit ?? 0)))) {
           const validators = new Map(staged.map(entry => [entry.tool.name, entry.tool.schema]));
           const directory = new ToolDirectory(original, {
             check: (tool, args) => validators.get(tool.name)?.(args) ? undefined : ["Arguments do not match the original input schema."],
@@ -449,8 +463,9 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
             staged.push({ tool: { client, server, launch, builtInBrowser, agents, hostComputer, name: method, schema: cachedToolCheck(parameters), searched: true, directory },
               definition: { type: "function", function: { name, description: String(entry.description), parameters } } });
           }
-        } else if (agents && original.length) {
-          const fit = fitDefinitions(original, 32_000);
+        } else if (index < coreCount && original.length && (agents || builtInBrowser || server === "computer")) {
+          const envelope = rawBytes + 2 - definitionListBytes(original);
+          const fit = fitDefinitions(original, agents ? 32_000 : Math.max(0, BUILTIN_TOOL_BYTES - envelope));
           staged.forEach((entry, i) => {
             entry.definition.function.description = fit.tools[i]!.description;
             entry.definition.function.parameters = fit.tools[i]!.inputSchema;
@@ -482,7 +497,6 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
     }
     if (signal.aborted || closed) throw aborted();
   } catch (error) { await close(); throw error; }
-  optimization?.pinTools(definitions);
   if (optimization) optimization.delivery.toolMenu = {
     beforeBytes, listedBytes: Buffer.byteLength(JSON.stringify(definitions)), searched: deferredServers,
   };

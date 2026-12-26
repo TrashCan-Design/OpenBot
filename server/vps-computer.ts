@@ -1,4 +1,5 @@
 // BYO Linux VPS: Docker's SSH transport reaches the user's daemon; one Cua MCP container per bot.
+import { checkDesktop, sharedDesktopProbe } from "./vps-readiness.ts";
 import { createHash, randomBytes } from "node:crypto";
 
 import {
@@ -360,9 +361,10 @@ async function computeVpsComputerStatus(
   cfg: AppConfig,
   botId: string,
   runner: VpsCommandRunner,
-  viewerOnly = false,
+  mode: "full" | "viewer" | "shared-status" = "full",
 ): Promise<VpsComputerStatus> {
   const alias = vpsSshAlias(cfg);
+  const viewerOnly = mode === "viewer";
   const status = emptyStatus(botId, alias);
   if (!alias) return status;
   const run = (args: string[], timeoutMs = 10_000, input?: string) =>
@@ -380,7 +382,15 @@ async function computeVpsComputerStatus(
   let inspectedImageId: string | null = null;
   let combined: unknown[] | undefined;
   try {
-    if (viewerOnly) combined = JSON.parse((await inspect(["inspect", VPS_IMAGE, status.container_name])).stdout);
+    if (mode !== "full") {
+      try {
+        const pair = JSON.parse((await inspect(["inspect", VPS_IMAGE, status.container_name])).stdout);
+        if (!Array.isArray(pair) || pair.length !== 2) throw new Error("Incomplete Docker inspection");
+        combined = pair;
+      } catch (error) {
+        if (viewerOnly || !isMissingObjectMessage(error instanceof Error ? error.message : String(error))) throw error;
+      }
+    }
     const inspected = (combined ?? JSON.parse((await inspect(["image", "inspect", VPS_IMAGE])).stdout)) as Array<{
       Id?: string;
       id?: string;
@@ -472,29 +482,12 @@ async function computeVpsComputerStatus(
     }
     if (canProbe && containerRef) {
       try {
-        const version = await run(cuaExecArgs(["--version"], { container: containerRef }));
-        if (version.stdout.trim() !== `cua-driver ${CUA_DRIVER_VERSION}`) throw new Error("unexpected Cua Driver version");
-        await run(cuaExecArgs(["status", "--socket", CUA_SOCKET], { container: containerRef }));
-        const health = await run(
-          cuaExecArgs(["call", "health_report", "{}", "--socket", CUA_SOCKET], { container: containerRef }),
-          15_000,
-        );
-        const report = JSON.parse(health.stdout) as {
-          schema_version?: string;
-          overall?: string;
-          checks?: unknown[];
-        };
-        if (
-          report.schema_version !== "1" ||
-          !Array.isArray(report.checks) ||
-          (report.overall !== "ok" && report.overall !== "degraded")
-        ) {
-          throw new Error(`Cua health report is ${report.overall ?? "invalid"}`);
+        if (mode === "shared-status") {
+          const result = await run(sharedDesktopProbe(containerRef), 25_000);
+          if (result.stdout.trim() !== "desktop-ready") throw new Error("Incomplete VPS desktop readiness check");
+        } else {
+          await checkDesktop(containerRef, run);
         }
-        await run(
-          cuaExecArgs(["call", "get_desktop_state", "{}", "--socket", CUA_SOCKET], { container: containerRef }),
-          20_000,
-        );
         status.desktopReady = true;
       } catch (error) {
         status.desktopReady = false;
@@ -542,7 +535,7 @@ export async function vpsComputerStatus(
     const pending = pendingStatuses.get(key);
     if (pending) return pending;
   }
-  const inspection = computeVpsComputerStatus(cfg, botId, runner);
+  const inspection = computeVpsComputerStatus(cfg, botId, runner, botId.startsWith("openbot-shared-desktop:") ? "shared-status" : "full");
   if (cacheable) pendingStatuses.set(key, inspection);
   try {
     const status = await inspection;
@@ -1190,7 +1183,7 @@ export async function vpsComputerJoin(cfg: AppConfig, botId: string, runner: Vps
   guard();
   const cached = shared && runner === defaultRunner ? statusCache.get(`${alias}:${vpsContainerName(botId)}`) : undefined;
   const status = cached && cached.expiresAt > Date.now() && cached.status.ready && viewerConnections.has(cached.status)
-    ? cached.status : await computeVpsComputerStatus(cfg, botId, runner, shared);
+    ? cached.status : await computeVpsComputerStatus(cfg, botId, runner, shared ? "viewer" : "full");
   guard();
   if (!status.ready || !status.container_id || !status.image_id) throw Object.assign(new Error(status.problem ?? "The VPS computer is not ready"), { status: 409 });
   const connection = viewerConnections.get(status);
@@ -1210,7 +1203,7 @@ export async function vpsComputerJoin(cfg: AppConfig, botId: string, runner: Vps
       const remaining = shared ? deadline - Date.now() : 2_000;
       if (remaining <= 0) throw new Error("VPS viewer inspection timed out");
       return runner(args, { ...options, timeoutMs: Math.min(options?.timeoutMs ?? remaining, remaining), termGraceMs: 250 });
-    }, shared);
+    }, shared ? "viewer" : "full");
     live();
     const latest = viewerConnections.get(next);
     const replaced = !next.ready || next.container_id !== status.container_id || next.image_id !== status.image_id;

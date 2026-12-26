@@ -3741,6 +3741,7 @@
   "trace.stat.errors": "Errors",
   "trace.step": "AI step",
   "trace.stepTokens": "{tokens} out",
+  "trace.meteredInputs": "{count} metered inputs",
   "trace.slowest": "Slowest",
   "trace.costliest": "Most expensive",
   "trace.partial": "Partial",

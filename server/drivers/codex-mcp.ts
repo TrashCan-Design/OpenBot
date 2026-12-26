@@ -11,14 +11,30 @@ export function resolveCodexMcpServer(server: StdioMcpSpec, env: Record<string, 
 const record = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 
+// Codex CLI 0.179.0 replaces the CLI override table on thread/start and thread/resume.
+// A new table must also disable inherited servers, including keys with literal dots.
+export function codexThreadMcpExclusions(config: unknown, selected: ReadonlyMap<string, StdioMcpSpec>, declared: ReadonlySet<string>, scoped: boolean) {
+  const catalog = record(record(config)?.mcp_servers);
+  const inherited = Object.entries(catalog ?? {}).filter(([name]) => !selected.has(name));
+  if (!scoped && inherited.every(([, entry]) => record(entry)?.enabled === false)) return;
+  const names = new Set([...declared, ...inherited.map(([name]) => name)]);
+  return Object.fromEntries([...names].map(name => [name, { enabled: false }]));
+}
+
 export function assertCodexMcpRegistration(
   config: unknown,
   selected: ReadonlyMap<string, StdioMcpSpec>,
   approvals: ReadonlyMap<string, McpApprovalMode>,
   scoped: boolean,
   computerMount?: string,
+  disabled?: ReadonlySet<string>,
 ): void {
   const catalog = record(record(config)?.mcp_servers);
+  for (const name of disabled ?? []) {
+    if (catalog && Object.hasOwn(catalog, name) && record(catalog[name])?.enabled !== false) {
+      throw new Error("Codex kept an inherited MCP server enabled. Check the Codex MCP configuration. No prompt was sent.");
+    }
+  }
   for (const [name, expected] of selected) {
     const actual = record(catalog?.[name]);
     if (!actual || actual.enabled === false || actual.command !== expected.command || actual.url != null

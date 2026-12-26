@@ -45,19 +45,16 @@ describe.skipIf(process.platform === "win32")("Codex browser turns with a minima
     const codex = join(bin, "codex");
     writeFileSync(codex, '#!/usr/bin/env node\nimport("./fake-codex-app-server.mjs");\n', { mode: 0o755 });
     // A Linux system Node may precede our symlink; it need not support .ts.
-    writeFileSync(join(bin, "fake-codex-app-server.mjs"), stripTypeScriptTypes(
-      readFileSync(join(SERVER_DIR, "testing", "fake-codex-app-server.ts"), "utf8"),
-    ));
+    const fixtureJs = (file: string) => stripTypeScriptTypes(readFileSync(join(SERVER_DIR, "testing", file), "utf8"));
+    writeFileSync(join(bin, "fake-codex-app-server.mjs"), fixtureJs("fake-codex-app-server.ts"));
     symlinkSync(process.execPath, join(bin, "node"));
-    browser = join(bin, "agent-browser");
-    // The fake provider records MCP configuration without starting a browser.
-    // Preparation checks that the acknowledged close really removed it.
-    writeFileSync(browser, "#!/bin/sh\nif [ \"$1\" = session ]; then printf '%s\\n' '{\"success\":true,\"data\":{\"sessions\":[]}}'; fi\nexit 0\n", { mode: 0o755 });
+    browser = join(bin, "agent-browser.mjs");
+    writeFileSync(browser, fixtureJs("fake-browser-engine.ts"), { mode: 0o755 });
     writeFileSync(join(data, "config.json"), JSON.stringify({
       features: { browser: true },
       instances: Object.fromEntries(["default", "absolute"].map((id) => [id, {
         driver: "codex",
-        environment: { FAKE_CODEX_DUMP: join(home, `${id}.json`) },
+        environment: { FAKE_CODEX_DUMP: join(home, `${id}.json`), FAKE_CODEX_MCP_START: "1" },
         config: { cli: id === "default" ? "codex" : codex },
       }])),
     }));
@@ -114,17 +111,32 @@ describe.skipIf(process.platform === "win32")("Codex browser turns with a minima
     expect(dump.env.PATH).toContain(FINDER_PATH);
     expect(dump.argv).toContain(`mcp_servers.browser.command=${JSON.stringify(process.execPath)}`);
     expect(dump.argv.some((arg: string) => arg.startsWith("mcp_servers.browser.args=") && arg.includes("harness-mcp-proxy.ts") && arg.includes('"browser"'))).toBe(true);
-    // Codex starts every MCP server from one shared environment and passes
-    // each only the names in its env_vars. A token name two servers share
-    // holds the last mount's value, and the browser was refused.
-    const envVars = (server: string) => JSON.parse(dump.argv.find((arg: string) => arg.startsWith(`mcp_servers.${server}.env_vars=`))?.split("=").slice(1).join("=") ?? "[]") as string[];
-    const browserToken = envVars("browser").filter((name) => name.startsWith("OMB_MCP_TOKEN"));
-    const dataToken = envVars("data").filter((name) => name.startsWith("OMB_MCP_TOKEN"));
-    expect(browserToken).toHaveLength(1);
-    expect(dataToken).toHaveLength(1);
-    expect(browserToken[0]).not.toBe(dataToken[0]);
-    expect(dump.env[browserToken[0]]).toBeTruthy();
-    expect(dump.env[browserToken[0]]).not.toBe(dump.env[dataToken[0]]);
+    expect(dump.mcpStartup.browser).toMatchObject({ status: "ready", tools: expect.arrayContaining(["agent_browser_tab_list"]) });
+    expect(dump.mcpStartup.data).toEqual({ status: "ready", tools: ["search_tools", "describe_tool", "call_tool"] });
+    // Codex starts MCP servers from a shared environment, forwarding only each mount's env_vars.
+    const envVars = (server: string): string[] => {
+      const prefix = `mcp_servers.${server}.env_vars=`;
+      return JSON.parse(dump.argv.find((arg: string) => arg.startsWith(prefix)).slice(prefix.length));
+    };
+    const tokenNames = (names: string[]) => names.filter(name => name.startsWith("OMB_MCP_TOKEN"));
+    const browserVars = envVars("browser");
+    const dataVars = envVars("data");
+    const gateKeys = dataVars.filter(name => name.startsWith("OMB_GATE_CONFIG_"));
+    expect(gateKeys).toHaveLength(1);
+    expect(browserVars).not.toContain(gateKeys[0]);
+    expect(tokenNames(browserVars)).toEqual(["OMB_MCP_TOKEN_BROWSER"]);
+    expect(tokenNames(dataVars)).toEqual([]);
+    expect(dump.env.OMB_MCP_TOKEN_DATA).toBeUndefined();
+    const gate = JSON.parse(dump.env[gateKeys[0]]);
+    const data = JSON.parse(gate.OMB_GATE_UPSTREAM);
+    expect(tokenNames(Object.keys(data.env))).toEqual(["OMB_MCP_TOKEN_DATA"]);
+    const browserToken = dump.env.OMB_MCP_TOKEN_BROWSER;
+    const dataToken = data.env.OMB_MCP_TOKEN_DATA;
+    expect(browserToken).toBeTruthy();
+    expect(dataToken).toBeTruthy();
+    expect(browserToken).not.toBe(dataToken);
+    expect(dump.argv.join(" ")).not.toContain(browserToken);
+    expect(dump.argv.join(" ")).not.toContain(dataToken);
     expect(dump.env.AGENT_BROWSER_SESSION).toBeUndefined();
     expect(dump.env.AGENT_BROWSER_ENCRYPTION_KEY).toBeUndefined();
     expect(dump.calls.some((call: any) => call.method === "turn/start")).toBe(true);

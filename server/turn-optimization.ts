@@ -19,6 +19,7 @@ export interface Delivery {
   changedSections?: number;
   sentContextBytes?: number;
   imagesSubmitted?: number;
+  codexBaseline?: "new" | "restored" | "inferred" | "unknown";
   stableSectionsChanged?: string[];
   toolMenu?: { beforeBytes: number; listedBytes: number; searched: number };
 }

@@ -146,6 +146,38 @@ describe("Chat MCP session", () => {
     expect(f.read().calls.at(-1)).toMatchObject({ method: "tools/call", params: { name: "write", arguments: { value: "query receipt" } } });
   });
 
+  it.each(["data", "highlevel", "device"] as const)("defers large %s catalogs with the original grants, selection and validation", async server => {
+    const f = fixture(`if (message.method === "tools/list") {
+      reply(message, { tools: [
+        {name:"write",description:"description ".repeat(450),inputSchema:schema},
+        {name:"hidden",inputSchema:schema}
+      ] }); return;
+    }`);
+    const signal = f.controller.signal;
+    const session = await mountChatTools({ [server]: f.server }, signal, false, { allow: [`mcp:${server}:write`] });
+    sessions.push(session);
+    expect(session.definitions.map(d => d.function.name)).toEqual(["search_tools", "describe_tool", "call_tool"].map(name => `${server}_${name}`));
+    const call = `${server}_call_tool`;
+    const input = { name: "write", arguments: { value: "receipt" } };
+    expect(session.view(call, input)).toMatchObject({ ask: true, permissionTool: `mcp__${server}__write`, input: input.arguments });
+    await expect(session.execute(call, { ...input, name: "hidden" }, signal)).rejects.toThrow("selection excludes");
+    expect((await session.execute(call, { name: "write", arguments: { value: 2 } }, signal)).text).toContain("Nothing was run");
+    expect(f.read().calls.filter(c => c.method === "tools/call")).toHaveLength(0);
+    await expect(session.execute(call, input, signal)).resolves.toMatchObject({ ok: true, text: "recorded:receipt" });
+    expect(f.read().calls.at(-1)).toMatchObject({ method: "tools/call", params: input });
+  });
+
+  it.each(["browser", "localComputer"] as const)("fits verbose %s descriptions without losing validation or required fields", async server => {
+    const f = fixture(`if (message.method === "tools/list") {
+      reply(message, {tools:[{name:"click", description:"abc ".repeat(5000), inputSchema:schema}]}); return;
+    }`);
+    const session = await mountChatTools({ [server]: f.server }, f.controller.signal, true);
+    sessions.push(session);
+    expect(Buffer.byteLength(JSON.stringify(session.definitions))).toBeLessThanOrEqual(16_000);
+    expect(session.definitions[0]?.function.parameters.required).toEqual(["value"]);
+    expect(() => session.validate(session.definitions[0]!.function.name, { value: 42 })).toThrow();
+  });
+
   it("does not start Data when the owner's tool selection excludes it", async () => {
     const f = fixture();
     const session = await mountChatTools({ data: f.server }, f.controller.signal, false, { allow: ["native:ask_user"] });
@@ -697,23 +729,22 @@ describe("Chat MCP tool limit", () => {
     expect(names).not.toContain("computer_install_ffmpeg");
   });
 
-  it("caps built-ins that still overflow instead of failing the turn, keeping the agents server whole and saying what was left out", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const { session, names } = await mount(windowsTurn(51, {
-        composio: catalog(syntheticToolNames("router", 14)),
-        highlevel: catalog(syntheticToolNames("crm", 20)),
-        device: catalog(syntheticToolNames("phone", 23)),
-      }));
-      expect(names).toHaveLength(127);
-      expect(names).toEqual(expect.arrayContaining(syntheticToolNames("agents_agent", 51)));
-      expect(names).toEqual(expect.arrayContaining(CORE_COMPUTER.map((tool) => `computer_${tool}`)));
-      expect(names.filter((name) => name.startsWith("data_"))).toEqual(["data_table_1", "data_table_2"]);
-      expect(session.skipped).toEqual([]);
-      expect(session.trimmed).toEqual([{ server: "data", listed: 2, of: 5 }, { server: "highlevel", listed: 0, of: 20 }, { server: "device", listed: 0, of: 23 }]);
-      expect(trimmedToolsNotice(session.trimmed)).toBe(`"data" listed 2 of 5 tools, "highlevel" listed 0 of 20 tools, "device" listed 0 of 23 tools to fit the model's 128-tool limit; the rest are left out of this turn.`);
-      expect(trimmedToolsNotice([])).toBeUndefined();
-    } finally { warn.mockRestore(); }
+  it("keeps oversized built-ins reachable without crowding out the agents or computer", async () => {
+    const { session, names } = await mount(windowsTurn(51, {
+      composio: catalog(syntheticToolNames("router", 14)),
+      highlevel: catalog(syntheticToolNames("crm", 20)),
+      device: catalog(syntheticToolNames("phone", 23)),
+    }));
+    expect(names.length + 1).toBeLessThanOrEqual(128);
+    expect(names).toEqual(expect.arrayContaining(syntheticToolNames("agents_agent", 51)));
+    expect(names).toEqual(expect.arrayContaining(CORE_COMPUTER.map((tool) => `computer_${tool}`)));
+    expect(names).toEqual(expect.arrayContaining(syntheticToolNames("data_table", 5)));
+    for (const prefix of ["composio", "highlevel", "device"]) {
+      expect(names.filter(name => name.startsWith(prefix + "_"))).toEqual(["search_tools", "describe_tool", "call_tool"].map(name => prefix + "_" + name));
+    }
+    expect(session.skipped).toEqual([]);
+    expect(session.trimmed).toEqual([]);
+    expect(trimmedToolsNotice([])).toBeUndefined();
   });
 
   it("gives the agents server its whole list before a computer mounted ahead of it", async () => {
@@ -723,6 +754,24 @@ describe("Chat MCP tool limit", () => {
       expect(names).toEqual([...syntheticToolNames("computer_vm", 76), ...syntheticToolNames("agents_agent", 51)]);
       expect(session.trimmed).toEqual([{ server: "computer", listed: 76, of: 100 }]);
     } finally { warn.mockRestore(); }
+  });
+
+  it("keeps team and personal app actions separate when both catalogs need directories", async () => {
+    const { session, names } = await mount(windowsTurn(51, {
+      composio: catalog(syntheticToolNames("router", 14)),
+      composioOwn: catalog(syntheticToolNames("router", 14)),
+      highlevel: catalog(syntheticToolNames("crm", 20)),
+      device: catalog(syntheticToolNames("phone", 23)),
+    }));
+    expect(names.length + 1).toBeLessThanOrEqual(128);
+    for (const server of ["composio", "own_apps"]) {
+      const call = `${server}_call_tool`;
+      expect(names).toContain(call);
+      expect(session.view(call, { name: "router_14", arguments: {} })).toMatchObject({
+        ask: true, permissionTool: `mcp__${server}__router_14`, input: {},
+      });
+    }
+    expect(session.trimmed).toEqual([]);
   });
 
   it("searches a configured server that does not fit beside the built-ins, leaving room for ask_user", async () => {

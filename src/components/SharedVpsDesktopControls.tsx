@@ -35,9 +35,12 @@ export function SharedVpsStatusLine<T extends { ready: boolean; sharedDesktop?: 
   const visible = usePageVisible();
   const localSession = Boolean(props.control.owned || props.control.connecting || props.control.releasing);
   const previousSession = useRef(false);
+  const wasVisible = useRef(visible);
   useEffect(() => {
     const ended = previousSession.current && !localSession;
     previousSession.current = localSession;
+    const woke = !wasVisible.current && visible;
+    wasVisible.current = visible;
     const generation = ++revision.current;
     const controller = new AbortController();
     setNote(null);
@@ -56,7 +59,7 @@ export function SharedVpsStatusLine<T extends { ready: boolean; sharedDesktop?: 
         if (revision.current === generation && !controller.signal.aborted) setNote("computer.shared.statusUnavailable");
       } finally { checking = false; }
     };
-    if (ended) void tick();
+    if (ended || woke) void tick();
     const interval = window.setInterval(() => void tick(), 5_000);
     return () => {
       ++revision.current; controller.abort(); window.clearInterval(interval);

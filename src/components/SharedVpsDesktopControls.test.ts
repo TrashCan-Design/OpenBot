@@ -63,6 +63,19 @@ describe("shared desktop control cancellation", () => {
     expect(state.api).not.toHaveBeenCalled();
   });
 
+  it("checks immediately after waking without polling while hidden", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      const { props } = render();
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(props.refresh).not.toHaveBeenCalled();
+      visibility.mockReturnValue("visible");
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      expect(props.refresh).toHaveBeenCalledTimes(1);
+    } finally { visibility.mockRestore(); }
+  });
+
   it("deduplicates status polls, times out a stall and ignores a superseded result", async () => {
     vi.useFakeTimers();
     const { props, draw } = render();
