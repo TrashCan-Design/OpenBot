@@ -351,6 +351,11 @@ const finishTurn = () => {
     });
   }
   notify("item/completed", { item: { id: "m1", type: "agentMessage", text: "done from fake codex" } });
+  if (process.env.FAKE_CODEX_SEARCH) {
+    const item = { type: "toolSearch", id: "ts-1", arguments: { query: "private-search-text" } };
+    notify("item/started", { item });
+    notify("item/completed", { item: { ...item, status: "completed" } });
+  }
   const carried = process.env.FAKE_CODEX_RESTORED_USAGE ? { inputTokens: 100, cachedInputTokens: 50, outputTokens: 10 } : { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
   notify("thread/tokenUsage/updated", { tokenUsage: {
     total: { inputTokens: carried.inputTokens + 7, cachedInputTokens: carried.cachedInputTokens + 4, outputTokens: carried.outputTokens + 3,

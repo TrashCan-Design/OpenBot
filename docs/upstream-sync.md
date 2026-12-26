@@ -217,3 +217,19 @@ against this fork's direct chat, CLI and self-hosted desktop paths.
   fixes. The healthy shared status fixture uses one paired Docker inspection
   and one in-container check. Ownership, image, isolation and health checks
   still gate readiness. No hosted infrastructure was added.
+
+### OpenBot 0.1.159 bug fixes, 26 December 2026 (UTC)
+
+Compared upstream `afa85dd7f063600eebb63c6ba9345b4130f33d61` with
+OpenBot `c27f431e64eaa70991873112b7c18d31862c3f98` for the reported issues.
+
+- Adapted bounded replay of live updates to the fork's independent snapshot
+  requests. Chat can open while the instance list and settings load.
+  Upstream's first snapshot cursor and sharing protocol use different routes.
+- Kept the fork's driver lifecycle, desktop ownership checks and regression
+  suites. Upstream changes to Claude process startup, hosted accounts, bot
+  sharing and release packaging fall outside this round.
+- Verified native search events on Codex CLI 0.179.0 with a loopback provider
+  and disposable sessions. The session log contains search calls and outputs
+  on both start and resume. Usage counters alone cannot identify a search.
+  The Data catalog in this fork lists five tools at 6,293 serialized bytes.

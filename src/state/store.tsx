@@ -567,6 +567,7 @@ export interface AppState {
   groups: Group[];
   sections?: string[];
   instances: InstanceInfo[];
+  instancesReady?: true;
   modelVariantSessions: Record<string, ModelVariantSession>;
   config: ConfigStatus | null;
   liveCall: LiveCallState | null;
@@ -1070,7 +1071,7 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, groups, selectedId };
     }
     case "instances":
-      return { ...state, instances: action.instances };
+      return { ...state, instances: action.instances, instancesReady: true };
     case "configStatus":
       return { ...state, config: action.config };
     case "liveCall":
@@ -2956,13 +2957,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       attempt: number;
       generation: number;
       timer: ReturnType<typeof setTimeout> | null;
-      version: number;
+      pending?: Action[];
+      reload?: boolean;
     };
     const peripheralRefresh = new Map<PeripheralKey, PeripheralRefresh>();
     const refreshState = (key: PeripheralKey) => {
       let current = peripheralRefresh.get(key);
       if (!current) {
-        current = { attempt: 0, generation: 0, timer: null, version: 0 };
+        current = { attempt: 0, generation: 0, timer: null };
         peripheralRefresh.set(key, current);
       }
       return current;
@@ -3031,26 +3033,35 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         refresh.timer = null;
       }
       const generation = ++refresh.generation;
-      const version = refresh.version;
+      const pending: Action[] = refresh.pending = [];
+      refresh.reload = false;
       try {
         const apply = await part.request();
         if (!alive || refresh.generation !== generation) return;
-        if (refresh.version !== version) {
-          schedulePeripheralRetry(part);
-          return;
-        }
+        if (part.key === "config" && pending.length) return;
+        if (refresh.reload && (part.key !== "instances" || stateRef.current.instancesReady)) return;
         apply();
+        for (const action of pending) rawDispatch(action);
         refresh.attempt = 0;
       } catch (error) {
-        // A newer refresh owns this lane now.
-        if (!alive || refresh.generation !== generation) return;
-        throw normalizeSnapshotFailure(error);
+        if (alive && refresh.generation === generation) throw normalizeSnapshotFailure(error);
+      } finally {
+        if (refresh.generation === generation) {
+          refresh.pending = undefined;
+          if (alive && refresh.reload) schedulePeripheralRetry(part);
+        }
       }
     };
-    const bumpPeripheralVersion = (...keys: PeripheralKey[]) => {
-      for (const key of keys) refreshState(key).version += 1;
+    const livePatch = (key: PeripheralKey, action: Action) => {
+      const refresh = refreshState(key);
+      if (refresh.pending && !refresh.reload) {
+        if (key === "config") refresh.pending[0] = action;
+        else if (refresh.pending.length < 10_000) refresh.pending.push(action);
+        else refresh.reload = true;
+      }
+      rawDispatch(action);
     };
-    const loadAll = async (): Promise<boolean> => {
+    const loadChatAndStartPeripherals = async (): Promise<boolean> => {
       const navigationAtStart = selectionRevision.current;
       const navigationSince = stateRef.current.transcriptGeneration;
       const taskIdsAtStart = new Set([...stateRef.current.bots, ...stateRef.current.groups].flatMap(owner => owner.tasks?.map(task => task.threadId) ?? []));
@@ -3105,7 +3116,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         let loaded = false;
         do {
           rehydrateRequested = false;
-          loaded = await loadAll();
+          loaded = await loadChatAndStartPeripherals();
         } while (alive && rehydrateRequested);
         if (!alive || !loaded) return false;
         hydrated = true;
@@ -3119,16 +3130,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const hydrationFallback = setTimeout(hydrate, 1_000);
 
     handleFrame = (frame) => {
-      if (frame.kind === "config") bumpPeripheralVersion("config", "instances");
-      else if (frame.kind === "routine" || frame.kind === "routine.deleted" || frame.kind === "routine.run") {
-        bumpPeripheralVersion("routines");
-      } else if (
-        frame.kind === "webhook" ||
-        frame.kind === "webhook.attempt" ||
-        frame.kind === "webhook.deleted"
-      ) {
-        bumpPeripheralVersion("webhooks");
-      }
       switch (frame.kind) {
         case "sections":
           rawDispatch({ type: "sections", sections: frame.sections });
@@ -3187,7 +3188,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "notify":
-          bumpPeripheralVersion("notifications");
           // The wrapped dispatch: only it PATCHes unread:false back to the server.
           showNotification(
             frame.notification,
@@ -3195,32 +3195,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             stateRef.current.bots.find((bot) => bot.id === frame.notification.botId)?.avatarUrl,
             visibleNotificationThread(stateRef.current),
           );
-          rawDispatch({ type: "notificationReceived", entry: frame.notification });
+          livePatch("notifications", { type: "notificationReceived", entry: frame.notification });
           break;
         case "notifications.read":
-          bumpPeripheralVersion("notifications");
-          rawDispatch({ type: "notificationsRead", ids: frame.ids });
+          livePatch("notifications", { type: "notificationsRead", ids: frame.ids });
           break;
         case "group.deleted":
           rawDispatch({ type: "groupDeleted", groupId: frame.groupId });
           break;
         case "routine":
-          rawDispatch({ type: "routinePatched", routine: frame.routine });
+          livePatch("routines", { type: "routinePatched", routine: frame.routine });
           break;
         case "routine.deleted":
-          rawDispatch({ type: "routineDeleted", routineId: frame.routineId });
+          livePatch("routines", { type: "routineDeleted", routineId: frame.routineId });
           break;
         case "routine.run":
-          rawDispatch({ type: "routineRunPatched", run: frame.run });
+          livePatch("routines", { type: "routineRunPatched", run: frame.run });
           break;
         case "webhook":
-          rawDispatch({ type: "webhookPatched", webhook: frame.webhook });
+          livePatch("webhooks", { type: "webhookPatched", webhook: frame.webhook });
           break;
         case "webhook.attempt":
-          rawDispatch({ type: "webhookAttempted", attempt: frame.attempt });
+          livePatch("webhooks", { type: "webhookAttempted", attempt: frame.attempt });
           break;
         case "webhook.deleted":
-          rawDispatch({ type: "webhookDeleted", webhookId: frame.webhookId });
+          livePatch("webhooks", { type: "webhookDeleted", webhookId: frame.webhookId });
           break;
         case "runtime": {
           spokenReplyStream.onRuntimeEvent(frame.event, speechOwner(stateRef.current, frame.event.threadId));
@@ -3263,13 +3262,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "config":
-          rawDispatch({
-            type: "configStatus",
-            config: configStatusFromFrame(frame as unknown as ConfigStatusFrame),
-          });
+          livePatch("config", { type: "configStatus", config: configStatusFromFrame(frame as unknown as ConfigStatusFrame) });
           {
             const instances = partByKey.get("instances");
-            if (instances) {
+            const refresh = refreshState("instances");
+            if (refresh.pending) refresh.reload = true;
+            else if (instances) {
               void loadPeripheral(instances).catch((error) =>
                 schedulePeripheralRetry(instances, error),
               );

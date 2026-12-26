@@ -1,3 +1,13 @@
+import { fitListResult, readShare, TOOL_BYTES_ENV } from "./tool-list-budget.ts";
+import { capToolListResult, toolLimitFromEnv } from "./tool-count-limit.ts";
+
+export function computerListBudget(env: NodeJS.ProcessEnv = process.env) {
+  const bytes = readShare(env[TOOL_BYTES_ENV]);
+  const count = toolLimitFromEnv(env);
+  if (bytes === undefined && count === undefined) return;
+  return (result: unknown) => fitListResult(capToolListResult(result, count), bytes);
+}
+
 // Cua Driver 0.41.3 lists 62 tools on macOS and 66 on Linux (0.28.2 listed 57 on Windows): its screen tools, its own
 // browser over CDP, its upkeep, and batch runners.
 

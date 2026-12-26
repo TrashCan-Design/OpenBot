@@ -399,6 +399,28 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     return JSON.parse(await nextLine());
   };
 
+  it("keeps directory reads available until the client receives the replacement catalog", async () => {
+    start({}, { OMB_GATE_SEARCH_CHARS: "1", OMB_GATE_BUDGET: "0" }, `
+const { createInterface } = require("node:readline");
+let changed = false;
+const send = frame => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\\n");
+createInterface({ input: process.stdin }).on("line", line => {
+  const { id } = JSON.parse(line);
+  send({ id, result: { tools: [{ name: changed ? "new" : "old", inputSchema: { type: "object" } }] } });
+  if (!changed) send({ method: "notifications/tools/list_changed" });
+  changed = true;
+});
+`);
+    send({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    expect(JSON.parse(await nextLine()).result.tools).toHaveLength(3);
+    expect(JSON.parse(await nextLine()).method).toBe("notifications/tools/list_changed");
+    expect((await callWith("describe_tool", { name: "old" }, 2)).result.content[0].text).toContain("old");
+    send({ jsonrpc: "2.0", id: 3, method: "tools/list" });
+    expect(JSON.parse(await nextLine()).result.tools).toHaveLength(3);
+    expect((await callWith("describe_tool", { name: "new" }, 4)).result.content[0].text).toContain("new");
+    expect((await callWith("call_tool", { name: "old" }, 5)).result.content[0].text).toContain('No tool named "old"');
+  });
+
   it("checks call_tool against the tool it runs only when its upstream is the tool directory", async () => {
     const scope = { OMB_GATE_TOOL_SCOPE: JSON.stringify({ allow: ["mcp:shop:read"] }), OMB_GATE_BUDGET: "600" };
     start({}, { ...scope, OMB_GATE_DIRECTORY: "1" }, DIRECTORY_UPSTREAM);

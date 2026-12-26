@@ -1,5 +1,6 @@
 // Claude Code over stream-json both ways: prompt on stdin, one retained CLI process per thread,
 // each turn settled by the CLI's own `result` frame.
+import { builtinToolEnv } from "../tool-list-budget.ts";
 import { claudeAgentsMount } from "./agents-claude-defer.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
@@ -1103,11 +1104,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       }
       if (turn.integrations?.localComputer) {
         const local = turn.integrations.localComputer;
-        mcpServers.computer = {
-          command: local.command,
-          args: local.args,
-          env: local.env,
-        };
+        mcpServers.computer = { command: local.command, args: local.args, env: local.env };
         if (!controlsHost) allowed.push("mcp__computer");
       }
       // Pre-allowed, or the CLI's own ListAgents look-alike shadows it.
@@ -1163,6 +1160,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         if (!canUseMcpServer(turn.toolScope, name)) { delete mcpServers[name]; continue; }
         const gated = gateServer({ name, server: mcpServers[name], threadId, nodeEnv: NODE_ENV_FLAG, toolScope: turn.toolScope, ...customServerGate(name, botOwned.has(name), turn.integrations?.customResultBudgets, turnEnvironment), apps: appMountFor(name, turn) });
         if (gated) mcpServers[name] = { ...gated, ...((mcpServers[name] as { alwaysLoad?: unknown })?.alwaysLoad === true ? { alwaysLoad: true } : {}) };
+      }
+      for (const name of ["agents", "computer", "browser", "data", "highlevel", "device"]) {
+        const mount = mcpServers[name] as { env?: Record<string, string> } | undefined;
+        if (mount && !botOwned.has(name)) mount.env = builtinToolEnv(mount.env);
       }
       allowed.splice(0, allowed.length, ...allowed.filter((name) => Object.hasOwn(mcpServers, name.slice("mcp__".length))));
       // Full access keeps ask_user: native bypass skips permission prompts, not questions.

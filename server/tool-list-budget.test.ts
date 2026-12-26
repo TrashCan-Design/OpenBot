@@ -1,9 +1,10 @@
 import { expect, it } from "vitest";
-import { fitDefinitions, fitListResult, TOOL_BYTES_ENV, TOOL_BYTES_HEADER } from "./tool-list-budget.ts";
+import { DATA_TOOLS } from "./data/tools.ts";
+import { builtinSchemaBudget, fitDefinitions, fitListResult, TOOL_BYTES_ENV, TOOL_BYTES_HEADER } from "./tool-list-budget.ts";
 import { menuChars, menuShares, needsDirectory } from "./mcp-tool-menu.ts";
 import { agentsToolList } from "./drivers/agents-mcp.ts";
 import { withDeferMarks, ALWAYS_LOAD_META, DEFER_TOOLS_ENV } from "./drivers/agents-claude-defer.ts";
-import { antigravityServers, eagerAntigravity } from "./drivers/session-tool-budget.ts";
+import { antigravityServers, DATA_TOOL_BYTES, eagerAntigravity } from "./drivers/session-tool-budget.ts";
 import { allowsTool, canUseMcpServer } from "../shared/tool-scope.ts";
 import { excludeToolGroup } from "../shared/tool-groups.ts";
 import { harnessMcpTokenEnv } from "./harness-mcp-token.ts";
@@ -58,7 +59,16 @@ it("splits a bounded menu across eligible servers and retains small lists direct
   expect(needsDirectory([{ name: "call_tool" }], share)).toBe(true);
 });
 
-it("only budgets older eager native Antigravity sessions, preserving standalone ACP and newer lazy clients", () => {
+it("reserves schema space even for a large direct chat wrapper", () => {
+  expect(builtinSchemaBudget(1_000)).toBe(15_000);
+  expect(builtinSchemaBudget(16_001)).toBe(4_000);
+});
+
+it("weights Data by the serialized catalog that the proxy lists", () => {
+  expect(DATA_TOOL_BYTES).toBe(Buffer.byteLength(JSON.stringify(DATA_TOOLS)));
+});
+
+it("shares the eager Antigravity budget and caps built-ins on lazy clients", () => {
   const native = { name: "Antigravity ACP Server", version: "1.5.25" };
   const lazy = { ...native, version: "1.5.26" };
   const standalone = { name: "antigravity-acp", version: "1.4.3" };
@@ -76,7 +86,9 @@ it("only budgets older eager native Antigravity sessions, preserving standalone 
   const b = Number(second.env.find(p => p.name === TOOL_BYTES_ENV)?.value);
   expect(a + b).toBeLessThanOrEqual(55_000);
   expect(a + b).toBeGreaterThan(54_990);
-  expect(JSON.stringify(antigravityServers(servers, lazy, turn))).not.toContain(TOOL_BYTES_HEADER);
+  expect(antigravityServers(servers, lazy, turn)[0]).toMatchObject({
+    headers: expect.arrayContaining([{ name: TOOL_BYTES_HEADER, value: "16000" }]),
+  });
   expect(servers[1]?.env).toEqual([]);
 });
 

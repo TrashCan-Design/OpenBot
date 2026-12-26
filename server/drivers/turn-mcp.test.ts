@@ -47,9 +47,12 @@ describe("OpenBot's own MCP servers for an engine that reaches servers by URL", 
     expect(servers.map((server) => [server.name, "url" in server ? server.url : server.command])).toEqual([
       ["agents", `${HARNESS}/api/internal/mcp-http/agents`],
       ["browser", `${HARNESS}/api/internal/mcp-http/browser`],
-      ["data", `${HARNESS}/api/internal/mcp-http/data`],
+      ["data", process.execPath],
       ["notes", "npx"],
     ]);
+    expect(servers[2]).toMatchObject({ args: [SPAWNED_PROXIES.mcpGate], env: expect.arrayContaining([
+      { name: "OMB_GATE_SEARCH_CHARS", value: "4096" }, { name: "OMB_GATE_NAME", value: "data" },
+    ]) });
     const agents = servers[0] as { type: string; headers: Array<{ name: string; value: string }> };
     expect(agents.type).toBe("http");
     const header = (name: string) => agents.headers.find((entry) => entry.name === name)?.value;
@@ -59,14 +62,32 @@ describe("OpenBot's own MCP servers for an engine that reaches servers by URL", 
     expect((servers[1] as { headers: unknown }).headers).toEqual([{ name: "authorization", value: "Bearer browser-capability" }, { name: TOOL_BYTES_HEADER, value: "16000" }]);
   });
 
-  it("reduces only built-in proxy lists, respects tighter budgets and keeps Antigravity session sizing separate", () => {
+  it("reduces only built-in proxy lists, respects tighter budgets and also covers lazy Antigravity sessions", () => {
     const input = turn();
     input.integrations!.data!.env[TOOL_BYTES_ENV] = "5000";
     const sizes = (engine: string) => acpMcpServers(input, { engine }).map(server =>
       "env" in server ? server.env.find(pair => pair.name === TOOL_BYTES_ENV)?.value : undefined);
     expect(sizes("geminiAgent")).toEqual(["16000", "16000", "5000", undefined]);
-    expect(sizes("antigravityAgent")).toEqual([undefined, undefined, "5000", undefined]);
+    expect(sizes("antigravityAgent")).toEqual(["16000", "16000", "5000", undefined]);
     expect(input.integrations!.agents!.env[TOOL_BYTES_ENV]).toBeUndefined();
+  });
+
+  it.each(["data", "highlevel", "device"] as const)("searches %s through one scoped gate", name => {
+    const input = turn({ toolScope: { allow: [`mcp:${name}:read`] }, integrations: { [name]: turn().integrations!.data } });
+    const servers = acpMcpServers(input, { engine: "geminiAgent", http: true });
+    expect(servers).toHaveLength(1);
+    expect(servers[0]).toMatchObject({ args: [SPAWNED_PROXIES.mcpGate], env: expect.arrayContaining([
+      { name: "OMB_GATE_TOOL_SCOPE", value: JSON.stringify(input.toolScope) },
+      { name: "OMB_GATE_SEARCH_CHARS", value: "4096" },
+      { name: "OMB_GATE_UPSTREAM", value: expect.stringContaining("data-capability") },
+    ]) });
+  });
+
+  it.each(["local-computer-proxy", "container-mcp", "vps-container-mcp"])("budgets %s for the desktop", proxy => {
+    const localComputer = { command: process.execPath, args: [`/app/${proxy}.js`], env: {} };
+    expect(acpMcpServers(turn({ integrations: { localComputer } }))[0]).toMatchObject({
+      env: [{ name: TOOL_BYTES_ENV, value: "16000" }],
+    });
   });
 
   it("keeps every proxy process for an engine that does not, and for any server behind a tool-selection gate", () => {
@@ -131,11 +152,17 @@ describe("the MCP servers of a turn whose model takes a limited number of tools"
     expect(servers.map((server) => server.name)).toEqual(["agents", "browser", "data", "notes"]);
     const agents = JSON.parse(Buffer.from(header(servers[0]!, AGENTS_ENV_HEADER)!, "base64url").toString("utf8"));
     expect(agents[TOOL_LIMIT_ENV]).toBe(String(agentsTools));
-    expect([header(servers[1]!, TOOL_LIMIT_HEADER), header(servers[2]!, TOOL_LIMIT_HEADER)]).toEqual(["4", "3"]);
+    expect([header(servers[1]!, TOOL_LIMIT_HEADER), env(servers[2]!)[TOOL_LIMIT_ENV]]).toEqual(["4", "3"]);
     const notes = servers[3] as { args: string[] };
     expect(notes.args).toEqual([SPAWNED_PROXIES.mcpGate]);
     expect(env(servers[3]!)[TOOL_LIMIT_ENV]).toBe("3");
     expect(JSON.parse(env(servers[3]!).OMB_GATE_UPSTREAM!)).toEqual({ command: "npx", args: ["-y", "notes-mcp"], env: { NOTES_KEY: "k" } });
+  });
+
+  it("lists callable Data tools if the provider cannot fit all three directory operations", () => {
+    const servers = acpMcpServers(turn(), { toolBudget: agentsTools + 6 });
+    expect(env(servers[2]!)[TOOL_LIMIT_ENV]).toBe("2");
+    expect(env(servers[2]!).OMB_GATE_SEARCH_CHARS).toBeUndefined();
   });
 
   it("trims the agents server too when the budget is smaller than its list", () => {

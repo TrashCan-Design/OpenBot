@@ -13,7 +13,7 @@ import { bridgedCallTarget, unbridgedServer } from "./agents-bridge.ts";
 import { chatImage, type ChatImagePart } from "./chat-images.ts";
 import { lazyCatalogKey, lazyTransport, type ChatTransport } from "./mcp-lazy-catalog.ts";
 import { DIRECTORY_SIZE, menuShares, needsDirectory, OPTIONAL_MENU_CHARS } from "../mcp-tool-menu.ts";
-import { BUILTIN_TOOL_BYTES, definitionListBytes, fitDefinitions } from "../tool-list-budget.ts";
+import { builtinSchemaBudget, definitionListBytes, fitDefinitions } from "../tool-list-budget.ts";
 import { CALL_TOOL, LISTED_TOOLS_MAX, SEARCH_TOOL, ToolDirectory, directoryCallTarget, isDirectoryTool } from "../mcp-directory.ts";
 import { AppObserver, modelVisible, withUiExtension } from "../mcp-app-observer.ts";
 import { appMountFor, mcpStdioServer } from "../mcp-gate-config.ts";
@@ -465,7 +465,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
           }
         } else if (index < coreCount && original.length && (agents || builtInBrowser || server === "computer")) {
           const envelope = rawBytes + 2 - definitionListBytes(original);
-          const fit = fitDefinitions(original, agents ? 32_000 : Math.max(0, BUILTIN_TOOL_BYTES - envelope));
+          const fit = fitDefinitions(original, agents ? 32_000 : builtinSchemaBudget(envelope));
           staged.forEach((entry, i) => {
             entry.definition.function.description = fit.tools[i]!.description;
             entry.definition.function.parameters = fit.tools[i]!.inputSchema;

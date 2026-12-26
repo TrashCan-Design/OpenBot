@@ -367,8 +367,12 @@ async function computeVpsComputerStatus(
   const viewerOnly = mode === "viewer";
   const status = emptyStatus(botId, alias);
   if (!alias) return status;
-  const run = (args: string[], timeoutMs = 10_000, input?: string) =>
-    runner(vpsDockerArgs(alias, args), { timeoutMs, input });
+  const deadline = mode === "shared-status" ? Date.now() + 36_000 : Infinity;
+  const run = async (args: string[], timeoutMs = 10_000, input?: string) => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("Desktop status check timed out");
+    return runner(vpsDockerArgs(alias, args), { timeoutMs: Math.min(timeoutMs, remaining), input });
+  };
   // Retry only read-only inspections, never an exec or mutation whose outcome a lost connection hides.
   const inspect = async (args: string[]) => {
     try { return await run(args); }
@@ -492,7 +496,7 @@ async function computeVpsComputerStatus(
       } catch (error) {
         status.desktopReady = false;
         status.desktop_error = error instanceof Error ? error.message.slice(0, 320) : null;
-        try {
+        if (mode !== "shared-status") try {
           const errorLog = await run(
             ["exec", containerRef, "tail", "-n", "4", "/var/log/supervisor/cua-driver.error.log"],
             10_000,

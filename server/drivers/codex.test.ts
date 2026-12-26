@@ -164,6 +164,16 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(recorder.events.filter((e) => e.type === "runtime.notice").map((e) => (e as { message: string }).message)).toEqual([TEAM_TOOLS_FAILED]);
   });
 
+  it("records a tool search span without exposing the search text", async () => {
+    await create({ environment: { FAKE_CODEX_SEARCH: "1" } });
+    await instance.adapter.sendTurn({ threadId: "search", text: "Fixture" });
+    await recorder.until(e => e.type === "turn.completed");
+    const start = recorder.events.find(e => e.type === "item.started" && e.title === "tool_search");
+    expect(start).toMatchObject({ itemType: "tool" });
+    expect(recorder.events.find(e => e.type === "item.completed" && e.itemId === start?.itemId)).toMatchObject({ ok: true });
+    expect(JSON.stringify(recorder.events)).not.toContain("private-search-text");
+  });
+
   it("says which tool calls codex refused as unsupported this turn, and not the ones from earlier turns", async () => {
     const rollout = join(scratch, "rollout.jsonl");
     // An earlier turn's refusal is already in the rollout: it was reported then.
@@ -1401,6 +1411,22 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     expect(seen.env.OMB_PHONE_TOKEN).toBeUndefined();
     expect(seen.env.OVERRIDDEN).not.toBe("server");
     expect(JSON.parse(JSON.parse(seen.env[gateConfig("notes")]).OMB_GATE_UPSTREAM).env.OVERRIDDEN).toBe("server");
+  });
+
+  it.each(["start", "resume"])("allows managed discovery on thread/%s when config omits snapshot support", async mode => {
+    const dump = join(scratch, "managed-data.json"); process.env.FAKE_CODEX_DUMP = dump;
+    await create({ mode: "resume", environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_IGNORE_FEATURES: "1" } });
+    await instance.adapter.sendTurn({
+      threadId: "managed-data", text: "go", resumeCursor: mode === "resume" ? "old-session" : undefined,
+      integrations: { data: { command: process.execPath, args: ["harness-mcp-proxy.js", "data"], env: { OMB_DATA_TOKEN: "private-data-token" } } },
+    });
+    expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: true });
+    const seen = JSON.parse(readFileSync(dump, "utf8"));
+    expect(seen.argv).toContain("features.shell_snapshot=false");
+    expect(JSON.stringify(seen.argv)).not.toContain("private-data-token");
+    const thread = seen.calls.find((call: { method: string }) => call.method === "thread/" + mode);
+    expect(thread.params.config["features.shell_snapshot"]).toBe(false);
+    expect(thread.params.config["shell_environment_policy.exclude"]).toContain("OMB_GATE_CONFIG_*");
   });
 
   it("keeps working with a Codex that cannot say whether snapshots are off, connector records still excluded", async () => {
@@ -3719,6 +3745,25 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       delete process.env.FAKE_CODEX_RETRY_SCALE;
     }
   }, 20_000);
+  it("uses saved thread totals when resume reports only the last call of a multi-call turn", async () => {
+    await create({ mode: "resume" });
+    const threadId = "coalesced-resume";
+    await instance.adapter.sendTurn({ threadId, text: "hi" });
+    expect(await recorder.until(e => e.type === "turn.completed")).toMatchObject({ usage: { input: 7, output: 3, cachedInput: 4 } });
+    process.env.FAKE_CODEX_RESTORED_USAGE = "omit-baseline";
+    try {
+      const { turnId } = await instance.adapter.sendTurn({ threadId, text: "again", resumeCursor: "codex-thread-1" });
+      expect(await recorder.until(e => e.type === "turn.completed" && e.turnId === turnId)).toMatchObject({
+        ok: true, usage: { input: 100, output: 10, cachedInput: 50 },
+      });
+      expect(recorder.events.find(e => e.type === "thread.token-usage.updated" && e.turnId === turnId)).toMatchObject({
+        baseline: { input: 7, cachedInput: 4, output: 3 }, contextTokens: 7,
+      });
+    } finally {
+      delete process.env.FAKE_CODEX_RESTORED_USAGE;
+    }
+  });
+
   it("uses the first last-call counters when a resumed thread omits its restored total", async () => {
     await create({ mode: "resume", environment: { FAKE_CODEX_RESTORED_USAGE: "omit-baseline" } });
     await instance.adapter.sendTurn({ threadId: "unannounced", text: "hi", resumeCursor: "codex-thread-1" });

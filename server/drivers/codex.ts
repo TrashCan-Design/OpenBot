@@ -1,10 +1,11 @@
+import { CodexSearchEvents, isCodexSearch } from "./codex-search-events.ts";
 import { CodexTurnUsage } from "./codex-turn-usage.ts";
 import { codexToolSearch } from "./codex-tool-search.ts";
 import { BUILTIN_TOOL_BYTES, TOOL_BYTES_ENV } from "../tool-list-budget.ts";
 import { codexToolSurfaceArgs } from "./codex-tool-surface.ts";
 import { codexShellDisabled, GUEST_CONFINED_CODEX_ARGS } from "./codex-guest.ts";
 import { TEAM_TOOLS_FAILED, teamToolsFailed } from "./team-tools.ts";
-import { reportUnsupportedCalls, rolloutMark, type RolloutMark } from "./codex-unsupported-calls.ts";
+import { reportUnsupportedCalls, type RolloutMark } from "./codex-unsupported-calls.ts";
 // The `codex` CLI headless over its app-server JSON-RPC (NDJSON on stdio): completion is
 // `turn/completed`, approvals arrive as server→client requests, resumeCursor is the codex thread id.
 import { mkdirSync } from "node:fs";
@@ -414,6 +415,9 @@ export function codexNativeIncomingLogMessage(
         : { result: "[effective config omitted]" }),
     };
   }
+  if (message?.method === "rawResponseItem/completed" || isCodexSearch(message?.params?.item?.type)) {
+    return { method: message.method, params: { item: { type: message.params?.item?.type } } };
+  }
   if (message?.method === "item/completed" && message.params?.item?.type === "imageGeneration") {
     return {
       ...message,
@@ -663,6 +667,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const selectedApprovals = new Map<string, McpApprovalMode>();
         const directoryMounts = new Set<string>();
         const searchShare = codexToolSearch(turn);
+        let requireSnapshotProof = turn.toolScope !== undefined;
         const literalEnvs = new Map<string, Record<string, string>>();
         const scopedServer = (name: string, mountName: string, server: McpServerSpec): StdioMcpSpec | null => {
           if (!canUseMcpServer(turn.toolScope, name)) return null;
@@ -678,7 +683,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           const proxy = turn.toolScope === undefined && "url" in server
             ? mcpStdioServer(server, { nodeEnv: { ELECTRON_RUN_AS_NODE: "1" }, ...(directory ? { directory: { name, chars: searchChars } } : {}), configEnvName: `OMB_REMOTE_MCP_CONFIG_${hash}`, sourceEnv: env, apps })
             : gateServer({ name, server, threadId, budget: 0, toolScope: turn.toolScope, nodeEnv: { ELECTRON_RUN_AS_NODE: "1" }, configEnvName: `OMB_GATE_CONFIG_${hash}`, directory, searchChars, sourceEnv: env, apps });
-          if (proxy && searchChars !== undefined) directoryMounts.add(mountName);
+          if (proxy && searchChars !== undefined) {
+            directoryMounts.add(mountName);
+            if (plan || (!("url" in server) && turn.integrations?.custom?.[name] === server)) requireSnapshotProof = true;
+          }
           if (!proxy) return null;
           const shared = { ...proxy.env };
           if (turn.toolScope === undefined) {
@@ -741,7 +749,6 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           ...PRIVATE_ENV_FAMILIES.filter((family) => mountedEnv.some((name) => name.startsWith(family))).map((family) => `${family}*`),
           ...mountedEnv.filter((name) => !PRIVATE_ENV_FAMILIES.some((family) => name.startsWith(family))).sort(),
         ])];
-        const provenPrivateEnv = turn.toolScope !== undefined || privateEnv.includes("OMB_GATE_CONFIG_*") || (plan && directoryMounts.size > 0);
         if (privateEnv.length && turn.toolScope === undefined) appServerArgs.push("-c", "features.shell_snapshot=false");
 
         const commandCwd = permissionLaunchCwd(turn.cwd ?? homedir());
@@ -801,7 +808,6 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             resolve: (v) => {
               clearTimeout(timer);
               if (method === "thread/start" || method === "thread/resume") {
-                if (method === "thread/start") state.usage.start();
                 // Notifications can follow the thread response in one stdout chunk.
                 const returnedId = v?.thread?.id;
                 const requestedId = method === "thread/resume"
@@ -809,6 +815,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                   ? params.threadId : null;
                 if (typeof returnedId === "string" && returnedId) codexThreadId = returnedId;
                 else if (typeof requestedId === "string" && requestedId) codexThreadId = requestedId;
+                if (codexThreadId) state.usage.bind(DATA_DIR, instanceId, threadId, codexThreadId, method === "thread/resume");
               }
               if (method === "turn/start") {
                 if (typeof v?.turn?.id !== "string" || !v.turn.id) {
@@ -1061,6 +1068,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       let reviewWarning = false;
       let teamToolsNoticed = false;
       let rolloutAt: RolloutMark | null = null; // where the native rollout ended when this turn began: a refused call's only trace
+      const searches = new CodexSearchEvents(event => emit({ ...base(threadId, turnId), ...event }));
       let timedOutReview = false;
       const retryMode = approvalMode[0].toUpperCase() + approvalMode.slice(1);
       const reviewNotice = (status: "warning" | "timedOut" | "denied", action?: any) => {
@@ -1142,6 +1150,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           if (eventTurnId !== codexTurnId && !(msg.method === "guardianWarning" && eventTurnId === undefined)) return;
         }
         if (msg.method.startsWith("item/") && p.item?.type !== "userMessage") state.streamed = true;
+        if (isCodexSearch(p.item?.type) && ["item/started", "item/completed", "rawResponseItem/completed"].includes(msg.method)) {
+          searches.observe(p.item, msg.method === "item/started");
+          return;
+        }
         switch (msg.method) {
           case "guardianWarning":
             if (typeof p.message === "string" && /automatic approval review.*timed out/i.test(p.message)) reviewWarning = true;
@@ -1245,6 +1257,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             const usage = state.usage.update(p.tokenUsage ?? {});
             if (turn.optimization) turn.optimization.delivery.codexBaseline = state.usage.source;
             if (usage) emit({ ...base(threadId, turnId), type: "thread.token-usage.updated", ...usage });
+            searches.scan(codexTurnId);
             break;
           }
           case "turn/completed": {
@@ -1258,6 +1271,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               turnError({ message: state.retryError });
             }
             if (abandoned) break;
+            searches.scan(codexTurnId);
             reportUnsupportedCalls(rolloutAt, (message) => emit({ ...base(threadId, turnId), type: "runtime.notice", message }));
             void settle(t.status === "completed", t.status === "completed" ? null :
               (classifyError({ text: state.lastError }).reason === "provider_safety" ? "provider_safety" : (state.lastError || t.status || "failed")));
@@ -1388,11 +1402,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               : "Could not read Codex configuration; cannot safely update bot instructions. Retry after checking Codex.",
           );
         }
-        if (privateEnv.length) {
-          const snapshot = (effectiveConfig as { features?: { shell_snapshot?: unknown } } | null)?.features?.shell_snapshot;
-          if (provenPrivateEnv ? snapshot !== false : snapshot === true) {
-            throw new Error("Codex could not disable inherited shell snapshots. No prompt was sent.");
-          }
+        const snapshot = (effectiveConfig as { features?: { shell_snapshot?: unknown } } | null)?.features?.shell_snapshot;
+        if (privateEnv.length && snapshot !== false && (requireSnapshotProof || snapshot !== undefined)) {
+          throw new Error("Codex could not disable inherited shell snapshots. No prompt was sent.");
         }
         const scoped = turn.toolScope !== undefined;
         assertCodexMcpRegistration(effectiveConfig, selectedMcp, selectedApprovals, scoped, computerMount, declaredInCodexConfig);
@@ -1414,6 +1426,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             throw new Error("Codex could not confirm its shell environment policy. No prompt was sent.");
           }
           selectionConfig.config = { ...selectionConfig.config,
+            ...(snapshot === undefined && privateEnv.length ? { "features.shell_snapshot": false } : {}),
             ...extendShellExclusions((rawPolicy ?? {}) as Record<string, unknown>, [...(plan ? ["OPENMAUSBOT_CHATGPT_TOKEN"] : []), ...privateEnv]) };
         }
         // A Codex that did not take the overrides runs nothing for a guest.
@@ -1471,7 +1484,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             }
             approvalParams = withResolvedSandbox(approvalParams, resumed);
             codexThreadId = resumed?.thread?.id ?? cursor;
-            rolloutAt = rolloutMark(resumed?.thread?.path);
+            rolloutAt = searches.track(resumed?.thread?.path);
+            state.usage.restoreFromRollout(rolloutAt);
             resumedNativeThread = true;
           } catch (error) {
             const failure = classifyResumeFailure({
@@ -1510,7 +1524,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           }
           approvalParams = withResolvedSandbox(approvalParams, started);
           codexThreadId = started?.thread?.id ?? null;
-          rolloutAt = rolloutMark(started?.thread?.path);
+          rolloutAt = searches.track(started?.thread?.path);
           startedModel = started?.model ?? null;
         }
         if (!codexThreadId) throw new Error("Codex did not return a native thread id");

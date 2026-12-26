@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { afterEach, describe, expect, it } from "vitest";
 import type { RuntimeEvent } from "../../shared/runtime-events.ts";
+import { CodexSearchEvents } from "../drivers/codex-search-events.ts";
 import { json, readBody } from "../harness/http.ts";
 import { createTraceRecorder } from "./recorder.ts";
 import { daysBetween, flushSpans, readSpans } from "./spans.ts";
@@ -48,6 +49,27 @@ describe("trace recorder", () => {
       { input: 128263, uncachedInput: 212, output: 61, reasoning: 31, growth: 209 },
     ] });
   });
+  it("separates metered Codex calls only when a search is observed", () => {
+    const recorder = createTraceRecorder({ dataDir: dataDir(), now: () => T0 + 300 });
+    recorder.observe(started("bot", "turn", 0, "codex"));
+    recorder.observe(usage("bot", "turn", 100, {
+      baseline: { input: 17_972, output: 28, cachedInput: 9_216 },
+      input: 36_019, cachedInput: 27_185, output: 80, contextTokens: 18_047,
+    }, "codex"));
+    const searches = new CodexSearchEvents(item => recorder.observe(event("bot", "turn", 150, item, "codex")));
+    searches.observe({ type: "tool_search_call", call_id: "one", execution: "client", status: "completed" });
+    searches.observe({ type: "tool_search_output", call_id: "one", status: "completed" });
+    recorder.observe(usage("bot", "turn", 200, {
+      input: 55_278, cachedInput: 45_229, output: 334, contextTokens: 19_259,
+    }, "codex"));
+    const spans = recorder.liveTurns()[0]!.spans;
+    expect(spans.filter(span => span.kind === "step")).toMatchObject([
+      { samples: [{ input: 18_047, uncachedInput: 78, output: 52 }] },
+      { samples: [{ input: 19_259, uncachedInput: 1_215, output: 254 }] },
+    ]);
+    expect(spans.filter(span => span.kind === "tool")).toMatchObject([{ name: "tool_search", status: "ok" }]);
+  });
+
   it("times each AI step and tool from the engine's own events and hands the turn to its usage row", async () => {
     const dir = dataDir();
     const recorder = createTraceRecorder({ dataDir: dir });

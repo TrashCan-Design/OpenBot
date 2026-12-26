@@ -379,7 +379,6 @@ createInterface({ input: child.stdout }).on("line", (line) => {
   }
   if (id !== undefined) pending.delete(id);
   const result = message.result;
-  if (message.method === "notifications/tools/list_changed") catalog = undefined;
   if (searchChars !== undefined && id && (request?.kind === "list" || request?.kind === "page") && message.error === undefined) {
     if (!isRecord(result) || !Array.isArray(result.tools)) return rejectRequest(message.id, -32603, "Invalid tool list");
     const page = request.kind === "page" ? request : { kind: "page" as const, tools: [] as unknown[], seen: new Set<string>(), bytes: 0 };
