@@ -99,6 +99,34 @@ the Live badge), stretches one into a realistic job with browser and computer
 steps, adds two rows from before traces, mounts the Usage page alone and prints
 its preview URL.
 
+## Codex totals and trace samples
+
+Compare one fresh turn and one resumed turn on the same bot and thread.
+Use synthetic counters in the tests below. For a known baseline, subtract
+the preceding cumulative totals once. Confirm that output-only updates
+survive and that an unknown baseline never charges a whole old thread.
+Check the persisted counters, native pre-turn total and missing-baseline
+cases in `server/drivers/codex-turn-usage.ts`.
+
+| Example | Input | Cached input | Uncached input | Output | Trace total | Uncached input plus output |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Greeting | 17,972 | 9,216 | 8,756 | 28 | 18,000 | 8,784 |
+| Resumed turn | 37,306 | 36,013 | 1,293 | 306 | 37,612 | 1,599 |
+
+The two token headline contributions total 10,383. The second turn has
+inputs of 18,047 and 19,259. Its last reported prompt size is 19,259.
+The trace adds input across both samples. Reasoning already included in
+output must be counted only once. The token display cannot determine a bill.
+
+Multiple metered inputs can share an AI step. Count positive input deltas
+that match their context and together account for all input to the step.
+An output-only sample can exist too. Verify [native search evidence](codex-browser-routing.md)
+before attributing a tool call to any sample.
+
+```sh
+pnpm exec vitest run server/drivers/codex-turn-usage.test.ts server/drivers/codex-search-events.test.ts server/usage-trace/build.test.ts server/usage-trace/recorder.test.ts
+```
+
 ## Unit regressions
 
 The chat header's input/output breakdown has a separate real-renderer fixture:
@@ -124,7 +152,7 @@ scope on both routes.
 ## Gotchas
 
 - Rows are appended when `turn.completed` folds. A turn that fails before it
-  settles leaves no row, so a failed turn is not billed.
+  settles may have no local row. Provider billing must be checked separately.
 - The cost column is what the engine reported (real on a metered key, an
   equivalent on a subscription) or, for engines that report none, an estimate
   from `server/model-prices.ts`, marked `~` in History and People and labelled

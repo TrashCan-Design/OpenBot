@@ -1,5 +1,10 @@
 # OpenBot Phase 5c — complete master continuation prompt
 
+> **Archived 0.1.145 checkpoint.** Use the [current handoff](../../handoff.txt)
+> and [working agreement](../../inference.txt) for the release branch, restrictions
+> and verification steps. The assignments, commands and approvals below applied
+> only to this checkpoint.
+
 Prepared 3 December 2026 in `/workspaces/OpenBot`, after verified publication of **Phase 5c cohesive size-ratchet extractions**. This is a completed maintenance subset. Native Dual-Engine operation, parent phases and release qualification remain incomplete. Read this whole handoff, the frozen contract and any genuinely newer evidence before acting. Later user instructions and actual code/evidence control over historical records.
 
 ## Mission and authorization

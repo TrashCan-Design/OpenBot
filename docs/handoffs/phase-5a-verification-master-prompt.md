@@ -1,5 +1,10 @@
 # OpenBot final master resume prompt after Phase 5a verification checkpoint
 
+> **Archived 0.1.145 checkpoint.** Use the [current handoff](../../handoff.txt)
+> and [working agreement](../../inference.txt) for the release branch, restrictions
+> and verification steps. The assignments, commands and approvals below applied
+> only to this checkpoint.
+
 Checkpoint date: 3 December 2026, Asia/Kolkata. Written by the requested handoff sub-agent after the parent reported Phase 5a pushed. This is the final continuation prompt for the present executor. It supersedes earlier phase prompts for current progress; preserve them as historical evidence and prefer any genuinely newer checkpoint. All independently testable recovered implementation and fixture corrections are published. Full native activation, native packaging, complete test-suite success and release readiness remain blocked.
 
 ## Mission and latest user instruction

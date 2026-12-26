@@ -1,5 +1,10 @@
 # OpenBot Phase 5f — complete master continuation prompt
 
+> **Archived 0.1.145 checkpoint.** Use the [current handoff](../../handoff.txt)
+> and [working agreement](../../inference.txt) for the release branch, restrictions
+> and verification steps. The assignments, commands and approvals below applied
+> only to this checkpoint.
+
 Prepared 3 December 2026 after Phase 5f was committed, pushed and refetched on the fork release branch. This is a standalone continuation checkpoint for a completed upload/preview correction and recovered verification infrastructure. It does not close native Dual-Engine acceptance or release readiness. Read actual newer instructions and durable status before acting; every process identity and temporary path below is dated evidence.
 
 ## Controlling instructions and current priority

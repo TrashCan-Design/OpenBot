@@ -1,5 +1,10 @@
 # OpenBot Phase 5e — complete master continuation prompt
 
+> **Archived 0.1.145 checkpoint.** Use the [current handoff](../../handoff.txt)
+> and [working agreement](../../inference.txt) for the release branch, restrictions
+> and verification steps. The assignments, commands and approvals below applied
+> only to this checkpoint.
+
 Prepared 3 December 2026 after an executor restart and read-only verification of the already published Phase 5e commit. This is a continuation checkpoint for a completed test-fixture subset. Native Dual-Engine activation, complete functional acceptance and release readiness remain open. Read this entire prompt and actual newer instructions/evidence before continuing.
 
 ## Current recovery override — later 3 December 2026

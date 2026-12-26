@@ -1,0 +1,1128 @@
+OpenBot     |     Maintainer handoff     |     0.1.159
+26 December 2026 UTC
+
+Start here
+==========
+
+The fork is https://github.com/TrashCan-Design/OpenBot
+The working branch is release/0.1.159. Its pull request is
+https://github.com/TrashCan-Design/OpenBot/pull/35
+The target is codex/windows-installer, which contained merged PR #34 at
+c27f431e64eaa70991873112b7c18d31862c3f98 when the work began.
+
+The application changes for this round are committed and pushed at
+d0d5fcfee568a7a4d83092f6ebfe196f2c5bb939. The documentation update follows
+that commit on the same branch. Use git to find the latest head. No merge,
+tag, publication, VPS update or user-data change was requested. Do not
+repeat the release bump or open a duplicate PR. Local results appear in
+section 10. The owner asked to stop after the push without monitoring CI.
+
+This is the current working record for a new agent. It summarizes decisions,
+evidence and remaining limitations. No private transcripts, machine-specific
+account paths, secrets or raw provider logs are needed to continue.
+
+  1   Working agreement and source priority
+  2   Product and deployment model
+  3   Code map and execution flow
+  4   Desktop ownership, recovery and timing
+  5   Browser routing, profiles and evidence
+  6   Providers, tool catalogs and context
+  7   Usage arithmetic and diagnosis
+  8   Banned items and invariants
+  9   Release and regression history
+  10  Verification and latest results
+  11  Publication procedure and next work
+
+1. Working agreement and source priority
+=========================================
+
+Read the latest request, AGENTS.md and any nearer AGENTS.md. Read this file
+and inference.txt for the owner's operating rules. The owner originally made
+inference.txt authoritative over older notes, then requested this consolidated
+handoff and a refresh of the older records. Use the actual checkout, tests,
+package.json and workflow YAML to establish current behavior. If the owner
+changes a preference, keep the latest applicable instruction. Separate their
+desired behavior from evidence of what the implementation does.
+
+The other entry points have distinct purposes.
+
+  inference.txt     Working agreement, release checks and regression rules
+  final.txt         Native browser, viewer, Android and security constraints
+  long.txt          Always-on deployment and operational boundaries
+  context.md        Product map and earlier design decisions
+  problem.md        Original review findings mapped to regression checks
+  docs/upstream-sync.md
+                    Dated comparisons and decisions on upstream changes
+  docs/verification/README.md
+                    Isolated test launcher and recipes by feature
+  docs/handoffs/    Historical engineering checkpoints and test evidence
+
+Dated work plans, screenshots, old branch names, "latest" labels and temporary
+paths in historical records apply to their original checkpoints. They grant
+no permission to replay old commands or restore old versions. A report
+pasted from another agent is a hypothesis. Inspect the caller, implementation,
+real protocol or serialized data, UI and failing fixture first.
+
+Owner preferences
+
+* A request for analysis, read-only review, a prompt or a plan ends there.
+  If the owner says wait for approval, stop before dependent work. Explain
+  the evidence, user impact and narrow fix. Preserve the requested order.
+* For a requested new release round, check the base and bump the requested
+  version first. Ground the reports, identify reproducible defects, implement
+  the approved list and check regressions before publishing. A correction
+  or docs update on the same release stays on that branch unless told otherwise.
+* This bug round authorized the supplied issues. For any extra defect, report
+  it first, in a short table with these columns, and wait for affirmation
+  before changing it. Continue other authorized work independently.
+
+  Bug name | File and symbol | Short description and evidence | Importance
+
+* Preserve the feature and its previous fixes. No opportunistic optimization,
+  dependency updates, broad refactoring, formatting sweeps, provider switches
+  or unrelated UI changes. Earlier optimization work was separately approved.
+  Use the existing architecture. Keep the diff easy to inspect.
+* The owner wants brief progress at meaningful milestones, including bug,
+  cause, changed files, fix and status. Avoid long silent runs and repeated
+  narration. Give copyable, ordered prompts if they need a local diagnostic.
+  Prefer a safe read-only check an OpenBot chat can run. Redact identifiers,
+  secrets, URLs with credentials, prompts, private files and screen content.
+* For multi-agent work follow the assignment procedure below. Keep the
+  reviewer independent. The coordinator owns integration and publication.
+* Keep normal hooks. Do not hide a failure, change success criteria, discard
+  a useful test, extend a timeout without evidence or label a skip a pass.
+  For a 429 or unavailable infrastructure, distinguish the service failure
+  from a code bug. When an assertion is stale, prove the current contract
+  first. Example: tests must accept a supported ZIP and still reject unsafe
+  paths. Do not weaken a guard to get a green build.
+* When asked to push and create a PR, verify the branch head and return a
+  short "Done" with the link and material limitations. Do not merge, publish
+  or watch tests after pushing unless separately asked. If later asked to
+  fix failures, retrieve that run's failing job, command, log and SHA first.
+
+How to run a multi-agent assignment
+-------------------------------------
+
+The owner's instruction for this update is at least four agents. Use at
+least four distinct workers in addition to the coordinator on a round
+like this. The earlier instruction was to deploy at least three at a time
+on independent problems. The original roster allowed up to three active
+workers plus the coordinator. Start three independent assignments together,
+then assign the fourth as soon as a slot opens. Distinguish the number of
+people or agents involved over time from the number running concurrently.
+Follow the owner's latest explicit scope, requested staffing and available
+slots. Report any actual limitation. Never count a failed launch as work.
+
+1. Coordinator. Check the branch, base, existing changes and previous fixes.
+   State a short plan with each assignment, owned files, tests, dependencies
+   and integration order. Agree shared types and interfaces first. Reserve
+   shared files for one owner. Leave another active owner's paths alone.
+2. Workers. Give each a different problem and disjoint write ownership.
+   Trace the real caller, evidence and failing case. Make only authorized
+   changes. Return cause, affected paths, focused checks with results,
+   skips, risks and dependencies. Route cross-file conflicts through the
+   coordinator. Workers do not stage, commit, push or publish.
+3. Reviewer. When requested, one independent reviewer examines the integrated
+   work read-only. Check callers and callees, security and permission
+   boundaries, resource leaks, races, recovery, regression coverage and the
+   banned list. Report evidence and severity only to the coordinator.
+   A reviewer never assigns changes, directs workers or edits the patch.
+   Do not start or resume a separate Astra review without explicit approval.
+4. Integration. The coordinator resolves overlapping findings, reports any
+   extra bugs for approval, assigns verified in-scope corrections to the
+   appropriate owners and checks the combined diff. Rerun affected tests
+   and do one focused recheck. Avoid repeated review and setup cycles.
+   Only the coordinator stages, commits and pushes the requested paths.
+5. Updates. Report each meaningful completion briefly by agent, problem,
+   affected files, cause, fix, check result and status. Bundle related
+   updates. The owner asked for a progress update after five minutes of
+   silence. Surface blockers promptly. Keep the final reply brief.
+6. Recovery. After interruption inspect branch heads, worktrees, local
+   edits, running workers, owned processes and saved results. Verify which
+   evidence applies to the current source. Resume only incomplete work.
+   Avoid duplicate runs, full-suite setup during a narrow change, hashing
+   dependency trees, cache tuning and recursive logs or handoffs.
+
+Earlier examples explain the different staffing instructions.
+
+* The 0.1.145 native effort used Native, Container and Android first, then
+  ViewerUI as a slot opened. Root integrated the shared code. A separate
+  recovery task used six distinct workers in two groups. The unattended
+  deployment proposal used one worker at a time to limit quota errors.
+* For the native work the named implementation preference was GPT-6.1 Sol
+  high. The old review plan named GPT-6.2 Astra high. For 0.1.147 the owner
+  requested GPT-6.3 Astra extra high for analysis and GPT-6.1 Sol high for
+  other work. On 0.1.148.1 the reviewer reported only to the coordinator.
+  Preserve these as dated choices. Check any new model request and actual
+  availability before assigning roles. Do not claim an unverified model.
+* For this 0.1.159 documentation pass four workers checked the original
+  operating agreement, earlier role and deployment notes, desktop behavior,
+  and provider and usage evidence. They worked read-only. The coordinator
+  owned document edits, integration, verification and the release push.
+
+Owner wording retained from inference.txt for the working agreement
+
+  "Do not run a astra reviewer."
+  "deploy atleast 3 at a time."
+  "Each agent solves a different problem or so."
+  "Do not do any modification blindly."
+  "Do not modify any code unnecessarily which is not required. Do not optimize."
+  "Do not monitor PR just modify and tell."
+  "just create a PR do not merge"
+  "Further do not silently pass that as true even when test has failed."
+  "If code accept zip then ensure test do not reject them they should accept too."
+
+Apply the latest instruction to the present task. The requested handoff
+and updates to the older notes supersede the old limits on editing those
+files. Do not generate new per-phase logs or a second handoff.
+
+Failure triage
+
+Check each failure separately against the intended baseline and, for a
+main comparison, the exact main SHA. Distinguish retired features, stale
+branding or version assertions, existing failures on the base, regressions
+introduced by this change, unrelated retained-feature failures, environment
+problems and unresolved causes. Preserve actual exit codes and evidence.
+A production defect needs a production correction. Keep rejection, cleanup,
+isolation and authorization tests. Keep docs/ci-failure-audit.md current
+when documenting a CI investigation. Report platform and fixture boundaries.
+
+Daily upstream rule
+
+Follow AGENTS.md on the first work session of each calendar day. Fetch
+milind-soni/OpenMausBot, compare with this fork, assess retained functionality,
+run affected checks and record the upstream SHA and decisions in
+docs/upstream-sync.md. Apply only authorized, applicable fixes. For a
+read-only or approval-limited round, report extra candidates for approval.
+Compare commits and features. The projects use different version sequences.
+Never wholesale-merge upstream or restore removed services. On 26 December
+the earlier comparison used f85029a0e2c635cf3162be4a859484def4d30f59.
+The later comparison used afa85dd7f063600eebb63c6ba9345b4130f33d61.
+The fork adapted bounded replay of updates to its independent HTTP loads.
+It retained its own Claude launch, desktop ownership and release behavior.
+
+2. Product and deployment model
+===============================
+
+OpenBot is the TrashCan-Design fork of OpenMausBot. It is a local-first chat
+application where a person works with bots, each with its own instructions,
+model, tools, tasks, permissions and computer settings. The owner primarily
+uses the Windows Electron client, with Linux desktop work over SSH and
+paired mobile access. Preserve both embedded and self-hosted operation.
+
+The server is the authority for conversations, tasks, rooms, queues, settings,
+credentials, schedules, waits, notifications, approvals, leases, usage and
+provider sessions. It can run with the desktop app or on a separate always-on
+machine. Bot collaboration includes a Chief of Staff, delegated work, team
+and personal chats, question and approval cards, handoffs and follow-ups.
+Other surfaces include files and attachments, browser and computer control,
+Data, Pages, connectors, user MCP servers, voice, imports, backups and usage.
+Availability depends on the configured engine, platform and permissions.
+
+Keep four roles distinct.
+
+  Android phone or web client
+    Pairs to the server and reads or controls authorized work. A phone can
+    disconnect and resynchronize. Delivery of a live alert depends on the
+    device, connection and OS. Local notifications do not imply a push service.
+
+  Laptop or desktop
+    Electron may run the embedded server or be a paired client of another
+    server. Laptop sleep can suspend an embedded server. Pairing to a separate
+    running server lets that server continue without either client.
+
+  OpenBot server
+    Runs Node and the selected CLIs, or calls configured provider APIs. Owns
+    the data directory, model sessions and scheduling. Install and sign in
+    engines here. A configured remote model can receive requested data.
+    Loopback is privileged. Keep the default 127.0.0.1:8799 private. Use a
+    supported authenticated path for remote access. See long.txt.
+
+  Linux desktop host
+    Provides Docker, a managed Cua desktop, visible browser and viewer over
+    a configured SSH alias. This is a different role from hosting the OpenBot
+    server. A remote desktop alone cannot keep a sleeping laptop's server
+    alive. Keep work that must survive replacement in durable storage.
+
+Self-hosting this release
+
+Use the fork checkout and its pnpm openbot command. Build the web UI with
+pnpm exec vite build before using the source CLI to serve it. For deployment
+see docs/cli-onboarding.md, docs/self-hosting.md and docs/deploy-vps.md.
+A browser signs in even on loopback. A trusted SSH forward can also expose
+owner privileges to programs on the forwarding machine. Use HTTPS for remote
+devices. The default Compose services are openbot and caddy. The omb service
+belongs to the fallback profile. Verify the source and image before an update.
+The default control plane URL is empty. Do not assume a hosted sign-in or a
+managed public address exists. For ordinary pairing use your own endpoint.
+
+Guided phone invitations grant client scope. An explicit label bypasses the
+interactive wizard. Include --client for scoped chat and approval access.
+A plain labeled invitation grants owner access under the default owner policy.
+Protect invitation output. A code is single use and normally lasts five
+minutes. The default session lasts 30 days and can renew up to 180 days
+from pairing. Always check the effective configuration and revoke lost devices.
+
+Recurring work depends on a running server, valid provider credentials,
+permissions and reachable resources. Preserve scheduler catch-up rules,
+waiting for people, deadline handling, durable waits and bounded retry.
+A queued browser probe must not prevent wait expiry. No general host wake
+service, third-party outbound push gateway or global routine limit is implied
+by the old four-role proposal. Verify each feature before promising it.
+
+3. Code map and execution flow
+==============================
+
+Start with these paths, then follow imports and tests at the current SHA.
+Symbols are more durable than line numbers.
+
+  package.json, pnpm-lock.yaml, electron-builder.yml, .github/workflows/
+    Versions, scripts, native packaging, permissions and release triggers.
+    Node >=24, pnpm 10.33.0, ESM. Node 24.22.2 was used for local checks.
+
+  electron/main.mjs, electron/preload.cjs, electron/*.node-test.mjs
+    App lifecycle, IPC, windows, local/paired server selection, child process
+    ownership, OS integrations, installer and update behavior. Keep the
+    privileged bridge narrow and enforce sender and window identity.
+
+  src/state/store.tsx, src/state/api.ts, src/components/
+    React state, initial HTTP snapshots, streaming events, navigation,
+    chat/composer, Activity, provider settings, desktop and usage UI.
+    Check ChatView.tsx, Composer.tsx, ComputerPanel.tsx, DesktopViewer.tsx,
+    LiveDesktop.tsx, SharedVpsDesktopControls.tsx, useCloudPreview.ts and
+    computer-takeover.ts when a screen, handover or reconnection fails.
+
+  server/index.ts, server/host/, server/routes/, server/contracts.ts
+    Server composition, request handlers, access checks, turn execution,
+    provider events and broadcasts. Keep business logic in focused modules
+    with explicit dependencies. Preserve startup and subscription order.
+    See server/host/README.md. Shared wire contracts belong in shared/.
+
+  server/config.ts, server/store.ts, server/message-db.ts, server/routines.ts,
+  server/routine-waits.ts, server/waits.ts
+    Resolve the effective data root, settings, durable messages, schedules
+    and waits. Check the selected client, workspace, bot, task, thread and
+    turn before acting. A bot ID alone cannot identify a particular task.
+    Avoid reading a live private profile to diagnose a fixture problem.
+
+  server/system-prompt.ts, server/prompt-delivery.ts, server/turn-context.ts,
+  server/context-budget.ts, server/context-continuity.ts, server/context-rebuild.ts
+    Stable rules, changing context, transcript supply, replay and compaction.
+    Keep current permissions, instructions, memory, unresolved actions and
+    prior decisions available across engine or thread changes.
+
+  server/task-objectives.ts, server/host/task-completion.ts,
+  server/browser-checks.ts, server/browser-evidence.ts, shared/wire.ts
+    Track structured work and evidence. A transport success or normal model
+    stop can still leave work incomplete. Preserve the original request ID,
+    progress and task scope on manual continuation. The capped-turn handoff
+    writer in server/turn-continuation.ts serves a separate purpose.
+
+  server/drivers/, server/agents-bridge-switch.ts, server/mcp-*.ts
+    Engine-specific launch, authentication, context handling, MCP discovery,
+    tool dispatch, validation, approvals, cancellation and usage. See 6–7.
+
+  server/usage-ledger.ts, server/usage-trace/, server/turn-optimization.ts
+    Per-turn accounting, activity spans, diagnostics and usage summaries.
+
+  android/app/, android/core/, companion/, shared/
+    Pairing, authorized endpoints, reconnects, notifications, viewer relay
+    and cross-client contracts. Keep Android host identity and replacement
+    tokens aligned with the active connection, including notification taps.
+
+A turn starts with the user's active task and request. Resolve the engine,
+profile, workspace, tool selection, approval policy and task surface. Prepare
+the allowed tools and instructions. Start or resume the provider thread.
+Correlate notifications to the correct thread and turn. Process approvals,
+tool results, progress and usage. Settle the turn only once. Preserve queued
+messages and newer user edits. An ordinary model stop cannot prove that
+requested tests, browsing or deliverables were completed.
+
+The completion tracker recognizes supported browser diagnostics, numbered
+requests, quantity requests and test execution. It checks for logs, tables,
+links and tool evidence where applicable. Count distinct results. Distinguish
+failed, unattempted, blocked and unverified work. Automatic continuation uses
+the selected model and at most two follow-up rounds for eligible pending
+work. Stop on user restrictions, interruptions, waiting, uncertain effects,
+unsafe work, lost access, insufficient evidence, no progress or the limit.
+No separate JEV, judge or classifier. Programmatic checks cannot determine
+every open-ended answer's correctness. Never replay a completed purchase,
+message, deletion, login or other uncertain action to obtain evidence.
+
+Startup in 0.1.159
+
+The chat snapshot can display before instances, config, routines, webhooks
+and notifications finish. Chat hydration does not certify all dependencies.
+Check instancesReady even when the list is empty, config availability and
+the other relevant load states. A generation discards superseded requests.
+During an in-flight load, live changes are dispatched immediately and queued
+for replay over the snapshot. A live full config wins. Instance refreshes
+coalesce. The pending queue is bounded at 10,000 updates per affected lane,
+then requests a fresh snapshot. Keep replay side effects out of the reducer.
+Tests cover live edits, deletes, empty instances and rapid configuration
+events during slow initial requests. See src/lib/usage-snapshot.ts as well.
+
+UI decisions to retain
+
+* Keep Take control next to Sleep, manual Hand back and visible queue and
+  recovery state. Reset desktop belongs in Settings. Watching or expanding
+  a screen alone must never seize input.
+* Multiline input grows separately from the controls. Keep the send icon
+  at the right and disabled when blank. Preserve the wider conversation,
+  responsive gutters, increased bubble width and space above the composer.
+  The last desktop request used 60 px side spacing, about 20% more bubble
+  width and 20 px more bottom space. Check narrow layouts separately.
+* Keep Midnight dropdowns legible, progress grouped in Thinking, the blue
+  Windows unread overlay distinct, and earlier messages reachable even with no scroll.
+  Preserve the simpler Extraction and account/settings layout and required
+  license attribution. Do not reintroduce unsolicited final screen messages.
+* Keep the Grok Bot import flow in Settings and Templates. The public link
+  yields a description and creator. A full export can include instructions,
+  skills, memories and routines. Preserve the manual export, preview and
+  confirmation path. See src/components/GrokImportBox.test.ts.
+
+4. Desktop ownership, recovery and timing
+=========================================
+
+In the destination picker, Self-hosted VPS selects Shared VPS Desktop
+when the bot has no prior VPS backend or saved mode. Preserve explicit
+Per-Bot VPS choices and the legacy per-bot interpretation of an absent mode
+on an existing VPS bot. Do not silently migrate users. The UI selection and
+the server's interpretation of a missing field are separate decisions.
+Select Self-hosted VPS directly. Open Advanced to inspect or change the
+Shared VPS Desktop or Per-Bot VPS mode.
+Check ComputerPanel.tsx and ComputerPanel.simple.test.ts. In older records
+computer="cloud" plus cloudBackend="vps" is a self-hosted wire value.
+
+Ownership and access
+
+* In dual-engine mode an assigned native browser profile can have its own
+  desktop and control key. Check server/host/browser-profile-desktop.ts
+  and the effective target before assuming shared or per-bot ownership.
+  Multiple assigned bots may share a profile-owned guest. The shared
+  gateway, takeover queue and recovery rules below cover Shared VPS Desktop.
+* server/shared-vps.ts derives an installation-owned shared desktop identity
+  from the default SSH alias. Per-bot mode can use the bot's own alias.
+  Keep viewer, status, provisioning, tools, preview, cleanup and inventory
+  routed consistently. Follow the effective task surface on destination
+  changes, including Auto, local VM pools and remote clients.
+* server/shared-vps-seat.ts and server/turn-resources.ts arbitrate the
+  resource. One writer at a time. Keep observers separate. Keep FIFO among
+  waiting bots, with the interrupted active turn getting the next bot slot.
+  Do not hold up ordinary text work that never needs the desktop.
+* server/shared-vps-host.ts, shared-vps-gateway.ts and shared-vps-journal.ts
+  own execution, fresh observations and durable operation records. The
+  shared-vps-proxy.ts child holds a turn capability. Unknown write results
+  remain a barrier across restarts in shared-vps-operations.json. Dropping
+  a connection or a PID does not establish the result of an action.
+* Use server/routes/desktop-viewer.ts, server/vps-viewer-transport.ts,
+  server/vps-ssh.ts and server/vps-tunnel.ts for viewer authorization and
+  transport. Use typed arguments, a verified host key and private SSH/Docker
+  transport. Preserve the Windows environment needed by the working Docker
+  client while filtering credentials. Check a successful SSH connection,
+  actual viewer greeting, authentication and first frame separately.
+* Keep client, workspace, bot, task, session, viewer generation and lease
+  bound together. Revalidate audience, target, permission, assignment and
+  lease even if threadId was omitted. A stale callback, model switch, React
+  remount, sign-in dialog or pagehide must never close a replacement viewer.
+
+Human takeover on Shared VPS Desktop
+
+1. Watching is passive. Take control creates a cancellable request. Give
+   people priority over discovery reads. Let an admitted write settle.
+   A grant waits for a valid viewer and first frame before enabling input.
+2. Cancel or exit withdraws the matching request. Reclaim from the same
+   signed-in session can replace its abandoned request. Another person
+   must queue. A pending take has a 120 s window, unused grants 30 s,
+   viewer disconnect grace 15 s and a renewed heartbeat window of 60 s.
+3. Hand back manually or return control after five minutes of real input
+   inactivity. Heartbeats, screenshots and polls are not user input. Close
+   the viewer and tunnel and confirm ownership before the next writer acts.
+   A fast handover is a goal. Network and pending writes preclude a hard
+   one-second guarantee. Measure click to grant and click to first frame.
+4. A running bot inspects fresh state before acting. A finished interrupted
+   task can expose Resume interrupted task. The checkpoint preserves the
+   last confirmed tool name for up to 24 hours without arguments or pixels.
+   See server/shared-vps-checkpoints.ts. Never repeat an uncertain mutation.
+5. Unresolved work requires recovery. Settings > Bot desktops > Reset desktop
+   is an explicit stop/start of the inspected container. Stop active work
+   first. For an outdated managed image, recovery offers Stop instead and
+   confirms the stop only. Unsaved work can be lost. Container files remain.
+   Replacing a managed container for an update can erase its writable layer,
+   applications and in-container profiles. Back up deliberately. Require
+   explicit confirmation and recheck identity. Never remove by name alone,
+   on a failed inspection or because one member bot was deleted.
+
+Image and resource facts
+
+  server/container-image.ts       Cua Driver 0.37.0, image layer 9
+  server/container-limits.ts      4 GiB per bot, conditional 6 GiB shared
+                                  1.5 GiB required host headroom for 6 GiB
+                                  4,096 PID creation limit, prior default 512
+  server/container-computer.ts    guest arguments, socket, local lifecycle
+  server/vps-computer.ts          Docker over SSH, inspection and lifecycle
+  server/vps-readiness.ts         in-container shared status probe
+
+Preserve higher or unlimited budgets and respect custom settings. Missing
+memory measurements must not force a resize. Do not confuse RAM, disk and
+build cache. The desktop image pin differs from host Cua tool fixtures.
+Check daemon, image labels, immutable container identity, managed ownership,
+isolation, version, socket, health report and actual desktop readiness before
+claiming success. Keep SSH timeouts and errors stage-specific. Read-only
+inspection can retry transient failures. Never blindly retry a mutation.
+The lock cannot fence manual SSH work or another installation.
+
+0.1.159 status timing
+
+Shared status already coalesced in-flight inspections. Previously the UI
+gave up at 10 s, the remote probe at 25 s and the four inner calls could
+consume 55 s. The inner version, status, health_report and get_desktop_state
+budgets are now 2, 3, 6 and 8 s. The combined 19 s fits within the 25 s
+probe. The server bounds the shared status path at 36 s. The client allows
+40 s with one in-flight poll and a five-second tick. These are ceilings,
+not intentional delays. The Python command uses cuaExecPrefix. A failing
+stage is preserved instead of being replaced by an unrelated log tail.
+useCloudPreview clears the refresh indicator when inactive or paused,
+including takeover and handback. Never present a cached frame as current
+control authority.
+
+5. Browser routing, profiles and evidence
+==========================================
+
+Determine whether the person wants research, a visibly open destination
+or both. Use programmatic rules and the selected model's reasoning. Preserve
+an explicit visible request through tool discovery, diagnostics and retries.
+A launch, a process, an empty tab, an off-screen page or a background HTTP
+answer alone cannot complete it. Leave the relevant page open unless the
+user asks to close it. For research alone prefer an appropriate supported
+API or reader. Offer visible opening where useful. Mixed requests can use
+background research alongside the required visible work. Identify each
+method accurately in the final answer and Activity.
+
+The assigned desktop and the built-in browser are distinct surfaces.
+A disabled built-in browser alone must not hide an authorized shared VPS
+desktop browser. Honor profile, scope, host and approval restrictions.
+Keep browser discovery usable under provider tool limits. Preserve real
+errors when the requested engine is unavailable. Do not add another browser
+stack to work around a missing tool.
+
+* server/browser-intent.ts, browser-work.ts, browser-checks.ts,
+  browser-evidence.ts and server/host/task-completion.ts handle intent,
+  numbered diagnostics and evidence. Keep evidence local to this request.
+  Repeating a prompt on another provider or on the same thread must not
+  inherit another run's success or screen-sharing consent.
+* server/shared-vps-browser.ts and shared-vps-gateway.ts open and verify the
+  assigned bot's foreground window. Default visible desktop work uses
+  Qutebrowser. An explicit Firefox request can select Firefox. After three
+  qualifying Qutebrowser failures, notify the person successfully before
+  automatic Firefox fallback. Failed notification prevents that fallback.
+  Preserve separate bot profiles and browser logins. Avoid a silent switch.
+* server/browser-dual-routing.ts, browser-dual-transport.ts,
+  server/host/native-browser.ts, server/browser/native-state.ts and
+  server/browser-runtime.ts cover the native paths. Obscura handles
+  supported headless reads and extraction. Qutebrowser handles interactive
+  work before dispatch. Keep the existing guarded Chrome fallback separate
+  from the shared VPS Firefox rule. Obscura uses its own storage adapter.
+  Do not invent an agent-browser --engine obscura backend.
+* server/vps-browser-profile.ts and the profile/Vault code separate durable
+  auth ownership from the acting bot and thread. A named profile may be
+  shared only with explicitly assigned actors. Use a profile-owned guest
+  and empty workspace. A switch invalidates old actor references. Keep
+  generation checks, private roots, process identity and file locks. Revoke
+  a removed actor without deleting other members' authentication. Destructive
+  cleanup belongs to an authorized profile deletion.
+* server/browser-live.ts and browser-live-native.ts serve native v1 frames
+  and input. Preserve backend and readOnly status. Obscura stays read-only.
+  Do not assume Chrome-only v2 or file operations on other engines.
+
+Text and images
+
+Use get_shared_desktop_status with include_diagnostics when appropriate.
+It does not take a screenshot. Prepare the assigned browser with
+open_bot_browser and prepare_only where supported. Inspect get_window_state
+and verify_visible_page using the assigned window and a known title. Validate
+the actual destination and content. A matching title alone cannot establish
+a factual claim. Recheck after a navigation, actor change, handoff or failure.
+
+A supported text-only state check can avoid a capture. An omitted
+include_screenshot can permit a single fallback on empty text. Explicit
+false suppresses that fallback. General input still needs a fresh desktop
+observation for the owner. Use a fresh image when choosing coordinates or
+when state is ambiguous. Do not send pixels merely because the viewer polls.
+Distinguish preview capture, model-bound image, repeated send, tool request
+and user attachment. Do not serialize base64 into text, attach screenshots
+automatically or send private pages. When a CAPTCHA, password or sign-in
+requires the user, explain the needed action prominently in text. Use the
+approved secret or takeover flow. Avoid requesting secrets in chat.
+
+6. Providers, tool catalogs and context
+=======================================
+
+Identify the actual driver, CLI version, model, auth mode, tool scope and
+active route. An API key passed to a CLI still uses its CLI protocol and
+catalog. A label such as GPT, Gemini, Claude, Grok or Luna does not establish
+the route. Compare like-for-like providers and fresh versus resumed tasks.
+
+Codex
+
+* server/drivers/codex.ts drives codex app-server. Process-only settings
+  in codex-tool-surface.ts disable conflicting browser, computer, Apps,
+  Plugins and bundled integrations. Personal MCP registrations are excluded
+  from bot turns. Register desired servers in OpenBot. Do not rewrite the
+  person's standalone Codex configuration or globally disable native web
+  search. The ChatGPT plan path has separate discovery constraints.
+* codex-tool-search.ts keeps core Agents, Browser and Computer direct and
+  budgets optional Data, HighLevel, Device, Phone and custom catalogs.
+  A large catalog can use search_tools, describe_tool and call_tool. Keep
+  logical names, exact tool identities, scope, result checking and startup
+  proof intact. A directory call is subject to the underlying action's rules.
+* 0.1.159 accepts an omitted shell_snapshot field for ordinary unscoped
+  managed discovery while explicitly disabling snapshots at launch and
+  on the thread when omitted. Shell exclusions still protect private env.
+  Explicit unsafe settings fail. Scoped turns, plan discovery and gated
+  custom stdio discovery still require positive proof. Do not print the
+  effective config, insert credentials in argv or change shell snapshot
+  directories in the person's account.
+* codex-instructions.ts fingerprints stable and volatile delivery per
+  session. The plan/surface section is already volatile. Send applicable
+  changes, clear obsolete sections and resynchronize after a lost receipt
+  or new session. Never treat the fingerprint as the actual instructions.
+
+Direct Chat Completions
+
+* server/drivers/openai-chat.ts, openai-chat-turn.ts, openai-chat-replay.ts
+  and chat-mcp-tools.ts serve grok, groq, cerebras, mistral, minimax, meta,
+  greenference and openai-compat. This path can send the transcript and
+  tools on every round. MAX_CHAT_ROUNDS is 64. It is independent of the
+  task continuation limit. The provider can cache prefixes at its discretion.
+* server/agents-bridge-switch.ts defaults eligible direct chat turns to
+  compact Agents discovery. Respect explicit opt-outs, model and security
+  checks. A tool selection prevents this bridge. find_tool and use_tool
+  differ from the three-operation MCP directory. Keep necessary direct
+  tools visible. The unbridged Agents path has a 32,000-byte target.
+* Core desktop/browser definitions account for the provider's function
+  wrapper. The direct chat budget now has a 4,000-byte floor when wrapper
+  overhead consumes the 16,000-byte target. Optional catalogs use shared
+  search space. Keep the 128-tool provider ceiling and account for runtime
+  tools. pinTools records the tool menu before the loop. It cannot promise
+  a provider cache hit.
+
+Other CLI paths
+
+* server/drivers/turn-mcp.ts is shared by ACP and Muse. Large Data,
+  HighLevel and Device catalogs use a tool directory with a per-server
+  search threshold capped at 4,096 characters. Under a count share smaller
+  than three, retain callable tools instead of a partial directory. Keep
+  selection and schema profile enforcement on the actual mount.
+* server/drivers/session-tool-budget.ts gives older native Antigravity ACP
+  clients a weighted 55,000-byte budget. Native 1.5.26 and newer still apply
+  built-in byte targets despite lazy loading. Distinguish the standalone
+  ACP runtime and its pinned assets from an installed agy CLI. The fork's
+  Data list has five tools, 6,293 serialized bytes. Its TypeScript source
+  length is irrelevant to the wire size. Review the matching test when
+  changing the catalog.
+* Preserve the official Antigravity runtime, private account roots, ACLs,
+  ACP-only token checks, bounded probes, progress-aware tool deadlines,
+  reliable cancellation and retirement. No ambient account borrowing or
+  private Google API calls. Preserve reported reasoning and cache counters.
+* Claude uses stream-json. Strict MCP needs an isolated configuration,
+  a compatible CLI and no inherited user MCP. Selected tools require
+  verified isolation. Native tool search respects explicit opt-outs.
+  0.1.159 also bounds managed Agents, Computer, Browser, Data, HighLevel and
+  Device mounts. Preserve the broker and never pre-approve host input just
+  because a tool is mounted. Keep project/custom server permissions distinct.
+* Check server/drivers/acp/core.ts and the selected adapter before applying
+  a fix to Gemini, Qwen, OpenCode, Grok CLI, Cline, Droid, Kimi, Hermes,
+  Copilot or another ACP engine. Pi and Muse have separate lifecycle paths.
+  Preserve process-tree ownership on Windows and Linux. A dead leader does
+  not prove that descendants exited. Retry unconfirmed cleanup, await
+  owned probes and retire stale engines before reusing a private profile.
+
+Shared tool-list enforcement
+
+server/tool-list-budget.ts and tool-count-limit.ts apply different controls.
+OMB_TOOL_BYTES is a compaction target. Keep required schema structure,
+tool names and protected descriptions when a list cannot fit. OMB_TOOL_LIMIT
+bounds count. Preserve tighter settings. Compact only the advertised copy.
+Keep the original validator, approval and outbound checks at dispatch.
+
+server/computer-tool-list.ts supplies the desktop limits to mcp-bridge.ts
+and mcp-tool-schema.ts, covering local-computer-proxy.ts, container-mcp.ts
+and vps-container-mcp.ts. shared-vps-proxy.ts also applies them on its RPC
+path. Only rewrite matching tools/list results. Preserve filtering and call
+replies. server/mcp-gate.ts keeps the last complete directory across
+notifications/tools/list_changed until a valid new list replaces it.
+Keep scope checks in force. Never execute an invented or removed action.
+
+Context rules
+
+Prefer targeted extraction, bounded results and tool_result_read for held
+details. Keep errors, warnings, cited evidence, permissions, original user
+attachments, pending work and uncertain outcomes. Preserve the complete
+chat record when trimming outgoing context. Avoid duplicate snapshots or
+instruction reinjection. Do not lower reasoning effort automatically, discard
+memory, add a model judge or make extra AI calls just for diagnostics.
+A real continuation can consume tokens. Keep replay prefixes until measured
+pressure or the provider's actual limits require change. A client cannot
+rewrite a provider's private history. See docs/verification/browser-observations.md,
+context-compaction.md and tool-results.md in that directory.
+
+7. Usage arithmetic and diagnosis
+===================================
+
+Trace total  = input including cached input + output
+Headline     = uncached input + output, using available cache counters
+Uncached     = max(0, input minus cached input)
+Context      = last reported prompt occupancy when available
+Cache share  = sum of cached inputs divided by sum of comparable inputs
+
+Reasoning can be a subset of output. Do not add it twice. The same prefix
+can appear on every model pass. A provider can discount cached reads.
+No local byte estimate or count of visible tools proves an invoice amount.
+Inspect src/lib/usage.ts, server/usage-trace/build.ts and recorder.ts.
+
+Reported two-turn example, reproduced with synthetic counters
+
+                       Input    Cached    Uncached    Output    Gross
+  Greeting            17,972     9,216       8,756        28   18,000
+  Next update 1       18,047    17,969          78        52   18,099
+  Next update 2       19,259    18,044       1,215       254   19,513
+  Second turn         37,306    36,013       1,293       306   37,612
+
+The second turn is the difference between cumulative totals of 55,278 and
+17,972 input, 45,229 and 9,216 cached, and 334 and 28 output. Its final
+context was 19,259, a growth of 1,212 from the preceding input. The two
+headline contributions were 8,784 and 1,599, totaling 10,383 or about 10.4k.
+Two metered inputs establish at least two usage samples. The trace counts
+positive input deltas matching context when their sum covers the step.
+Output-only and context-only samples can also be present. Calls can
+coalesce. Neither two samples nor context growth identifies the action
+between them. Earlier observations around 16k, 89k or 100k are
+examples from differing setups. No fixed baseline or token saving is proven.
+
+Codex in this release
+
+* Native tool items include commandExecution, fileChange, mcpToolCall and
+  webSearch. The search adapter also accepts supported search item forms.
+  Codex CLI 0.179.0 omitted tool search from normal ThreadItem notifications
+  in a real local protocol probe. The disposable native session recorded
+  tool_search_call and tool_search_output on fresh and resumed turns.
+* server/drivers/codex-search-events.ts listens for actual search events
+  and inspects matching response items appended to that turn's session log
+  at usage and completion. It accounts for a file created after start,
+  incomplete lines, native turn identity, duplicate notifications and call
+  IDs. Only a synthetic item ID, tool name and success state are needed.
+  The scan is bounded at 16 MiB. No raw-event firehose, query or result
+  payload is required. If the CLI emits no matching evidence, never invent
+  a search. Timing from a session record reflects when it was observed.
+* server/drivers/codex-turn-usage.ts persists only counters in atomic files
+  below the data directory's codex-usage folder. The key combines instance,
+  OpenBot thread and native thread identity. Bind on the response before
+  notifications from the same stdout chunk. A valid pre-turn native total
+  is authoritative. If no baseline is known, check up to 256 KiB of the
+  earlier rollout for token_count. Otherwise infer only what the last call
+  justifies. A total without a baseline or last call cannot be separated
+  reliably from history. Avoid charging the entire prior conversation.
+* Count multiple current calls together if a saved starting total exists.
+  Retain output-only updates. Reject regressing deltas and recover missing
+  cache counters from a matching call only when the arithmetic is consistent.
+  The first emitted update carries the baseline. Turn completion carries
+  the delta. A context value and total accumulated input mean different things.
+* Claude per-call items, Codex cumulative counters and ACP session reports
+  need different calculations. An AI step can include multiple samples.
+  The recorder keeps up to 64 samples per step. More samples can be omitted.
+
+Diagnostic sequence for a performance report
+
+1. Record app build, driver and CLI versions, model, auth route, surface,
+   enabled servers, scope and whether this is a fresh or resumed session.
+   Avoid names and credentials. Identify the user's exact run to avoid
+   combining multiple experiments in one thread.
+2. In a disposable setup compare a greeting, a follow-up about available
+   tools, one controlled read and a resumed turn. Compare Activity,
+   usage ledger, context, provider-specific counters and source of baseline.
+3. Inspect optimization fields when available. Check sectionBytes, delivery,
+   stableSectionsChanged, toolMenu, result bytes, image categories, cache,
+   context samples, peak and largest increase. Warnings at 85% occupancy or
+   growth of at least both 4,096 tokens and 10% of the reported window are
+   local diagnostics. Measure wire definitions after filtering and wrapping.
+4. Test desktop text-only inspection, a deliberately requested visual
+   sample and a separate visible navigation. A preview is not proof that
+   the model saw an image. Preserve user attachments and safety evidence.
+5. Compare other providers and multi-bot delegation in separate runs. Record
+   root and child turns and avoid adding nested totals twice. Report measured
+   changes separately from estimates. Never claim a price from a token count.
+
+8. Banned items and invariants
+===============================
+
+Apply this checklist to implementation, tests, docs, CI and upstream ports.
+Historic names may occur in refusal tests, migrations, notices, compatibility
+keys and this checklist. Their presence does not authorize reactivation.
+
+Removed services
+
+* No Boat VMs, Boat Cloud, boat.dev, BOX_TOKEN, BOAT_CI=on or vendor
+  provisioning for computer="cloud". Keep /api/team-computers and
+  /api/computers/boxes retired. Keep HTTP 410 and migration coverage.
+  Preserve self-hosted VPS and compatible wire values.
+* No MausBot Cloud login or ensureCloudAccount, Starter caps, hosted
+  subscriptions or SaaS billing, MausBot Relay, serve --relay, relay2,
+  encrypted phone relay routes, Hosted Admin Connector, cloud-home deployment,
+  guest meeting bots for Google Meet, Teams or Jitsi, ModelGo or Kiro.
+* DEFAULT_MANAGED_COMPOSIO_BROKER_URL stays empty. No mandatory Gmail,
+  SMTP email sign-in, @devs report_bug telemetry, server-runtime gcloud
+  including doctor --host, or default-on PostHog. Respect configured
+  optional integrations and the owner's own HTTPS endpoint.
+
+Browser and desktop
+
+* No Ungoogled Chromium, Helium browser, Steel, browser-use, Playwright MCP,
+  Chrome DevTools MCP, browserless, Lightpanda, sharp or a Python asyncio
+  Qutebrowser bridge daemon such as cua-qutebrowser-bridge.py. A diagnostic
+  mentioning a background browser does not authorize a new integration.
+* Keep Cua for desktop input. No axstream, cliclick, robotjs, nut.js,
+  xdotool or /dev/uinput. No Wayland gate bypass. Preserve --no-overlay
+  on Linux. No Groq or Cerebras free-tier vision for computer/browser use.
+  Keep text-only capabilities distinct from vision.
+* In server/computer-tool-list.ts keep BATCH_RUNNERS exactly
+  new Set(["run_steps", "run_script"]). Exclude both from model menus.
+  Keep browser_batch deferred. Exposed MCP tool inputSchema must omit
+  oneOf, anyOf, allOf, const and format. Validate originals on dispatch.
+* No --remote-allow-origins=*, fixed Qutebrowser CDP port 9223 or leading
+  -- in c.qt.args. Keep no-sandbox and disable-dev-shm-usage options scoped
+  to the managed container. Allocate guest loopback ports dynamically.
+  Pass remote-debugging-port via --qt-flag with the guest port, and the
+  guest config via --config-py /etc/qutebrowser/config.py.
+* Keep server/browser/cdp/policy.ts narrow for the Chrome driver. Raw
+  QutebrowserCdpClient access is for the host export path. No unrestricted
+  Network.setExtraHTTPHeaders Cookie injection, page-world scripts or
+  bypasses of Obscura limitations. Respect origin, partition and storage
+  boundaries. Use AGENT_BROWSER_NAMESPACE. Session IDs must match
+  ^[A-Za-z0-9_.-]{1,96}$ without colon suffixes.
+* Strip NO_PROXY, no_proxy, AGENT_BROWSER_PROXY_BYPASS and Chrome-only
+  --profile, --state, --extension, --headed and --args on the Obscura path.
+  Do not apply an engine-specific environment policy to unrelated tools.
+* No public VNC 6901, CDP or Docker daemon. Use SSH stdio, private sockets
+  and guest loopback. No deletion of a shared resource on a member's exit,
+  no unverified takeover or stale viewer close, no replay of writes after
+  a timeout or unknown outcome. Keep ownership and generation checks.
+
+Credentials, transport and user authority
+
+* Block control-plane, workspace and proxy secrets from bot-box and child
+  environments. Scope OPENBOT_*, OPENMAUSBOT_* and OMB_* allowances narrowly.
+  Keep the intentional OPENMAUSBOT_COMPANY_API_KEY exception where required.
+  No private data in argv, shell strings, log output, screenshots or commits.
+  No shell: true, unsafe SSH interpolation or automatic host-key acceptance.
+* Keep central HTTP private. Never expose 8799 directly. Do not relax SSRF
+  or egress protections, including for webhooks or proposed wake URLs.
+  No public tunnel sign-in assumptions copied from upstream.
+* Do not bypass explicit approvals, the safety floor, ask-user prompts,
+  outbound checks, credential isolation or recipient-specific permissions
+  in automatic or Full Access modes. Validate the underlying operation of
+  wrapper tools. Keep canonical mcp__<server>__<tool> permission identities.
+* Use the actual POST routes /api/bots/:id/computer/viewer-close,
+  /api/bots/:id/computer/control with the release action, and
+  /api/internal/browser/mcp. There is no /computer/leave endpoint.
+  Keep native v1 backend and readOnly. Companion rejects browser Origin
+  requests before token checks. Never put a paired bearer in a browser URL,
+  external viewer link, Android Intent or arbitrary request. Preserve exact
+  Host and WebSocket Origin, expiring per-resource loopback capabilities,
+  fixed upstream routes and trusted bundled noVNC assets.
+
+Packaging, branding and source discipline
+
+* Use OpenBot, openbot, OPENBOT_*, com.openbot.* and ~/.openbot as primary
+  names. Preserve existing data, OMB_* and OPENMAUSBOT_* compatibility,
+  openmausbot:// and legacy installation paths. Do not globally rename.
+  Keep desktop ID com.openmausbot.app and Android com.openmausbot.companion.
+* No COPY in managedImageDockerfile() in server/container-image.ts. The
+  Docker build receives its Dockerfile on stdin. Keep platform pins, hashes,
+  provenance, licenses, exact notice bytes and .gitattributes. No runtime
+  binary self-updaters, MinGW rusty_v8 builds or Windows vendor rebuilds.
+  No publisherName on unsigned Windows packages. Keep required updater
+  metadata and fork-specific repository and publication checks.
+* No committed dist-server/, generated bundles, caches, logs, temporary
+  worktrees, credentials, profile data, local locks or dependency trees.
+  Keep pnpm-lock.yaml authoritative. Avoid changing lockfiles incidentally.
+* Keep route and file-size ratchets. Use focused modules for new logic.
+  No new source files over 1,000 lines or growth beyond the ratchets and
+  2,000-line hard cap. Keep existing exceptions bounded. Never increase
+  a ratchet to accommodate an edit. Keep exactly the 16 locale catalogs
+  en, de, es, fr, hi, it, ja, ko, pl, pt-br, ru, tr, uk, vi, zh and zh-tw.
+* Follow AGENTS.md on comments. Use only licensing/attribution, external
+  constraints with versions where known, public contract documentation,
+  upstream issue links and security invariants or known risks. Avoid
+  narration, file pointers, history, commented-out code or banners in code.
+  Express rules in types and tests. Never suppress correctness lint.
+* Preserve Apache-2.0 attribution, NOTICE, third_party/ and enterprise/
+  license boundaries. Rebranding does not erase original attribution.
+
+9. Release and regression history
+==================================
+
+Use these as git anchors for backtracking. Merge SHAs are for the installer
+branch. A PR merge, an installer build and a public tag are separate events.
+
+  Release   PR    Installer     Release tip or change
+  0.1.143   15    623c7ba49     Reverted by #16, restored before later work
+  0.1.144   19    b7b60590a     44e2cd5e0
+  0.1.145   20    b7be74603     727694080
+  0.1.146   21    85f6ef64b     611c80b9c
+  0.1.147   22    38eb8209d     6aaa2523f
+  0.1.148   23    1d945ef0e     0bc2d3e09
+  0.1.148.1 24    27d5e9414     ef79b5d76
+  0.1.149   25    f0b191cd3     d6277cdb6
+  0.1.150   26    668aafc6e     ecc625cb1
+  0.1.151   27    8fb6dda1e     80806f7d9
+  0.1.152   28    05fe1d0b1     7e5f636e8
+  0.1.153   29    4213c67ca     45a361f05
+  0.1.154   30    a07158a49     ecdd85863
+  0.1.155   31    0bf4c4c0a     6fd06d8e8
+  0.1.156   32    5152162fb     fdaa3fa9e
+  0.1.157   33    b951e2cac     9cc7ae3d3
+  0.1.158   34    c27f431e6     ba0239226
+  0.1.159   35    See live ref  d0d5fcfee application checkpoint
+
+What each round established
+
+143–146  Preserve the installer ancestry. PR #16 reverted #15 at 4da756f29.
+318e88b34 reversed the revert, then e99a89c53 incorporated installer work.
+Keep the 32 MiB release response buffer, Android SDK exit handling, Robolectric
+mirror, real artifact checks, upload validation and OS-native fixtures.
+Retain the five-argument pairing callback including replacesToken and the
+100 MB total attachment policy. Older backup WAL/SHM data must be folded
+on restore and excluded from fresh exports. Preserve Windows permission
+pipes, fresh private ACL checks, process retirement and atomic VM state.
+The original interrupted review had 20 findings, later work covered 24
+and audited removed tests. See problem.md. PR #21 restored the installer
+ancestry and version-specific triggers. Codespace recovery tests use
+node:test separately. No old review, repair or recovery command is pending.
+
+147  Separated passive preview from control and improved handoff, provider
+capabilities, desktop discovery, usage receipts and owned process cleanup.
+Retain Pi shutdown, graceful remote MCP retirement, browser admission
+deadlines and explicit evidence of stalled turns and room retries.
+
+148–149  Added confirmed shared desktop replacement, protected uncertain
+work and restart state, isolated browser profiles, added the notification
+before Firefox fallback and retained Windows ACP tree ownership. Preserve
+queued deliveries, pending edits, automation waits, Android notification
+routing and Electron folder downloads. The interim 148.1 branch preceded
+149 to avoid reusing a published 148 tag. Do not reuse a published version.
+
+150–151  Improved Take control and Hand back, five-minute inactivity return,
+reclaim and settings recovery. Preserved composer controls, theme contrast,
+Windows viewer environment, wider chat and safe identity checks after the
+main document loads. Regression tests use independent prompt evidence and
+separate device deadline checks from real socket timing.
+
+152–154  Added visible-site intent, foreground verification, Activity method
+reporting and request-specific screenshot consent. Desktop browsing remains
+available independently of the built-in switch when authorized. Track
+unattempted numbered browser checks, prepare the desktop before opening,
+and report reader availability. Preserve Antigravity parallel progress,
+ACP reasoning/cache totals, Codex first delta and app-version usage rows.
+Keep cancellation timing portable and isolate Windows auth setup in fixtures.
+
+155  Added provider-independent task tracking and bounded continuation,
+including localized incomplete-task feedback. A textual claim alone cannot
+confirm a test or a visible site. No extra classifier.
+
+156  Text-first VPS observations, controlled image fallback, smaller repeated
+results, preservation of warnings in replay, usage diagnostics and more time
+for active Antigravity work. Retain the earlier-messages control, including
+short views, and deterministic boundary tests.
+
+157  Added compact tool catalogs, result lookup, instruction reuse, context
+measurements and pressure-aware replay. Kept Claude deferral and bridge
+checks distinct. Source byte counts and actual tool definitions differ.
+
+158  Isolated inherited Codex Apps, Plugins and personal servers. Added
+optional directory search, baseline inference, direct chat menu shaping,
+tool order tracking, faster VPS handback, shared inspections and early chat
+readiness. Keep Codex startup validation for browser and gated Data secrets.
+
+159  This bug round, in order
+
+  a. Confirmed PR #34 ancestry and created release/0.1.159. Bumped the
+     package, Android branch list and job condition, Windows packaging list
+     and workflow assertion. Inspected each claim before implementing it.
+  b. Recalculated usage and inspected a real Codex CLI against a synthetic
+     loopback Responses provider. Recorded only observed search spans.
+  c. Fixed the missing snapshot setting for ordinary unscoped managed
+     discovery. Preserved strict settings and private environment exclusions.
+  d. Wired desktop byte/count limits at the common bridge and shared proxy.
+  e. Bounded shared readiness, made the Docker prefix explicit and aligned
+     UI polling, cancellation and recovery deadlines.
+  f. Saved per-thread counters and restored missing baselines including
+     pre-upgrade session history. Tested coalesced, partial and zero inputs.
+  g. Routed optional ACP/Muse lists through discovery and bounded Claude
+     and lazy Antigravity lists. Measured the Data catalog and tested it.
+  h. Separated chat and instance readiness. Replayed live peripheral updates,
+     protected deletions, coalesced instance refreshes and bounded memory.
+  i. Cleared stale preview refresh text when inactive or polling pauses.
+  j. Gave direct chat a minimum schema budget after wrapper overhead.
+  k. Retained the directory until successful relisting after list_changed.
+  l. Checked test failures against real contracts. Claude needed the new
+     env value. Unknown directory tools return guidance. The native session
+     file can appear after thread/start. Fixed the test cleanup registration.
+     Re-ran the affected checks, inspected staged content and recorded the
+     upstream decision. Pushed d0d5fcfee, verified the remote and opened #35.
+  m. The owner requested this handoff and current versions of older records.
+     The follow-up keeps the same package version. Four workers checked
+     the source material. The coordinator reconciled all four root text
+     files, updated the setup, release, product and verification guides
+     and marked 14 earlier handoffs as archived. Preserve dated evidence
+     separately from current instructions. No application code changed.
+
+10. Verification and latest results
+====================================
+
+Never verify a mutation against a live workspace. Read the relevant recipe
+in docs/verification/ before claiming a change works. For server or chat
+changes start this foreground launcher directly in one terminal.
+
+  node --experimental-strip-types scripts/control-omb.ts launch
+
+It creates a disposable home, data root, free ports and a fake engine. In
+another terminal replace PORT with the printed port, then BOT_ID with the
+returned bot.id. Do not default to an existing server or guess its port.
+
+  pnpm control:omb doctor --url http://127.0.0.1:PORT
+  pnpm control:omb new-bot --name Probe --url http://127.0.0.1:PORT
+  pnpm control:omb send --bot BOT_ID --text hello --url http://127.0.0.1:PORT
+  pnpm control:omb wait --bot BOT_ID --timeout 30 --url http://127.0.0.1:PORT
+  pnpm control:omb messages --bot BOT_ID --limit 10 --url http://127.0.0.1:PORT
+
+Pin --task THREAD_ID for a particular owned task. Expect settled and the
+scripted reply. Use --dry-run when appropriate. Stop the launcher with
+Ctrl-C. Clean up only resources this fixture verifiably owns. Never expose
+private config, credentials, real session data or a full diagnostic dump.
+
+Choose checks for the actual diff. Confirm Node and pnpm first. Reuse a
+valid checkout and dependencies. If needed use pnpm install --frozen-lockfile.
+Check memory, disk, CPU, Docker, platform tools and test prerequisites on
+the current machine. A previous environment's limits do not carry over.
+Keep full-suite setup separate from targeted investigation. Useful commands
+
+  git status --short --branch
+  git diff --check
+  git diff --cached --check
+  pnpm lint
+  NODE_OPTIONS=--max-old-space-size=6144 pnpm typecheck
+  pnpm i18n:check
+  pnpm check:electron
+  pnpm test:electron
+  pnpm broker:test
+  pnpm test:packaged-server
+  pnpm exec vitest run scripts/testing/file-size-ratchet.test.ts scripts/testing/index-route-ratchet.test.ts scripts/package-win-workflow.test.ts
+  pnpm exec vitest run scripts/testing/verification-docs.test.ts
+
+Area-specific regression selections
+
+  pnpm exec vitest run server/drivers/codex.test.ts server/drivers/codex-turn-usage.test.ts server/drivers/codex-search-events.test.ts server/drivers/codex-unsupported-calls.test.ts server/usage-trace
+  pnpm exec vitest run server/drivers/codex-tool-search.test.ts server/drivers/codex-mcp-names.test.ts server/browser-codex-path.integration.test.ts scripts/testing/native-search-evidence.test.ts
+  pnpm exec vitest run server/drivers/turn-mcp.test.ts server/tool-list-budget.test.ts server/tool-count-limit.test.ts server/mcp-directory.test.ts server/mcp-gate.test.ts server/mcp-gate-config.test.ts server/drivers/chat-mcp-tools.test.ts
+  pnpm exec vitest run server/drivers/acp/acp.test.ts server/drivers/antigravity.test.ts server/drivers/muse-code.test.ts server/drivers/claude.test.ts
+  pnpm exec vitest run server/computer-tool-list.test.ts server/mcp-bridge.test.ts server/local-computer-proxy.test.ts server/container-mcp.test.ts server/vps-container-mcp.test.ts server/shared-vps-proxy.test.ts
+  pnpm exec vitest run server/shared-vps-seat.test.ts server/shared-vps-gateway.test.ts server/shared-vps-host.test.ts server/shared-vps-browser.test.ts server/vps-computer.test.ts server/vps-readiness.test.ts server/vps-routing.test.ts
+  pnpm exec vitest run src/state/store.test.ts src/lib/usage-snapshot.test.ts src/components/SharedVpsDesktopControls.test.ts src/components/ComputerPanel.takeover.test.ts src/components/useCloudPreview.test.ts
+
+For desktop verification include cancellation before a grant, fresh input
+after handback, late responses, rapid switches, missing host identity, busy
+work, restart recovery and visibility. Test control with a real fixture
+lease. Verify the authorized process before cleaning up. For browser
+verification run text and visual cases independently. For permissions test
+allow, deny, out-of-scope and uncertain outcomes. A passing synthetic test
+certifies the tested path only.
+
+0.1.159 application results on Linux, before this documentation follow-up
+
+  Provider and MCP group      792 passed, 1 Windows-only skip, 13 files
+  Desktop and startup group   569 passed, 13 files
+  Codex, trace and guards     559 passed, 19 files
+  Electron module syntax      346 modules checked
+  Electron Node suite         1,530 passed, 12 skipped, zero failures
+
+The first three runs totaled 1,920 passes. Reruns overlap. A further 45
+proxy checks and 278 targeted state/trace/ratchet checks passed. Pillow was
+supplied in a temporary environment for JPEG coverage. Linux Electron needed
+GTK and related shared libraries, supplied from a temporary directory.
+No application dependency changes were needed. Lint, TypeScript, 16 locales,
+workflow assertions, size/route checks and the staged diff passed. Normal
+pre-push checks ran. The isolated conversation returned the scripted reply.
+Codex CLI 0.179.0 with disposable homes and a synthetic provider yielded a
+single search span on each of start and resume with two metered inputs.
+
+This is focused evidence. No claim of full CI, live VPS performance, real
+account charges, native Windows/macOS, Android device or installer execution.
+No post-push monitoring was requested. A future report should record the
+exact SHA and environment. Never add counts across overlapping reruns.
+
+11. Publication procedure and next work
+=======================================
+
+For a new release request verify the fork and remote branch first. Check
+for an existing PR, tags, worktree changes, required fixes and installer
+ancestry. Fetch the relevant refs without overwriting local work. Examples
+
+  git remote get-url origin
+  git status --short --branch
+  git log --oneline --first-parent -18
+  git ls-remote origin refs/heads/codex/windows-installer refs/heads/release/0.1.159
+  git diff --stat origin/codex/windows-installer...HEAD
+
+When the owner asks for a new version, base it on the intended integrated
+work and preserve unmerged fixes when explicitly requested. Confirm the
+version is unused. Update package.json, .github/workflows/android-test.yml
+in both its push branches and job guard, .github/workflows/package-win.yml
+and scripts/package-win-workflow.test.ts together. Preserve previous release
+entries. Android's Gradle application version and package identity are separate
+from the desktop patch and the Windows workflow's APK artifact labels.
+
+  .github/workflows/ci.yml
+    Pull requests, main pushes, merge groups, manual and scheduled work.
+    Inspect static checks and job selection before diagnosing a shard.
+    Distinguish an upstream skip from an actual test failure.
+
+  .github/workflows/package-win.yml
+    Builds selected release branch pushes and the installer branch. Its
+    publish job requires a push to codex/windows-installer in this fork.
+    Retain the packaged-server smoke, pinned assets, installer, latest.yml,
+    updater feed, Android artifacts, tag ownership and release checks.
+
+  .github/workflows/openbot-windows-release.yml
+    Separate main/package.json and manual workflow with a main/fork job
+    guard. It is not the release branch publishing path.
+
+  .github/workflows/android-test.yml
+    JDK 17, SDK 37, core and Robolectric tests, preview build and API 34
+    KVM instrumentation. Local core check with the matching JDK
+      ./android/gradlew -p android :core:test --no-daemon --max-workers=2
+    Leave hosted emulator work to its workflow. Preserve real exit statuses,
+    test reports and signed/preview boundaries. No local emulator setup loop.
+
+Branch push, PR creation, conflict resolution, merge and release publication
+are separate actions. Notify the owner before public installer or updater
+publication and obtain the required release instruction. Never apply a
+prior one-time hook exception, change a repository policy or modify older
+release branches on the strength of a past instruction.
+
+If resolving a conflict, merge the actual intended ancestry into the source
+branch. Inspect automatic resolutions and both parents. No blanket ours or
+theirs, no force push, no rewriting main or installer directly. Verify no
+unresolved files or accidental deletions, stage only the intended paths and
+check the cached diff, secrets, banned list, version triggers and identity.
+Respect the repo's normal pre-push hook. Compare git rev-parse HEAD with the
+exact remote branch SHA after pushing. Update the existing PR when working
+on that same branch. A branch push may trigger builds by itself.
+
+At this checkpoint the requested code is on release/0.1.159. User-local
+edits existed in inference.txt and an unrelated package-lock.json was
+untracked. Do not commit, delete or reset those local changes. Do not run
+Codespace recovery, change account files or execute old shell commands from
+notes. The next agent should start with the next explicit request. There
+is no standing mandate to port upstream features, retry CI, monitor PR #35,
+merge, publish, access a real VPS or undertake a new cleanup.

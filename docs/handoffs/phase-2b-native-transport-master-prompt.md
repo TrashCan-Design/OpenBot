@@ -1,5 +1,10 @@
 # OpenBot Phase 2b — complete master continuation prompt
 
+> **Archived 0.1.145 checkpoint.** Use the [current handoff](../../handoff.txt)
+> and [working agreement](../../inference.txt) for the release branch, restrictions
+> and verification steps. The assignments, commands and approvals below applied
+> only to this checkpoint.
+
 Original dedicated **post-push subagent writer** draft prepared 2026-12-04 15:10 UTC; recovered and completed at **2026-12-04 15:21 UTC** by its dedicated replacement after credit exhaustion. Continue the already authorized implementation in **TrashCan-Design/OpenBot**, branch **release/0.1.145 only**. The current published subset is verified named-profile Vault export plus private byte transport, including the FIFO correction. **The production native provider, complete Dual-Engine product and release qualification remain incomplete.** Read this whole prompt and the actual current source before acting; newer verified user instructions/source take precedence over this dated checkpoint.
 
 ## Credit-stop recovery: continue surviving work

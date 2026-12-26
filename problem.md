@@ -1,8 +1,54 @@
-# Astra review findings
+# OpenBot regression map
 
-Astra reported 20 findings before the credit limit interrupted the review. These are source-review findings; not all have been reproduced at runtime, and the review is incomplete. No fixes have been applied. Times below estimate implementation plus focused tests. Some fixes overlap.
+**0.1.159 · 26 December 2026** · [Release handoff](handoff.txt) · [Test setup](docs/verification/README.md)
 
-| # | Name | Severity | Brief description | Fix in brief | Estimated time |
+Use this page to select checks after a change. An old report is evidence of
+what to test. Reproduce a suspected regression on the current branch before
+assigning it a status. Report new findings with name, file, short description
+and importance, then wait for the owner's approval to implement them.
+
+## Current bug round
+
+These are the corrections in application commit `d0d5fcfee`. See section 10 of
+the handoff for the actual scope and limitations of the Linux runs.
+
+| Report | Expected behavior | Focused check |
+| --- | --- | --- |
+| Search visibility | Emit one span for a matching native search. Usage samples alone cannot establish a search. | `server/drivers/codex-search-events.test.ts` |
+| 1 · Private environment | Accept missing snapshot metadata only on eligible managed turns. Preserve strict proof on scoped or sensitive mounts. | `server/drivers/codex.test.ts` |
+| 2 · Computer schemas | Apply byte and count controls to advertised tools on local, container and shared paths. Preserve validation at dispatch. | `server/computer-tool-list.test.ts`, `server/shared-vps-proxy.test.ts` |
+| 3 · VPS readiness | Bound each stage and avoid overlapping status polls. | `server/vps-readiness.test.ts`, `src/components/SharedVpsDesktopControls.test.ts` |
+| 4 · Resumed counters | Bind counters to the correct native session. Handle coalesced usage without charging history. | `server/drivers/codex-turn-usage.test.ts` |
+| 5 · Provider budgets | Check ACP and Muse discovery, both Antigravity paths and Claude limits. Measure serialized definitions. | `server/drivers/turn-mcp.test.ts`, `server/drivers/antigravity.test.ts`, `server/drivers/claude.test.ts` |
+| 6 · Startup | Distinguish chat and instance readiness. Reconcile live updates, including deletions, with pending snapshots. | `src/state/store.test.ts`, `src/lib/usage-snapshot.test.ts` |
+| 7 · Preview | Clear refreshing state when polling pauses or the preview becomes inactive. | `src/components/useCloudPreview.test.ts` |
+| 8 · Direct chat | Keep a 4,000-byte minimum schema budget after function wrapper overhead. | `server/drivers/chat-mcp-tools.test.ts` |
+| 9 · Directory refresh | Retain the previous complete catalog until a valid replacement arrives. | `server/mcp-gate.test.ts` |
+
+## Earlier review coverage
+
+The original review stopped after 20 findings. The later 0.1.145 work covered
+24 findings and a review of removed tests. See [release history](inference.txt)
+for the follow-up. The following groups refer to the original numbering below.
+They are starting points for verification, without a claim that every historical
+scenario was run again for 0.1.159.
+
+| Rows | Preserve | Start with |
+| --- | --- | --- |
+| 1–2 | Secret cleanup and recoverable workspaces, Dockerfile stdin on a cold build | `server/shared-user-profile.e2e.test.ts`, `server/vps-computer.runner.test.ts` |
+| 3–6 | Correct effective surface, audience, paired viewer and lease on every read | `server/routes/desktop-viewer.test.ts`, `server/desktop-viewer-targets.test.ts` |
+| 7–13 | Private identity, retirement, cleanup retries and model discovery ownership | `server/harness/registry-acp-retirement.test.ts`, `server/drivers/antigravity-lifecycle.test.ts` |
+| 14–15 | Named guest capacity, idle handling and restart recovery | `server/local-vm-inventory.test.ts`, `server/computer-idle.test.ts` |
+| 16 | Retire only the matching browser generation | `server/browser-lifecycle-cleanup.test.ts` |
+| 17 | One startup deadline and bounded readiness checks | `server/vps-computer.test.ts`, `server/vps-readiness.test.ts` |
+| 18–20 | Correct close identity, genuine unmount and leased viewer fixtures | `src/components/DesktopViewer.test.ts`, `scripts/verify-desktop-viewer.test.ts` |
+
+## Archive · Original Astra findings before the 0.1.145 repairs
+
+The descriptions and estimates below belong to the initial source review.
+Some were never independently reproduced during that review.
+
+| # | Name | Severity | Brief description | Fix in brief | Original estimate |
 |---|---|---|---|---|---|
 | 1 | Populated profile deletion gets stuck | High | Normal workspace contents—symlinks, differing ownership or over 1,024 entries—can prevent profile deletion after its guest has already been removed. | Separate workspace cleanup from secret-state cleanup; safely stream deletion or explicitly retain the workspace. | 4–8 hours |
 | 2 | Fresh VPS image build receives no Dockerfile | High | The native VPS runner drops stdin options. A fresh VPS receives an empty `docker build … -` input. | Forward the complete runner options, including Dockerfile input; test a cold-image build. | 1–2 hours |

@@ -1,5 +1,10 @@
 # OpenBot Phase 5b — master continuation prompt
 
+> **Archived 0.1.145 checkpoint.** Use the [current handoff](../../handoff.txt)
+> and [working agreement](../../inference.txt) for the release branch, restrictions
+> and verification steps. The assignments, commands and approvals below applied
+> only to this checkpoint.
+
 Prepared 3 December 2026 in the actual Codespaces checkout `/workspaces/OpenBot`. This is a post-publication handoff for the completed **Phase 5b Electron fixture correction subset**. It does not complete Phase 5, native Dual-Engine implementation, packaging or release qualification. Read this entire file before acting, then verify the actual repository and any newer evidence. Newer user instructions and actual source/evidence control over dated statements.
 
 ## Mission and controlling authorization

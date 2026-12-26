@@ -1,5 +1,10 @@
 # OpenBot master resume prompt after Phase 1a VPS preview publication
 
+> **Archived 0.1.145 checkpoint.** Use the [current handoff](../../handoff.txt)
+> and [working agreement](../../inference.txt) for the release branch, restrictions
+> and verification steps. The assignments, commands and approvals below applied
+> only to this checkpoint.
+
 Checkpoint date: 3 December 2026, Asia/Kolkata. Written by the requested handoff sub-agent after the parent reported Phase 1a pushed. This is the newest checkpoint at creation; read any later handoff first if it exists. This phase completes independent VPS screenshot parity only. Full native/container Phase 1 remains blocked.
 
 ## Mission and latest user instruction
