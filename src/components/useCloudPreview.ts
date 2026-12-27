@@ -35,7 +35,10 @@ export function useCloudPreview({ active, polling, botId, threadId, threadPath, 
   }, [active, botId, threadId, session, previewRetry, setPolledFrame, setPreviewError, setPreviewRefreshing]);
 
   useEffect(() => {
-    if (!active || !polling) return;
+    if (!active || !polling) {
+      setPreviewRefreshing(false);
+      return;
+    }
     let inFlight = false;
     let lastAttemptAt = -Infinity;
     let retryDelay: number | null = null;

@@ -1203,7 +1203,9 @@ describe("ACP turns (fake CLI)", () => {
     });
     expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true });
     expect(JSON.parse(readFileSync(`${dump}.mcp.json`, "utf8"))).toEqual(excluded ? [] : [{
-      name: "data", ...data, env: [{ name: "OMB_DATA_TOKEN", value: "synthetic-turn-capability" }],
+      name: "data", command: process.execPath, args: [expect.stringMatching(/mcp-gate\.[jt]s$/)],
+      env: expect.arrayContaining([{ name: "OMB_GATE_UPSTREAM", value: JSON.stringify(data) },
+        { name: "OMB_GATE_SEARCH_CHARS", value: "4096" }]),
     }]);
     const prompt = JSON.parse(readFileSync(`${dump}.prompt.json`, "utf8")) as Array<{ type: string; text?: string }>;
     expect(prompt.find(block => block.type === "text")?.text).toContain(BUILT_IN_DATA_SYSTEM_PROMPT.trim());

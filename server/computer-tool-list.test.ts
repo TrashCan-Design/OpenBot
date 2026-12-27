@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { LENT_SCREEN_TOOLS } from "../electron/lent-screen-tools.mjs";
-import { isBrowserLookup, listsComputerTool } from "./computer-tool-list.ts";
+import { createToolListNormalizer } from "./mcp-tool-schema.ts";
+import { computerListBudget, isBrowserLookup, listsComputerTool } from "./computer-tool-list.ts";
 import { CUA_DRIVER_041_LINUX_TOOLS, CUA_DRIVER_041_MACOS_TOOLS, CUA_DRIVER_WINDOWS_TOOLS } from "./testing/cua-driver-tools.ts";
 
 const SCREEN_WORK = [
@@ -54,4 +55,17 @@ describe("a turn's computer", () => {
     expect(listsComputerTool("browser_select", true)).toBe(false);
     expect(listsComputerTool("browser_select", false)).toBe(true);
   });
+});
+
+it("fits only desktop list replies after filtering and retains required fields", () => {
+  const normalizer = createToolListNormalizer(undefined, undefined, [], name => listsComputerTool(name, false),
+    computerListBudget({ OMB_TOOL_BYTES: "16000" }));
+  const inputSchema = { type: "object", properties: { x: { type: "integer" } }, required: ["x"] };
+  const response = (id: number) => JSON.stringify({ id, result: { tools: ["run_script", "click"].map(name =>
+    ({ name, description: "verbose ".repeat(4000), inputSchema })) } });
+  normalizer.observeRequest(JSON.stringify({ id: 1, method: "tools/list" }));
+  expect(normalizer.rewriteResponse(response(2))).toBe(response(2));
+  const line = normalizer.rewriteResponse(response(1));
+  expect(Buffer.byteLength(line)).toBeLessThan(16_000);
+  expect(JSON.parse(line).result.tools).toMatchObject([{ name: "click", inputSchema }]);
 });

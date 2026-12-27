@@ -33,6 +33,17 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); document.body.innerHTML = ""; vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe("shared cloud preview polling", () => {
+  it.each(["active", "polling"] as const)("clears a pending refresh when %s becomes false", async option => {
+    fixture.api.mockImplementationOnce(() => new Promise(() => {}));
+    draw(); await advance(0);
+    const refreshing = () => document.querySelector("[data-refreshing]")?.getAttribute("data-refreshing");
+    expect(refreshing()).toBe("true");
+    props[option] = false;
+    draw(); await advance(0);
+    expect(refreshing()).toBe("false");
+    expect(fixture.api.mock.calls[0]![1].signal.aborted).toBe(true);
+  });
+
   it("keeps one request in flight, bounds stalls and throttles retries", async () => {
     fixture.api.mockImplementationOnce(() => new Promise(() => {}));
     draw(); await advance(0);

@@ -1,28 +1,27 @@
-# Shared desktop safety implementation
+# Shared desktop safety and recovery
 
-Approved scope: fix the 7 November review findings while preserving the local
-Windows installation and existing per-bot VPS mode. No EXE or live deployment.
+Use [Shared VPS Desktop](verification/shared-vps-desktop.md) for the current
+verification procedure and [VPS setup](byo-vps.md) for deployment. The
+[release handoff](../handoff.txt) records the evidence for 0.1.159.
 
-1. Make the server own shared Cua execution and completion. Replace agent-reported
-   lifecycle events with a capability-bound RPC proxy and a persistent operation
-   journal. Unknown outcomes survive restart; only verified container stop can
-   resolve abandoned operations. Never delete the container to recover.
-2. Bind fresh observations to control ownership epochs. Coalesce equivalent
-   captures, bound observer traffic, and prevent readers changing writer state.
-3. Reconcile UI leases with server status; cancel hidden/unmounted requests and
-   distinguish queue tickets belonging to other sessions.
-4. Publish token files without replacement races; revoke failed connect sessions;
-   retain execution uncertainty independently of response promises.
-5. Adapt upstream folder isolation and MCP schema compatibility fixes without
-   restoring vendor services or weakening argument validation.
-6. Verify isolated concurrency, crash/restart, malformed RPC, disconnect and
-   compatibility scenarios; run lint, types, builds and focused regressions.
-   Review and classify fresh CI. Keep the PR draft if verification is incomplete.
-
-Manual VM activity outside OpenBot cannot be fenced by an application-only lock.
-Recovering a desktop stops running processes and may lose unsaved application
-state; the explicit recovery UI must explain that. Desktop files remain in the
-existing container. Windows/GCP results must be reported only when exercised.
+- One installation owns the shared container on its default alias. The first
+  VPS selection defaults to shared. Keep existing per-bot assignments and
+  SSH overrides. A named native profile may own a different guest and
+  control key. Deleting one member must leave shared resources intact.
+- The server admits and journals writes. A connection loss leaves the outcome
+  unknown until the matching reply or verified recovery. Never replay the
+  write. Keep observer reads separate and require fresh evidence for input.
+- Keep the viewer bound to a single lease, session, task and generation.
+  Cancel hidden requests and close the exact viewer on handback. A stale
+  callback must leave the replacement intact. Pausing preview polling clears
+  the refresh indicator.
+- Reset stops and starts the same inspected container. Explain potential
+  loss of unsaved work. For an outdated image, recovery confirms a stop
+  only. Replacing the container for an update can erase
+  files and needs separate confirmation. Fail closed on uncertain identity.
+- The lock covers managed operations in one installation. A separate SSH
+  user or another installation can still affect the guest. Application work
+  can continue after input was acknowledged or a viewer was closed.
 
 ## Implemented files
 
@@ -40,7 +39,10 @@ existing container. Windows/GCP results must be reported only when exercised.
 | Updated regression suites | `server/shared-vps-seat.test.ts`, `server/vps-routing.test.ts`, `server/mcp-bridge.test.ts`, `server/headless/connect.test.ts`, `server/routes/desktop-viewer.test.ts`, `server/drivers/chat-mcp-tools.test.ts`, `server/drivers/acp/host.test.ts`, `server/drivers/acp/shared-process.test.ts` |
 | Verification and failure records | `docs/verification/shared-vps-desktop.md`, `docs/ci-failure-audit.md`, `docs/upstream-sync.md`, this file |
 
-## Verification and remaining work
+## Archive · November 2026 implementation checks
+
+The results below describe the earlier implementation. Use the current
+[verification record](../handoff.txt) for later work.
 
 On Node v24.22.1/Linux, the combined focused safety, UI, routing, CI, documentation
 and size-gate run passed 164 tests across 15 files. Later ownership/journal guard
@@ -57,15 +59,7 @@ The server bundle and isolated packaged-server smoke passed, including the
 checks passed. No EXE was built, and no actual GCP/Windows desktop was tested.
 See `ci-failure-audit.md` for wider failures and the unchanged-base comparison.
 
-The locking boundary is OpenBot's managed requests in one local installation,
-not every process or side effect on the VM. Closing viewer connections is not
-an application-level fence for earlier VNC input, browser loading, downloads or
-background jobs. Direct SSH and other installs are outside the lock. Testing
-these boundaries on a disposable GCP desktop, qualifying Windows SSH and process
-cleanup, and diagnosing the remaining retained-feature CI failures are required
-before describing the complete product as production-ready or merging/releasing.
-
-No optional upstream feature selection was implemented. Vendor Cloud, Boat and
-Admin integrations were not restored. Per-bot mode remains the default and its
-SSH overrides and raw transport are preserved. The shared container is never
-deleted during recovery or as a consequence of deleting an individual bot.
+The original review left real VM interruption, Windows SSH behavior and
+process cleanup for platform qualification. Vendor hosting and Boat services
+remained excluded. The default at that checkpoint was per-bot. See the
+current selection behavior above.

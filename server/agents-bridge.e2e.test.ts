@@ -20,6 +20,7 @@ import { availableTools, catalogProfileFromEnv } from "./drivers/agents-catalog.
 import { DEFER_TOOLS_ENV, withDeferMarks } from "./drivers/agents-claude-defer.ts";
 import { gateServer } from "./mcp-gate-config.ts";
 import { AGENTS_TOOL_BRIDGE_PROMPT } from "./system-prompt.ts";
+import { BUILTIN_TOOL_BYTES, definitionListBytes, fitDefinitions, TOOL_BYTES_ENV } from "./tool-list-budget.ts";
 import { turnEvidence } from "./turn-outcome.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
@@ -94,6 +95,12 @@ async function withServer(server: McpServer, run: (ask: Ask) => Promise<void>): 
 }
 
 const namesOf = (answer: Answer) => answer.result!.tools!.map((tool) => tool.name);
+function expectClaudeCatalog(server: McpServer, list: Answer, catalog: readonly BridgeTool[]) {
+  expect(server.env[TOOL_BYTES_ENV]).toBe(String(BUILTIN_TOOL_BYTES));
+  expect(namesOf(list)).toEqual(catalog.map(tool => tool.name));
+  const advertised = fitDefinitions(catalog, BUILTIN_TOOL_BYTES, true).tools;
+  expect(JSON.stringify(list.result!.tools)).toBe(JSON.stringify(advertised));
+}
 const textOf = (answer: Answer) => answer.result!.content![0]!.text;
 const call = (ask: Ask, name: string, args: unknown) => ask("tools/call", { name, arguments: args });
 const use = (ask: Ask, name: string, args?: unknown) => call(ask, "use_tool", { name, ...(args === undefined ? {} : { arguments: args }) });
@@ -120,7 +127,8 @@ it("keeps a turn on the whole catalog until the switch is on, then mounts the br
     const whole = availableTools(catalogProfileFromEnv(unbridged.env));
     await withServer(unbridged, async (ask) => {
       const list = await ask("tools/list");
-      expect(JSON.stringify(list.result!.tools)).toBe(JSON.stringify(withDeferMarks(whole, false)));
+      expectClaudeCatalog(unbridged, list, withDeferMarks(whole, false));
+      expect(definitionListBytes(list.result!.tools!)).toBeLessThan(definitionListBytes(whole));
       expect(namesOf(list)).toEqual(expect.arrayContaining(["coordinate_bots", "trigger", "trigger_info", "session_search"]));
       expect(namesOf(list)).not.toContain("find_tool");
       expect(namesOf(list).length).toBeGreaterThan(25);
@@ -149,7 +157,7 @@ it("keeps a turn on the whole catalog until the switch is on, then mounts the br
     // was handed answers through the fixture's own harness.
     await withServer(bridged, async (ask) => {
       const list = await ask("tools/list");
-      expect(JSON.stringify(list.result!.tools)).toBe(JSON.stringify(createToolBridge(whole).listed));
+      expectClaudeCatalog(bridged, list, createToolBridge(whole).listed);
       expect(namesOf(list).slice(-2)).toEqual(["find_tool", "use_tool"]);
       expect(namesOf(list)).toEqual(expect.arrayContaining(["coordinate_bots", "post_to_room", "memory_update", "request_sign_in"]));
       expect(namesOf(list)).not.toEqual(expect.arrayContaining(["trigger"]));

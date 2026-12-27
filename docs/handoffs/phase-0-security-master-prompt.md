@@ -1,5 +1,10 @@
 # OpenBot master resume prompt after Phase 0 security publication
 
+> **Archived 0.1.145 checkpoint.** Use the [current handoff](../../handoff.txt)
+> and [working agreement](../../inference.txt) for the release branch, restrictions
+> and verification steps. The assignments, commands and approvals below applied
+> only to this checkpoint.
+
 Checkpoint date: 3 December 2026, Asia/Kolkata. This prompt was written by the handoff sub-agent after the parent reported the completed security phase pushed. It is a historical checkpoint; when a later phase handoff exists, read that newer checkpoint before continuing.
 
 ## Mission and latest user instruction

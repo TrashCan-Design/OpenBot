@@ -2912,7 +2912,34 @@ describe("restoring the open conversation", () => {
     };
     const hello = () => ({ kind: "hello", resumed: false, cursor: "run:0" });
 
-    it("applies live frames while a slow peripheral loads and discards the older response", async () => {
+    it("distinguishes chat from instance readiness and keeps live config through slow initial loads", async () => {
+      const { stream } = await boot();
+      const immediate = globalThis.fetch;
+      let finishInstances!: (value: Response) => void, finishConfig!: (value: Response) => void;
+      const instances = new Promise<Response>(resolve => { finishInstances = resolve; });
+      const config = new Promise<Response>(resolve => { finishConfig = resolve; });
+      let requests = 0;
+      vi.stubGlobal("fetch", (path: string) => {
+        if (path === "/api/instances") { requests++; return instances; }
+        return path === "/api/config" ? config : immediate(path);
+      });
+      stream.send(hello());
+      await settle();
+      expect(seen.hydrated).toBe(true);
+      expect(seen.instancesReady).toBeUndefined();
+      expect(seen.config).toBeNull();
+      for (let i = 1; i <= 5; i++) stream.send({ kind: "config", rooms: { turnTimeoutMinutes: i } }, "run:" + i);
+      await settle();
+      expect(requests).toBe(1);
+      finishConfig(Response.json({ rooms: { turnTimeoutMinutes: 99 } }));
+      finishInstances(Response.json({ instances: [] }));
+      await settle();
+      expect(seen.config?.rooms.turnTimeoutMinutes).toBe(5);
+      expect(seen.instancesReady).toBe(true);
+      expect(seen.instances).toEqual([]);
+    });
+
+    it("merges a slow initial snapshot with live updates and deletions without stalling chat", async () => {
       const { stream } = await boot();
       const immediate = globalThis.fetch;
       let finish!: (value: Response) => void;
@@ -2923,9 +2950,12 @@ describe("restoring the open conversation", () => {
       stream.send({ kind: "routine", routine: { id: "current", updatedAt: 3 } }, "run:1");
       await settle();
       expect(seen.routines.map(routine => routine.id)).toEqual(["current"]);
-      finish(new Response(JSON.stringify({ routines: [{ id: "old", updatedAt: 1 }], runs: [] })));
+      stream.send({ kind: "routine.deleted", routineId: "gone" }, "run:2");
+      finish(new Response(JSON.stringify({ routines: [{ id: "current", updatedAt: 1 }, { id: "other" }, { id: "gone" }], runs: [] })));
       await settle();
-      expect(seen.routines.map(routine => routine.id)).toEqual(["current"]);
+      expect(seen.routines).toEqual([{ id: "current", updatedAt: 3 }, { id: "other" }]);
+      expect(seen.routinesLoadState).toBe("ready");
+      expect(seen.instancesReady).toBe(true);
     });
 
     it("the provider remembers each non-empty selection and never an empty one", async () => {

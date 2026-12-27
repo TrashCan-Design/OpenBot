@@ -174,11 +174,11 @@ export function cloudPlanFromSnapshot(snapshot: CloudPlanSnapshot | null | undef
 }
 
 export function snapshotReady(
-  state: Pick<AppState, "connected" | "hydrated" | "config" | "routinesLoadState" | "instances" | "webhookIngress">,
+  state: Pick<AppState, "connected" | "hydrated" | "config" | "routinesLoadState" | "instances" | "instancesReady" | "webhookIngress">,
   loadsWebhooks: boolean,
 ): boolean {
   return state.connected && state.hydrated === true && state.config !== null && state.routinesLoadState !== "loading"
-    && state.instances.length > 0 && (!loadsWebhooks || state.webhookIngress !== null);
+    && (state.instancesReady || state.instances.length > 0) && (!loadsWebhooks || state.webhookIngress !== null);
 }
 
 export interface UsageSources {

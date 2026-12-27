@@ -1,4 +1,4 @@
-# Cloud screen preview
+# Shared VPS screen preview
 
 Start the isolated renderer fixture directly in a terminal:
 
@@ -9,9 +9,10 @@ node --experimental-strip-types scripts/verify-cloud-preview.ts
 Open the printed `previewUrl` in a browser or an isolated Electron window.
 The fixture starts the standard fake-engine harness in a temporary home,
 creates its own test bot through the mapped control command, and mounts the
-real `ComputerPanel`. Only the cloud transport is simulated. It never needs
-a Boat API key and never contacts a cloud provider. Ctrl-C stops both servers
-and removes their temporary data; the printed harness log remains.
+real `ComputerPanel`. The fixture selects Shared VPS Desktop and simulates
+the remote transport. It needs no SSH credentials or remote host. Ctrl-C
+stops both servers and removes their temporary data. The printed harness
+log remains.
 
 Verify these transitions with computer use:
 
@@ -29,12 +30,12 @@ Verify these transitions with computer use:
    **Cloud screen connected**, even though the bot is still busy.
 6. Turn **Busy** on, then **Reconnect panel**. The fixture, like the server,
    refuses `provision` with 409 while a turn is active. The panel must still
-   connect and show the screen (it attaches to the ready boat without
-   provisioning) — not **Couldn't reach the computer** with a red
-   "being used by an active turn" alert. Turn **Busy** off: the panel stays
-   connected.
-7. Select **timeout**, then **Reconnect panel**. After 90 seconds, the loader
-   becomes a timeout error with **Retry preview**. Choose **connected** and
+   attach to the ready VPS desktop without provisioning or showing a
+   conflict alert. Turn **Busy** off and check that the panel stays connected.
+7. Select **timeout**, then **Reconnect panel**. The fixture delays
+   its response for 120 seconds. The shared screenshot request should time
+   out after 30 seconds and offer **Retry preview**. The 90-second limit
+   applies to non-shared screenshots. Choose **connected** and
    retry; the connection must recover without restarting the app.
 8. While **slow** is pending, switch to **connected** and **Reconnect panel**.
    The new connection must display immediately; the cancelled request must
@@ -51,7 +52,8 @@ Verify these transitions with computer use:
    becomes an actionable error, but retries continue: select **connected** to
    recover without clicking Retry again.
 11. Open the live desktop. The fixture holds its join until **Release desktop
-    join**; screenshot polling must pause throughout that wait. Repeat with
+    join**. During the wait, screenshot polling pauses and any message about
+    refreshing the last screen should clear. Repeat with
     **Panel → Remote desktop**. The viewer is simulated, never a native window.
 12. Select **unconfigured** while **Busy** is on. Its permanent HTTP409 must
     show **VPS is not configured** with Retry, not an endless connecting state.
@@ -81,6 +83,6 @@ and persistent server log. To reuse already installed test binaries, set
 The fixture tests actual image decoding, request cancellation, fresh frame
 selection, and renderer feedback. Host work continuing after cancellation is
 simulated in-page; `server/vps-routing.test.ts` separately covers the real HTTP
-route with fake SSH/Docker. Neither fixture proves a real VPS connection, Boat
-provisioning, native viewer windows, or account authentication. Test those
+route with fake SSH/Docker. Neither fixture proves a real VPS connection,
+desktop provisioning, native viewer windows or account authentication. Test those
 separately with an explicitly isolated provider fixture when changing those paths.

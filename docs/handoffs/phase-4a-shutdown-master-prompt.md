@@ -1,5 +1,10 @@
 # OpenBot master resume prompt after Phase 4a graceful shutdown publication
 
+> **Archived 0.1.145 checkpoint.** Use the [current handoff](../../handoff.txt)
+> and [working agreement](../../inference.txt) for the release branch, restrictions
+> and verification steps. The assignments, commands and approvals below applied
+> only to this checkpoint.
+
 Checkpoint date: 3 December 2026, Asia/Kolkata. Written by the requested handoff sub-agent after the parent reported Phase 4a tested and pushed. This checkpoint supersedes earlier handoffs for current progress; preserve them as history. Read any later handoff first. Independent graceful Electron shutdown and conditional browser guidance are now published; native Dual-Engine activation, packaging and release readiness remain blocked.
 
 ## Mission and latest user instruction

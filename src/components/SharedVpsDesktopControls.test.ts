@@ -84,7 +84,10 @@ describe("shared desktop control cancellation", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(props.refresh).toHaveBeenCalledTimes(1);
     const signal = props.refresh.mock.calls[0]![0] as AbortSignal;
-    await act(async () => { await vi.advanceTimersByTimeAsync(5_001); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(25_000); });
+    expect(signal.aborted).toBe(false);
+    expect(props.refresh).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_001); });
     expect(signal.aborted).toBe(true);
     expect(container.textContent).toContain("Could not refresh desktop status");
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });

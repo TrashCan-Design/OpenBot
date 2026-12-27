@@ -1,105 +1,203 @@
-================================================================================
-OPENBOT — AUTHORITATIVE MASTER PROMPT, ARCHITECTURE SPEC & EXECUTION ROADMAP
-================================================================================
-Repository : https://github.com/TrashCan-Design/OpenBot (/workspaces/OpenBot)
-Target     : Dual-Engine Browser & Linux Remote Desktop -> branch `release/0.1.145`
-             Android, Viewer, VPS and Shared Profiles -> branch `release/0.1.145`
-Baseline   : published native runtime `ea3cb6ff4`; Android viewer/test checkpoint `e3261da50`
-             Package remains `0.1.144`; native image layer is `8`.
-Rule       : THIS FILE (`final.txt`) IS THE ONLY ROOT `.txt` SPEC. DO NOT LOOK
-             ELSEWHERE FOR `.txt` PLANS OR CREATE HANDOFF/MASTER-PROMPT DOCS.
+OpenBot native browser, desktop and Android contracts
+=====================================================
+
+Release 0.1.159   |   26 December 2026 UTC   |   release/0.1.159
+Application d0d5fcfee   |   https://github.com/TrashCan-Design/OpenBot/pull/35
+
+Start with handoff.txt and inference.txt. The December 7 review and its
+publication holds are historical. PRs #20 and #21 integrated the repair
+work. The code for #35 follows the merged #34 base on codex/windows-installer.
+The application is at 0.1.159 and the managed Cua image is at layer 9.
+The earlier release/0.1.145 and image layer 8 records below document past
+testing. Do not restore their pins or run their phase commands.
+
+Team assignments for native work
+---------------------------------
+
+Use handoff.txt section 1 and inference.txt for the current rules. The
+earlier native roster split the work as follows. Preserve these ownership
+boundaries when using it as a starting point for a new assignment.
+
+  Coordinator    Shared interfaces, integration, ratchets, isolated smoke,
+                 branch safety, staging and the authorized push.
+  Agent-Native   Native browser state, vault, storage and Obscura adapter.
+  Agent-Container
+                 Managed image, container, VPS and provider implementation.
+  Agent-Android  Android sources, viewer handles, app lifecycle and CI checks.
+  Agent-ViewerUI Viewer, renderer, installer and browser packaging helpers.
+
+The first three implementation workers ran together. ViewerUI followed
+when a slot opened. Agree file ownership before work and route shared edits
+through the coordinator. Workers report evidence and never publish. If the
+owner requests a reviewer, findings go only to the coordinator. An earlier
+Astra review was interrupted after 20 findings. The later repair covered
+24 findings and a removed-test audit. No outstanding review order carries
+over from the old branch.
+
+Part 1   Choose the correct execution path
+-------------------------------------------
+
+A user who asks to open a site on their desktop must be able to see the
+relevant page there. Identify the active task, effective computer and
+assigned browser first. Keep intent through diagnostic calls. Use a supported
+background source for parallel research when appropriate. Report an incomplete
+visible step explicitly. No extra classifier or screenshot attachment.
+
+  Headless reading     Native Obscura for supported reads and extraction.
+                       Dedicated storage, isolated origins, read-only viewer.
+  Interaction          Qutebrowser on the authorized desktop. Verify current
+                       window, page identity, focus and relevant content.
+  Desktop fallback     Explicit Firefox selection or three qualifying
+                       Qutebrowser failures and successful notification
+                       before the automatic switch. Keep logins isolated.
+  Other browser paths  Preserve the existing guarded Chrome path, explicit
+                       permissions, exact generation and Chrome CDP policy.
+
+The shared VPS desktop browser is accessible independently of the built-in
+browser switch when authorized. Prefer fresh text observations. Never
+substitute stale previews for input authority. Coordinate clicks require
+fresh visual evidence. An explicit screenshot-free request disables the
+optional empty-text image fallback. The user controls screenshot sharing.
+
+Relevant implementations include server/browser-intent.ts,
+server/browser-dual-routing.ts, server/host/native-browser.ts,
+server/browser/native-state.ts, server/browser-live-native.ts,
+server/shared-vps-browser.ts and server/shared-vps-gateway.ts.
+
+Part 2   Operational contracts
+-------------------------------
+
+* Keep the managed Linux desktop distinct from the machine running OpenBot.
+  New VPS selections without prior configuration default to shared. Existing
+  per-bot assignments survive. Preserve the private SSH alias and all
+  container ownership, label, user and network checks. Cua Driver 0.37.0
+  and the layer number are defined in server/container-image.ts. Preserve
+  Dockerfile stdin. The older Linux x64 Obscura proof says nothing about
+  additional native Windows, macOS or ARM activation.
+* Named profiles have a durable partition and auth recipient distinct from
+  the current actor. Enforce membership, actor generation and fresh references.
+  Preserve encrypted state, private ACLs, lock ownership and recovery. Do
+  not expose a member's private workspace to the other profile members.
+  A bot leaving cannot delete shared credentials or the desktop.
+* Take control beside Sleep. Expansion alone is passive. Support cancellation,
+  same-session reclaim, manual handback and five minutes of real input
+  inactivity. Wait for confirmed writer completion and viewer closure.
+  Restore fresh state after a handoff. Keep an uncertain write journaled
+  across restarts. Reset stops and restarts the same inspected container.
+  An outdated managed image offers Stop only. Replacement can erase its
+  contents and needs separate confirmation.
+* Preserve the 0.1.159 desktop list budget across native, container and
+  shared RPC proxies. Keep the server readiness deadline inside the UI
+  timeout and clear refresh state during polling pauses. See handoff.txt
+  sections 4–6 for exact stages, thresholds, routes and tests.
+* Preserve Android replacement pairing, client and device identity, desktop
+  grant, task and viewer lease. Never send a paired token to an absolute
+  external URL. Use a scoped loopback capability on every local resource and
+  WebSocket. Retain original relative-handle provenance. A Custom Tab can
+  background the app. Keep the active foreground service and explicit Stop,
+  then release the exact handle on logout, revocation, cancellation or end.
+* Preserve v1 backend/readOnly, denial of Obscura mutations and trusted
+  noVNC packaging. Keep UI and server in agreement about the active client.
+  Windows, Android and Electron callers must not close a new viewer when
+  an earlier one unmounts. See docs/verification/desktop-viewer.md and
+  docs/verification/shared-vps-desktop.md.
+* Keep official agy/ACP sign-in, isolated accounts and bounded probes.
+  Preserve progress-aware cancellation, shell environment isolation and
+  tool validation. No additional reviewer or upstream import is pending.
+
+Part 3   Banned items, security invariants and branding
 ================================================================================
 
-LATEST USER INSTRUCTION — CURRENT CHECKPOINT PUBLICATION, 7 DECEMBER 2026
-This notice supersedes the earlier review/publication holds below. The user
-authorized Astra's read-only review; it ran and was interrupted by the credit
-limit with 20 REPORTED findings, not all runtime-reproduced. The user now
-explicitly says FIRST push ALL CURRENT CODE to release/0.1.145 BEFORE fixing
-those findings. Root owns staging/commit/push; exclude the two protected
-untracked scripts/codespace-recover* files. Do NOT fix the findings or resume
-Astra until further instruction. This checkpoint is not a release-ready claim.
-Keep package0.1.144/image layer8, frozen main/installer/package-win.yml and
-deferred upstream unchanged. Earlier validation results and failures remain
-historical evidence; Task5 only updates this status and read-only preflight.
+3.1 Banned Vendor / Cloud / Repo Integrations (Zero Tolerance)
+--------------------------------------------------------------
+- **NO** Boat VMs / Boat Cloud (`boat.dev`, `BOX_TOKEN`, `vendor provisioning via computer: "cloud"`, `BOAT_CI=on`).
+- **NO** MausBot Cloud / `ensureCloudAccount` sign-in / Starter caps / SaaS billing.
+- **NO** MausBot Relay (`serve --relay`, `relay2`, encrypted phone relay routes).
+- **NO** Hosted Admin Connector / cloud-home deploy / external guest meeting bots
+  (Google Meet / Teams / Jitsi) / ModelGo / Kiro engines.
+- **NO** Default managed Composio broker URL (`DEFAULT_MANAGED_COMPOSIO_BROKER_URL = ""`),
+  SMTP email sign-in, `@devs` telemetry (`report_bug`), `gcloud` inside OpenBot
+  server runtime (`doctor --host`), or default-on PostHog analytics.
 
+3.2 Banned Browser / Engine / Packaging Anti-Patterns
+-----------------------------------------------------
+- **NO** Ungoogled Chromium / Helium anywhere.
+- **NO** Python `asyncio` Qutebrowser bridge daemon (`cua-qutebrowser-bridge.py`).
+- **NO** editing/removing `BATCH_RUNNERS = new Set(["run_steps", "run_script"])`
+  in `server/computer-tool-list.ts`. Optional `browser_batch` stays deferred.
+- **NO** `Steel`, `browser-use`, `Playwright MCP`, `Chrome DevTools MCP`,
+  `browserless`, `Lightpanda`, or `sharp`.
+- **NO** non-CUA desktop input (`axstream`, `cliclick`, `robotjs`, `nut.js`,
+  `xdotool`, `/dev/uinput`), Wayland gate bypass, or dropping `--no-overlay` on Linux.
+- **NO** `oneOf`/`anyOf`/`allOf`/`const`/`format` in MCP tool `inputSchema`.
+- **NO** Groq/Cerebras free-tier computer/browser vision (`computerUse: false`).
+- **NO** colon-suffixed session IDs (`${session}:obscura`) — violates
+  `browserRestoreKey` (`/^[A-Za-z0-9_.-]{1,96}$/`). Use `AGENT_BROWSER_NAMESPACE`.
+- **NO** `COPY` in `server/container-image.ts` `managedImageDockerfile()` (uses stdin `docker build -`).
+- **NO** runtime binary self-updaters, MinGW `rusty_v8` builds, Windows vendor rebuilds,
+  unsigned `publisherName` in Windows builds, committing `dist-server/`, growing
+  ratcheted files (>1000L / 2000L `HARD_CAP` or `server/index.ts` routes), or
+  adding languages beyond the 16 catalogs (`en,de,es,fr,hi,it,ja,ko,pl,pt-br,ru,tr,uk,vi,zh,zh-tw`).
 
-================================================================================
-PART 1: MASTER EXECUTION PROMPT (COPY-PASTE TO ANY EXECUTING AGENT)
-================================================================================
+3.3 Non-Negotiable Security & Branding Rules
+--------------------------------------------
+- **Qutebrowser Config & Ports**: NEVER use `--remote-allow-origins=*`, NEVER hardcode
+  port `9223` in `/etc/qutebrowser/config.py`, and NEVER put leading `--` in `c.qt.args`
+  (`c.qt.args = ["no-sandbox", "disable-dev-shm-usage"]` inside container ONLY).
+  Pass ephemeral guest-allocated loopback ports via `--qt-flag "remote-debugging-port=${QUTE_CDP_PORT}"`
+  and `--config-py /etc/qutebrowser/config.py`.
+- **Env Hygiene**: Keep `OPENBOT_*` / `OPENMAUSBOT_*` secrets blocked from `bot-box`
+  and child processes while preserving `OPENMAUSBOT_COMPANY_API_KEY` via explicit
+  `allow`. Strip `NO_PROXY`, `no_proxy`, `AGENT_BROWSER_PROXY_BYPASS`, and Chrome
+  flags (`--profile`, `--state`, `--extension`, `--headed`, `--args`) ONLY for Obscura.
+- **CDP Policy Isolation**: NEVER broaden `server/browser/cdp/policy.ts` (`omb-cdp`
+  Chrome driver). Raw `QutebrowserCdpClient` is strictly for host Qutebrowser export.
+  Never inject unscoped `Network.setExtraHTTPHeaders` `Cookie:` headers or execute
+  page-world scripts to work around Obscura `v0.2.8` CDP limitations.
+- **Network & Leases**: Bind loopback only; zero published Docker VNC (`6901`) or
+  CDP ports (`docker exec -i socat` / SSH stdio only). Never use `shell: true` or
+  argv secrets. Never delete a shared VM/VPS on single-bot delete, and never
+  auto-replay timed-out/uncertain mutations.
+- **Real Routes**: Hook `POST /api/bots/:id/computer/viewer-close`,
+  `POST /api/bots/:id/computer/control` (`release`), and
+  `POST /api/internal/browser/mcp` (`/computer/leave` does NOT exist).
+- **Branding**: Primary names use `OpenBot` / `openbot` / `OPENBOT_*` / `com.openbot.*` /
+  `~/.openbot/`. Preserve legacy `OMB_*`, `openmausbot://`, `com.openmausbot.*`
+  fallbacks, and **DO NOT change `com.openmausbot.app` (`electron-builder.yml`)
+  or `com.openmausbot.companion` (`android/app/build.gradle.kts`)**.
 
-You are working in `/workspaces/OpenBot` on OpenBot (`TrashCan-Design/OpenBot`).
-Read ONLY `/workspaces/OpenBot/AGENTS.md` and this file (`/workspaces/OpenBot/final.txt`)
-before starting. Everything you need—architecture, verified codebase state, banned
-items, branch locks, remaining code slices, Android plan, and verification
-rules—is self-contained here.
+The retained computer="cloud" with cloudBackend="vps" selects a self-hosted
+resource. Do not remove this wire compatibility. See handoff.txt section 8
+for the consolidated current list, including approvals and retired routes.
 
-Follow these **NON-NEGOTIABLE EXECUTION RULES**:
-1. **NO BLOAT / NO SETUP LOOPS / NO HANDOFF SPAM**:
-   - **FORBIDDEN**: Creating `docs/handoffs/*.md`, `docs/verification/*.md` logs,
-     SHA-256 JSON manifests, or recursive post-push master prompts.
-   - **FORBIDDEN**: Editing `scripts/codespace-recover*`, tuning container caches,
-     hashing `node_modules` / `dist-server`, or spending turns rebuilding dev
-     environments.
-   - **FORBIDDEN**: Running full 900-file `pnpm test` during slice development
-     (it times out / kills Codespaces after 90+ minutes). Run **ONLY** targeted
-     `vitest` on your changed files + `oxlint` + `NODE_OPTIONS="--max-old-space-size=4096" pnpm typecheck`
-     + affected ratchets (`file-size-ratchet.test.ts`, `index-route-ratchet.test.ts`).
-2. **NO INFINITE REVIEW LOOPS — SINGLE HIGH-TIER ASTRA BUG REVIEW**:
-   - **HISTORICAL HOLD (superseded by the latest checkpoint notice)**: Do NOT start or resume Astra
-     review until the user explicitly says to. No Astra review has run in this
-     continuation. The mandatory final review remains pending that cue; passing
-     implementation checks does not bypass it or authorize publication now.
-   - Do **NOT** run 3-round adversarial review ceremonies.
-   - Complete a coherent vertical slice cleanly, verify targeted tests pass, then
-     delegate **ONE comprehensive bug-hunting review pass** to the highest-tier
-     model available (e.g., `gpt-6.2-astra` with `high` reasoning) checking real
-     callers, security boundaries, races, leaks, and banned items.
-   - Fix every valid bug finding, re-run the affected tests + single re-check
-     once, and move on.
-3. **BRANCH ISOLATION & DEFERRED UPSTREAM**:
-   - **Upstream Sync (`milind-soni/OpenMausBot`) is DEFERRED**: Do NOT fetch,
-     inspect, merge, or port from `upstream/*` until the user explicitly asks.
-   - **Frozen Branches (NEVER TOUCH OR MERGE INTO)**:
-     * `codex/windows-installer` (`1061e17b9`, `0.1.142` production Windows+Android line)
-     * `main` (`04f450c17`, minimal baseline)
-     * `.github/workflows/package-win.yml`
-     * Never branch from `upstream/release/v0.1.145` (`22dbe41a9`) or `upstream/v0.1.146`.
-   - **Unified release branch (latest user instruction, 6 December 2026)**:
-     * Android, native browsers, VPS, viewers and named-profile sharing belong on
-       `release/0.1.145`. Existing reviewed Android commits were merged there.
-     * Do not publish a separate Android branch. The old local wip branch is a
-       recovery reference only; new work happens in the release checkout.
-     * The user authorizes tested commits/pushes to `release/0.1.145`, including
-       a dedicated Android CI validation checkpoint. This does not authorize
-       version/tag/release publication or changes to frozen branches/workflows.
-   - Latest user publication instruction: push ALL remaining work only to
-     release/0.1.145 once implementation, review and verification are done.
-     Historical Android CI checkpoints are already published; do not continue
-     interim checkpoint pushes. No other branches/tags/releases are authorized.
-   - The user has authorized final tested publication ONLY to release/0.1.145
-     after the requested review and verification gates. No stage/commit/push is
-     authorized in this final-record task. Keep version0.1.144; no tags/releases.
-4. **EXPLICIT MULTI-AGENT ROSTER (`gpt-6.1-sol` + `gpt-6.2-astra`)**:
-   - **CURRENT TASK ORDER**: Tasks1–4 use gpt-6.1-sol and are complete. Task5
-     runs LAST, owns only final.txt plus read-only publication preflight, and
-     records the result without starting Astra or publishing. The foundational
-     roster below describes prior implementation ownership, not new work orders.
-   - Execute with **5 named roles** capped at **at most 3 active workers concurrently under `root` (`root + 3`)**, with **100% disjoint file ownership**:
-     * **`root` (Coordinator & Integrator)**: Owns git housekeeping (`git worktree prune`), branch isolation, passing `dualBrowser` into `createBrowserHost` (`server/index.ts:2440`), ratchets, and final isolated live smoke checks. Never edits files owned by an active worker, and ignores/never stages `scripts/codespace-recover*` onto Dual-Engine commits.
-     * **`Agent-Native` (`gpt-6.1-sol`, `high` reasoning)** — *Slice 1*: Owns `server/browser/native-state.ts`, `auth-vault.ts`, and the Obscura `v0.2.8` `--storage-dir` + `browser_*` MCP adapter.
-     * **`Agent-Container` (`gpt-6.1-sol`, `high` reasoning)** — *Slice 2 (parallel with `Agent-Native`)*: Owns `server/container-image.ts` (`"7"->"8"`), `server/container-computer.ts`, `server/vps-computer.ts`, and concrete `DualBrowserProvider`.
-     * **`Agent-Android` (`gpt-6.1-sol`, `high` reasoning)**: Owns `android/**`
-       and the dedicated `.github/workflows/android-test.yml` on the release
-       branch. Completes native v1 capabilities, captured viewer handles,
-       authenticated loopback handoff, app lifecycle and CI verification.
-     * **`Agent-ViewerUI` (`gpt-6.1-sol`, `high` reasoning)** — *Slice 3 (starts once one of the 3 worker slots opens)*: Owns `server/browser-live.ts`, `src/` status UI (`BrowserSettingsRows.tsx`, `BrowserPanel.tsx`), `deploy/install.sh` / `update.sh`, and `scripts/prepare-browser.mjs` / `after-pack.mjs`.
-     * **`Astra-Reviewer` (`gpt-6.2-astra`, `high` reasoning)** — *Single Bug-Review Gate*: Runs **ONE comprehensive bug review** on the completed implementation (checking security boundaries, concurrency races, callers/callees, and banned items). Owners fix any valid bugs once and verify cleanly — **NO 3-round infinite review loops**.
-   - Never fabricate SHA-256 hashes, mock away missing binaries, weaken test assertions/skips/lint rules, or claim runtime readiness before an actual binary/container smoke test runs.
+Part 4   How to verify this release
+-----------------------------------
 
+Follow the isolated launcher in docs/verification/README.md. Use the focused
+checks in handoff.txt section 10 and the recipes for browser observations,
+Codex browser routing, shared desktop recovery and desktop viewer. Verify
+profile isolation, grant changes, stale actors, foreground evidence, failed
+handoff and non-replay. Measure first usable frame separately from lease
+grant. Never use live accounts or the owner's desktop for a fixture.
 
-================================================================================
-PART 2: PUBLISHED BASELINE AND CURRENT IMPLEMENTATION STATE — 7 DECEMBER 2026
-================================================================================
+For local Android work use JDK 17 with the repository wrapper.
+  ./android/gradlew -p android :core:test --no-daemon --max-workers=2
+
+The dedicated android-test.yml push list and job guard include 0.1.159.
+It uses platforms;android-37.0, build-tools;37.0.0, core and app Robolectric,
+preview assembly and API 34 instrumentation on KVM. Keep the separate APK
+and test-report artifacts. No local emulator or SDK setup is required for
+the JVM check. Preview and installed package identities remain distinct.
+The older hosted Android results below do not qualify a newer build.
+
+Part 5   Historical native and Android evidence
+-----------------------------------------------
+
+The following dated records describe older checkouts. Their branch locks,
+worker assignments, review status, software versions, temporary directories
+and commands were specific to those runs. They do not apply to a new task.
+For the complete original instructions use git show d0d5fcfee:final.txt.
+The current implementation and proof boundaries are in Parts 1–4 above.
 
 2.1 Publication and branch scope
 --------------------------------
@@ -435,77 +533,6 @@ PART 2: PUBLISHED BASELINE AND CURRENT IMPLEMENTATION STATE — 7 DECEMBER 2026
   remains after these real acceptance tests/fixes. No new handoff/log document,
   recovery-script change, upstream inspection, frozen-path change or version bump.
 
-================================================================================
-PART 3: EXHAUSTIVE BANNED ITEMS, SECURITY INVARIANTS & BRANDING
-================================================================================
-
-3.1 Banned Vendor / Cloud / Repo Integrations (Zero Tolerance)
---------------------------------------------------------------
-- **NO** Boat VMs / Boat Cloud (`boat.dev`, `BOX_TOKEN`, `computer: "cloud"`, `BOAT_CI=on`).
-- **NO** MausBot Cloud / `ensureCloudAccount` sign-in / Starter caps / SaaS billing.
-- **NO** MausBot Relay (`serve --relay`, `relay2`, encrypted phone relay routes).
-- **NO** Hosted Admin Connector / cloud-home deploy / external guest meeting bots
-  (Google Meet / Teams / Jitsi) / ModelGo / Kiro engines.
-- **NO** Default managed Composio broker URL (`DEFAULT_MANAGED_COMPOSIO_BROKER_URL = ""`),
-  SMTP email sign-in, `@devs` telemetry (`report_bug`), `gcloud` inside OpenBot
-  server runtime (`doctor --host`), or default-on PostHog analytics.
-
-3.2 Banned Browser / Engine / Packaging Anti-Patterns
------------------------------------------------------
-- **NO** Ungoogled Chromium / Helium anywhere.
-- **NO** Python `asyncio` Qutebrowser bridge daemon (`cua-qutebrowser-bridge.py`).
-- **NO** editing/removing `BATCH_RUNNERS = new Set(["run_steps", "run_script"])`
-  in `server/computer-tool-list.ts:17,25-27`. Optional `browser_batch` stays deferred.
-- **NO** `Steel`, `browser-use`, `Playwright MCP`, `Chrome DevTools MCP`,
-  `browserless`, `Lightpanda`, or `sharp`.
-- **NO** non-CUA desktop input (`axstream`, `cliclick`, `robotjs`, `nut.js`,
-  `xdotool`, `/dev/uinput`), Wayland gate bypass, or dropping `--no-overlay` on Linux.
-- **NO** `oneOf`/`anyOf`/`allOf`/`const`/`format` in MCP tool `inputSchema`.
-- **NO** Groq/Cerebras free-tier computer/browser vision (`computerUse: false`).
-- **NO** colon-suffixed session IDs (`${session}:obscura`) — violates
-  `browserRestoreKey` (`/^[A-Za-z0-9_.-]{1,96}$/`). Use `AGENT_BROWSER_NAMESPACE`.
-- **NO** `COPY` in `server/container-image.ts` `managedImageDockerfile()` (uses stdin `docker build -`).
-- **NO** runtime binary self-updaters, MinGW `rusty_v8` builds, Windows vendor rebuilds,
-  unsigned `publisherName` in Windows builds, committing `dist-server/`, growing
-  ratcheted files (>1000L / 2000L `HARD_CAP` or `server/index.ts` routes), or
-  adding languages beyond the 16 catalogs (`en,de,es,fr,hi,it,ja,ko,pl,pt-br,ru,tr,uk,vi,zh,zh-tw`).
-
-3.3 Non-Negotiable Security & Branding Rules
---------------------------------------------
-- **Qutebrowser Config & Ports**: NEVER use `--remote-allow-origins=*`, NEVER hardcode
-  port `9223` in `/etc/qutebrowser/config.py`, and NEVER put leading `--` in `c.qt.args`
-  (`c.qt.args = ["no-sandbox", "disable-dev-shm-usage"]` inside container ONLY).
-  Pass ephemeral guest-allocated loopback ports via `--qt-flag "remote-debugging-port=${QUTE_CDP_PORT}"`
-  and `--config-py /etc/qutebrowser/config.py`.
-- **Env Hygiene**: Keep `OPENBOT_*` / `OPENMAUSBOT_*` secrets blocked from `bot-box`
-  and child processes while preserving `OPENMAUSBOT_COMPANY_API_KEY` via explicit
-  `allow`. Strip `NO_PROXY`, `no_proxy`, `AGENT_BROWSER_PROXY_BYPASS`, and Chrome
-  flags (`--profile`, `--state`, `--extension`, `--headed`, `--args`) ONLY for Obscura.
-- **CDP Policy Isolation**: NEVER broaden `server/browser/cdp/policy.ts` (`omb-cdp`
-  Chrome driver). Raw `QutebrowserCdpClient` is strictly for host Qutebrowser export.
-  Never inject unscoped `Network.setExtraHTTPHeaders` `Cookie:` headers or execute
-  page-world scripts to work around Obscura `v0.2.8` CDP limitations.
-- **Network & Leases**: Bind loopback only; zero published Docker VNC (`6901`) or
-  CDP ports (`docker exec -i socat` / SSH stdio only). Never use `shell: true` or
-  argv secrets. Never delete a shared VM/VPS on single-bot delete, and never
-  auto-replay timed-out/uncertain mutations.
-- **Real Routes**: Hook `POST /api/bots/:id/computer/viewer-close`,
-  `POST /api/bots/:id/computer/control` (`release`), and
-  `POST /api/internal/browser/mcp` (`/computer/leave` does NOT exist).
-- **Branding**: Primary names use `OpenBot` / `openbot` / `OPENBOT_*` / `com.openbot.*` /
-  `~/.openbot/`. Preserve legacy `OMB_*`, `openmausbot://`, `com.openmausbot.*`
-  fallbacks, and **DO NOT change `com.openmausbot.app` (`electron-builder.yml:1`)
-  or `com.openmausbot.companion` (`android/app/build.gradle.kts:94`)**.
-
-
-================================================================================
-PART 4: IMPLEMENTED HISTORICAL NATIVE BASELINE CONTRACT (PRESERVE)
-================================================================================
-
-The slice instructions below are IMPLEMENTED HISTORICAL acceptance criteria.
-Do not repeat downloads/builds, rebuild these foundations, or treat their review/
-commit commands as current authorization. Current state/gates are in Part2.5.
-
 Verified Official Pins (Already Audited in `docs/verification/native-prerequisites-2026-12-03.md`):
 - Obscura `v0.2.8` (`obscura-x86_64-linux.tar.gz`):
   * Archive: `72,326,697 bytes`, SHA-256 `f651a7f478affbc386d2b1a64b8583893b7d81760fb00de7b1ce75a7f8c244ec`
@@ -515,78 +542,8 @@ Verified Official Pins (Already Audited in `docs/verification/native-prerequisit
 - Container Qutebrowser stack: `qutebrowser 3.7.0`, `PyQt6 6.12.1`, `PyQt6-WebEngine 6.140.0-1` + reviewed Debian NSS/Brotli security updates inside `docker.io/trycua/xfce-cua` (`IMAGE_LAYER_VERSION` `"7"` -> `"8"`).
 
 --------------------------------------------------------------------------------
-IMPLEMENTED HISTORICAL SLICE 1 — Finalize `native-state` + Real Obscura `v0.2.8` `--storage-dir` & MCP Bridge
---------------------------------------------------------------------------------
-1. Finish and lock the uncommitted `server/browser/native-state.ts` +
-   `native-state.test.ts` + `auth-vault.ts` diffs cleanly (do not add extra
-   unnecessary kernel-FD abstractions; verify real private file write/readback/ACL,
-   canonical origins, empty-logout purge, TLS `Secure`/`__Host-`/session expiry,
-   and stale generation checks).
-2. Download & SHA-256-verify `obscura-x86_64-linux.tar.gz` (`v0.2.8`) into `/tmp`,
-   run ONE real binary check proving `--storage-dir` cookies/localStorage seeding
-   and actual `browser_*` MCP tool responses.
-3. Build a clean cohesive Obscura MCP adapter mapping OpenBot's `agent_browser_*`
-   surface onto Obscura `v0.2.8` `browser_*` tools (advertising ONLY real native
-   capabilities; unsupported interactive features cleanly route/escalate to
-   Qutebrowser BEFORE dispatch; invalidate old refs on switch; never auto-replay
-   uncertain mutations) + egress proxy enforcement (`sanitizeEnvForObscura`).
-4. Run targeted `vitest` + `oxlint` + `pnpm typecheck` + `file-size-ratchet`
-   -> **1 Astra bug review** -> fix -> commit cleanly on `release/0.1.145`.
 
---------------------------------------------------------------------------------
-IMPLEMENTED HISTORICAL SLICE 2 — Container Image v8 + Concrete `DualBrowserProvider` (`container` & `vps`)
---------------------------------------------------------------------------------
-1. Upgrade `server/container-image.ts` (`IMAGE_LAYER_VERSION = "7"` -> `"8"`):
-   - Inline `RUN` installation of SHA-256-verified `obscura` + `obscura-worker` +
-     `qutebrowser 3.7.0` / `PyQt6` / `PyQt6-WebEngine` + NSS/Brotli packages +
-     `/etc/qutebrowser/config.py` (`c.qt.args = ["no-sandbox", "disable-dev-shm-usage"]`,
-     `SHARED_BROWSER_UA`, hints styling `#FFD600`/`#000000`/`#D50000`, cookies &
-     session auto-save). Zero `COPY`, zero `--remote-allow-origins=*`, zero port `9223`.
-2. Update `server/container-computer.ts` & `server/vps-computer.ts`:
-   - Strict bind-mount allowlist for `<dataDir>/qutebrowser-profiles/<botDigest>` ->
-     `/home/cua/.local/share/openbot-qute/<botId>` outside bot-writable workspace.
-   - Allocate loopback CDP port inside the **guest** network namespace, launch
-     Qutebrowser with `--config-py /etc/qutebrowser/config.py --basedir ... --qt-flag "remote-debugging-port=${QUTE_CDP_PORT}"`,
-     and attach via `docker exec -i socat` / SSH stdio into `browser-dual-transport.ts`.
-3. Implement the concrete `DualBrowserProvider` (cohesive module under `server/host/`):
-   - Enforce `resolve -> retireForEngineSwitch -> prepare -> connect` cleanly.
-   - Three real Qutebrowser infrastructure failures -> `pendingBrowserFallbackNotice` ->
-     awaited `notifyBrowserFallback` + live ownership recheck -> pin Chrome (`cd18aa16d`).
-   - Teardown uses `server/qutebrowser-lifecycle.ts` inside the verified guest.
-4. Run targeted `vitest` + 1 real Docker/Podman image-build & Obscura/Qutebrowser
-   smoke test -> **1 Astra bug review** -> fix -> commit on `release/0.1.145`.
-
---------------------------------------------------------------------------------
-IMPLEMENTED HISTORICAL SLICE 3 — Provider Plug-In, Live v1 Viewer, Installers, Packaging & UI Status
---------------------------------------------------------------------------------
-1. Pass the concrete `dualBrowser` provider into `createBrowserHost(...)` at
-   `server/index.ts:2440` (do NOT re-wire `turn.completed`, `/computer/control`,
-   `/computer/viewer-close`, `/api/internal/browser/mcp`, or `gracefulShutdown` —
-   they are already wired in `server/index.ts`).
-2. Add genuine v1 SSE native frame/input viewer support in `server/browser-live.ts`
-   (keeping v2 WebSocket/file-picker/download Chrome-only unless bridged).
-3. Update truthful status reporting across `src/state/config-status.ts`,
-   `src/components/BrowserSettingsRows.tsx`, `BrowserPanel.tsx` (status reads never
-   start browsers or count failures; show actual session backend & missing bins).
-4. Add `install_obscura()` (`v0.2.8` verified `x86_64` hashes + atomic flock;
-   skip unverified `aarch64` cleanly until pinned) to `deploy/install.sh` &
-   `deploy/update.sh`, and stage `obscura` + notices in `server/browser-bundle-release.ts`,
-   `scripts/prepare-browser.mjs`, `scripts/after-pack.mjs`, `scripts/smoke-browser-bundle.mjs`
-   (ONLY for verified `linux-x64`; keep `linux-arm64`/Windows/macOS pins open until verified).
-5. Final checks before asking user to release/push:
-   - `NODE_OPTIONS="--max-old-space-size=4096" pnpm typecheck`, `pnpm lint`,
-     `pnpm i18n:check`, `pnpm check:electron`, targeted & ratchet suites.
-   - Isolated `node --experimental-strip-types scripts/control-omb.ts launch`
-     verification (`docs/verification/README.md`, passing the printed URL to
-     `doctor`/`bots`/`run` — do not assume `launch` takes `--url`) testing real
-     login -> Qute export -> Obscura hydration -> logout -> Chrome 3-failure
-     fallback -> `Ctrl-C` cleanup.
-   - **1 final `Astra-Reviewer` (`gpt-6.2-astra`, `high` reasoning) bug pass**
-     over the complete diff -> fix valid findings once -> done.
-
-
-================================================================================
-PART 5: ANDROID EXECUTION AND EXTERNAL VERIFICATION
+Historical Android results for the December 7 checkpoint
 ================================================================================
 
 5.1 Source and verification scope
@@ -623,7 +580,7 @@ PART 5: ANDROID EXECUTION AND EXTERNAL VERIFICATION
 ------------------------
 - Local Codespaces: JDK17 :core:test only; targeted JVM tests are permitted.
   Do not install SDK37, run app Robolectric locally, or launch local emulators.
-- Dedicated .github/workflows/android-test.yml now targets release/0.1.145.
+- At that checkpoint .github/workflows/android-test.yml targeted release/0.1.145.
   It runs core+app Robolectric, preview APK assembly, and API34 Google APIs KVM
   instrumentation on GitHub Ubuntu with pinned actions and SDK37.
 - Workflow is registered active, id443030503, but the current integration's

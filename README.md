@@ -6,36 +6,46 @@ OpenBot is a local-first desktop app for a team of AI agents. This is the
 The original authors and contributors retain their attribution in [NOTICE](NOTICE)
 and [LICENSE](LICENSE).
 
-Bots run through locally installed Claude, Codex, or Grok CLIs, or a configured
-model provider. The embedded server stores conversations and settings on your
-computer. Its existing data directory and desktop application identifier are
-preserved so an installed copy can use its existing data after upgrading.
+Each bot can use an installed agent CLI or a configured model provider.
+OpenBot keeps tasks, conversations and settings on the machine running its
+server. The desktop app can run that server locally or pair to one you
+operate. Existing data and application identifiers survive upgrades.
+
+For the current release, start with the [maintainer handoff](handoff.txt),
+[product map](context.md) and [working agreement](inference.txt).
 
 ## Run from source
 
-Requires Node 24+, pnpm, and at least one installed and signed-in agent CLI.
+Use Node 24 or newer and the pnpm version pinned in `package.json`.
+Configure a provider or sign in to an installed agent CLI to run a bot.
 
 ```sh
 git clone https://github.com/TrashCan-Design/OpenBot.git
 cd OpenBot
-pnpm install
+pnpm install --frozen-lockfile
 pnpm dev:server
 ```
 
-In a second terminal, run `pnpm dev`; in a third, run `pnpm dev:desktop`.
-The harness listens on `127.0.0.1:8799` by default. See [self-hosting](docs/self-hosting.md)
-and [VPS deployment](docs/deploy-vps.md) for a server you operate yourself.
-Desktop pairing and your own HTTPS endpoint remain available.
+In a second terminal, run `pnpm dev`. For Electron, run `pnpm dev:desktop` in a
+third terminal. Keep the default harness address `127.0.0.1:8799` private.
+
+- To keep work running when your laptop sleeps, see [self-hosting](docs/self-hosting.md)
+  and [server deployment](docs/deploy-vps.md).
+- To give bots a Linux desktop over SSH, see [Bring your own VPS](docs/byo-vps.md).
+  The OpenBot server and model processes stay on their original host.
 
 ## Windows releases and updates
 
-The [Windows release workflow](.github/workflows/openbot-windows-release.yml)
-builds an x64 installer on a Windows runner when the version in `package.json`
-changes on `main`, or when manually dispatched. It verifies the packaged server,
-browser bundle, installer, and updater metadata, then publishes a public GitHub
-Release with `OpenBot-<version>-setup.exe` and `latest.yml`. The workflow checks
-that it runs in `TrashCan-Design/OpenBot` before publishing. No OpenBot installer
-has been published by this refactor yet.
+[Package Windows](.github/workflows/package-win.yml) builds an x64 installer
+on pushes to the listed release branches, including `release/0.1.159`, and
+to `codex/windows-installer`. Its publish job requires a push to the latter
+branch in `TrashCan-Design/OpenBot`. A release branch build alone does not
+publish an update.
+
+The separate [Windows release workflow](.github/workflows/openbot-windows-release.yml)
+checks for a version change on `main` when `package.json` changes. It also
+supports manual dispatch with the same fork and branch guard. Check the
+actual release for `OpenBot-<version>-setup.exe` and `latest.yml`.
 
 Installed desktop copies check the fork's release feed and display an update
 control when a newer version is available. The installer is currently unsigned;
@@ -60,7 +70,8 @@ pnpm test
 pnpm build
 ```
 
-See [upstream sync](docs/upstream-sync.md) for the review of official changes.
+Use [isolated fixtures](docs/verification/README.md) for server and conversation
+checks. See [upstream sync](docs/upstream-sync.md) for the review of official changes.
 
 ## License
 

@@ -1,5 +1,10 @@
 # OpenBot Phase 5h — complete master continuation prompt
 
+> **Archived 0.1.145 checkpoint.** Use the [current handoff](../../handoff.txt)
+> and [working agreement](../../inference.txt) for the release branch, restrictions
+> and verification steps. The assignments, commands and approvals below applied
+> only to this checkpoint.
+
 Prepared **2026-12-04 13:51 UTC**, by the dedicated subagent after coordinator-verified normal publication. This is a self-contained current continuation prompt for a completed tested subset. It does not declare native product/platform/release readiness; all process identities and temporary paths are dated evidence. Verify genuinely newer source/instructions rather than restoring an old snapshot.
 
 ## This published subset: German credential-card resources

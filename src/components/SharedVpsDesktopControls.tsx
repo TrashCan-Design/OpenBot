@@ -6,6 +6,8 @@ import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 
+const STATUS_TIMEOUT_MS = 40_000;
+
 export interface SharedDesktopState {
   mode: "shared" | "per-bot";
   controller?: "bot" | "person" | null;
@@ -51,7 +53,7 @@ export function SharedVpsStatusLine<T extends { ready: boolean; sharedDesktop?: 
       if (checking) return;
       checking = true;
       try {
-        const status = await desktopRequest(refresh, controller.signal, 10_000);
+        const status = await desktopRequest(refresh, controller.signal, STATUS_TIMEOUT_MS);
         if (revision.current !== generation || controller.signal.aborted) return;
         onStatus(status);
         setNote(null);
@@ -97,7 +99,7 @@ export function SharedVpsRecoverySettings({ botId }: { botId: string }) {
   useEffect(() => {
     const controller = new AbortController();
     setConfirmed(false); setFailed(false); setBusy(false); setStatus(null);
-    void desktopRequest(signal => api(path, { background: true, signal }) as Promise<RecoveryStatus>, controller.signal, 30_000)
+    void desktopRequest(signal => api(path, { background: true, signal }) as Promise<RecoveryStatus>, controller.signal, STATUS_TIMEOUT_MS)
       .then(data => { if (!controller.signal.aborted) setStatus(data); })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => { controller.abort(); request.current?.abort(); request.current = null; };

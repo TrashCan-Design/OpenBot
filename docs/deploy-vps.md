@@ -1,168 +1,124 @@
 # Deploy OpenBot on a VPS
 
-From a blank Linux server to OpenBot running on it around the clock, reachable from your laptop, the desktop app and your phone, with your bots working while every laptop is closed. It assumes nothing beyond being able to open a terminal and paste commands. About twenty minutes, most of it waiting.
+This guide keeps the OpenBot server, engines and schedules on an always-on
+Linux host. For a computer that bots can operate over SSH, see [Bring your
+own VPS](byo-vps.md). Adding that desktop leaves the server where it runs.
 
-Three ways to make the server reachable are covered. Pick one; the rest of the guide is the same.
+Choose one route to the server. Keep its port 8799 private in every case.
 
-| | You need | Who can reach it | Best for |
-|---|---|---|---|
-| **A. Public address, no domain** (`serve --tunnel`) | an OpenBot account (email code) | anyone with a pairing code, over HTTPS | the fastest path; a phone on cellular |
-| **B. Your own domain** (Docker + Caddy) | a domain name, ports 80/443 | anyone with a pairing code, over HTTPS | a permanent address you own |
-| **C. Your Tailscale network** (`serve --tailscale`) | Tailscale on the server and your devices | only your tailnet | the most private; nothing public at all |
+| Route | Requirements | Access |
+| --- | --- | --- |
+| A. SSH forwarding | Node 24+, pnpm and SSH | Local browser on a trusted workstation |
+| B. Docker and Caddy | Domain, Docker Compose, ports 80 and 443 | Paired clients over HTTPS |
+| C. Tailscale | Same checkout as A, plus Tailscale with HTTPS | Paired devices on your tailnet |
 
 Whichever you pick, the login is the same: you **pair** each device once with a short code and it stays signed in. A session lasts 30 days; using it with half that or less left renews it to a full 30, up to 180 days from pairing (`OMB_SESSION_TTL_DAYS` and `OMB_SESSION_MAX_DAYS` change both numbers). There is no password.
 
 ## Hetzner launch check (2026-09-07)
 
-Path A was exercised on a blank Hetzner CX43 (x86-64, Ubuntu 24.04), using
-Node 24.20.0 and Codex 0.153.4. The published 0.1.60 baseline was followed by
-local candidate fixes from this change; these results do not certify the
-unmodified published 0.1.60 package.
-
-The paired web UI completed a real GPT-6-Astra chat, two automatically
-scheduled routine runs, and a browser title/screenshot test. The browser
-needed the Ubuntu sandbox setup below. A full reboot restored the service
-and managed tunnel automatically; the existing paired device, bots, chats,
-and paused schedule remained available. A new real chat turn also succeeded.
-
-A stopped application-data backup restored with matching file hashes and
-SQLite integrity. The restored copy was not started; provider reauthentication
-and browser-login migration were not tested. Docker, Tailscale, ARM64, other
-providers, and capacity limits were outside this run.
+This historical test used an earlier managed tunnel, Ubuntu 24.04, Node
+24.20.0 and Codex 0.153.4 with a modified 0.1.60 package. It covered chat,
+routines, a browser, reboot and a stopped backup. It does not verify these
+0.1.159 deployment paths. The fork ships without a default account service.
 
 ## What runs on a server, and what does not
 
-Runs fully on the server: every engine CLI (Claude Code, Codex, Grok, custom ACP engines), chats, rooms, bot-to-bot coordination, routines, connected apps and custom MCP servers, webhooks, Company Brain, computer use on cloud or container computers, text-to-speech, and the web UI (the server serves it itself).
-
-Needs the desktop app instead: dictation and controlling the server's own desktop. Bots browse on a server too, once the browser engine is installed (below).
+The server owns the web UI, conversations, routines, connected apps and
+model processes. Install and sign in to the engines there. Desktop features
+such as local screen control and dictation require the corresponding desktop
+components. Check available CPU, disk and memory against the number of
+concurrent engines, browser sessions and desktops.
 
 ## Before you start
 
-1. **A server.** Any Linux VPS: Ubuntu 22.04 or 24.04, 2 CPUs and 4 GB of RAM is plenty. You need `sudo` or root. Hetzner, DigitalOcean, Lightsail, a Mac mini in a cupboard: all fine.
-2. **Node 24 or newer** for paths A and C (`node --version`). On Ubuntu:
-
-   ```sh
-   curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash - && sudo apt-get install -y nodejs
-   ```
-
-   Path B uses Docker instead and needs no Node on the host.
-3. **Your engine accounts.** Bots run on the same engine CLIs you use on your laptop, with your subscriptions. You sign them in on the server once, the same way.
-
-Connect to the server for everything below:
+For A and C, install Git, Node 24 or newer and the pnpm version pinned in
+`package.json`. Use an unprivileged service account. These examples use
+`maus` with home `/home/maus`. Use a separate administrator shell for OS
+packages and systemd. Run these commands as the service user in its home.
 
 ```sh
-ssh root@YOUR_SERVER_IP
+git clone --branch release/0.1.159 https://github.com/TrashCan-Design/OpenBot.git
+cd OpenBot
+pnpm install --frozen-lockfile
+pnpm exec vite build
+pnpm openbot setup
 ```
 
-For paths A and C, use the same unprivileged Linux account for setup and the
-running service. The examples below use `maus` with home `/home/maus`. From an
-administrator shell, create it if it does not already exist, then switch to it:
+Choose your provider and skip phone access for now. See [terminal
+setup](cli-onboarding.md). Use the same service account and checkout for
+later CLI commands. Path B builds the application inside Docker instead.
+
+## Path A: SSH forwarding
+
+On the server, start the application in the foreground.
 
 ```sh
-sudo useradd --create-home --shell /bin/bash maus
-sudo -iu maus
+pnpm openbot serve --no-pair
 ```
 
-The login shell also changes into `/home/maus`; run setup there, not from `/root`.
-Run the `npx` commands and engine sign-ins below in this account. Keep a separate
-administrator shell for system packages and systemd. If you already signed in as
-root, sign in again as `maus`; those accounts have different homes and credentials.
-
-## Path A: a public address with one command
-
-No domain, no proxy, no open port. The server gets an address like `https://c-7f3a9c.openbot.com` through a Cloudflare tunnel; only traffic through the tunnel reaches it, and that traffic still has to pair.
+From your trusted workstation, forward a local port to the server and leave
+the SSH connection open. Replace `my-server` with your verified SSH alias.
 
 ```sh
-npx openbot setup          # once: choose AI access, connect, and choose a model
-npx openbot login          # once: an emailed code signs this machine in and reserves its address
-npx openbot serve --tunnel # runs the server there and prints the pairing link with a QR code
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8799:127.0.0.1:8799 my-server
 ```
 
-`setup` connects an AI provider; it is separate from the OpenBot account.
-Use Codex's device-code option over SSH, or enter a hidden API key for a
-chat-only connection. More engines can be added later. See [CLI setup](cli-onboarding.md).
-
-`login` asks for your email, sends an 8-digit code, and prints the address it reserved for this machine. `serve --tunnel` downloads `cloudflared` on the first run (a pinned version with a verified digest, into `~/.openbot`), starts the server, connects the tunnel, and after a few seconds prints `tunnel: live at https://…`. Leave it running; see "Keep it running" for a service.
-
-The account credentials live in `~/.openbot/tunnel-account.json`, readable only by your user. `npx openbot logout` releases the address.
-
-Skip to "Install and sign the engines in".
+Use the local browser link from the pairing step below. Other local processes
+on the workstation may also reach the owner-trusted port while forwarding is
+active. Choose B or C for phones and routine remote access.
 
 ## Path B: your own domain, with Docker
 
 One container for the server plus Caddy for HTTPS at `https://maus.example.com`.
 
-1. **Point a name at the server.** In your DNS provider add an **A record** (name `maus`, value the server's public IP). After a few minutes `ping maus.example.com` should answer with that IP. Ports 80 and 443 must be open; most providers open them by default.
-2. **Install Docker:**
-
-   ```sh
-   curl -fsSL https://get.docker.com | sh
-   docker compose version   # prints a version; if "command not found", log out and back in
-   ```
-
-3. **Get the deploy files and set the name:**
-
-   ```sh
-   git clone https://github.com/TrashCan-Design/OpenBot && cd OpenBot/deploy
-   cp .env.example .env
-   nano .env                # DOMAIN=maus.example.com ; ENGINES=@anthropic-ai/claude-code @openai/codex
-   ```
-
-   `ENGINES` lists the engine CLIs baked into your image, separated by spaces. Change it later and rebuild if you add one.
-
-4. **Start it:**
-
-   ```sh
-   docker compose pull omb && docker compose up -d
-   docker compose ps        # omb "healthy", caddy "running"
-   ```
-
-   Caddy requests the certificate on its own; give it a minute. Then `https://maus.example.com` shows a page asking for a pairing code. That is correct: nothing works until you pair.
-
-In this path, every `npx openbot …` command below is run inside the container instead:
+Point the domain at this host. Install Docker with Compose, allow inbound
+HTTP and HTTPS for Caddy, then build the fork from the selected checkout.
 
 ```sh
-docker compose exec omb node dist-server/openbot.js pair --label "My MacBook"
+git clone --branch release/0.1.159 https://github.com/TrashCan-Design/OpenBot.git
+cd OpenBot/deploy
+cp .env.example .env
 ```
+
+Set `DOMAIN` to your hostname and `ENGINES` to the space-separated CLI
+packages you need. Leave the email allowlists empty for pairing codes.
+
+```sh
+docker compose up -d --build
+docker compose ps
+```
+
+Check that `openbot` is healthy and Caddy is running. Verify HTTPS before
+pairing. In the remaining steps, replace `pnpm openbot` with
+`docker compose exec openbot node dist-server/openbot.js` from the deploy
+directory. The `omb` service belongs to a separate fallback profile.
 
 ## Path C: only your Tailscale network
 
-From the administrator shell, install Tailscale on the server and sign in (`curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up`). Enable HTTPS certificates for your tailnet once in the admin console (DNS → HTTPS Certificates), then run this from the `maus` shell:
+Connect the server and devices to your tailnet. Enable HTTPS certificates
+in the Tailscale admin console and run this as the service user.
 
 ```sh
-npx openbot serve --tailscale
+pnpm openbot serve --tailscale --no-pair
 ```
 
-Tailscale terminates HTTPS with its own certificate and the pairing link uses the server's MagicDNS name (`https://maus.tail1234.ts.net`). Only devices on your tailnet can reach it, which is a very good property for a server that can run tools.
+Check the printed MagicDNS address and restrict access with your tailnet policy.
 
 ## Give the bots a browser (optional)
 
-Bots can browse on a server. Docker (path B) ships the engine and Chrome in
-the image. For paths A and C, install Linux system libraries once from the
-administrator shell:
+The Docker image includes agent-browser and Chrome. On a source install,
+`pnpm openbot browser install` sets up that path under the service identity.
+Have an administrator install the required Linux libraries from a trusted
+source. For Chrome sandbox errors see [Ubuntu setup](#ubuntu-2404-browser-sandbox).
 
-```sh
-sudo -H npx --yes openbot browser install --with-deps
-```
-
-Then install the browser in the service account's home, from the `maus` shell:
-
-```sh
-npx --yes openbot browser install
-```
-
-The administrator's browser download is in a different home; it does not install
-the service account's browser. Both commands must finish successfully.
-
-On Ubuntu 24.04, AppArmor may also require [administrator sandbox setup](#ubuntu-2404-browser-sandbox).
-The one-click installer downloads the browser; it does not grant these OS permissions.
-
-Then turn the browser on under Settings → Computers, and per bot. Each bot
-gets its own isolated session whose logins persist across restarts.
+Obscura requires its own verified executable and worker. The default Compose stack mounts
+`deploy/browser` read-only and expects `obscura-0.2.8/obscura` inside it.
+Check the selected engine and profile before relying on a browser task.
+See [browser routing](verification/codex-browser-routing.md).
 
 ## Install and sign the engines in
 
-The npm OpenBot package does not install model engine CLIs. For paths A and C,
+For paths A and C,
 install the engine you use in the service account, then sign it in. For example,
 from the `maus` shell, for Claude:
 
@@ -175,7 +131,7 @@ claude
 For Codex, use `@openai/codex` as the npm package and run `codex login --device-auth`
 to sign in from a headless server. Complete the CLI's account flow in your browser. Repeat only for the
 engines you use. For path B, run the installed CLI inside the container, for
-example `docker compose exec omb claude`.
+example `docker compose exec openbot claude`.
 
 Engine logins belong to the service user's home (for example `~/.codex` and
 `~/.claude`), separately from OpenBot's `~/.openbot`. Keep that home when
@@ -183,46 +139,42 @@ restarting or upgrading. The systemd example below includes `~/.local/bin` in PA
 
 ## Pair your first device
 
-`serve` already printed a pairing link and QR code when it started. For another device later:
+Open another shell on the server using the same account and checkout.
+For an owner device, use a label to bypass the interactive phone wizard.
 
 ```sh
-npx openbot pair --label "Kitchen iPad"
+pnpm openbot pair --label "My laptop"
 ```
 
-```
-pairing code:  RR8Y-BLR6-H939
-expires:       10:59:45 AM (single use)
-open or scan:  https://c-7f3a9c.openbot.com/pair#code=RR8Y-BLR6-H939
-```
+For A, open the printed loopback link in the forwarded browser. For B or C,
+check the HTTPS address before opening the link. On Electron use **Settings
+→ Servers**. Mint a fresh invitation for each device. Codes are single-use
+and expire in five minutes by default. Keep pairing output private.
 
-- **A browser:** open the link. The code is filled in; press **Connect**. That browser is paired for 30 days, renewed on use as above.
-- **The desktop app:** copy the link, then in the app's **Server** menu choose **Add Server from Copied Pairing Link…**. The menu switches between your own machine and every server you added.
-- **The phone:** scan the QR code from the iOS app's pairing screen, or paste the whole link into its address field. The phone can chat, approve, and read; creating bots, changing models, and connecting apps stay with you in the server's UI.
-
-Worth knowing: a code works **once** and expires after **five minutes**; the link only works on that address (typing the code by hand: open `…/pair` and enter it); ten wrong codes in a minute from one address pause pairing for that address for a minute; `--client` mints a code for a device that may chat and approve but not change settings or pair others.
+Use `pnpm openbot pair --client --label "Phone"` for chat and approvals.
+For the Android scanner, include `--phone android` and the verified HTTPS
+origin via `--public-url`.
+For guided phone pairing see [terminal setup](cli-onboarding.md#optional-phone-access).
+These examples assume [owner loopback trust](self-hosting.md#loopback-trust-owner-or-service).
 
 ## Manage devices
 
 Every paired device is a session:
 
 ```sh
-npx openbot sessions              # id, device, scope, last seen, expires
-npx openbot sessions revoke ID    # signs that device out and closes its stream at once
-npx openbot status                # what the server says about itself
+pnpm openbot sessions              # id, device, scope, last seen, expires
+pnpm openbot sessions revoke ID    # signs that device out and closes its stream at once
+pnpm openbot status                # what the server says about itself
 ```
 
 ## Keep it running
 
-`npx openbot serve` is a plain foreground process. For systemd (paths A and C),
-install a chosen release first, from the `maus` shell. Replace `X.Y.Z` with the
-published version you want to run:
+For A and C, use systemd to run the same checkout. Check the absolute
+Node path with `command -v node` and adjust the example if needed.
 
-```sh
-npm install --global --prefix "$HOME/.local" openbot@X.Y.Z
-```
-
-Stop the foreground server with Ctrl-C before enabling the service. From the
-administrator shell, save this as `/etc/systemd/system/openbot.service`:
+Stop the foreground server with Ctrl-C. Save the following unit in
+`/etc/systemd/system/openbot.service` as an administrator. For C, append
+`--tailscale` to the `ExecStart` line before enabling it.
 
 ```ini
 # /etc/systemd/system/openbot.service
@@ -232,10 +184,10 @@ After=network-online.target
 
 [Service]
 User=maus
-WorkingDirectory=/home/maus
+WorkingDirectory=/home/maus/OpenBot
 Environment=HOME=/home/maus
 Environment=PATH=/home/maus/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/home/maus/.local/bin/openbot serve --tunnel --no-pair
+ExecStart=/usr/bin/node --experimental-strip-types server/openbot.ts serve --no-pair
 Restart=always
 RestartSec=5
 
@@ -245,32 +197,19 @@ WantedBy=multi-user.target
 
 ```sh
 sudo systemctl daemon-reload && sudo systemctl enable --now openbot
-journalctl -u openbot -f            # the server's log, including "tunnel: live at …"
+journalctl -u openbot -f
 ```
 
-Use `--tailscale` instead of `--tunnel` for path C. `--no-pair` skips printing a code at every restart; mint one with `npx openbot pair` when you need it. Docker (path B) restarts on its own (`restart: unless-stopped`).
-
-Adjust the account, home, and PATH if yours differ; Node 24 must be available on
-that PATH. The service runs the installed CLI directly, so a restart uses the
-same release without an npm install prompt or an implicit upgrade.
+Path B uses Docker's `unless-stopped` restart policy.
 
 ## Update
 
-- **Paths A and C with the service above:** choose the new published version,
-  then run these commands from the administrator shell, replacing `X.Y.Z`:
-
-  ```sh
-  sudo systemctl stop openbot
-  sudo -iu maus npm install --global --prefix /home/maus/.local openbot@X.Y.Z
-  sudo systemctl start openbot
-  ```
-
-  Check that installation succeeded before starting. A service restart by itself
-  does not update the installed package. For foreground `npx` usage, specify the
-  desired release as `npx --yes openbot@X.Y.Z serve --tunnel`.
-- **Path B:** `cd OpenBot/deploy && docker compose pull omb && docker compose up -d`.
-
-Routines and queued work survive a restart. A teammate turn running at that moment runs again once at the next start, told to check what it already did, and the bot that asked for it is told. A person's own turn and a running routine are not run again: the conversation says it was interrupted. Update between runs where you can.
+Wait for active work to finish. Stop and [back up](#back-up) the server.
+Select the intended fork commit and preserve any local changes. For A and C,
+run `pnpm install --frozen-lockfile` and `pnpm exec vite build` as the service
+user. Start the service only after both succeed. For B, rebuild from the
+updated checkout with `docker compose up -d --build` in `deploy/`. Verify
+the service identity, sessions, engines and schedules after restart.
 
 ## Back up
 
@@ -279,12 +218,13 @@ process, or `sudo systemctl stop openbot` from the administrator shell for
 the service above. Stop any engine processes and managed desktops still writing
 files you intend to back up.
 
-For paths A and C, this backs up application state (bots, chats, routines, tunnel
-credentials, and paired sessions). Run it from the service account's shell:
+For A and C, verify the active data path first. This example backs up a
+default installation. Run it from the service account's home, outside the
+checkout. Adjust the path for a legacy or custom data directory.
 
 ```sh
 umask 077
-backup_dir=$(mktemp -d "$PWD/openbot-backup.XXXXXX")
+backup_dir=$(mktemp -d "$HOME/openbot-backup.XXXXXX")
 tar czf "$backup_dir/openbot-data.tgz" -C "$HOME" .openbot
 ```
 
@@ -299,8 +239,8 @@ For path B, the whole `/data` volume includes the container's CLI homes. From
 volume name, so use your actual volume name if you changed the Compose project:
 
 ```sh
-docker compose stop omb
-backup_dir=$(mktemp -d "$PWD/openbot-backup.XXXXXX")
+docker compose stop openbot
+backup_dir=$(mktemp -d "$HOME/openbot-backup.XXXXXX")
 docker run --rm -v deploy_data:/data:ro -v "$backup_dir":/b alpine sh -c 'umask 077; tar czf /b/openbot-data.tgz -C /data .'
 ```
 
@@ -308,23 +248,24 @@ Each command creates a fresh private folder in the current directory, so it
 cannot overwrite an older archive with more permissive access. Keep the
 archive inside that folder privately on another machine. Restore with the server stopped,
 using the same paths and original ownership. After backup or restore, start the
-service with `sudo systemctl start openbot`, or `docker compose start omb`.
+service with `sudo systemctl start openbot`, or `docker compose start openbot`.
 
 ## The rules the setup relies on
 
 Read this before putting anything else in front of the server.
 
 - The server only ever listens on loopback (`127.0.0.1:8799`). Never publish that port yourself. The tunnel, Caddy and Tailscale each reach it from the same machine.
-- A request that arrives through a proxy or the tunnel is treated as remote and needs a session, whatever headers it carries. A proxy of your own (nginx, Traefik, Cloudflare Tunnel) must forward the real `Host` and add `X-Forwarded-For` and `X-Forwarded-Proto`, must not buffer the event stream, and must **not** rewrite `Host` to `127.0.0.1`.
+- HTTPS proxy requests need a paired session for protected routes. SSH forwarding can carry owner-trusted traffic, so restrict it to trusted machines. A proxy of your own (nginx, Traefik, Cloudflare Tunnel) must forward the real `Host` and add `X-Forwarded-For` and `X-Forwarded-Proto`, must not buffer the event stream, and must **not** rewrite `Host` to `127.0.0.1`.
 - Pairing is the login. Want a second wall in front of it? Path B's `Caddyfile` has a commented `basic_auth` block for a shared password.
 - The session cookie is marked `Secure`; do not serve this over plain HTTP on the public internet.
-- The one thing a stranger can read is `/.well-known/openbot/environment` (the server's id, label, version, capabilities) and `/api/health` (only the app name). Everything else answers "pair this device".
+- Treat health, discovery and pairing pages as publicly reachable on an
+  exposed HTTPS endpoint. Keep secrets out of those pages and proxy logs.
 
 ## Troubleshooting
 
-**`serve --tunnel` says "no account on this machine yet".** Run `npx openbot login` on this machine first; the credentials are per machine.
-
-**The tunnel stays on "retrying".** The server is running and usable locally; the public hop is not verified yet. Wait a minute (Cloudflare needs a moment on a fresh address), then check `journalctl`/the terminal for the reason. If it never comes up, `npx openbot logout && npx openbot login` issues a fresh address.
+**Path A cannot connect.** Check both the foreground server and the SSH
+forward. If the local port is already in use, identify the listener before
+pairing. Do not send the invitation to another instance.
 
 **Path B: the page never loads or shows a certificate error.** Caddy could not get a certificate. Check that the name resolves to the server and that ports 80 and 443 are open; `docker compose logs caddy` shows the reason.
 
@@ -334,9 +275,9 @@ Read this before putting anything else in front of the server.
 
 **A bot says the engine is not signed in.** Sign that engine in again on the server.
 
-**What does the server think it is?** `https://<address>/.well-known/openbot/environment` is public and shows its id, label, version and capabilities; `npx openbot status` prints the same on the server.
+**What does the server think it is?** `https://<address>/.well-known/openbot/environment` is public and shows its id, label, version and capabilities; `pnpm openbot status` prints the same on the server.
 
-**Something else.** `journalctl -u openbot --since -10m` (or `docker compose logs omb --tail 100`) shows the server's startup lines. Paste them with your question in the community channel.
+**Something else.** `journalctl -u openbot --since -10m` (or `docker compose logs --tail 100 openbot`) shows the server's startup lines. Redact secrets, pairing links and private identifiers before sharing any excerpt.
 
 ### Ubuntu 24.04 browser sandbox
 

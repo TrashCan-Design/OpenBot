@@ -358,6 +358,10 @@ export function cuaExecArgs(
   args: string[],
   options: { container?: string; interactive?: boolean } = {},
 ): string[] {
+  return [...cuaExecPrefix(options), CUA_EXECUTABLE, ...args];
+}
+
+export function cuaExecPrefix(options: { container?: string; interactive?: boolean }): string[] {
   return [
     "exec",
     ...(options.interactive ? ["-i"] : []),
@@ -372,8 +376,6 @@ export function cuaExecArgs(
     "-e",
     "CUA_DRIVER_RS_TELEMETRY_ENABLED=0",
     options.container ?? CONTAINER,
-    CUA_EXECUTABLE,
-    ...args,
   ];
 }
 

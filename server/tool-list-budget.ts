@@ -11,6 +11,14 @@ export function readShare(value: unknown): number | undefined {
   return typeof value === "string" && /^\d{1,7}$/.test(value) ? Number(value) : undefined;
 }
 
+export function builtinToolEnv(env: Record<string, string> = {}) {
+  return { ...env, [TOOL_BYTES_ENV]: String(Math.min(readShare(env[TOOL_BYTES_ENV]) ?? BUILTIN_TOOL_BYTES, BUILTIN_TOOL_BYTES)) };
+}
+
+export function builtinSchemaBudget(envelopeBytes: number) {
+  return Math.max(4_000, BUILTIN_TOOL_BYTES - envelopeBytes);
+}
+
 export function definitionListBytes(tools: readonly ListedTool[]) {
   return tools.reduce((sum, t) => sum + schemaBytes({ name: t.name, description: t.description ?? "", parameters: t.inputSchema ?? { type: "object" } }), 0);
 }

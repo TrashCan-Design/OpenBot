@@ -945,16 +945,19 @@ it("replays again when a replacement session fails before the provider acts on i
 
 it("gives an engine switched in while a teammate works the full assignment when the result returns", () => fixture(async (f) => {
   await warmUp(f);
-  f.plan[f.lead.id] = { reply: "SWITCH_RESULT", gateFile: f.gate("lead") };
+  f.plan[f.lead.id] = { reply: "SWITCH_RESULT", readyFile: f.gate("lead-ready"), gateFile: f.gate("lead") };
   f.plan[f.chief.id] = { turns: [{}, f.delegate("build", [f.lead], `ASSIGNMENT_START ${"a".repeat(400)} MUST_KEEP_CONSTRAINT`), { reply: "On Codex now" }, { reply: "Reviewed on Codex" }] };
   await f.send("Please have Engineering build the export.");
   await leadRunning(f);
   await expect.poll(async () => (await f.messages()).some((m: any) => m.role === "bot" && m.text === "Assigned"), { timeout: 15_000 }).toBe(true);
+  await expect.poll(() => existsSync(f.gate("lead-ready")), { timeout: 15_000 }).toBe(true);
+  await sourceWaiting(f);
   const model = (await f.cli("models")).instances.find((item: any) => item.instanceId === "codex").models.options[0].id;
   await f.api(`/api/bots/${f.chief.id}/tasks/${f.thread}`, { modelSelection: { instanceId: "codex", model }, requireAvailableModel: true }, "PATCH");
   await f.send("Switching engines while Engineering works.");
   await expect.poll(() => f.turns().length, { timeout: 20_000 }).toBe(3);
   await expect.poll(async () => (await f.messages()).some((m: any) => m.role === "bot" && m.text === "On Codex now"), { timeout: 10_000 }).toBe(true);
+  await sourceWaiting(f);
   f.open(f.gate("lead"));
   await f.wait();
   const returned = f.turns().at(-1);

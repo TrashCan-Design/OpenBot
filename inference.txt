@@ -1,54 +1,135 @@
-OpenBot | Release 0.1.146 | PR #21
-=================================
+OpenBot | Operating agreement and release checks | 0.1.159
+============================================================
 
+26 December 2026 UTC
 Repository   https://github.com/TrashCan-Design/OpenBot
-Pull request https://github.com/TrashCan-Design/OpenBot/pull/21
-Source       release/0.1.146
+Pull request https://github.com/TrashCan-Design/OpenBot/pull/35
+Source       release/0.1.159
 Target       codex/windows-installer
+Code         d0d5fcfee568a7a4d83092f6ebfe196f2c5bb939
+Base         c27f431e64eaa70991873112b7c18d31862c3f98 (merged #34)
 
 Purpose
 -------
 
-Preserve the 0.1.146 release, incorporate the installer history containing the
-0.1.144 and 0.1.145 repairs, and publish the requested source, scripts and text
-files to the PR source branch. Resolve conflicts on the source branch. Leave
-the decision to merge the PR, tag a build or publish a release to the owner.
+Start with handoff.txt for the current product map and release decisions.
+Use this file for the owner's working agreement, regression history and
+publication checks. Follow the current request and applicable AGENTS.md.
+Compare actual git heads, code, fixtures and workflow YAML before editing.
+A dated checkpoint records the decision at that time. It cannot authorize
+another release, code change or deployment.
 
-The owner's latest request, verbatim
-
-  ok that PR worked your task is now as follow :
-  1) Push all the code to github including scripts and txt files to 146 branch
-  2) Create a inference.txt that contains total context as to what was done what are my instructions, banned Item list, how to make changes my prompts and instruction for how things should be done. Push this too
-  3) On PR 21 resolve all conflicts and when done say done. Further any bugs that were previosuly mitigated during 145 and 144 make those changes too 146 to the objective is to juct ensure there are no failures. Futher ensure that the objective of branch or the code its task is not modified. Further do not modify the code uncessarily. Do not optimize the code.
+The owner requested a version-first bug fix round, local regression and
+banned-item checks, a push and a PR. Those code changes were pushed to #35.
+The same release receives the updated handoff and supporting documentation.
+Keep branch publication, PR merge and release publication separate.
 
 How to read the project records
 -------------------------------
 
-* AGENTS.md and applicable directory notes explain the repo conventions.
-  final.txt is the earlier dual-browser, viewer, Android and Antigravity
-  implementation record. Its dated branch, version, approval and test status
-  statements belong to their checkpoints. Follow the latest explicit owner
-  instructions where they supersede an older note.
-* long.txt describes the intended unattended setup. A headless central server
-  owns conversations, schedules and waits independently of the paired Android
-  phone and Electron laptop. A separate Linux host can run the browser and
-  desktop over SSH. Treat proposed future features as proposals. PR #21 does
-  not authorize building those features.
-* problem.md records the initial interrupted review's 20 findings. Later
-  investigation added four items and a regression coverage audit. The old
-  "no fixes" status predates those changes. Check the actual code and tests
-  before acting on any of the old findings.
-* The request to include scripts and text covers the formerly local
-  scripts/codespace-recover.mjs, scripts/codespace-recover.test.mjs, long.txt,
-  problem.md and this file. Keep final.txt intact. Including recovery tools
-  does not authorize running recovery, retuning caches or changing the tools.
-  Keep credentials, private account data, dependency trees, generated bundles,
-  logs, temporary worktrees and machine-specific build outputs out of commits.
+* handoff.txt sections 1–7 cover workflow, product, execution, controls,
+  browser evidence, provider behavior and token accounting. Sections 8–11
+  contain the full restrictions, release ledger, checks and push procedure.
+* final.txt retains native browser, viewer, packaging and Android contracts.
+  long.txt explains the four deployment roles. context.md orients a reader
+  to the code. problem.md maps earlier findings to regression obligations.
+* Prefer docs/verification/README.md and the matching current recipe for
+  testing. Older experiments and prompts in docs/handoffs/ are historical.
+  docs/upstream-sync.md gives actual upstream SHAs, scope and decisions.
+* Do not run recovery scripts or edit private profiles based on a note.
+  Keep the owner's other changes, local dependency files and data out of
+  this commit. Use explicit path lists and check both staged and unstaged
+  diffs. Retain the existing project's pnpm lock and toolchain.
 
 Working agreement
 -----------------
 
-The owner's recurring instructions include these excerpts
+1. Respect read-only requests and explicit waits. In an approved bug round
+   fix the listed items. Present extra findings in a brief table with bug
+   name, file, short description and importance. Wait for the owner's
+   affirmation before implementing those additional changes.
+2. Check branch ancestry, existing edits and tool availability. When asked
+   for a new release, bump its requested version and triggers first. Trace
+   reported failures to the caller, code, evidence and actual test command.
+   Keep hypothesis, reproduction and verification distinct.
+3. Preserve previous repairs and feature intent. Avoid unrelated changes,
+   optimization, formatting, upgrades, repeated setup and review loops.
+   A stale test can change when the contract demonstrably changed. Never
+   suppress failures, remove a meaningful guard or call a skipped test green.
+4. Report milestones concisely with cause, fix and evidence. When multiple
+   agents are requested, follow the assignment procedure below. The
+   coordinator owns integration and any authorized push.
+
+5. Follow the first-session daily upstream procedure in AGENTS.md. Check
+   retained features, bans and approval scope. The 26 December comparison
+   reached afa85dd7f063600eebb63c6ba9345b4130f33d61. Do not infer missing
+   fixes from a difference between fork and upstream version numbers.
+6. Run the appropriate isolated checks, preserve normal hooks, inspect the
+   staged diff and verify the exact remote ref. Update an existing PR for
+   its source branch. Do not monitor after pushing unless asked. Do not
+   merge, tag, edit drafts or publish without separate instruction.
+
+How to run a multi-agent assignment
+-------------------------------------
+
+The owner's instruction for this update is at least four agents. Use at
+least four distinct workers in addition to the coordinator on a round
+like this. The earlier instruction was to deploy at least three at a time
+on independent problems. The original roster allowed up to three active
+workers plus the coordinator. Start three independent assignments together,
+then assign the fourth as soon as a slot opens. Distinguish the number of
+people or agents involved over time from the number running concurrently.
+Follow the owner's latest explicit scope, requested staffing and available
+slots. Report any actual limitation. Never count a failed launch as work.
+
+1. Coordinator. Check the branch, base, existing changes and previous fixes.
+   State a short plan with each assignment, owned files, tests, dependencies
+   and integration order. Agree shared types and interfaces first. Reserve
+   shared files for one owner. Leave another active owner's paths alone.
+2. Workers. Give each a different problem and disjoint write ownership.
+   Trace the real caller, evidence and failing case. Make only authorized
+   changes. Return cause, affected paths, focused checks with results,
+   skips, risks and dependencies. Route cross-file conflicts through the
+   coordinator. Workers do not stage, commit, push or publish.
+3. Reviewer. When requested, one independent reviewer examines the integrated
+   work read-only. Check callers and callees, security and permission
+   boundaries, resource leaks, races, recovery, regression coverage and the
+   banned list. Report evidence and severity only to the coordinator.
+   A reviewer never assigns changes, directs workers or edits the patch.
+   Do not start or resume a separate Astra review without explicit approval.
+4. Integration. The coordinator resolves overlapping findings, reports any
+   extra bugs for approval, assigns verified in-scope corrections to the
+   appropriate owners and checks the combined diff. Rerun affected tests
+   and do one focused recheck. Avoid repeated review and setup cycles.
+   Only the coordinator stages, commits and pushes the requested paths.
+5. Updates. Report each meaningful completion briefly by agent, problem,
+   affected files, cause, fix, check result and status. Bundle related
+   updates. The owner asked for a progress update after five minutes of
+   silence. Surface blockers promptly. Keep the final reply brief.
+6. Recovery. After interruption inspect branch heads, worktrees, local
+   edits, running workers, owned processes and saved results. Verify which
+   evidence applies to the current source. Resume only incomplete work.
+   Avoid duplicate runs, full-suite setup during a narrow change, hashing
+   dependency trees, cache tuning and recursive logs or handoffs.
+
+Earlier examples explain the different staffing instructions.
+
+* The 0.1.145 native effort used Native, Container and Android first, then
+  ViewerUI as a slot opened. Root integrated the shared code. A separate
+  recovery task used six distinct workers in two groups. The unattended
+  deployment proposal used one worker at a time to limit quota errors.
+* For the native work the named implementation preference was GPT-6.1 Sol
+  high. The old review plan named GPT-6.2 Astra high. For 0.1.147 the owner
+  requested GPT-6.3 Astra extra high for analysis and GPT-6.1 Sol high for
+  other work. On 0.1.148.1 the reviewer reported only to the coordinator.
+  Preserve these as dated choices. Check any new model request and actual
+  availability before assigning roles. Do not claim an unverified model.
+* For this 0.1.159 documentation pass four workers checked the original
+  operating agreement, earlier role and deployment notes, desktop behavior,
+  and provider and usage evidence. They worked read-only. The coordinator
+  owned document edits, integration, verification and the release push.
+
+Owner wording preserved from the original working agreement
 
   "Do not run a astra reviewer."
   "deploy atleast 3 at a time."
@@ -60,38 +141,51 @@ The owner's recurring instructions include these excerpts
   "Further do not silently pass that as true even when test has failed."
   "If code accept zip then ensure test do not reject them they should accept too."
 
-1. Confirm the exact fork, remote branch heads, current checkout, existing work
-   and dependencies before editing. Use the installed toolchain where possible.
-   Separate the work by file ownership. The owner requested three concurrent
-   workers for independent tasks, with the coordinator responsible for scope,
-   integration and the final push. Report completed work briefly by agent and
-   affected files, with a status update after five minutes of silence. Avoid
-   unrelated investigations, repeated reviews and additional handoff documents.
-2. Ground each report in the code, caller, fixture, observed failure and actual
-   workflow trigger. Distinguish a reproduced defect from a likely cause. Check
-   whether a fix is already present before applying it. Preserve the feature
-   being tested. A stale assertion should be corrected when the intended contract
-   changed. A production defect needs a production correction. Keep rejection,
-   isolation, cleanup and authorization coverage.
-3. Make the narrowest required change. No opportunistic refactors, optimization,
-   dependency upgrades, formatting sweeps, new features or unrelated renames.
-   Keep comments limited to external constraints, public contracts, licensing,
-   security invariants, documented risks or issue links as directed in AGENTS.md.
-4. Do not start or resume Astra without a new explicit request. Upstream sync
-   with milind-soni/OpenMausBot remains deferred for this work as specified
-   in final.txt. Use the OpenBot fork alone. Do not change main, the installer
-   branch directly, older release branches, publication gates or repository
-   policies. Prior one-time hook bypass approval applied only to the named
-   0.1.143 commit. Normal hooks apply here.
-5. Keep push, PR creation, conflict resolution, merging the PR and release
-   publication distinct. Never assume a push produced a release. Do not alter
-   tags or drafts to fix a check without specific authorization. Verify the
-   pushed Git ref and stop. Do not monitor the PR unless asked. The owner
-   prefers "Done" on completion. Identify any blocker or unverified platform
-   plainly instead of declaring all CI green.
+Check whether a fix already exists before editing. Fix production defects in
+production and stale assertions against verified contracts. Preserve negative
+cases, isolation, authorization and cleanup tests. Classify failures against
+the actual base as described in handoff.txt section 1. Do not change repository
+policy, publication gates, older release branches or unrelated features.
+The one-time hook exception on 0.1.143 expired with that commit. Keep normal
+hooks. Separate branch push, PR creation, conflict resolution, merge and release.
+Notify the owner before a public installer or updater publication.
 
-How this branch was assembled
------------------------------
+Current regression targets
+--------------------------
+
+* Desktop observation is independent from control. Preserve first-selection
+  shared mode and prior per-bot choices, single-writer admission, cancellation,
+  same-session reclaim, five-minute idle return and fresh post-handoff state.
+  Reset preserves the same container. Recovery of an outdated managed
+  image stops it only. Replacement is separate and destructive. Status uses
+  19 seconds of inner budgets, 25 for the probe, 36 for the server path and
+  40 for the client. Pausing polling clears the stale refresh indicator.
+* Visible browsing requires actual foreground evidence. Keep text-first
+  Qutebrowser work, per-bot profiles, notification before Firefox fallback,
+  explicit user screenshot consent and bounded progress tracking. No separate
+  model judge, automatic effort downgrade or deletion of original history.
+* Preserve tool scope, schema checks, real approval identity and private
+  environment handling. Keep optional discovery, computer byte limits,
+  Antigravity version handling and the direct chat budget floor. Retain the
+  previous complete MCP directory until its valid replacement arrives.
+* Preserve native Codex search evidence, matching thread and turn IDs,
+  persisted totals, missing-baseline fallback, cache accounting and the
+  distinction between occupancy and cumulative input. Keep chat responsive
+  while peripheral snapshots load and reconcile events in generation order.
+
+Historical branch assembly through PR #21
+------------------------------------------
+
+The original PR #21 request is preserved here for provenance. Its old
+branch, merge conflict and file assignments belonged to that release.
+
+  ok that PR worked your task is now as follow :
+  1) Push all the code to github including scripts and txt files to 146 branch
+  2) Create a inference.txt that contains total context as to what was done what are my instructions, banned Item list, how to make changes my prompts and instruction for how things should be done. Push this too
+  3) On PR 21 resolve all conflicts and when done say done. Further any bugs that were previosuly mitigated during 145 and 144 make those changes too 146 to the objective is to juct ensure there are no failures. Futher ensure that the objective of branch or the code its task is not modified. Further do not modify the code uncessarily. Do not optimize the code.
+
+That push included scripts/codespace-recover.mjs and its test. Tracking
+recovery scripts does not authorize running, changing or tuning them.
 
 These are historical reference points at the start of the PR #21 repair.
 Use live fork refs for later work. Commit IDs distinguish similar snapshots.
@@ -110,10 +204,10 @@ Use live fork refs for later work. Commit IDs distinguish similar snapshots.
   delegation, documentation and test repairs. Starting from the older local
   version-only checkout could drop them.
 * Comparing 31c8938d9 with the equivalent 0.1.145 repair checkpoint 70bf0c262
-  yields exactly four differing paths. Keep package.json at 0.1.146, preserve
-  the 146 trigger and job guard in .github/workflows/android-test.yml, retain
+  yields exactly four differing paths. The PR #21 resolution kept package.json at 0.1.146, preserved
+  the 146 trigger and job guard in .github/workflows/android-test.yml, retained
   the installer and release triggers through 146 in .github/workflows/package-win.yml
-  and keep scripts/package-win-workflow.test.ts aligned. Retain existing
+  and kept scripts/package-win-workflow.test.ts aligned. Retain existing
   Android 145 coverage. Windows release publication stays restricted to the
   installer push in this fork. Do not turn a release branch build into a publish.
 * The PR #21 source-branch merge 45c98b41d joins 31c8938d9 and e8518e4c6.
@@ -241,7 +335,7 @@ Repairs to retain
 Banned items and security boundaries
 ------------------------------------
 
-Use final.txt Part 3 for the original list. Preserve these restrictions when
+See handoff.txt section 8 and final.txt Part 3. Preserve these rules when
 resolving conflicts, including code brought in from older branches.
 
 * No Boat VMs or Boat Cloud, boat.dev, BOX_TOKEN, BOAT_CI=on or hosted
@@ -302,6 +396,10 @@ resolving conflicts, including code brought in from older branches.
 Verification and publication
 ----------------------------
 
+The product-specific regression selections, isolated conversation commands
+and application results for 0.1.159 are in handoff.txt sections 9–11.
+For older installer work preserve these checks.
+
 * Run focused tests against the actual integrated source. Use pnpm and the
   toolchain pinned in the repo. Avoid full-suite setup loops during a focused
   change. Useful checks include
@@ -329,7 +427,11 @@ Verification and publication
   supplied. Report unavailable native Windows, macOS, VPS or authenticated
   CLI checks honestly. Existing admin-only Actions policy blocks belong with
   the repository owner. A skipped publish step on a PR can be intentional.
-* Check the staged diff, git diff --check, final branch and commit identity.
-  Push the reviewed result to release/0.1.146 only. Compare the remote SHA
-  with the local commit. This file documents the release history and requested
-  workflow. It is not a certificate that PR #21 has passed every hosted check.
+* Inspect package.json and the two workflow files. For 0.1.159 the
+  Android push list and job guard, Windows push list and workflow test agree.
+  The package-win.yml publish job requires a fork installer-branch push.
+  The main-only openbot-windows-release.yml is a separate workflow.
+* Check git diff --check and git diff --cached --check. Confirm branch and
+  commit identity. Push only the requested source ref. Compare the remote SHA
+  to the local commit.
+  Leave CI monitoring, release publication and merge decisions to the owner.

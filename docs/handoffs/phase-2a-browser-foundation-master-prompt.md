@@ -1,5 +1,10 @@
 # OpenBot master resume prompt after Phase 2a guarded browser foundation publication
 
+> **Archived 0.1.145 checkpoint.** Use the [current handoff](../../handoff.txt)
+> and [working agreement](../../inference.txt) for the release branch, restrictions
+> and verification steps. The assignments, commands and approvals below applied
+> only to this checkpoint.
+
 Checkpoint date: 3 December 2026, Asia/Kolkata. Written by the requested handoff sub-agent after the parent reported Phase 2a tested and pushed. This checkpoint supersedes earlier phase handoffs for current progress; preserve them as historical evidence. Read any later handoff first. Guarded browser foundations are published; real native Dual-Engine activation and release readiness remain blocked.
 
 ## Mission and latest user instruction

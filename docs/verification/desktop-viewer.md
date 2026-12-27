@@ -77,8 +77,8 @@ URL and Electron cookie isolation.
 
 VPS tunnel tests retain multiple viewers, release each once, preserve native
 viewer ownership and reclaim remote-only tunnels after the 30-second reconnect
-grace period. Provider-hosted Cloud URLs are outside this proxy; they can also
-use WebRTC.
+grace period. See [Shared VPS Desktop](shared-vps-desktop.md) for control
+requests, handback and recovery.
 
 The consolidated `public/novnc-NOTICE.txt` contains the source and MPL-2.0
 links plus the bundled Pako and DES notices. Vite includes this static asset

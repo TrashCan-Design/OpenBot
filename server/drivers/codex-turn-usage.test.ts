@@ -1,4 +1,8 @@
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it } from "vitest";
+import { rolloutMark } from "./codex-unsupported-calls.ts";
 import { CodexTurnUsage } from "./codex-turn-usage.ts";
 
 const counts = (inputTokens: number, cachedInputTokens: number, outputTokens: number, reasoningOutputTokens: number) =>
@@ -53,4 +57,56 @@ it("uses the latest last-only snapshot until a total arrives and emits the basel
   expect(report?.baseline).toEqual({ input: 16_000, cachedInput: 14_000, output: 100, reasoning: 10 });
   meter.update({ last: counts(200, 40, 20, 8) });
   expect(meter.current).toEqual({ input: 300, cachedInput: 60, output: 30, reasoning: 13 });
+});
+
+it("counts all calls from persisted totals even with a partial or absent last call", ({ onTestFinished }) => {
+  const folder = mkdtempSync(join(tmpdir(), "codex-usage-"));
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+  const first = new CodexTurnUsage();
+  first.bind(folder, "bot", "task", "native", false);
+  first.update({ total: counts(17_972, 9_216, 28, 13) });
+  const resumed = new CodexTurnUsage();
+  resumed.bind(folder, "bot", "task", "native", true);
+  const report = resumed.update({ total: counts(55_278, 45_229, 334, 112), last: counts(19_259, 18_044, 254, 74) });
+  expect(report).toMatchObject({ baseline: { input: 17_972, cachedInput: 9_216, output: 28 }, contextTokens: 19_259 });
+  expect(resumed.current).toEqual({ input: 37_306, cachedInput: 36_013, output: 306, reasoning: 99 });
+  const next = new CodexTurnUsage();
+  next.bind(folder, "bot", "task", "native", true);
+  next.update({ total: counts(55_300, 45_230, 340, 114) });
+  expect(next.current).toEqual({ input: 22, cachedInput: 1, output: 6, reasoning: 2 });
+  const distinct = new CodexTurnUsage();
+  distinct.bind(folder, "bot", "task", "another", true);
+  expect(distinct.source).toBe("unknown");
+  const authoritative = new CodexTurnUsage();
+  authoritative.bind(folder, "bot", "task", "native", true);
+  authoritative.restore(counts(90, 20, 15, 0));
+  authoritative.update({ total: counts(120, 28, 26, 1), last: counts(0, 0, 0, 0) });
+  expect(authoritative.current).toEqual({ input: 30, cachedInput: 8, output: 11, reasoning: 1 });
+});
+
+it("recovers pre-upgrade totals only from the native thread before this turn started", ({ onTestFinished }) => {
+  const folder = mkdtempSync(join(tmpdir(), "codex-usage-"));
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+  const path = join(folder, "rollout.jsonl");
+  const line = (input: number) => JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: {
+    total_token_usage: { input_tokens: input, output_tokens: 50, cached_input_tokens: 80, reasoning_output_tokens: 5 },
+  } } }) + "\n";
+  writeFileSync(path, line(80) + line(100) + '{"type":"token_count"}\n');
+  const mark = rolloutMark(path);
+  appendFileSync(path, line(150));
+  const meter = new CodexTurnUsage();
+  meter.restoreFromRollout(mark);
+  expect(meter.update({ total: counts(150, 100, 55, 8) })?.baseline?.input).toBe(100);
+  expect(meter.current).toEqual({ input: 50, cachedInput: 20, output: 5, reasoning: 3 });
+});
+
+it("recovers incomplete cache counters from a matching call and counts output-only updates", () => {
+  const meter = new CodexTurnUsage();
+  meter.restore({ inputTokens: 1_000, outputTokens: 10 });
+  const report = meter.update({ total: counts(1_020, 915, 14, 1), last: counts(20, 15, 4, 1) });
+  expect(report).toMatchObject({ baseline: { cachedInput: 900 }, cachedInput: 915 });
+  expect(meter.current).toEqual({ input: 20, cachedInput: 15, output: 4 });
+  const output = new CodexTurnUsage();
+  output.update({ total: counts(500, 250, 30, 8), last: counts(0, 0, 4, 1) });
+  expect(output.current).toEqual({ input: 0, cachedInput: 0, output: 4, reasoning: 1 });
 });

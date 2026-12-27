@@ -1,23 +1,31 @@
-import { CUA_DRIVER_VERSION, CUA_EXECUTABLE, CUA_SOCKET, cuaExecArgs } from "./container-computer.ts";
+import { CUA_DRIVER_VERSION, CUA_EXECUTABLE, CUA_SOCKET, cuaExecArgs, cuaExecPrefix } from "./container-computer.ts";
 
 const probe = `import json, subprocess, sys
 driver, socket, version = sys.argv[1:]
 def run(args, timeout, capture=False):
-    return subprocess.run([driver, *args], stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                          timeout=timeout, check=True).stdout
-if run(["--version"], 10, True).decode().strip() != version:
+    stage = args[1] if args[0] == "call" else args[0]
+    try:
+        return subprocess.run([driver, *args], stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=timeout, check=True).stdout
+    except subprocess.TimeoutExpired:
+        sys.exit(stage + " timed out")
+    except subprocess.CalledProcessError:
+        sys.exit(stage + " failed")
+if run(["--version"], 2, True).decode().strip() != version:
     sys.exit("unexpected Cua Driver version")
-run(["status", "--socket", socket], 10)
-report = json.loads(run(["call", "health_report", "{}", "--socket", socket], 15, True))
-if report.get("schema_version") != "1" or not isinstance(report.get("checks"), list) or report.get("overall") not in ("ok", "degraded"):
+run(["status", "--socket", socket], 3)
+try:
+    report = json.loads(run(["call", "health_report", "{}", "--socket", socket], 6, True))
+except ValueError:
     sys.exit("invalid Cua health report")
-run(["call", "get_desktop_state", "{}", "--socket", socket], 20)
+if not isinstance(report, dict) or report.get("schema_version") != "1" or not isinstance(report.get("checks"), list) or report.get("overall") not in ("ok", "degraded"):
+    sys.exit("invalid Cua health report")
+run(["call", "get_desktop_state", "{}", "--socket", socket], 8)
 print("desktop-ready")
 `;
 
 export function sharedDesktopProbe(container: string) {
-  const args = cuaExecArgs([], { container });
-  return [...args.slice(0, -1), "/opt/venv/bin/python", "-I", "-S", "-c", probe,
+  return [...cuaExecPrefix({ container }), "/opt/venv/bin/python", "-I", "-S", "-c", probe,
     CUA_EXECUTABLE, CUA_SOCKET, `cua-driver ${CUA_DRIVER_VERSION}`];
 }
 

@@ -105,7 +105,7 @@ export function fitToolListResult(result: unknown, profile: ToolSchemaProfile | 
 
 /** Every listed schema gets a plain object root; under a profile each is also fitted to it. */
 /** `ownTools`: listed after the child's on its last page, in place of any child tool of the same name. */
-export function createToolListNormalizer(profile?: ToolSchemaProfile, log?: (line: string) => void, ownTools: readonly JsonObject[] = [], include?: (name: string) => boolean): {
+export function createToolListNormalizer(profile?: ToolSchemaProfile, log?: (line: string) => void, ownTools: readonly JsonObject[] = [], include?: (name: string) => boolean, fit?: (result: unknown) => unknown): {
   observeRequest: (line: string) => void;
   rewriteResponse: (line: string) => string;
 } {
@@ -147,6 +147,7 @@ export function createToolListNormalizer(profile?: ToolSchemaProfile, log?: (lin
         const inputSchema = providerSafeInputSchema(tool.inputSchema);
         return inputSchema === tool.inputSchema ? tool : { ...tool, inputSchema };
       });
+      if (fit) return JSON.stringify({ ...frame, result: fit({ ...frame.result, tools }) });
       const changed = own.length > 0 || listed.length !== frame.result.tools.length || tools.length !== listed.length || tools.some((tool, index) => tool !== listed[index]);
       return changed ? JSON.stringify({ ...frame, result: { ...frame.result, tools } }) : line;
     },

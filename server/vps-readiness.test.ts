@@ -30,6 +30,10 @@ esac`, { mode: 0o700 });
         env: { PATH: process.env.PATH, VERSION: version, REPORT: '{"schema_version":"1","overall":"degraded","checks":[]}', ...override },
         stdio: "pipe", encoding: "utf8",
       });
+      expect(args).toContain("fixture");
+      expect(() => run({ FAIL: "status" })).toThrow(/status failed/);
+      expect(() => run({ FAIL: "desktop" })).toThrow(/get_desktop_state failed/);
+      expect(() => run({ REPORT: "invalid" })).toThrow(/invalid Cua health report/);
       expect(run()).toBe("desktop-ready\n");
       for (const override of [{ VERSION: "other" }, { FAIL: "status" }, { REPORT: "{}" }, { REPORT: "invalid" }, { FAIL: "desktop" }]) {
         expect(() => run(override)).toThrow();

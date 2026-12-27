@@ -1,5 +1,10 @@
 # OpenBot limit-recovery checkpoint — 3 December 2026, 21:28 UTC
 
+> **Archived 0.1.145 checkpoint.** Use the [current handoff](../../handoff.txt)
+> and [working agreement](../../inference.txt) for the release branch, restrictions
+> and verification steps. The assignments, commands and approvals below applied
+> only to this checkpoint.
+
 Resume only `TrashCan-Design/OpenBot`, branch `release/0.1.145`, at `/workspaces/OpenBot`. The user's latest instruction is to save progress, then continue the authorized work using multiple subagents. This is a recovery checkpoint, not a completed release or a post-push Phase 5g handoff.
 
 ## Read first and preserve scope
