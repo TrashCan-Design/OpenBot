@@ -78,6 +78,23 @@ describe("the person's message goes first", () => {
     expect(h.requeued).toEqual([]);
   });
 
+  it("requeues only later unread messages when the next call runs long without text", async () => {
+    const h = harness();
+    h.turnStarted();
+    h.toolStarted("first");
+    await h.advance(10_000);
+    h.first.wait(T, h.steered());
+    await h.advance(5_000);
+    h.toolDone("first");
+    h.toolStarted("second", "npm test");
+    h.first.wait(T, h.steered());
+    h.toolDone("first");
+    h.said("Earlier answer");
+    await h.advance(PERSON_FIRST_MS);
+    expect(h.stops).toHaveLength(1);
+    expect(h.requeued).toEqual([stoppedNote("Bash: npm test", PERSON_FIRST_MS)]);
+  });
+
   it("stops the call when it reaches its minute with the message still unread", async () => {
     const h = harness();
     h.turnStarted();
@@ -111,6 +128,7 @@ describe("the person's message goes first", () => {
     h.toolStarted("second");
     await h.advance(PERSON_FIRST_MS);
     expect(h.stops).toHaveLength(1);
+    expect(h.requeued).toEqual([]);
   });
 
   it("never stops a turn waiting on the person or a computer, and looks again once it is not", async () => {

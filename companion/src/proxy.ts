@@ -473,7 +473,7 @@ export function createProxyHandler(options: ProxyOptions) {
         headers: forwardHeaders(req, device?.id, mutationToken ?? undefined),
       },
       (harness) => {
-        clearTimeout(headersDeadline);
+        clearDeadline();
         // A grant revoked while the native browser opens must not expose frames.
         const refusal = browserRefusal();
         if (refusal) {
@@ -583,6 +583,9 @@ export function createProxyHandler(options: ProxyOptions) {
           // indicator green on a half-open connection.
           res.socket?.setKeepAlive(true, 30_000);
 
+          res.setTimeout(120_000, () => {
+            if (res.writableLength > 0) disconnect();
+          });
           const scrubStream = createSseScrubber();
           harness.setEncoding("utf8");
           harness.on("data", (chunk: string) => {
@@ -597,10 +600,8 @@ export function createProxyHandler(options: ProxyOptions) {
               return;
             }
             if (!rewritten) return;
-            // Backpressure, or a slow phone buffers unbounded in this process.
-            if (!res.write(rewritten)) harness.pause();
+            toDevice(res, rewritten, harness);
           });
-          res.on("drain", () => harness.resume());
           harness.on("end", () => {
             release();
             res.end();
@@ -723,8 +724,15 @@ export function createProxyHandler(options: ProxyOptions) {
     }, headersTimeoutMs);
     headersDeadline.unref?.();
 
-    upstream.on("error", () => {
+    const refreshDeadline = () => headersDeadline.refresh();
+    const clearDeadline = () => {
+      req.off("data", refreshDeadline).off("end", refreshDeadline);
       clearTimeout(headersDeadline);
+    };
+    req.on("data", refreshDeadline).once("end", refreshDeadline);
+    upstream.once("close", clearDeadline);
+    upstream.on("error", () => {
+      clearDeadline();
       // Headers already sent: writeHead would throw ERR_HTTP_HEADERS_SENT out
       // of an event handler and take the sidecar down, so drop the socket.
       if (res.headersSent || res.writableEnded) {

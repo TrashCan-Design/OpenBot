@@ -22,7 +22,7 @@ import {
   routineFailure, routineHostWarning, skipNeedsNotice, supersededBy,
 } from "./routine-execution.ts";
 import {
-  dispatchRefusal, engineFacts, loadOwnerNotices, recoverRun, requeueOnce, weekRuns, type RoutineAlert, type RoutineFailureFacts, type RoutineOwnerNotice,
+  dispatchRefusal, engineFacts, loadOwnerNotices, recoverRun, requeueOnce, roomGoalAwaitsPerson, weekRuns, type RoutineAlert, type RoutineFailureFacts, type RoutineOwnerNotice,
 } from "./routine-recovery.ts";
 import { activeMs, askOf, settleAsk, waitingFor, type RoutineRunAsk } from "./routine-waits.ts";
 import { failsLikeLastOutcome, outcomesNewestFirst } from "./routine-outcomes.ts";
@@ -216,6 +216,7 @@ export interface RoutineChecks {
 }
 
 export interface RoutineManagerOptions {
+  roomSchedules?: (now: number, catchUp: number) => void;
   waitDeliveryPending?: (id: string) => boolean;
   file?: string;
   now?: () => number;
@@ -345,7 +346,15 @@ export class RoutineManager {
       }
     }
     const cut: RoutineRun[] = [];
+    let repairedWait = false;
     for (const run of this.runs.filter((candidate) => candidate.status === "running" || candidate.status === "waiting")) {
+      if (roomGoalAwaitsPerson(run)) {
+        if (run.status === "waiting" && run.waitingSince === undefined) {
+          this.wait(run, run.attention);
+          repairedWait = true;
+        }
+        continue;
+      }
       settleAsk(run, undefined, this.now());
       if (run.threadId && run.target === "bot" && this.options.hasPendingDelegations?.(run.threadId) === true) {
         this.wait(run, "Waiting for delegated work to finish");
@@ -357,7 +366,7 @@ export class RoutineManager {
       }
       cut.push(cloneRun(run));
     }
-    if (cut.length > 0) this.save();
+    if (cut.length > 0 || repairedWait) this.save();
     for (const run of cut) {
       if (run.threadId) this.options.onRunCut?.(run);
       this.notifyRunChanged(run);
@@ -1166,6 +1175,7 @@ export class RoutineManager {
           this.failThread(task.threadId, error instanceof Error ? error.message : String(error), dispatchRefusal(error));
         }
       }
+      if (!this.closing && !this.unreadable && !this.holds.length) this.options.roomSchedules?.(this.now(), CATCH_UP_MS);
     } finally {
       this.ticking = false;
     }
@@ -1229,15 +1239,10 @@ export class RoutineManager {
   handleRuntimeEvent(event: RuntimeEvent): RoutineRun | null {
     const run = this.runs.find((r) => r.threadId === event.threadId && ["running", "waiting"].includes(r.status));
     if (!run || (run.target === "bot" && run.status === "waiting" && !run.asked && this.options.routineTurn?.(event.threadId) === false)) return null;
+    if (roomGoalAwaitsPerson(run)) return null;
     if (event.type === "turn.started" || event.type === "turn.completed") settleAsk(run, undefined, this.now());
-    // A room goal's orchestrator owns its result (finishGoalRun); a member's completion is intermediate.
-    if (
-      run.target === "room-goal" &&
-      (
-        run.goalStatus === "needs-input" || run.goalStatus === "paused" ||
-        event.type === "turn.completed" || (event.type === "item.completed" && event.itemType === "assistant_text")
-      )
-    ) return null;
+    if (run.target === "room-goal" && (event.type === "turn.completed" ||
+        (event.type === "item.completed" && event.itemType === "assistant_text"))) return null;
     if (event.type === "turn.started") {
       run.status = "running";
       run.attention = undefined;

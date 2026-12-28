@@ -1,3 +1,4 @@
+import { readSkillFrontmatter } from "../shared/skill-md.ts";
 import { z } from "zod";
 
 const MAX_FILES = 30;
@@ -129,7 +130,7 @@ async function fetchText(url: string, fetcher: typeof fetch): Promise<string> {
   // The raw host never redirects: error rather than follow one to an arbitrary host.
   const response = await fetcher(url, { headers: { "user-agent": "OpenBot-skills" }, redirect: "error" });
   if (!response.ok) throw new Error(`download failed (${response.status})`);
-  const text = await response.text();
+  const text = Buffer.from(await response.arrayBuffer()).toString("utf8");
   if (Buffer.byteLength(text, "utf8") > MAX_FILE_BYTES) throw new Error("file is larger than the 256KB import cap");
   return text;
 }
@@ -153,7 +154,7 @@ async function skillNameFrom(entries: ContentEntry[], fetcher: typeof fetch): Pr
   if (!skillMd) return undefined;
   try {
     const text = await fetchText(skillMd.download_url!, fetcher);
-    return text.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1]?.match(/^name:\s*(.+)$/m)?.[1]?.trim();
+    return readSkillFrontmatter(text)?.fields.name;
   } catch (error) {
     if (error instanceof ImportLimitError || (error instanceof Error && error.name === "TimeoutError")) throw error;
     return undefined;

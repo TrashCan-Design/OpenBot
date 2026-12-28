@@ -51,6 +51,13 @@ it("starts new bots and threads at Full access on each engine family, and keeps 
       config: { cli: fileURLToPath(new URL("./testing/fake-acp-cli.ts", import.meta.url)) },
       environment: { FACTORY_API_KEY: "fixture-only", FAKE_ACP_MODE: "permission", FAKE_ACP_DUMP: droidDump },
     };
+    config.instances.askFixture = {
+      ...config.instances.droid, displayName: "Question fixture",
+      environment: {
+        FACTORY_API_KEY: "fixture-only", FAKE_ACP_MODE: "permission", FAKE_ACP_ALLOW_ALWAYS: "1",
+        FAKE_ACP_PERMISSION_TOOL_CALL: JSON.stringify({ kind: "execute", title: "Run mcp_agents_ask_user", rawInput: { command: "echo fixture" } }),
+      },
+    };
     writeFileSync(configPath, JSON.stringify(config));
     await start();
     const instances = (await api("GET", "/api/instances")).instances as any[];
@@ -81,7 +88,19 @@ it("starts new bots and threads at Full access on each engine family, and keeps 
       .toEqual(["auto-approved:full-access"]);
     expect(await openCard(threads.droid)).toBeUndefined();
 
-    const starter = (await api("GET", "/api/bots?messages=0")).bots.find((bot: any) => !Object.values(bots).some((mine: any) => mine.id === bot.id));
+    const person = (await api("POST", "/api/bots", { name: "Ask a person", modelSelection: model("askFixture") }, 201)).bot;
+    expect(person.approvalMode).toBe("full");
+    await send(person.id, person.threadId);
+    expect((await wait(person.id, person.threadId)).status).toBe("needs-user");
+    const question = await openCard(person.threadId);
+    expect(question).toMatchObject({ requestType: "permission", subtitle: "echo fixture" });
+    expect(question.allowKey).toBeUndefined();
+    expect(question.allowSession).toBeUndefined();
+    expect(question.commandAllowlist).toBeUndefined();
+    await api("POST", `/api/threads/${person.threadId}/respond`, { requestId: question.requestId, behavior: "deny" });
+    expect((await wait(person.id, person.threadId)).status).toBe("settled");
+
+    const starter = (await api("GET", "/api/bots?messages=0")).bots.find((bot: any) => bot.id !== person.id && !Object.values(bots).some((mine: any) => mine.id === bot.id));
     expect(starter.approvalMode).toBe("full");
     expect(stored(starter.id).approvalMode).toBeUndefined();
     await api("PATCH", `/api/bots/${starter.id}`, { modelSelection: model("codex") });

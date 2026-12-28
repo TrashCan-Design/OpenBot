@@ -64,6 +64,20 @@ afterEach(async () => {
 });
 
 describe("DataChart refresh", () => {
+  it.each([true, false])("keeps stored chart overrides out of embed options (inline=%s)", async (inline) => {
+    const usermeta = { author: "bot", embedOptions: { ast: false, actions: true } };
+    const spec = { layer: [{ mark: "bar", usermeta }], usermeta };
+    fixture.embed.mockResolvedValue(view());
+    flushSync(() => root.render(createElement(DataChart, { botId: "bot", cardId: "c_1", spec, rowCount: 1, theme: "dark", inline })));
+    await settle();
+    const [, bound, options] = fixture.embed.mock.calls[0]!;
+    expect(options).toMatchObject({ actions: false, ast: true });
+    expect(bound.usermeta).toEqual({ author: "bot" });
+    expect(bound.layer[0].usermeta).toEqual({ author: "bot" });
+    expect(bound.datasets.table).toEqual([{ n: 1 }]);
+    expect(spec.usermeta.embedOptions.ast).toBe(false);
+  });
+
   it("caps chart height to its viewport and restores its natural height without reloading rows", async () => {
     const rendered = view();
     viewportHeight = 180;

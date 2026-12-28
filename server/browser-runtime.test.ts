@@ -212,6 +212,10 @@ lines.on('line', line => {
   else if (m.method === 'tools/list') result = { tools:[{name:'echo'}],pid:process.pid,initialized };
   // BUSY_FILE models agent-browser's one daemon per session, shared by every
   // MCP process: a hung command keeps it busy, and a read waits behind it.
+  else if (m.params.name === 'lost-action') {
+    result = { isError:true, structuredContent:{ response:JSON.parse(process.env.LOST_REPLY) },content:[{type:'text', text:'Failed'}] };
+  }
+  else if (m.params.name === 'agent_browser_get_url' && process.env.BUSY_FILE && fs.existsSync(process.env.BUSY_FILE) && process.env.BAD_PROBE) result = JSON.parse(process.env.BAD_PROBE);
   else if (m.params.name === 'hang') { if (process.env.BUSY_FILE) fs.writeFileSync(process.env.BUSY_FILE, 'busy'); return; }
   else if (m.params.name === 'agent_browser_get_url' && process.env.NO_URL === '1') result = { isError:true, content:[] };
   else if (m.params.name === 'agent_browser_get_url') {
@@ -257,6 +261,29 @@ function daemonSpec(): { spec: BrowserSpawnSpec; busy: string; calls: () => stri
 }
 
 describe("server-owned browser MCP runtime", () => {
+  it.each([
+    [{ success: false, code: "outcome_unknown" }, { isError: true, content: [{ type: "text", text: "refused" }] }],
+    [{ success: false, error: "Failed to read: socket (os error 10060)" }, { content: [{ type: "text", text: " " }] }],
+    [{ success: false, error: "Failed to send: socket (os error 10060) (retry later)" }, { content: [] }],
+  ])("waits for a usable observation after a lost daemon action %j", async (failure, invalid) => {
+    const daemon = daemonSpec(), value = runtime();
+    Object.assign(daemon.spec.env, { LOST_REPLY: JSON.stringify(failure), BAD_PROBE: JSON.stringify(invalid) });
+    const action = () => value.agentRpc("s", daemon.spec, "tools/call", { name: "lost-action" });
+    try {
+      writeFileSync(daemon.busy, "busy");
+      await expect(action()).resolves.toMatchObject({ isError: true });
+      expect(value.interrupted("s")).toBe(true);
+      await expect(value.take("s", "owner")).rejects.toThrow(/Restart/);
+      value.release("s", "owner");
+      await expect(action()).resolves.toMatchObject({ isError: true });
+      expect(value.interrupted("s")).toBe(true);
+      rmSync(daemon.busy);
+      await expect(action()).resolves.toMatchObject({ content: [{ text: expect.stringContaining("http://fixture.test/after") }] });
+      expect(value.interrupted("s")).toBe(false);
+      expect(daemon.calls().filter(name => name === "lost-action")).toHaveLength(1);
+    } finally { await value.closeAll(); daemon.cleanup(); }
+  });
+
   it.runIf(process.platform === "linux")("starts a bot's browser engine first in line when memory runs out, before the server", async () => {
     const value = runtime();
     const listed = await value.agentRpc("scored", spec(), "tools/list", {}) as { pid: number };

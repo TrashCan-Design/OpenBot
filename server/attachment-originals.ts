@@ -1,6 +1,8 @@
-import { constants, existsSync, readdirSync, rmSync, statSync } from "node:fs";
-import { copyFile, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { createWriteStream, existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { storedAttachment, withStoredAttachment } from "./attachment-containment.ts";
 import { DATA_DIR } from "./config.ts";
 
 export const keptOriginalsDir = (dataDir: string) => join(dataDir, "attachment-originals");
@@ -46,12 +48,16 @@ export async function keepUploadedOriginal(path: string, keptDir = KEPT_ORIGINAL
   const partial = `${target}.${process.pid}.partial`;
   try {
     if (existsSync(target)) return;
-    const { size } = await stat(path);
-    if (size > KEEP_MAX_BYTES) return;
-    await mkdir(keptDir, { recursive: true, mode: 0o700 });
-    await makeRoom(keptDir, size, total);
-    await copyFile(path, partial, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
-    await rename(partial, target);
+    const store = join(dirname(keptDir), "attachments");
+    const copied = await withStoredAttachment(store, path, KEEP_MAX_BYTES, async (handle, size) => {
+      if (!size) return false;
+      await mkdir(keptDir, { recursive: true, mode: 0o700 });
+      await makeRoom(keptDir, size, total);
+      const input = handle.createReadStream({ autoClose: false, start: 0, end: size - 1 });
+      await pipeline(input, createWriteStream(partial, { flags: "wx", mode: 0o600 }));
+      return input.bytesRead === size;
+    });
+    if (copied) await rename(partial, target);
   } catch {
   } finally {
     await rm(partial, { force: true }).catch(() => undefined);
@@ -62,7 +68,7 @@ export function keptOriginal(path: string, attachmentsDir: string, keptDir = KEP
   const name = basename(path);
   if (resolve(dirname(path)) !== resolve(attachmentsDir) || !isKeptDocumentName(name)) return null;
   const target = join(keptDir, name);
-  return existsSync(target) ? target : null;
+  return storedAttachment(keptDir, target, KEEP_MAX_BYTES) ? target : null;
 }
 
 export function dropKeptOriginals(names: readonly string[], keptDir = KEPT_ORIGINALS_DIR): void {

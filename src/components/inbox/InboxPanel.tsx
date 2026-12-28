@@ -9,6 +9,7 @@ import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { PHONE_LAYOUT, useMediaQuery } from "@/lib/use-media-query";
 import { closeInbox, readInboxLine, readInboxRow, showInboxTab, useInboxPanel, useInboxView } from "@/state/inbox";
+import { FinishedThreads } from "./FinishedThreads";
 import { InboxReading } from "./InboxReading";
 import { InboxRowItem } from "./InboxRow";
 import { INBOX_TABS, rowsIn, tabCounts } from "./inbox-view";
@@ -65,6 +66,7 @@ export function InboxPanel() {
             {rows.length === 0
               ? <p className="px-4 py-8 text-center text-[13px] text-ink-secondary">{t(EMPTY[panel.tab])}</p>
               : rows.map((row) => <InboxRowItem key={row.id} row={row} now={now} onOpen={open} onAction={run} />)}
+            {panel.tab === "done" && <FinishedThreads onOpen={phone ? closeInbox : undefined} />}
           </div>
         </>
       )}

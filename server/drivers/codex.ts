@@ -1,3 +1,4 @@
+import { redactSecretsInText } from "../../shared/redact.ts";
 import { CodexSearchEvents, isCodexSearch } from "./codex-search-events.ts";
 import { CodexTurnUsage } from "./codex-turn-usage.ts";
 import { codexToolSearch } from "./codex-tool-search.ts";
@@ -1314,7 +1315,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           } catch {
             continue;
           }
-          stderrSinceOutput = "";
+          stderrSinceOutput = 0;
           const loggedMessage = codexNativeIncomingLogMessage(msg, sensitiveResponseIds);
           appendNative(threadId, { dir: "in", source: "codex.app-server", msg: loggedMessage });
           if (msg.id !== undefined && (msg.result !== undefined || msg.error !== undefined)) {
@@ -1334,12 +1335,12 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
 
       let stderr = "";
       // Only stderr after the last protocol message can explain an exit; older bytes are context.
-      let stderrSinceOutput = "";
+      let stderrSinceOutput = 0;
       child.stderr.on("data", (c) => {
-        stderr += c;
-        stderrSinceOutput += c;
+        const chunk = String(c);
+        stderr += chunk;
+        stderrSinceOutput += chunk.length;
         if (stderr.length > 8192) stderr = stderr.slice(-8192);
-        if (stderrSinceOutput.length > 2048) stderrSinceOutput = stderrSinceOutput.slice(-2048);
       });
       child.on("error", (e) => {
         if (abandoned) return;
@@ -1356,7 +1357,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           void settle(false, "interrupted");
           return;
         }
-        const recentStderr = stderrSinceOutput.trim();
+        const recent = stderrSinceOutput ? stderr.slice(-stderrSinceOutput) : "";
+        const recentStderr = recent.slice(-2048).trim();
+        // A truncated prefix can hide the start of a credential from the redactor.
+        const diagnostic = stderrSinceOutput > stderr.length ? "stderr truncated" : redactSecretsInText(recent.trim()).slice(-300);
         const hadStreamedOutput = codexTurnId !== null || state.sawStreamDelta;
         // A signal exit (OOM, kill -9) is terminal whatever the stderr says; classifyError cannot see it.
         const verdict =
@@ -1364,7 +1368,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             ? { transient: false, reason: "interrupted" }
             : classifyError({ exitCode: code, stderr: recentStderr });
         const exitMessage = `codex exited ${code}${signal ? ` (signal ${signal})` : ""} before turn/completed${
-          recentStderr ? `: ${recentStderr.slice(-300)}` : hadStreamedOutput && stderr.trim() ? "; no stderr after the last app-server output" : ""
+          recentStderr ? `: ${diagnostic}` : hadStreamedOutput && stderr.trim() ? "; no stderr after the last app-server output" : ""
         }`;
         // Relaunch only when turn/start was never acknowledged: a replay could re-run tools the user saw.
         if (!stopRequested && codexTurnId === null && earlyNotifications.length === 0 && verdict.transient && attempt < RETRY_MAX_ATTEMPTS - 1) {

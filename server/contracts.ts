@@ -554,6 +554,8 @@ export interface ProviderInstance {
   snapshot(): Promise<ProviderSnapshot>;
   /** Cheap one-shot text call (titles, summaries); the signal is a best-effort cap. */
   generateText?(prompt: string, options?: TextGenerationOptions): Promise<string>;
+  /** One request on the specified model with no tools, transcript, hooks or session reuse. */
+  isolatedText?(prompt: string, options: TextGenerationOptions & { model: string }): Promise<string>;
   /** One-shot text for background steps only, on engines whose turns are whole agent processes; never for titles or compaction. */
   generateMemoryText?(prompt: string, options?: TextGenerationOptions): Promise<string>;
   /** Isolated, tool-free permission review; separate from generateText so no security capability is inferred from a generic helper. */

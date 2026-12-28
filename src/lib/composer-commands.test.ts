@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   composerSlashTrigger,
+  contextCommands,
   goalTextFromComposer,
   replaceComposerSlashTrigger,
   skillSlashCommands,
@@ -77,4 +78,15 @@ describe("composer slash commands", () => {
     ]);
     expect(enabledSlashSkills(null)).toEqual([]);
   });
+});
+
+it("offers available context actions without displacing matching skills", () => {
+  expect(contextCommands([], null, null)).toEqual([]);
+  expect(contextCommands([], "17%", null).map(c => c.label)).toEqual(["/context"]);
+  expect(contextCommands([], "17%", "Compact").map(c => c.label)).toEqual(["/context", "/compact"]);
+  for (const name of ["compact", "context"]) {
+    const skills = [{ name, description: "custom" }];
+    expect(contextCommands(skills, "17%", "Compact").some(c => c.id === name)).toBe(false);
+    expect(skillSlashCommands(skills)).toMatchObject([{ kind: "skill", id: name }]);
+  }
 });

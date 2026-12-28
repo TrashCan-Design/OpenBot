@@ -1,27 +1,37 @@
 import { t } from "@/lib/i18n";
-import { roomQueueLabel, roomThreadQueue } from "@/lib/room-threads";
-import type { Bot, Group, Message } from "@/state/store";
+import { navigableBot } from "@/lib/chat-history";
+import { queuedMemberBusyElsewhere, roomQueueLabel, roomThreadQueue } from "@/lib/room-threads";
+import { useStore, type Bot, type Group, type Message } from "@/state/store";
+import type { RoomQueueEntry } from "../../shared/wire";
 
-const nameIn = (members: Bot[]) => (botId: string) => members.find((member) => member.id === botId)?.name;
+function queueTitle(entry: RoomQueueEntry, group: Group, members: Bot[], groups: Group[]) {
+  const visible = (botId: string) => members.find((member) => member.id === botId && navigableBot(member));
+  const bot = visible(entry.botId);
+  const busy = bot && !entry.waitingForBotId ? queuedMemberBusyElsewhere(group, groups, bot) : undefined;
+  return t("room.queue.member", {
+    name: bot?.name ?? t("sidebar.preview.aBot"),
+    status: roomQueueLabel(entry, (id) => visible(id)?.name, busy),
+  });
+}
 
 export function RoomQueueList({ group, members }: { group: Group; members: Bot[] }) {
+  const { state } = useStore();
   const queued = roomThreadQueue(group, group.threadId);
   if (!queued.length) return null;
-  const nameOf = nameIn(members);
   return (
     <ul data-testid="room-queue" className="flex flex-col gap-0.5 pl-12 text-[13px] text-ink-secondary">
       {queued.map((entry) => (
         <li key={`${entry.botId}:${entry.position}`}>
-          {t("room.queue.member", { name: nameOf(entry.botId) ?? t("sidebar.preview.aBot"), status: roomQueueLabel(entry, nameOf) })}
+          {queueTitle(entry, group, members, state.groups)}
         </li>
       ))}
     </ul>
   );
 }
 
-export function roomMemberQueueTitle(group: Group, members: Bot[], bot: Bot): string | undefined {
+export function roomMemberQueueTitle(group: Group, members: Bot[], bot: Bot, groups: Group[]): string | undefined {
   const entry = roomThreadQueue(group, group.threadId).find((candidate) => candidate.botId === bot.id);
-  return entry ? t("room.queue.member", { name: bot.name, status: roomQueueLabel(entry, nameIn(members)) }) : undefined;
+  return entry ? queueTitle(entry, group, members, groups) : undefined;
 }
 
 export function RoutedByLine({ routedBy }: { routedBy: NonNullable<Message["routedBy"]> }) {

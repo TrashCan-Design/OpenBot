@@ -9,6 +9,7 @@ import { lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promi
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createHash } from "node:crypto";
 
+import { asksAPerson } from "../../auto-approve.ts";
 import { PROVIDER_CREDENTIAL_ENV, stripControlPlaneEnv, WORKSPACE_CREDENTIAL_ENV } from "../../config.ts";
 import { openStartupModelCatalog, readStartupModelCache, writeStartupModelCache } from "../../startup-model-catalog.ts";
 import { decodeInjectId } from "../local-inject.ts";
@@ -16,6 +17,7 @@ import { DeviceAuthController, type DeviceSignIn } from "../device-auth.ts";
 import { deletePromptSplitReceipt, promptHalves, readPromptSplitReceipt, splitSessionPrompt, writePromptSplitReceipt } from "../prompt-split.ts";
 import type { PromptSplitReceipt } from "../prompt-split.ts";
 import { captureCliTree, describeSpawnFailure, execCli, killCliTree, spawnCli } from "../../procs.ts";
+import { promptCounts } from "./prompt-usage.ts";
 import { runAcpOneShot } from "./background-text.ts";
 import { AcpProcessOwnership } from "./process-ownership.ts";
 import { readAcpImageBlocks } from "./image-blocks.ts";
@@ -726,10 +728,15 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           }
           const params = msg.params ?? {};
           current.flushAssistantText();
+          const toolCall = params.toolCall ?? {};
+          const isQuestion = String(toolCall.toolCallId ?? "").startsWith("interaction_");
+          const kind = String(toolCall.kind ?? "");
+          const cmd = acpCommand(toolCall.rawInput);
+          const requiresPerson = isQuestion || asksAPerson(kind, String(toolCall.title ?? "")) || asksAPerson(String(cmd ?? ""));
           const options: Array<{ optionId?: string; kind?: string; name?: string }> = Array.isArray(params.options) ? params.options : [];
           const optionFor = (want: "allow" | "reject") =>
             options.find((o) => o.kind === `${want}_once` && typeof o.optionId === "string")?.optionId
-              ?? options.find((o) => String(o.kind ?? "").startsWith(want) && typeof o.optionId === "string")?.optionId
+              ?? (requiresPerson ? null : options.find((o) => String(o.kind ?? "").startsWith(want) && typeof o.optionId === "string")?.optionId)
               ?? null;
           const optionAlways = options.find((o) => o.kind === "allow_always" && typeof o.optionId === "string")?.optionId ?? null;
           const cancelled = { outcome: { outcome: "cancelled" } };
@@ -740,10 +747,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               message: `${support.displayName} offered no "${want}" permission option — cancelling the request instead of guessing`,
             });
 
-          const toolCall = params.toolCall ?? {};
-          const isQuestion = String(toolCall.toolCallId ?? "").startsWith("interaction_");
-          const cmd = acpCommand(toolCall.rawInput);
-          if (current.turnConfig.fullAuto && current.turn.approvalMode === undefined && !isQuestion && answersAlone(cmd)) {
+          if (current.turnConfig.fullAuto && current.turn.approvalMode === undefined && !requiresPerson && answersAlone(cmd)) {
             const allow = optionFor("allow");
             if (!allow) missing("allow");
             return send({
@@ -752,9 +756,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               result: allow ? { outcome: { outcome: "selected", optionId: allow } } : cancelled,
             });
           }
-          const kind = String(toolCall.kind ?? "");
           const desktopTool = acpDesktopTool(toolCall);
-          const operationKey = isQuestion || current.controlsHost ? null : acpSessionOperationKey(toolCall);
+          const operationKey = requiresPerson || current.controlsHost ? null : acpSessionOperationKey(toolCall);
           if (operationKey && (desktopTool || answersAlone(cmd)) && sessionAllows.get(threadId)?.has(operationKey)) {
             const allow = optionFor("allow");
             if (allow) {
@@ -763,7 +766,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           }
           const mcpTitle = !isQuestion && !/^(?:execute|edit|delete|move)$/.test(kind) && typeof toolCall.title === "string" && /^mcp__[\w.-]+__[\w.-]+$/.test(toolCall.title) ? toolCall.title : undefined;
           const tool = mcpTitle ?? (kind === "execute" ? "shell" : kind === "edit" ? "edit" : kind || "tool");
-          const isShellCommand = !isQuestion && kind === "execute" && !/^mcp(?:__|[.:])/i.test(String(toolCall.title ?? ""));
+          const isShellCommand = !requiresPerson && kind === "execute" && !/^mcp(?:__|[.:])/i.test(String(toolCall.title ?? ""));
           const rawSummary = String(cmd ?? toolCall.title ?? tool);
           const summary = rawSummary.slice(0, isQuestion ? MAX_QUESTION_TEXT : 200);
           const questionChoices = isQuestion
@@ -783,7 +786,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             if (!current.asks.delete(requestId)) return "unavailable";
             clearTimeout(timer);
             const want = behavior === "allow" ? "allow" : "reject";
-            const forSession = want === "allow" && always === true && !isQuestion && !current.controlsHost && !desktopTool;
+            const forSession = want === "allow" && always === true && !requiresPerson && !current.controlsHost && !desktopTool;
             const picked = askQuestions
               ? questionAnswersByQuestion(message ?? "", askQuestions)[askQuestions[0]!.question] ?? message
               : message;
@@ -846,7 +849,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             choices: askQuestions?.[0]?.options.map(option => option.label) ?? (isQuestion ? questionChoices : undefined),
             ...(askQuestions ? { questions: askQuestions } : {}),
             approvalScope: current.controlsHost ? "local-computer" : undefined,
-            allowSession: !isQuestion && !current.controlsHost ? true : undefined,
+            requiresPerson: requiresPerson && !isQuestion ? true : undefined,
+            allowSession: !requiresPerson && !current.controlsHost ? true : undefined,
           });
         };
 
@@ -1485,23 +1489,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             // opencode 1.18.18 reports usage at the result root; grok and gemini under _meta.
             const usage = result?.usage ?? result?._meta ?? {};
             if (typeof usage.inputTokens === "number" || typeof usage.outputTokens === "number") {
-              // opencode 1.18.25 keeps only the uncached share in inputTokens and reports cache reads
-              // beside it (omitted when 0); other agents count them inside. Absent is not zero.
-              const input = usage.inputTokens ?? 0;
-              const output = usage.outputTokens ?? 0;
-              const cachedRead = Number.isSafeInteger(usage.cachedReadTokens) && usage.cachedReadTokens >= 0
-                ? usage.cachedReadTokens
-                : null;
-              const exclusive = cachedRead !== null
-                && (typeof usage.totalTokens !== "number"
-                  || usage.totalTokens >= input + output + cachedRead);
-              const counts = {
-                input: cachedRead !== null && exclusive ? input + cachedRead : input,
-                output,
-                ...(cachedRead !== null
-                  ? { cachedInput: exclusive ? cachedRead : Math.min(cachedRead, input) }
-                  : {}),
-              };
+              const counts = promptCounts(usage.inputTokens ?? 0, usage.outputTokens ?? 0, usage);
               current.usage = {
                 ...counts,
                 ...(Number.isSafeInteger(usage.thoughtTokens) && usage.thoughtTokens >= 0 ? { reasoning: usage.thoughtTokens } : {}),

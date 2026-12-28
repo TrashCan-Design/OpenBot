@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 import type { SkillRequestCardData, SkillShareRecord } from "../../shared/skill-request.ts";
@@ -333,7 +333,7 @@ export function createSkillsLibraryHost(deps: SkillsLibraryHostDeps) {
       return "error" in shared ? { ...applied, shareError: shared.error } : { ...applied, shared: summaryLine(shared) };
     },
 
-    shareFromReceipt(threadId: string, requestId: string):
+    shareFromReceipt(threadId: string, requestId: string, reviewedSha256?: string):
       | { ok: true; shared: SkillShareRecord }
       | { ok: false; status: number; error: string } {
       if (mode() === "off") return { ok: false, status: 404, error: "sharing learned skills is not enabled" };
@@ -345,6 +345,12 @@ export function createSkillsLibraryHost(deps: SkillsLibraryHostDeps) {
         return { ok: false, status: 409, error: "only a skill change that applied and was not undone can be shared" };
       }
       if (request.shared) return { ok: true, shared: request.shared };
+      if (!request.preview || request.references?.length || request.referencesSha256
+        || (reviewedSha256 !== undefined && reviewedSha256 !== request.sha256)
+        || createHash("sha256").update(request.preview).digest("hex") !== request.sha256
+        || redactSecretsInText(request.preview) !== request.preview) {
+        return { ok: false, status: 409, error: "This skill needs a current, complete review before sharing." };
+      }
       const botId = message.from?.botId ?? store.botByThread(threadId)?.id;
       if (!botId || botId !== request.botId) return { ok: false, status: 403, error: "this skill belongs to a different bot" };
       const shared = shareFromBot(botId, request.name, { threadId, messageId: message.id, expectSha256: request.sha256 });

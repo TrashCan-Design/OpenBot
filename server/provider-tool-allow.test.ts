@@ -27,6 +27,15 @@ describe("provider MCP tool grants", () => {
     expect(providerToolAllowKey("claude", "mcp__linear__list_issues", undefined)).toBeNull();
   });
 
+  it("refuses grants for questions, leaving same-named servers and unrelated canonical tools alone", () => {
+    const config = { url: "https://example.test/mcp" };
+    for (const tool of ["mcp__example__ask_user", "mcp__example__AskUserQuestion", "mcp_example_ask_user", "mcp_example_read"]) {
+      expect(providerToolAllowKey("acp", tool, config)).toBeNull();
+    }
+    expect(providerToolAllowKey("acp", "mcp__ask_user__read", config)).toMatch(/^provider-tool:acp:ask_user:read:/);
+    expect(providerToolAllowKey("acp", "mcp__example__team_ask_user", config)).toMatch(/^provider-tool:acp:example:team_ask_user:/);
+  });
+
   it("names a built-in bridge, never its turn token, and nothing for a server neither configured nor built in", () => {
     expect(providerToolConfig("composio", {})).toEqual({ builtin: "composio" });
     expect(providerToolConfig("own_apps", {})).toEqual({ builtin: "own_apps" });

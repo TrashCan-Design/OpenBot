@@ -1,3 +1,8 @@
+import { requestPrivateNotes } from "./ConversationDocuments";
+import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
+import { useChatNavigation } from "./ChatNavigation";
+import { hasThreadTabs } from "./ThreadTabs";
+import { NotebookPen, PanelsTopLeft } from "lucide-react";
 import { useMemo, useState, type JSX } from "react";
 import { Bug, Copy, Cpu, Download, Gauge, ListChecks, MessagesSquare, Monitor, MoreHorizontal, Search, Share, SquarePen, UserRound } from "lucide-react";
 import { currentTaskBot, openBotThread, useStore, visibleMessages, type Bot } from "@/state/store";
@@ -29,6 +34,9 @@ export function useChatMoreItems(profile: Bot, phoneHeader = false): { items: Si
   const { state, dispatch } = useStore();
   const advanced = useAdvancedMode();
   const showThreads = useShowThreads();
+  const owner = useOwnerOrAdmin();
+  const navigation = useChatNavigation();
+  const tabs = navigation?.tabs.has(profile.id);
   const findOpen = useChatFindOpen(bot.threadId);
   const [copyStatus, setCopyStatus] = useState<"copied" | "failed" | null>(null);
   const remoteClient = window.ogb?.remoteClient?.active === true;
@@ -76,6 +84,15 @@ export function useChatMoreItems(profile: Bot, phoneHeader = false): { items: Si
       onSelect: () => requestChatFind(bot.threadId),
     },
     ...phoneScreen,
+    ...(owner && !bot.switchingTo ? [{
+      key: "notes", label: t("chat.privateNotes"), icon: <NotebookPen size={16} />,
+      onSelect: () => requestPrivateNotes(bot.threadId),
+    } satisfies SidebarMenuItem] : []),
+    ...(navigation && (tabs || hasThreadTabs(profile)) ? [{
+      key: "thread-tabs", label: t(tabs ? "chat.tabs.hide" : "chat.tabs.show"), icon: <PanelsTopLeft size={16} />,
+      active: tabs,
+      onSelect: () => navigation.toggleTabs(profile.id),
+    } satisfies SidebarMenuItem] : []),
     ...(showThreads ? [] : [{
       key: "new-thread",
       heading: t("task.list"),

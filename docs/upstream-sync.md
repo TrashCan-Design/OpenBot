@@ -233,3 +233,51 @@ OpenBot `c27f431e64eaa70991873112b7c18d31862c3f98` for the reported issues.
   and disposable sessions. The session log contains search calls and outputs
   on both start and resume. Usage counters alone cannot identify a search.
   The Data catalog in this fork lists five tools at 6,293 serialized bytes.
+
+### OpenBot 0.1.160 release setup, 27 December 2026 (UTC)
+
+Checked upstream `aab799b4f71e4aafa337b4ee7a43960f3afbdb62` during the
+0.1.159 test repair and `9d1e0055bff993f6a763a0b29ff31d40909d4e34`
+(0.1.222) against the merged OpenBot base `b11bd1170`.
+
+- Upstream's engine-switch test still used the original timing. Kept the
+  fork's teammate readiness and idle checks from the 0.1.159 repair.
+- Upstream builds Windows artifacts on manual dispatch. Kept OpenBot's
+  release-branch builds, installer-only publication guard in package-win.yml
+  and Android test triggers. All 13 workflow tests passed locally.
+- Upstream added host file editing and search, and changed checkpoint byte
+  preservation and skill description escaping. These fall outside the
+  version bump. No upstream code was imported.
+
+## OpenBot 0.1.160 implementation — 27 December 2026 (UTC)
+
+Fetched `milind-soni/OpenMausBot` at
+`1aa6f5fc2855e8fad4aafe66b96208a261b2a83d` and compared it with OpenBot
+`85796f169a049cfdcb1ae3f7a1bd0cb923b4a116`. The eight non-merge commits
+since the [implementation plan](../implementation_plan.md) comparison at
+`c8b698bbc` required no additional ports.
+
+- The 0.1.223 version, cask, release list and data-format marker belong to
+  upstream. OpenBot keeps its existing release and storage contracts.
+- The conditional Unread row is outside the selected interface work. This
+  fork has no matching ChangeAlerts editor access to repair.
+- The Windows test changes target upstream's event-feed and direct-message
+  route suites and usage cache fixture. The route suites are absent here.
+  OpenBot has `server/usage-ledger.test.ts` but it lacks the affected cache
+  fixture. Kept the existing OpenBot timing and cleanup checks.
+
+The [implementation and verification record](verification/openbot-0.1.160.md)
+maps the local changes to the earlier upstream findings. No upstream branch
+was merged. Vendor hosting and Boat integrations remain excluded. Shared
+VPS repair, sandbox policy and browser routing were left alone.
+
+## OpenBot 0.1.160 follow-up — 28 December 2026 (UTC)
+
+Fetched upstream HEAD again before editing and compared
+`1aa6f5fc2855e8fad4aafe66b96208a261b2a83d` with OpenBot
+`85796f169a049cfdcb1ae3f7a1bd0cb923b4a116`. Upstream was unchanged
+since the 27 December implementation check. No new commits needed porting.
+The local follow-up covers queue display after steering, preservation of
+named Data results and chart edits, and line endings and filenames in
+authorized shared folders. See the [verification record](verification/openbot-0.1.160.md)
+for the cases and platform limits.

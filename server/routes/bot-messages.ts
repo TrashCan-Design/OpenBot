@@ -22,10 +22,10 @@ import { messageTextRefusal } from "../message-text.ts";
 import { stopReachesLiveTurn } from "../person-stops.ts";
 import type { PhoneSecretSubmissionRegistry } from "../phone-secret.ts";
 import type { ReplyTarget } from "../replies.ts";
-import type { RequestAuth } from "../request-auth.ts";
+import { ownerOrAdmin, type RequestAuth } from "../request-auth.ts";
 import type { RoutineManager } from "../routines.ts";
 import { acceptedSendMatch, parseSendId } from "../send-idempotency.ts";
-import { cancelSteeredMessage, hasQueuedSteeredMessages, holdSteeredQueue, queuedSteeredMessage, restoreHeldSteeredQueue, settleHeldSteeredQueue, trackSteeredDelivery } from "../steer-queue.ts";
+import { cancelSteeredMessage, hasQueuedSteeredMessages, holdSteeredQueue, isSteeredMessageQueued, movableSteerPairs, moveSteeredMessage, queuedSteeredMessage, restoreHeldSteeredQueue, settleHeldSteeredQueue, trackSteeredDelivery } from "../steer-queue.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "../store.ts";
 import { extractSteerImages } from "../turn-images.ts";
 import { followupFacts, helperFollowup, helperFollowupBody, mayFollowUp } from "../helper-followup.ts";
@@ -61,6 +61,7 @@ export interface BotMessageRouteDeps {
   directTurnDispatchClaims: { get(threadId: string): { threadId: string } | undefined };
   groupSpeakers: ReadonlyMap<string, { botId: string }>;
   desktopManaged: boolean;
+  canReorder?(auth: RequestAuth, botId: string, threadId: string): boolean;
   cloudHome: boolean;
   DirectSendRefused: abstract new (...args: never[]) => { readonly status: number; readonly body: Record<string, unknown> };
   acceptDirectSend(
@@ -330,6 +331,32 @@ export function createBotMessageRoutes(deps: BotMessageRouteDeps): RouteHandler 
       }
     }
 
+    m = path.match(/^\/api\/bots\/([\w-]+)\/queue\/reorder$/);
+    if (m && (method === "GET" || method === "PATCH")) {
+      if (!ownerOrAdmin(auth)) return json(res, 403, { error: "owner access required" });
+      const body = method === "PATCH" ? await readBody(req) : null;
+      const threadId = method === "PATCH" ? body?.threadId : ctx.url.searchParams.get("threadId");
+      if (typeof threadId !== "string" || !/^[\w-]+$/.test(threadId)) return json(res, 400, { error: "threadId must be a task id" });
+      const personal = auth.kind === "session" ? !auth.session.token : DESKTOP_MANAGED && !auth.companionDevice;
+      if (!personal || !deps.canReorder?.(auth, m[1], threadId)) return json(res, 403, { error: "Queue unavailable" });
+      requirePinnedClientThread(m[1], threadId);
+      const bot = requestedTaskBot(m[1], threadId);
+      const refusal = cloudThreadRefusal(auth, threadId) || cloudGuestSendRefusal(auth, threadId);
+      if (refusal) return json(res, 403, { error: refusal });
+      const person = auth.kind === "session" ? messageSender(auth)?.id : null;
+      if (person === undefined) return json(res, 403, { error: "no sender identity" });
+      if (method === "GET") return json(res, 200, { threadId, pairs: movableSteerPairs(bot.id, threadId, person) });
+      const { expected, index } = body;
+      if (!Array.isArray(expected) || expected.some(id => typeof id !== "string" || !/^[\w-]+$/.test(id)) ||
+          new Set(expected).size !== expected.length || !Number.isSafeInteger(index) || index < 0 || index + 1 >= expected.length) {
+        return json(res, 400, { error: "expected the current queue ids and the first index of two adjacent messages" });
+      }
+      if (!moveSteeredMessage(bot.id, threadId, person, expected, index)) {
+        return json(res, 409, { error: "the queue changed or the messages cannot move" });
+      }
+      return json(res, 200, { ok: true, threadId });
+    }
+
     m = path.match(/^\/api\/bots\/([\w-]+)\/queue\/([\w-]+)$/);
     if (m && method === "DELETE") {
       const body = await readBody(req);
@@ -351,6 +378,9 @@ export function createBotMessageRoutes(deps: BotMessageRouteDeps): RouteHandler 
       const bot = requestedTaskBot(m[1], body?.threadId);
       // Hold the whole queue atomically: a racing settle drains it or this request steers it, never both.
       const held = holdSteeredQueue(bot.id, bot.threadId, m[2]);
+      if (!held && isSteeredMessageQueued(bot.id, bot.threadId, m[2])) {
+        return json(res, 200, { ok: true, queued: true, threadId: bot.threadId });
+      }
       if (!held) return json(res, 404, { error: "no such queued message" });
       const currentAtStart = store.projectBotForTask(bot.id, bot.threadId);
       const instance = currentAtStart?.busy ? runningTurnInstance(currentAtStart, bot.threadId) : undefined;

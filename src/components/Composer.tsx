@@ -1,3 +1,5 @@
+import { RoomMessageSchedule } from "./RoomMessageSchedule";
+import { SideQuestionPanel } from "./SideQuestionPanel";
 import { directMessageSent, roomMessageSent } from "@/lib/product-events";
 import { useComposerDictation } from "@/lib/use-composer-dictation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from "react";
@@ -92,6 +94,7 @@ import {
   slashCommandMatches,
   type ComposerSlashCommand,
 } from "@/lib/composer-commands";
+import { useContextCommands } from "./use-context-commands";
 import { useSlashSkills } from "@/lib/use-slash-skills";
 
 const supportsAgents = (instances: InstanceInfo[], candidate?: Bot) =>
@@ -163,8 +166,7 @@ export function Composer({
     ? `group:${group.id}:${group.threadId}`
     : `bot:${bot?.id ?? ""}:${bot?.threadId ?? ""}`;
   const [text, setText, attachments, setAttachments] = useComposerDraft(
-    draftId,
-    !group && bot ? `bot:${bot.id}` : undefined,
+    draftId, !group && bot ? `bot:${bot.id}` : undefined,
   );
   const attachmentPending = useDraftAttachmentPending(draftId);
   const failedSends = useFailedComposerSends(draftId);
@@ -306,32 +308,22 @@ export function Composer({
   const slashSkills = useSlashSkills(group ? undefined : bot?.id, threadId, Boolean(slash) && slash?.start !== dismissedSlashAt);
   const canLearn = skillAuthoringEnabled(state.config) &&
     (group ? (members ?? []).some((member) => supportsAgents(state.instances, member)) : supportsAgents(state.instances, bot));
+  const contextActions = useContextCommands(group || locked || remoteClient ? undefined : bot, blocking, slashSkills, Boolean(slash));
   const commandCandidates = useMemo(() => {
     if (!slash || slash.start === dismissedSlashAt) return [];
     const available: ComposerSlashCommand[] = [];
     if (!group?.dm) available.push({
-      kind: "command",
-      id: "goal",
-      label: "/goal",
-      description: t(group ? "composer.command.goalDesc" : "composer.command.goalBotDesc"),
+      kind: "command", id: "goal", label: "/goal", description: t(group ? "composer.command.goalDesc" : "composer.command.goalBotDesc"),
     });
-    if (canLearn) {
-      available.push({
-        kind: "command",
-        id: "learn",
-        label: "/learn",
-        description: t("composer.command.learnDesc"),
-      });
-    }
+    if (canLearn) available.push({
+      kind: "command", id: "learn", label: "/learn", description: t("composer.command.learnDesc"),
+    });
     if (!group && supportsAgents(state.instances, bot)) available.push({
-      kind: "command",
-      id: "setup",
-      label: "/setup",
-      description: t("composer.command.setupDesc"),
+      kind: "command", id: "setup", label: "/setup", description: t("composer.command.setupDesc"),
     });
-    available.push(...skillSlashCommands(slashSkills));
+    available.push(...skillSlashCommands(slashSkills), ...contextActions.items);
     return available.filter((command) => slashCommandMatches(command, slash.query));
-  }, [slash, dismissedSlashAt, group, bot, canLearn, state.instances, locale, slashSkills]);
+  }, [slash, dismissedSlashAt, group, bot, canLearn, state.instances, locale, slashSkills, contextActions.items]);
   const commandPickerOpen = commandCandidates.length > 0;
 
   const mention = mentionQueryAt(text, caret); const teammates = useTeammates(); const viewer = useViewerEmail();
@@ -398,6 +390,10 @@ export function Composer({
     editText(next.text);
     setCaret(next.caret);
     setDismissedSlashAt(slash.start);
+    if (command.kind === "command" && (command.id === "context" || command.id === "compact")) {
+      contextActions.open(command.id);
+      return;
+    }
     setChannelMode(command.kind === "command" && command.id === "goal" ? "goal" : "chat");
     requestAnimationFrame(() => {
       inputRef.current?.focus();
@@ -737,6 +733,8 @@ export function Composer({
             </button>
           </div>
         ))}
+        {!group && bot && !locked && <SideQuestionPanel key={draftId} bot={bot} quote={replyTo} onInsert={answer => editText(text ? `${text}\n\n${answer}` : answer)} />}
+        {contextActions.dialog}
         <SlashCommandMenu listRef={commandListRef} motion={commandMotion} commands={commandCandidates} highlight={highlight}
           onPick={pickCommand} onHighlight={setHighlight} />
         <MentionMenu listRef={mentionListRef} motion={mentionMotion} choices={candidates} highlight={highlight}
@@ -770,6 +768,7 @@ export function Composer({
         />
         <QueuedComposerMessages
           items={queuedMessages}
+          moveTarget={bot && !group && !locked && !blocking ? { botId: bot.id, threadId } : undefined}
           onSteer={canSteerQueued ? steerQueued : undefined}
           steerInterrupts={!canSteer}
           steerMode={group ? "next" : "all"}
@@ -980,6 +979,8 @@ export function Composer({
             <Mic size={16} strokeWidth={1.75} absoluteStrokeWidth className="[&_rect]:fill-current" />
           </button>
         )}
+        {group && !group.dm && !locked && <RoomMessageSchedule key={draftId} group={group} members={members ?? []}
+          text={!replyTo && !attachments.length && !attachmentPending && effectiveChannelMode === "chat" ? text : ""} onScheduled={() => editText("")} />}
         {callShown && bot && !group && <CallButton bot={bot} placement="composer" fill={advanced || singleRow ? undefined : slot.fill} ink={slot.ink} inverse={singleRow} />}
         {callShown && group && !advanced && <GroupCallButton group={group} members={members ?? []} placement="composer" fill={slot.fill} ink={slot.ink} />}
         {!locked && (

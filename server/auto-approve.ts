@@ -61,7 +61,23 @@ export function delegatedApprovalMode(input: {
 
 // Tools that ask a person: a malformed AskUserQuestion falls back to the permission path, and approving it runs the tool with
 // no answer ("The user did not answer the questions."), so no mode may answer one.
-const ASKS_A_PERSON = new Set(["askuserquestion", "ask_user"]);
+const ASKS_A_PERSON = new Set(["askuserquestion", "ask_user", "ask_user_question"]);
+
+function reportedName(value: string | undefined): string {
+  return /^(?:Run\s+)?([\w.:-]+)\b/i.exec(value?.trim() ?? "")?.[1] ?? "";
+}
+
+// A flattened name or descriptive title can require a human, never establish a grant.
+export function asksAPerson(tool: string, summary?: string): boolean {
+  return [reportedName(tool), reportedName(summary)].some(value => {
+    const name = value.toLowerCase();
+    if (ASKS_A_PERSON.has(name)) return true;
+    if (!name.startsWith("mcp_")) return false;
+    const separator = name.startsWith("mcp__") ? "__" : "_";
+    for (const ask of ASKS_A_PERSON) if (name.endsWith(separator + ask)) return true;
+    return false;
+  });
+}
 
 // Approve for me allows these names and nothing wider: a page fetch and every other tool stay a prompt.
 const WEB_SEARCH = new Set(["websearch", "web_search", "web-search", "search_web"]);
@@ -96,6 +112,8 @@ export function autoVerdict(
   context?: {
     /** The provider asks to widen its sandbox rather than perform one action; only explicit Full may answer. */
     requiresExplicitApproval?: boolean;
+    requiresPerson?: boolean;
+    summary?: string;
     /** Exact bot/provider/folder/command match against the person's saved rules. */
     commandAllowed?: boolean;
     /** Exact provider/server/tool/config match against a person's saved MCP tool grant. */
@@ -104,13 +122,14 @@ export function autoVerdict(
     ownFilesRead?: boolean;
   },
 ): AutoVerdict {
-  if (ASKS_A_PERSON.has(bareToolName(tool))) {
+  if (context?.requiresPerson || asksAPerson(tool, context?.summary)) {
     return { approve: null, source: "no-grant" };
   }
   // Full's promise is literal, sandbox widening included; entering Full is consent-gated by the bot PATCH endpoint.
   if (mode === "full") return { approve: `approved ${tool} (full access)`, source: "full-access" };
   if (context?.requiresExplicitApproval) return { approve: null, source: "explicit-approval-block" };
-  if (isOutboundTool(tool)) return { approve: null, source: "outbound-guard" };
+  const reported = reportedName(context?.summary);
+  if (isOutboundTool(tool) || (reported.startsWith("mcp_") && isOutboundTool(reported))) return { approve: null, source: "outbound-guard" };
   if (context?.commandAllowed) return { approve: `approved ${tool} (saved command)`, source: "command-allowlist" };
   if (context?.toolAllowed) return { approve: `approved ${tool} (always allowed)`, source: "tool-allowlist" };
   if (context?.ownFilesRead) return { approve: `approved ${tool} (its own files)`, source: "own-files" };

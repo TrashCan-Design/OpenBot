@@ -1,7 +1,8 @@
-import { CornerDownRight, Pencil, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, CornerDownRight, Pencil, Trash2 } from "lucide-react";
 
-import type { SteerQueueReason } from "../../shared/wire";
+import type { BotQueuedMessage } from "../../shared/wire";
 import { t } from "@/lib/i18n";
+import { useQueueMoves, type MoveTarget } from "./use-queue-moves";
 import { replySnippet } from "@/lib/replies";
 import { splitTranscriptCitations } from "@/lib/citations";
 
@@ -44,6 +45,7 @@ export function doubleEnterSteersQueue(
 
 export function QueuedComposerMessages({
   items,
+  moveTarget,
   onSteer,
   steerMode = "all",
   steering = false,
@@ -51,7 +53,8 @@ export function QueuedComposerMessages({
   onCancel,
   onEdit,
 }: {
-  items: Array<{ queueId: string; text: string; reason?: SteerQueueReason }>;
+  items: Array<BotQueuedMessage & { held?: boolean }>;
+  moveTarget?: MoveTarget;
   onSteer?: () => void;
   steerMode?: "all" | "next";
   steering?: boolean;
@@ -59,6 +62,7 @@ export function QueuedComposerMessages({
   onCancel: (queueId: string) => void;
   onEdit?: (queueId: string) => void;
 }) {
+  const moves = useQueueMoves(moveTarget, items);
   if (!items.length) return null;
 
   const multiple = items.length > 1;
@@ -97,6 +101,7 @@ export function QueuedComposerMessages({
       {items.some((item) => item.reason === "capacity") && (
         <p className="px-3 pt-2 text-[12px] text-ink-secondary">{t("composer.queued.capacity")}</p>
       )}
+      {moves.failed && <p role="alert" className="px-3 pt-2 text-xs text-ink-secondary">{t("composer.queued.changed")}</p>}
       <ul className="divide-y divide-hairline/25" aria-label={t("composer.queued.list")}>
         {items.map((item, index) => {
           const label = queuedMessageLabel(item.text);
@@ -109,6 +114,7 @@ export function QueuedComposerMessages({
             />
             <span dir="auto" className="min-w-0 flex-1 truncate text-[14px] text-ink" title={label}>
               {label}
+              {item.held && <span className="block text-xs text-ink-secondary">{t("composer.queued.steerHeld")}</span>}
             </span>
             {index === 0 && onSteer && (
               <button
@@ -128,6 +134,17 @@ export function QueuedComposerMessages({
                 {steerLabel}
               </button>
             )}
+            {([-1, 1] as const).map(step => {
+              const pair = step === -1 ? index - 1 : index;
+              if (!moves.canMove(pair)) return null;
+              const Icon = step === -1 ? ArrowUp : ArrowDown;
+              const title = step === -1 ? t("composer.queued.moveUp") : t("composer.queued.moveDown");
+              return <button key={step} type="button" title={title} aria-label={`${title} · ${index + 1}/${items.length}`}
+                disabled={steering || moves.sending} onClick={() => void moves.move(pair)}
+                className="flex size-7 shrink-0 items-center justify-center rounded-lg text-ink-secondary hover:bg-raised-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/60 disabled:opacity-60">
+                <Icon size={14} aria-hidden="true" />
+              </button>;
+            })}
             {onEdit && (
               <button
                 type="button"

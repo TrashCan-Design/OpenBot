@@ -73,6 +73,39 @@ describe("events against a server", () => {
     if (end) res.end();
   };
 
+  it("requires one explicit conversation and a credential before connecting", async () => {
+    const { io } = capture();
+    for (const extra of [[], ["--thread", "one"], ["--thread", "one", "--thread", "two"], ["--thread", "one", "--screens"]]) {
+      expect(await runHeadless(["events", "--conversation", ...extra], { io, env: {} })).toBe(2);
+    }
+  });
+
+  it("prints only current-branch text in the selected conversation and stops on revoked access", async () => {
+    asked.length = 0;
+    const item = { role: "bot", kind: "text", id: "here", text: "visible" };
+    answer = (req, res) => {
+      if (req.url?.includes("/messages")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ messages: [{ ...item, id: "other", text: "hidden" }, item], activeLeafId: "here" }));
+      } else if (req.url?.includes("since=c3")) {
+        res.writeHead(401); res.end("{}");
+      } else {
+        stream(res, [
+          'data: {"kind":"hello","resumed":false}\n\n',
+          ...["second", "first", "first"].map((threadId, index) => {
+            const message = { ...item, id: "new", text: index === 0 ? "wrong chat" : "\x1b[31mnext" };
+            return `id: c${index + 1}\ndata: ${JSON.stringify({ kind: "message", threadId, message })}\n\n`;
+          }),
+        ], true);
+      }
+    };
+    const { io, out } = capture();
+    const code = await runHeadless(["events", "--conversation", "--thread", "first"], { io, env: { OPENBOT_URL: origin, OPENBOT_TOKEN: "omb_sess_fixture" } });
+    expect(code).toBe(5);
+    expect(out).toEqual(["Bot · visible", "Bot · next"]);
+    expect(asked).toHaveLength(3);
+  });
+
   it("ends with the refusal when the stream is refused (an expired token), instead of asking again forever", async () => {
     asked.length = 0;
     answer = (_req, res) => { res.writeHead(401, { "content-type": "application/json" }); res.end(JSON.stringify({ error: "unauthorized: this session has expired or was revoked" })); };

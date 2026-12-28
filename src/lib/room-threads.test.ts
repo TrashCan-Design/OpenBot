@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { roomQueueLabel, roomSpeakerIds, roomThreadQueue, roomThreadSpeakerId, roomThreadWorking, roomThreadsWorkingElsewhere } from "./room-threads";
-import type { Group } from "@/state/store";
+import { queuedMemberBusyElsewhere, roomQueueLabel, roomSpeakerIds, roomThreadQueue, roomThreadSpeakerId, roomThreadWorking, roomThreadsWorkingElsewhere } from "./room-threads";
+import type { Group, Task } from "@/state/store";
 
 type Room = Pick<Group, "threadId" | "working" | "busyBotId" | "tasks">;
 
@@ -63,6 +63,36 @@ describe("room queue labels", () => {
     { botId: "pixel", threadId: "open", state: "queued" as const, position: 2, of: 3, waitingForBotId: "scout" },
     { botId: "ada", threadId: "other", state: "queued" as const, position: 2, of: 2 },
   ];
+
+  it("names a visible busy thread only when the work can be identified unambiguously", () => {
+    const room = { id: "room", threadId: "open" };
+    const task = { title: "Report", threadId: "report", createdAt: 1, busy: true };
+    const member = { id: "ada", tasks: [task] };
+    const reason = (...tasks: Task[]) => queuedMemberBusyElsewhere(room, [], { ...member, tasks });
+    expect(reason(task)).toEqual({ place: "Report" });
+    expect(reason(task, { ...task, threadId: "second" })).toEqual({});
+    expect(reason({ ...task, private: true })).toEqual({});
+    expect(reason({ ...task, inbox: true })).toEqual({});
+    expect(reason({ ...task, routineRunId: "run" })).toEqual({});
+    expect(reason({ ...task, archivedAt: 0 })).toEqual({});
+    expect(reason({ ...task, snoozedUntil: 0 })).toEqual({});
+    expect(reason({ ...task, openedBy: { name: "T", botId: "t", at: 1 } })).toEqual({});
+    expect(reason({ ...task, busy: false })).toBeUndefined();
+    expect(queuedMemberBusyElsewhere(room, [], { ...member, hidden: true })).toBeUndefined();
+    expect(queuedMemberBusyElsewhere(room, [], { ...member, yourAccess: "none" })).toBeUndefined();
+    expect(queuedMemberBusyElsewhere({ ...room, busyBotId: "ada" }, [], member)).toBeUndefined();
+  });
+
+  it("does not name DMs or infer membership based on stale room speakers", () => {
+    const room = { id: "room", threadId: "open" };
+    const other = { id: "other", threadId: "other", name: "Budget", busyBotId: "ada", memberIds: ["ada"] };
+    const member = { id: "ada", busy: true };
+    expect(queuedMemberBusyElsewhere(room, [other], member)).toEqual({ place: "Budget" });
+    expect(queuedMemberBusyElsewhere(room, [{ ...other, dm: true }], member)).toEqual({});
+    expect(queuedMemberBusyElsewhere(room, [{ ...other, memberIds: [] }], member)).toEqual({});
+    expect(queuedMemberBusyElsewhere(room, [{ ...other, tasks: [{ threadId: "other", title: "Old", createdAt: 0, working: false }] }], member)).toEqual({});
+    expect(roomQueueLabel(queue[1]!, () => "First", { place: "Budget" })).toBe("Queued · waiting for First (2 of 3)");
+  });
 
   it("lists only the open thread's waiting members and says on whom they wait", () => {
     const waiting = roomThreadQueue({ queue }, "open");

@@ -58,3 +58,13 @@ describe("ownersOwnAsk", () => {
     expect(ownersOwnAsk([{ role: "bot", kind: "text" }])).toBe(false);
   });
 });
+const kept = '- 2026-10-27 · from chat "Oak Street" · Likes tea\n  With milk.\n';
+it("matches a passage across wrapped detail lines and removes its whole entry", () => {
+  const note = "- 2026-10-27 · Home address:\n  14 Oak\n  Street\n";
+  expect(withoutMentions(note + kept, passageMatcher("Oak Street")!))
+    .toEqual({ text: kept, removed: ["Home address:"] });
+});
+
+it("keeps continuation details when only the source chat names the passage", () => {
+  expect(withoutMentions(kept, passageMatcher("Oak Street")!)).toEqual({ text: kept, removed: [] });
+});

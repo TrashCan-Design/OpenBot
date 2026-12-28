@@ -12,6 +12,7 @@ export function describeSharedOperation(grant, operation) {
   switch (operation?.action) {
     case "list_files":
     case "read_file":
+    case "search_text":
     case "write_file":
     case "edit_file":
     case "append_file":

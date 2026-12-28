@@ -43,6 +43,7 @@ import { initialGreetingMessage } from "./initial-greeting.ts"; import { createD
 import { appsFromCreator } from "./inherited-apps.ts";
 import { repairLegacyWorkThreads } from "./legacy-work-threads.ts";
 import type { NewThreadLevel } from "./task-record.ts";
+import { applyGroupTaskPatch, ClosedRoomThreads, mirrorActiveGroupTask, type GroupTaskPatch } from "./group-task-state.ts";
 import { ThreadCache, type ThreadState } from "./thread-cache.ts";
 export type {
   BotActivity, ConnectorCardData, GroupDefaultResponder, OptionCardData,
@@ -112,11 +113,7 @@ const TASK_PATCH_FIELDS = [
 ] as const satisfies readonly (keyof TaskRecord)[];
 export type TaskPatch = Partial<Pick<TaskRecord, typeof TASK_PATCH_FIELDS[number]>>;
 
-export type GroupTaskPatch = Partial<Pick<GroupTaskRecord, "title" | "pinned">> & { turnTimeoutMinutes?: number | null };
-
-function mirrorActiveGroupTask(group: GroupRecord, task: GroupTaskRecord): void {
-  Object.assign(group, { threadId: task.threadId, pinnedCwd: task.pinnedCwd, pinnedMessageId: task.pinnedMessageId });
-}
+export type { GroupTaskPatch } from "./group-task-state.ts";
 
 function persistedPin<T extends { pinned?: boolean }>(task: T): T {
   if (task.pinned === true) return task;
@@ -306,6 +303,7 @@ function taskCountsAsBotUnread(task: { unread?: boolean; routineRunId?: string }
 export class Store {
   bots: BotRecord[] = [];
   groups: GroupRecord[] = [];
+  private closedRoomThreads = new ClosedRoomThreads();
   private threads = new ThreadCache(() => this.busyThreadIds());
   private defaultSelection: () => ModelSelection;
   private completeNewBotSelection: (selection: ModelSelection) => ModelSelection;
@@ -520,6 +518,7 @@ export class Store {
         g.tasks = [initialTask];
         groupsMigrated = true;
       }
+      for (const task of g.tasks) this.closedRoomThreads.remember(task);
       let active = g.tasks.find((task) => task.threadId === g.threadId);
       if (!active) {
         active = g.tasks[0]!;
@@ -922,6 +921,7 @@ export class Store {
   }
 
   private deleteThreadRecord(threadId: string, dbAlreadyDeleted = false) {
+    this.closedRoomThreads.forget(threadId);
     this.threads.delete(threadId);
     if (!dbAlreadyDeleted) mdb.deleteThread(threadId);
     for (const file of [
@@ -1041,13 +1041,8 @@ export class Store {
     const group = this.group(groupId);
     const task = this.groupTaskByThread(groupId, threadId);
     if (!group || !task) return null;
-    this.commitGroupChange(group, "the thread change", () => {
-      if (patch.title !== undefined) task.title = patch.title.trim().slice(0, 80) || UNTITLED_TASK;
-      if (patch.pinned) task.pinned = true;
-      else if (patch.pinned === false) delete task.pinned;
-      if (patch.turnTimeoutMinutes === null) delete task.turnTimeoutMinutes;
-      else if (patch.turnTimeoutMinutes !== undefined) task.turnTimeoutMinutes = patch.turnTimeoutMinutes;
-    });
+    this.commitGroupChange(group, "the thread change", () => applyGroupTaskPatch(task, patch, UNTITLED_TASK));
+    this.closedRoomThreads.remember(task);
     this.emit({ type: "group", groupId });
     return task;
   }
@@ -1144,6 +1139,7 @@ export class Store {
   }
 
   importTranscript(threadId: string, messages: Message[], activeLeafId: string | null, relinked?: ReadonlyArray<{ id: string; parentId: string | null }>): void {
+    this.closedRoomThreads.assertWritable(threadId);
     if (!relinked && this.messagesFor(threadId).length) throw new Error("Cannot import over an existing conversation");
     mdb.importThread(threadId, messages, activeLeafId, relinked);
     this.threads.delete(threadId);
@@ -1181,6 +1177,7 @@ export class Store {
   }
 
   appendMessage(threadId: string, message: Omit<Message, "id" | "at"> & { at?: number }, command?: Command): Message {
+    this.closedRoomThreads.assertWritable(threadId);
     const t = this.thread(threadId);
     const full: Message = { id: newId(), at: Date.now(), parentId: t.activeLeafId, ...redactBotAuthored(message) };
     const persist = () => { mdb.appendMessage(threadId, full); return full; };
@@ -1201,6 +1198,7 @@ export class Store {
   }
 
   insertMessageAfter(threadId: string, anchorId: string | undefined, message: Omit<Message, "id" | "at">): Message {
+    this.closedRoomThreads.assertWritable(threadId);
     const t = this.thread(threadId);
     const anchorExists = anchorId !== undefined && t.messages.some((m) => m.id === anchorId);
     if (!anchorExists || t.activeLeafId === anchorId) return this.appendMessage(threadId, message);
@@ -1246,6 +1244,7 @@ export class Store {
   }
 
   branchMessage(threadId: string, sourceId: string, text: string, sendId?: string, sender?: Message["sender"], dataContext?: Message["dataContext"]): Message | null {
+    this.closedRoomThreads.assertWritable(threadId);
     const t = this.thread(threadId);
     const source = t.messages.find((m) => m.id === sourceId);
     if (!source) return null;
@@ -1262,9 +1261,9 @@ export class Store {
       ...(sender ? { sender } : {}),
       ...(dataContext ? { dataContext } : {}),
     };
+    mdb.appendMessage(threadId, full);
     t.messages.push(full);
     t.activeLeafId = full.id;
-    mdb.appendMessage(threadId, full);
     this.noteThreadActivity(threadId, full.at, true);
     this.emit({ type: "message", threadId, message: full });
     // A client adopts a new message as its leaf only when it chains onto its leaf; a sibling needs this pointer.
@@ -1273,6 +1272,7 @@ export class Store {
   }
 
   setActiveLeaf(threadId: string, messageId: string): string | null {
+    this.closedRoomThreads.assertWritable(threadId);
     const t = this.thread(threadId);
     if (!t.messages.some((m) => m.id === messageId)) return null;
     let cur = messageId;
@@ -1281,13 +1281,14 @@ export class Store {
       if (!children.length) break;
       cur = children.reduce((a, b) => (b.at >= a.at ? b : a)).id;
     }
-    t.activeLeafId = cur;
     mdb.setActiveLeaf(threadId, cur);
+    t.activeLeafId = cur;
     this.emit({ type: "thread", threadId, activeLeafId: cur });
     return cur;
   }
 
   patchMessage(threadId: string, messageId: string, patch: Partial<Message>, command?: Command): Message | null {
+    this.closedRoomThreads.assertWritable(threadId);
     const t = this.thread(threadId);
     const idx = t.messages.findIndex((m) => m.id === messageId);
     if (idx === -1) return null;

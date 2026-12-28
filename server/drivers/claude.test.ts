@@ -3873,6 +3873,23 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(seen.argv[seen.argv.indexOf("--output-format") + 1]).toBe("text");
   });
 
+  it("only offers side questions with all isolation flags supported and applied", async () => {
+    await create(undefined, { FAKE_CLAUDE_VERSION: "2.1.296" });
+    expect(instance.isolatedText).toBeUndefined();
+    await instance.snapshot();
+    const dump = join(scratch, "side-question.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await expect(instance.isolatedText!("question", { model: "claude-sonnet-5" })).resolves.toBe("fake generated text");
+    const { argv } = JSON.parse(readFileSync(dump, "utf8"));
+    expect(argv.slice(argv.indexOf("--tools"), argv.indexOf("--tools") + 2)).toEqual(["--tools", ""]);
+    expect(argv[argv.indexOf("--model") + 1]).toBe("claude-sonnet-5");
+    expect(argv).toEqual(expect.arrayContaining(["--strict-mcp-config", "--setting-sources", "--no-session-persistence"]));
+  });
+  it.each([["1.0.122", "0"], ["2.1.296", "1"]])("hides side questions on %s with user config flag %s", async (version, inherit) => {
+    await create(undefined, { FAKE_CLAUDE_VERSION: version, OMB_CLAUDE_INHERIT_USER_CONFIG: inherit });
+    await instance.snapshot();
+    expect(instance.isolatedText).toBeUndefined();
+  });
   it("runs helper calls tool-free and isolated, in an empty folder it then removes", async () => {
     await create(undefined, { FAKE_CLAUDE_VERSION: "2.1.296" });
     const dump = join(scratch, "isolated-helper.json");

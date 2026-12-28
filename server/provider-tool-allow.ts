@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 
 import { isOutboundTool } from "../shared/outbound.ts";
+import { asksAPerson } from "./auto-approve.ts";
 
 /** The app's own bridges: their launch carries a token for one turn, so a grant names the bridge instead. */
 const BUILTIN_SERVERS: ReadonlySet<string> = new Set(["composio", "own_apps", "agents", "browser", "data", "device", "email", "dweb"]);
@@ -36,7 +37,7 @@ export function providerToolAllowKey(
   serverConfig: unknown,
 ): string | null {
   const parsed = providerMcpTool(name);
-  if (!parsed || !providerInstanceId || serverConfig === undefined || isOutboundTool(name)) return null;
+  if (!parsed || !providerInstanceId || serverConfig === undefined || asksAPerson(name) || isOutboundTool(name)) return null;
   if (CONTROLS_A_DEVICE.has(parsed.server) || CONTROL_TOOLS.has(`${parsed.server}:${parsed.tool}`)) return null;
   const fingerprint = createHash("sha256").update(JSON.stringify(serverConfig)).digest("hex").slice(0, 16);
   return `provider-tool:${providerInstanceId}:${parsed.server}:${parsed.tool}:${fingerprint}`;

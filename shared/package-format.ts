@@ -11,7 +11,7 @@ import { BOT_PROFILE_LIMITS, fitsOnOneLine } from "./bot-profile.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { normalizeCronSchedule } from "./routine-schedule.ts";
 import { MAUS_COLOR_NAMES } from "./wire.ts";
-import { isSkillName, parseSkillMd, scanSkillText, SKILL_FILE_MAX_BYTES } from "./skill-md.ts";
+import { isSkillName, parseSkillMd, scanSkillText, SKILL_HEADER, SKILL_FILE_MAX_BYTES } from "./skill-md.ts";
 
 export const PACKAGE_FORMAT = "openmaus.package";
 /** The newest version this module reads and writes. */
@@ -82,7 +82,7 @@ const skillInstructions = z
   .min(1, { message: "is required" })
   .max(SKILL_FILE_MAX_BYTES, { message: "is too long" })
   .refine((value) => utf8Bytes(value) <= SKILL_FILE_MAX_BYTES, { message: "is too large" })
-  .refine((value) => /^---\r?\n/.test(value), { message: "must start with SKILL.md frontmatter" });
+  .refine((value) => SKILL_HEADER.test(value), { message: "must start with SKILL.md frontmatter" });
 const portableSkillSchema = z.object({
   name: skillName,
   description: requiredText(1_024),

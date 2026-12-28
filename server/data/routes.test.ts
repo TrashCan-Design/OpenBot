@@ -12,6 +12,7 @@ import { createDataRoutes, dataErrorStatus, type DataRouteDeps } from "./routes.
 import { createDataEngine } from "./engine.ts";
 import { DataSheetRegistry } from "./sheet.ts";
 import { DataFailure } from "./types.ts";
+import { validateVegaLite } from "./vega-lite-validator.ts";
 
 const servers: Server[] = [];
 const dirs: string[] = [];
@@ -197,6 +198,25 @@ describe("the Data routes", () => {
       expect(frames.length - before).toBe(1);
     }
     expect((await call("POST", "/api/bots/bot-1/data/run", { sql: "SELECT 1", live: true })).status).toBe(400);
+  });
+
+  it("edits a stored chart without reusing embed options and rejects them on new input", async () => {
+    const { call, sheets } = await serve({ validateVegaLite });
+    const sheet = sheets.for("bot-1");
+    const usermeta = { author: "Cedar", embedOptions: { ast: false } };
+    const vegaLite = { usermeta: { ...usermeta, nested: { usermeta } }, layer: [{ mark: "point" }] };
+    const saved = await sheet.addCard({
+      kind: "chart", title: "Legacy", sql: "SELECT 1", by: "bot", vegaLite, result: "c_1", status: "ready",
+    });
+    const edit = { cardId: saved.id, sql: "SELECT 2", live: true };
+    const edited = await call("POST", "/api/bots/bot-1/data/run", edit);
+    expect(edited.status).toBe(200);
+    expect(edited.body.card.vegaLite.usermeta).toEqual({ author: "Cedar", nested: { usermeta: { author: "Cedar" } } });
+    expect(saved.vegaLite?.usermeta).toHaveProperty("embedOptions");
+    const ready = sheet.card(saved.id);
+    const refused = await call("POST", "/api/bots/bot-1/data/run", { ...edit, vegaLite });
+    expect(refused.body.error).toMatchObject({ code: "spec_invalid" });
+    expect(sheet.card(saved.id)).toBe(ready);
   });
 
   it("cancels superseded native queries and disconnected edits while preserving the last committed result", async () => {

@@ -155,8 +155,9 @@ export function createPersonFirst(deps: PersonFirstDeps) {
           }
           const watch = watches.get(threadId);
           if (event.itemType !== "tool" || !watch) return;
-          if (event.itemId) watch.tools.delete(event.itemId);
+          if (!event.itemId || !watch.tools.delete(event.itemId)) return;
           watch.read = true;
+          watch.waits = watch.waits.map((wait) => wait.requeue ? {} : wait);
           check(threadId);
           return;
         }

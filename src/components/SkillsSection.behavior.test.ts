@@ -110,8 +110,7 @@ describe("Skills library review and assignment controls", () => {
   });
 
   it("requires the same source review before enabling a per-bot library skill", async () => {
-    // Hook call order: useManagedSkills owns 0-8 and the assignment guard ref (9); the section owns 10-13.
-    fixture.values = [[{ ...skill(), origin: "library" }], ["order-audit"], [], "", [], false, "", "", null, { current: false }, null, "", false, ""];
+    fixture.values = [[{ ...skill(), origin: "library" }], ["order-audit"], [], "", [], false, "", "", null, { current: false }, undefined, null, "", false, ""];
     fixture.request.mockImplementation(async (_url, options) => options?.method ? {} : { text: source });
     named(render(true), "Enable order-audit").props.onClick!();
     await flush();
@@ -124,9 +123,25 @@ describe("Skills library review and assignment controls", () => {
     expect(fixture.request).toHaveBeenCalledWith("/api/skills-library/order-audit", expect.objectContaining({ method: "PATCH", body: '{"enabled":true}' }));
   });
 
+  it("binds enablement to a fresh review of a recovered private skill", async () => {
+    fixture.values = [[{ ...skill(), origin: "private", source: "local-recovery" }], [], [], "", [], false, "", "", null, { current: false }, undefined, null, "", false, ""];
+    fixture.request.mockImplementation(async (_url, options) => options?.method ? {} : { text: source, recoveryToken: "review" });
+    named(render(true), "Enable order-audit").props.onClick!();
+    await flush();
+    expect(fixture.request).toHaveBeenCalledWith("/api/bots/bot/skills/order-audit?reviewRecovered=1");
+    const review = render(true).find((node) => typeof node.type === "function" && node.type.name === "SkillReviewDialog")!;
+    expect(review.props.text).toBe(source);
+    expect(fixture.request).toHaveBeenCalledTimes(1);
+    (review.props.onEnable as () => void)();
+    await flush();
+    expect(fixture.request).toHaveBeenCalledWith("/api/bots/bot/skills/order-audit", expect.objectContaining({
+      method: "PATCH", body: JSON.stringify({ enabled: true, recoveryToken: "review" }),
+    }));
+  });
+
   it("shows a skill from this computer with this bot's switch, and no way to delete the one copy every bot shares", async () => {
     const imported = { name: "pdf", description: "Works with PDFs", enabled: true, source: "~/.claude/skills/pdf", warnings: [], origin: "imported" };
-    fixture.values = [[imported], [], [], "", [], false, "", "", null, { current: false }, null, "", false, ""];
+    fixture.values = [[imported], [], [], "", [], false, "", "", null, { current: false }, undefined, null, "", false, ""];
     fixture.request.mockImplementation(async (_url, options) => options?.method ? {} : { text: source });
     const tree = render(true);
     expect(tree.find((node) => node.props["aria-label"] === "Remove pdf")).toBeUndefined();

@@ -59,12 +59,12 @@ export function DefaultResponderSelect({ group, members }: { group: Group; membe
   );
 }
 
-function memberMauses(group: Group, members: Bot[]) {
+function memberMauses(group: Group, members: Bot[], groups: Group[]) {
   const contextWarnings = roomContextWarnings(group, members);
   const speakersElsewhere = new Set(roomSpeakerIds(group).filter((id) => id !== group.busyBotId));
   return members.map((b) => {
     const busy = group.busyBotId === b.id;
-    const queueTitle = busy ? undefined : roomMemberQueueTitle(group, members, b);
+    const queueTitle = busy ? undefined : roomMemberQueueTitle(group, members, b, groups);
     const contextWarning = contextWarnings.find((warning) => warning.bot.id === b.id);
     const busyElsewhere = !busy && speakersElsewhere.has(b.id);
     const held = !group.dm && Boolean(group.holds?.[b.id]);
@@ -146,7 +146,8 @@ export function RoomHeader({
   membersTriggerRef: RefObject<HTMLButtonElement | null>;
 }) {
   const { dragProps: headerDragProps, noDragStyle: headerNoDragStyle } = useCaptionChrome();
-  const faces = memberMauses(group, members);
+  const { state } = useStore();
+  const faces = memberMauses(group, members, state.groups);
   const membersLabel = members.length === 1
     ? t("room.members.ariaOne")
     : t("room.members.ariaMany", { count: members.length });

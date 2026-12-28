@@ -1,11 +1,11 @@
 // Mid-turn sends wait here off the transcript (else they become the active leaf mid-turn) and survive Stop: stop-then-steer is the feature.
 
 import { newId } from "./contracts.ts";
-import { chatFollowups, saveChatFollowup, settleChatFollowups, transitionHeldFollowups } from "./message-db.ts";
+import { chatFollowups, reorderPendingBotFollowups, saveChatFollowup, settleChatFollowups, transitionHeldFollowups, type FollowupPayload } from "./message-db.ts";
 import { drainCoalesceHead } from "./admission.ts";
 import { spokenLineFields } from "./live-call-record.ts";
 import { workOriginSchema, type WorkOrigin } from "./peer-provenance.ts";
-import type { ResolvedSender, SteerQueueReason } from "../shared/wire.ts";
+import type { BotQueuedMessages, ResolvedSender, SteerQueueReason } from "../shared/wire.ts";
 import type { BotRecord, Message } from "./store.ts";
 import type { UsageTrigger } from "./usage-ledger.ts";
 
@@ -60,7 +60,11 @@ const steering = new Map<string, HeldSteerQueue>();
 
 export function trackSteeredDelivery(held: HeldSteerQueue): () => void {
   steering.set(held.threadId, held);
-  return () => steering.delete(held.threadId);
+  return () => {
+    if (steering.get(held.threadId) !== held) return;
+    steering.delete(held.threadId);
+    if (hasQueuedSteeredMessages(held.botId, held.threadId)) changed();
+  };
 }
 
 export function restoreSteeredMessages(): void {
@@ -92,12 +96,12 @@ const changed = () => {
 };
 
 /** Public pending chips only: never expose provider prompts or reply context. */
-export function queuedSteerSnapshot(ownsThread: (botId: string, threadId: string) => boolean):
-  Record<string, Array<{ queueId: string; text: string; reason?: SteerQueueReason }>> {
+export function queuedSteerSnapshot(ownsThread: (botId: string, threadId: string) => boolean): BotQueuedMessages {
   return Object.fromEntries([...queues]
     .filter(([threadId, entry]) => ownsThread(entry.botId, threadId))
     .map(([threadId, entry]) => [threadId, entry.items.filter((item) => !item.rowId).map((item) => ({
       queueId: item.messageId, text: item.text, ...(item.reason ? { reason: item.reason } : {}),
+      ...(steering.has(threadId) ? { steering: true as const } : {}),
     }))]));
 }
 
@@ -206,41 +210,48 @@ export function drainSteeredMessages(
     if (rest.length > 0) queues.set(threadId, { botId: entry.botId, items: rest });
     else queues.delete(threadId);
     changed();
-    const appended: Message[] = [];
-    for (const item of group) {
-      const recorded = item.rowId ? store.messagesFor?.(threadId).find((message) => message.id === item.rowId) : undefined;
-      appended.push(
-        recorded ?? store.appendMessage(threadId, {
-          role: "user",
-          kind: "text",
-          text: item.text,
-          replyToId: item.replyToId,
-          sendId: item.sendId,
-          ...(item.dataContext ? { dataContext: item.dataContext } : {}),
-          queueId: item.messageId,
-          peerAsk: item.peerAsk,
-          sender: item.sender,
-          ...spokenLineFields(item.via, item.callId),
-          ...(item.fromApp ? { fromApp: item.fromApp } : {}),
-          ...(item.relay ? { relay: item.relay } : {}),
-          ...(item.reaction ? { reaction: item.reaction } : {}),
-        }),
+    let running: void | Promise<void>;
+    try {
+      const appended: Message[] = [];
+      for (const item of group) {
+        const recorded = item.rowId ? store.messagesFor?.(threadId).find((message) => message.id === item.rowId) : undefined;
+        appended.push(
+          recorded ?? store.appendMessage(threadId, {
+            role: "user",
+            kind: "text",
+            text: item.text,
+            replyToId: item.replyToId,
+            sendId: item.sendId,
+            ...(item.dataContext ? { dataContext: item.dataContext } : {}),
+            queueId: item.messageId,
+            peerAsk: item.peerAsk,
+            sender: item.sender,
+            ...spokenLineFields(item.via, item.callId),
+            ...(item.fromApp ? { fromApp: item.fromApp } : {}),
+            ...(item.relay ? { relay: item.relay } : {}),
+            ...(item.reaction ? { reaction: item.reaction } : {}),
+          }),
+        );
+      }
+      const last = appended.at(-1);
+      if (!last) continue;
+      // A blank line keeps each message its own Markdown block; otherwise a trailing attachment tag merges into the next and stops being an image.
+      const prompt = group.map((item) => item.prompt).join("\n\n");
+      running = run(
+        entry.botId,
+        threadId,
+        prompt,
+        last,
+        appended.map((message) => message.id),
+        // One unattended line makes the turn unattended: a person's words in the group cannot re-attend a bot's own.
+        group.some((item) => item.unattended === true),
+        { trigger: group[0].trigger, sender: group[0].sender, peerAsk: group[0].peerAsk, origin: group[0].origin },
       );
+    } catch (error) {
+      try { settleChatFollowups(ids, "interrupted"); }
+      catch (cleanupError) { console.warn("steer-queue: could not settle durable follow-up", cleanupError); }
+      throw error;
     }
-    const last = appended.at(-1);
-    if (!last) continue;
-    // A blank line keeps each message its own Markdown block; otherwise a trailing attachment tag merges into the next and stops being an image.
-    const prompt = group.map((item) => item.prompt).join("\n\n");
-    const running = run(
-      entry.botId,
-      threadId,
-      prompt,
-      last,
-      appended.map((message) => message.id),
-      // One unattended line makes the turn unattended: a person's words in the group cannot re-attend a bot's own.
-      group.some((item) => item.unattended === true),
-      { trigger: group[0].trigger, sender: group[0].sender, peerAsk: group[0].peerAsk, origin: group[0].origin },
-    );
     void Promise.resolve(running).then(
       () => settleChatFollowups(ids, null),
       () => settleChatFollowups(ids, "interrupted"),
@@ -250,6 +261,11 @@ export function drainSteeredMessages(
 
 /** Who sent it, provenance included: a bot's own work never merges with a person's texts, nor a spoken line with a typed one. */
 function coalesceIdentity(item: QueueEntry["items"][number]): string {
+  const source = senderIdentity(item);
+  return item.fromApp ? JSON.stringify(["app", item.fromApp.messageId, source]) : source;
+}
+
+function senderIdentity(item: QueueEntry["items"][number]): string {
   if (item.peerAsk?.incident) return "incident";
   if (item.peerAsk) return `peer:${item.peerAsk.botId}:${item.unattended === true ? "unattended" : "attended"}:${JSON.stringify(item.origin ?? null)}`;
   if (item.unattended === true) return "unattended";
@@ -267,6 +283,47 @@ export function queuedSteeredMessage(
   const item = (held?.botId === botId ? held.items.find(candidate => candidate.sendId === sendId) : undefined)
     ?? (entry?.botId === botId ? entry.items.find(candidate => candidate.sendId === sendId) : undefined);
   return item ? { id: item.messageId, text: item.text, replyToId: item.replyToId, ...(item.reason ? { reason: item.reason } : {}) } : null;
+}
+
+type PendingItem = FollowupPayload & { messageId: string; relay?: Message["relay"]; reaction?: string };
+
+function movable(item: PendingItem, person: string | null): boolean {
+  if (!item.sendId || item.fromApp || item.rowId || item.peerAsk || item.unattended || item.origin ||
+      item.via || item.callId || item.relay || item.reaction) return false;
+  return person === null ? !item.sender && item.trigger?.kind === "owner"
+    : item.sender?.id === person && item.trigger?.kind === "user";
+}
+
+export function movableSteerPairs(botId: string, threadId: string, person: string | null): [string, string][] {
+  const entry = queues.get(threadId);
+  if (steering.has(threadId) || entry?.botId !== botId) return [];
+  const pairs: [string, string][] = [];
+  for (let i = 1; i < entry.items.length; i++) {
+    const first = entry.items[i - 1], second = entry.items[i];
+    if (movable(first, person) && movable(second, person)) pairs.push([first.messageId, second.messageId]);
+  }
+  return pairs;
+}
+
+export function moveSteeredMessage(botId: string, threadId: string, person: string | null, expected: string[], index: number): boolean {
+  const entry = queues.get(threadId);
+  if (steering.has(threadId) || entry?.botId !== botId) return false;
+  const visible = entry.items.filter(item => !item.rowId);
+  if (visible.length !== expected.length || visible.some((item, i) => item.messageId !== expected[i])) return false;
+  const at = entry.items.findIndex(item => item.messageId === expected[index]);
+  const canSwap = (items: PendingItem[]) => at >= 0 && items[at + 1]?.messageId === expected[index + 1]
+    && movable(items[at], person) && movable(items[at + 1], person);
+  if (!canSwap(entry.items)) return false;
+  const items = entry.items.slice();
+  [items[at], items[at + 1]] = [items[at + 1], items[at]];
+  const written = reorderPendingBotFollowups(botId, threadId, stored => {
+    if (stored.length !== entry.items.length || stored.some((item, i) => item.messageId !== entry.items[i].messageId)) return null;
+    return canSwap(stored) ? items.map(item => item.messageId) : null;
+  });
+  if (!written) return false;
+  queues.set(threadId, { botId, items });
+  changed();
+  return true;
 }
 
 export function cancelSteeredMessage(botId: string, messageId: string, expectedThreadId?: string): boolean {
@@ -287,6 +344,11 @@ export function cancelSteeredMessage(botId: string, messageId: string, expectedT
 export function holdSteeredQueue(botId: string, threadId: string, queueId: string): HeldSteerQueue | null {
   const entry = queues.get(threadId);
   if (steering.has(threadId) || !entry || entry.botId !== botId || !entry.items.some((item) => item.messageId === queueId)) return null;
+  const card = entry.items.find(item => item.fromApp);
+  if (card) {
+    const source = coalesceIdentity(card);
+    if (entry.items.some(item => coalesceIdentity(item) !== source)) return null;
+  }
   transitionHeldFollowups(entry.items.map(item => item.messageId), "dispatching");
   queues.delete(threadId);
   changed();

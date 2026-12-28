@@ -1,6 +1,6 @@
 import { offersSkillCommand } from "../../shared/skill-command";
 
-export type ComposerSlashCommandId = "goal" | "learn" | "setup";
+export type ComposerSlashCommandId = "goal" | "learn" | "setup" | "compact" | "context";
 
 export type ComposerSlashCommand =
   | { kind: "command"; id: ComposerSlashCommandId; label: `/${ComposerSlashCommandId}`; description: string }
@@ -49,4 +49,16 @@ export function replaceComposerSlashTrigger(
 ): { text: string; caret: number } {
   const next = `${text.slice(0, trigger.start)}${replacement}${text.slice(trigger.end)}`;
   return { text: next, caret: trigger.start + replacement.length };
+}
+
+
+export function contextCommands(skills: readonly SlashSkill[], detail: string | null, compact: string | null): ComposerSlashCommand[] {
+  const actions: ComposerSlashCommand[] = [];
+  if (detail && !skills.some(skill => skill.name === "context")) {
+    actions.push({ kind: "command", id: "context", label: "/context", description: detail });
+  }
+  if (compact && !skills.some(skill => skill.name === "compact")) {
+    actions.push({ kind: "command", id: "compact", label: "/compact", description: compact });
+  }
+  return actions;
 }

@@ -8,7 +8,8 @@ export function rememberConsumedQueueId(
   consumed: AppState["consumedQueueIds"],
   queueId: string,
 ): AppState["consumedQueueIds"] {
-  const next = { ...consumed, [queueId]: true as const };
+  const { [queueId]: _older, ...previous } = consumed;
+  const next = { ...previous, [queueId]: true as const };
   const overflow = Object.keys(next).length - MAX_CONSUMED_QUEUE_IDS;
   if (overflow > 0) {
     for (const id of Object.keys(next).slice(0, overflow)) delete next[id];
@@ -58,9 +59,17 @@ export function replaceBotQueues(state: AppState, queues: AppState["pendingQueue
   const pendingQueued = { ...queues };
   let consumedQueueIds = state.consumedQueueIds;
   for (const [threadId, entries] of Object.entries(state.pendingQueued)) {
-    if (groupThreads.has(threadId)) pendingQueued[threadId] = entries;
-    else for (const entry of entries) {
+    if (groupThreads.has(threadId)) {
+      pendingQueued[threadId] = entries;
+      continue;
+    }
+    for (const entry of entries) {
       if (!liveIds.has(entry.queueId)) consumedQueueIds = rememberConsumedQueueId(consumedQueueIds, entry.queueId);
+    }
+    const incoming = queues[threadId];
+    if (incoming && entries.some(entry => entry.held)) {
+      const held = new Set(entries.filter(entry => entry.held).map(entry => entry.queueId));
+      pendingQueued[threadId] = incoming.map(entry => held.has(entry.queueId) ? { ...entry, held: true } : entry);
     }
   }
   return { ...state, pendingQueued, consumedQueueIds };

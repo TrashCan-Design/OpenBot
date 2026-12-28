@@ -9,6 +9,7 @@ export const HEADLESS_USAGE = `Drive a running workspace (scripts, CI, other age
   openbot messages BOT              the latest messages of a conversation
   openbot interrupt BOT [--tree]    press Stop (--tree: and every teammate on its job)
   openbot export BOT --out DIR      write a job's transcripts, files and screens to DIR
+  openbot events --conversation --thread ID --token-file FILE   follow one chat read-only
   openbot events [--job THREAD]     the server's live events as JSON lines
   openbot team apply FILE           make the workspace match a team file (team export writes one)
   openbot engine set claude --key-env ANTHROPIC_API_KEY   give it an engine without a screen

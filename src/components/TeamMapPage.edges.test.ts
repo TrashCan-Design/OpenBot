@@ -56,6 +56,26 @@ describe("a team map hand-off", () => {
 });
 
 
+it("lists only visible department chiefs and the departments on the current map", () => {
+  fixture.bots = [
+    bot("Ada", { section: "Support", chiefOfStaff: true, managedSections: [" Legal ", "Legal", "Hidden"] }),
+    bot("Jun", { section: "Legal" }),
+    bot("Kai", { chiefOfStaff: true, reportsTo: "owner@example.test" }),
+    bot("Noah", { chiefOfStaff: true, yourAccess: "none" }),
+    bot("Sam", { chiefOfStaff: true, section: "Hidden", hidden: true }),
+  ];
+  const container = document.createElement("div");
+  container.innerHTML = renderToStaticMarkup(createElement(TeamMapPage));
+  const list = container.querySelector("[data-department-chiefs]")!;
+  expect(list.querySelector("summary")?.textContent).toBe("Department chiefs · 1");
+  expect(list.querySelector("dt")?.textContent).toBe("Ada");
+  expect(list.querySelector("dd")?.textContent).toBe("Support · Legal");
+  expect(list.textContent).not.toMatch(/Sam|Kai|Hidden|owner|Noah/);
+  fixture.bots = fixture.bots.filter((item) => item.id !== "Jun");
+  container.innerHTML = renderToStaticMarkup(createElement(TeamMapPage));
+  expect(container.querySelector("[data-department-chiefs] dd")?.textContent).toBe("Support");
+});
+
 it("keeps the bot canvas and VM settings without managed-cloud controls or inventory polling", async () => {
   fixture.api.mockClear();
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { headers: { "content-type": "application/json" } })));

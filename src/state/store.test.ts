@@ -2997,6 +2997,7 @@ describe("restoring the open conversation", () => {
       expect(seen.notice).toEqual({ kind: "steer-images", botName: null });
 
       flushSync(() => dispatch({ type: "notice", notice: null }));
+      flushSync(() => dispatch({ type: "pendingQueued", threadId: "room-thread", queueId: "q-room", text: "Picture" }));
       flushSync(() => dispatch({ type: "steerGroupQueued", groupId: "room-1", queueId: "q-room", onSettled: settled }));
       await settle();
       expect(settled).toHaveBeenCalledTimes(3);

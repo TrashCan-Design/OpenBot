@@ -84,7 +84,7 @@ const VERBS: Record<string, { options: ParseArgsOptionsConfig; positionals: numb
     positionals: 1,
   },
   events: {
-    options: { thread: { type: "string", multiple: true }, job: { type: "string" }, "until-settled": { type: "boolean" },
+    options: { conversation: { type: "boolean" }, thread: { type: "string", multiple: true }, job: { type: "string" }, "until-settled": { type: "boolean" },
       kind: { type: "string" }, since: { type: "string" }, screens: { type: "boolean" },
       // the output is always JSON lines; --jsonl says so and changes nothing
       jsonl: { type: "boolean" } },

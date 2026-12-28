@@ -11,6 +11,7 @@ import { LiveCallHost } from "@/components/LiveCallHost";
 import { ThreadRefsProvider } from "@/components/ThreadRefs";
 import { initAnalytics } from "@/lib/analytics";
 import { closeAllNativeDesktopViewers, nativeDesktopViewerStateClosed } from "@/lib/remote-desktop";
+import { ChatNavigation } from "@/components/ChatNavigation";
 import { Sidebar } from "@/components/Sidebar";
 import { ChatView } from "@/components/ChatView";
 import { GroupView } from "@/components/GroupView";
@@ -400,7 +401,7 @@ function Application() {
     <DesktopCapabilitiesProvider>
       <StoreProvider>
         <ThreadRefsProvider>
-          <Shell viewer={viewer} />
+          <ChatNavigation><Shell viewer={viewer} /></ChatNavigation>
         </ThreadRefsProvider>
         <WelcomeGate viewer={viewer} />
         <OpenBotWelcome viewer={viewer} />

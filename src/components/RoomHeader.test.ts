@@ -74,6 +74,21 @@ beforeEach(() => {
 afterEach(() => closeRoomPanel());
 
 describe("the room header in Simple mode", () => {
+  it("uses the same visible location in the queue and member title and drops it after visibility changes", () => {
+    const other = room({ id: "other", name: "Other work", threadId: "other-thread", busyBotId: "bot-1" });
+    const group = room({ queue: [{ botId: "bot-1", threadId: "desk-thread", state: "queued", position: 1, of: 1 }] });
+    const working = bots.map((bot) => ({ ...bot, busy: bot.id === "bot-1" }));
+    fixture.state = { bots: working, groups: [group, other] };
+    const markup = view(group);
+    const expected = "Vendor Bench: Queued · busy in Other work (1 of 1)";
+    expect(header(markup)).toContain('title="' + expected + '"');
+    expect(markup).toContain(">" + expected + "</li>");
+    fixture.state.groups = [group];
+    const lost = view(group);
+    expect(lost).not.toContain("Other work");
+    expect(lost).toContain("Vendor Bench: Queued · busy elsewhere (1 of 1)");
+  });
+
   it("shows only the room's name and up to three faces with +N", () => {
     const markup = view(room());
     const head = header(markup);

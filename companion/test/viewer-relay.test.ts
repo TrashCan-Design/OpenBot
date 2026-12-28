@@ -435,6 +435,29 @@ describe("VPS companion viewer relay", () => {
     }
   });
 
+  it.each([
+    [65537, 0, false], [65535, 2, false], [65536, 0, true], [65535, 1, true],
+  ] as const)("bounds upgrade bytes across head %i and subsequent %i bytes", async (head, extra, allowed) => {
+    let release!: (value: boolean) => void;
+    const pending = new Promise<boolean>(resolve => { release = resolve; });
+    const vm = await localVmViewer(() => pending, { held: true });
+    const stream = new Duplex({ read() {}, write(_chunk, _encoding, done) { done(); } });
+    const request = { url: vm.path, method: "GET", headers: { upgrade: "websocket", "sec-websocket-key": "dGVzdA==", "sec-websocket-version": "13" } };
+    try {
+      vm.relay.handleUpgrade(request as unknown as IncomingMessage, stream, Buffer.alloc(head), { id: "device-1", cloudDesktopAccess: true });
+      if (extra) stream.push(Buffer.alloc(extra));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(stream.destroyed).toBe(!allowed);
+      if (!allowed) expect(stream.listenerCount("data")).toBe(0);
+      release(true);
+      if (allowed) await vi.waitFor(() => expect(vm.upgrades).toHaveLength(1));
+      else {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(vm.upgrades).toHaveLength(0);
+      }
+    } finally { stream.destroy(); release(false); await vm.relay.closeAll(); }
+  });
+
   it("never reaches the desktop for a relayed phone stream that ended while its lease check was on its way", async () => {
     const answers: Array<(owned: boolean) => void> = [];
     const vm = await localVmViewer(() => new Promise((resolve) => answers.push(resolve)));

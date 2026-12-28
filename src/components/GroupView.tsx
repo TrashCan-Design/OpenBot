@@ -96,6 +96,7 @@ import { RoomQueueList, RoutedByLine } from "./RoomQueueList";
 import { JumpToLatestButton } from "./JumpToLatestButton";
 import { HandoffChip } from "./HandoffReply"; import { TeammateChip } from "./TeammateChip"; import { useTeammates } from "@/state/team-people";
 import { RoomWorkingFolder } from "./RoomWorkingFolder";
+import { RoomPlan } from "./ConversationDocuments";
 import { RoomBulletin } from "./RoomBulletin";
 import { RoomHeader } from "./RoomHeader";
 import { useChatFindRequests } from "@/lib/chat-find";
@@ -185,6 +186,7 @@ function RoomTextMessage({
     tts: state.config?.tts,
     localVoice: localSystemVoiceActive(),
     canSpeak: true,
+    reply: !user && m.kind === "text" && speakerBot && !roomThreadWorking(group, group.threadId) ? { author: speakerBot.name, at: m.at } : undefined,
     viewRaw,
     onToggleRaw: () => setViewRaw((raw) => !raw),
     pin,
@@ -1049,7 +1051,10 @@ export function GroupView({ group }: { group: Group }) {
 
       {!setupPending && !group.dm && <RoomHoldsBanner group={group} members={members} />}
 
-      {!setupPending && !simpleHeader && <RoomBulletin group={group} remoteClient={remoteClient} />}
+      {!setupPending && <div className="flex items-center pr-4">
+        {!simpleHeader && <div className="min-w-0 flex-1"><RoomBulletin group={group} remoteClient={remoteClient} /></div>}
+        <RoomPlan key={group.threadId} group={group} />
+      </div>}
 
       {!setupPending && folderOpen && !group.dm && (
         <div className="w-full px-5">
@@ -1201,16 +1206,10 @@ export function GroupView({ group }: { group: Group }) {
       )}
 
       <div ref={composerDockRef} className="absolute inset-x-0 bottom-0 z-[2] chat-column-dock">
-      <RoomComposer
-        key={group.threadId}
-        group={group}
-        members={members}
-        locked={setupPending}
-        replyTo={replyTo}
-        onClearReply={clearReply}
-        onConsumeReply={consumeReply}
-        onRestoreReply={restoreReply}
-      />
+      {group.tasks?.some(task => task.threadId === group.threadId && task.closedAt !== undefined)
+        ? <p role="status" className="bg-panel p-3 text-center text-sm text-ink-secondary">{t("room.thread.closed")}</p>
+        : <RoomComposer key={group.threadId} group={group} members={members} locked={setupPending} replyTo={replyTo}
+            onClearReply={clearReply} onConsumeReply={consumeReply} onRestoreReply={restoreReply} />}
       <CitationSelectionToolbar
         key={`${group.id}:${group.threadId}`}
         viewportRef={scrollRef}

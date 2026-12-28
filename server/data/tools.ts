@@ -18,6 +18,7 @@ import {
   type OmbChartSpec,
 } from "../../shared/data-surface.ts";
 import { compileToolSchema, schemaProblems } from "../mcp-schema-validator.ts";
+import { materialiseQuery, newCardResult } from "./card-results.ts";
 import type { DataSheetStore } from "./sheet.ts";
 import { DataFailure, type BotDatabase, type ChartCompiler, type ChartRenderer, type DataConnection, type DataExtension, type RunOptions, type RunResult, type VegaLiteValidator } from "./types.ts";
 
@@ -579,7 +580,7 @@ export async function loadData(ctx: DataContext, input: LoadInput): Promise<Load
     }
     const attach = plan.attach!;
     // Attached read-only and always detached: the connection string never persists.
-    const alias = `omb_src_${Date.now().toString(36)}`;
+    const alias = `omb_src_${randomUUID().replaceAll("-", "")}`;
     await ctx.database.run(`ATTACH ${quoteLiteral(attach.connection)} AS ${quoteIdent(alias)} (TYPE ${attach.type}, READ_ONLY)`, runOptions(ctx, { extensions: [attach.type] }));
     try {
       let chosen: Array<{ schema: string; table: string }>;
@@ -685,7 +686,10 @@ export async function runSql(ctx: DataContext, input: SqlInput): Promise<SqlOutp
     return { table: null, columns: result.columns, rowCount: result.rowCount, rows: bounded.rows, truncated: bounded.truncated || result.truncated, elapsedMs: Date.now() - started };
   }
   const name = input.name ? tableNameFrom(input.name) : ctx.sheet.nextResultName();
-  const materialised = await ctx.database.materialise(input.sql, name, runOptions(ctx));
+  if (input.name && ctx.sheet.cards().some((card) => card.result === name || (!card.result && card.status === "running" && card.id === name))) {
+    throw fail("invalid_input", `Result name "${name}" belongs to a saved card.`, { hint: "Choose another result name, or update the card with data_show and its id." });
+  }
+  const materialised = await materialiseQuery(ctx.database, input.sql, name, runOptions(ctx));
   const page = await ctx.database.run(`SELECT * FROM ${materialised.table} LIMIT ${limit + 1}`, runOptions(ctx, { maxRows: limit + 1 }));
   const bounded = boundRows(page.rows, limit, DATA_LIMITS.sqlBytesMax);
   return {
@@ -737,6 +741,7 @@ export async function showCard(context: DataContext, input: ShowInput, onCardRea
   if (input.id && !card) throw fail("card_not_found", `No card ${input.id} on the sheet.`);
   const kind = input.kind ?? card?.kind;
   const chart = input.chart ?? (kind === "chart" && !input.vegaLite ? card?.chart : undefined);
+  const specSource = input.vegaLite === undefined ? "stored" : "input";
   const vegaLite = input.vegaLite ?? (kind === "chart" && !chart ? card?.vegaLite : undefined);
   input = { ...input, chart, vegaLite, live: input.live || Boolean(card?.result && ctx.by === "bot") };
   if (input.live && card?.status === "running" && !card.result) throw fail("invalid_input", "Wait for this card's first result before editing its SQL.");
@@ -784,7 +789,9 @@ export async function showCard(context: DataContext, input: ShowInput, onCardRea
     }
     assertCurrent();
     // A query never overwrites the displayed table before its validation and ownership checks finish.
-    resultName = input.id ? `${card.id}_${randomUUID().replaceAll("-", "")}` : card.id;
+    const target = input.id ? `${card.id}_${randomUUID().replaceAll("-", "")}` : await newCardResult(ctx.database, card.id);
+    assertCurrent();
+    resultName = target;
     let patch: Partial<DataCard>;
     if (kind === "table") {
       const limit = Math.min(Math.max(1, Math.trunc(input.limit ?? DATA_LIMITS.showTableRowsMax)), DATA_LIMITS.showTableRowsMax);
@@ -805,7 +812,7 @@ export async function showCard(context: DataContext, input: ShowInput, onCardRea
       const reduction: DataReduction = { ...compiled.reduction, method, inputRows, outputRows: materialised.rowCount };
       patch = { result: resultName, columns: materialised.columns, rowCount: materialised.rowCount, truncated: false, chart: input.chart, vegaLite: compiled.vegaLite, reduction };
     } else {
-      const vegaLite = await ctx.validateVegaLite(input.vegaLite);
+      const vegaLite = await ctx.validateVegaLite(input.vegaLite, specSource);
       const limit = Math.min(Math.max(1, Math.trunc(input.limit ?? DATA_LIMITS.chartMaxMarks)), DATA_LIMITS.chartMaxMarks);
       const materialised = await ctx.database.materialise(`SELECT * FROM ${from} LIMIT ${limit + 1}`, resultName, runOptions(ctx));
       if (materialised.rowCount > limit) {

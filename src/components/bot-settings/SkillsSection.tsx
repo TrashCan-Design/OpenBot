@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { useStore, type Bot } from "@/state/store";
 import { useBotEditor } from "./BotEditorContext";
+import { SkillRecovery } from "./SkillRecovery";
 import { skillAuthoringEnabled, skillsLibraryEnabled } from "@/lib/feature-flags";
 import { Switch } from "../SettingsPrimitives";
 import { inputCls } from "./field";
@@ -43,8 +44,9 @@ export function useManagedSkills(bot: Bot) {
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState("");
   const [error, setError] = useState("");
-  const [reviewing, setReviewing] = useState<{ skill: ManagedSkill; text: string } | null>(null);
+  const [reviewing, setReviewing] = useState<{ skill: ManagedSkill; text: string; recoveryToken?: string } | null>(null);
   const assignmentBusy = useRef(false);
+  const [recoveryFor, setRecoveryFor] = useState<string>();
 
   const refresh = async (cancelled?: () => boolean) => {
     try {
@@ -53,8 +55,10 @@ export function useManagedSkills(bot: Bot) {
         staged?: StagedSkillSummary[];
         library?: LibraryPoolSkill[];
         assignedSkills?: string[];
+        canRecover?: boolean;
       };
       if (cancelled?.()) return;
+      setRecoveryFor(result.canRecover === true ? bot.id : undefined);
       setSkills(result.skills ?? []);
       setStaged(result.staged ?? []);
       setLibraryPool(result.library ?? []);
@@ -62,7 +66,10 @@ export function useManagedSkills(bot: Bot) {
       setAddFromLibrary("");
       setError("");
     } catch (cause) {
-      if (!cancelled?.()) setError(cause instanceof Error ? cause.message : "Could not load learned skills.");
+      if (!cancelled?.()) {
+        setRecoveryFor(undefined);
+        setError(cause instanceof Error ? cause.message : "Could not load learned skills.");
+      }
     } finally {
       if (!cancelled?.()) setLoading(false);
     }
@@ -120,9 +127,11 @@ export function useManagedSkills(bot: Bot) {
       if (!skill.enabled) {
         // Security: a disabled import has not necessarily been reviewed; its integrity-checked bytes need one explicit
         // review before they reach the prompt.
-        const result = (await api(skill.origin === "library" ? `/api/skills-library/${encodeURIComponent(skill.name)}` : `/api/bots/${bot.id}/skills/${encodeURIComponent(skill.name)}`)) as { text?: string };
+        const query = skill.source === "local-recovery" ? "?reviewRecovered=1" : "";
+        const result = await api<{ text?: string; recoveryToken?: string }>(skill.origin === "library"
+          ? `/api/skills-library/${encodeURIComponent(skill.name)}` : `/api/bots/${bot.id}/skills/${encodeURIComponent(skill.name)}${query}`);
         if (!result.text) throw new Error("The skill contents are unavailable; remove and import or learn it again.");
-        setReviewing({ skill, text: result.text });
+        setReviewing({ skill, text: result.text, recoveryToken: result.recoveryToken });
         return;
       }
       await api(`/api/bots/${bot.id}/skills/${encodeURIComponent(skill.name)}`, {
@@ -145,7 +154,7 @@ export function useManagedSkills(bot: Bot) {
     try {
       await api(skill.origin === "library" ? `/api/skills-library/${encodeURIComponent(skill.name)}` : `/api/bots/${bot.id}/skills/${encodeURIComponent(skill.name)}`, {
         method: "PATCH",
-        body: JSON.stringify({ enabled: true }),
+        body: JSON.stringify({ enabled: true, recoveryToken: reviewing.recoveryToken }),
       });
       setReviewing(null);
       await refresh();
@@ -157,6 +166,7 @@ export function useManagedSkills(bot: Bot) {
   };
 
   return {
+    canRecover: recoveryFor === bot.id,
     skills, staged, loading, working, setWorking, error, setError, reviewing, setReviewing, refresh, toggle, enableReviewed,
     libraryPool, addFromLibrary, setAddFromLibrary, assignmentBusy, putAssignments, addToBot,
   };
@@ -270,7 +280,7 @@ export function SkillsSection({ bot }: { bot: Bot }) {
   const featureEnabled = skillAuthoringEnabled(state.config);
   const libraryOn = skillsLibraryEnabled(state.config);
   const {
-    skills, staged, loading, working, setWorking, error, setError, reviewing, setReviewing, refresh, toggle, enableReviewed,
+    skills, staged, loading, working, setWorking, error, setError, reviewing, setReviewing, refresh, toggle, enableReviewed, canRecover,
     libraryPool, addFromLibrary, setAddFromLibrary, assignmentBusy, putAssignments, addToBot,
   } = useManagedSkills(bot);
   const [viewing, setViewing] = useState<{ name: string; text: string } | null>(null);
@@ -510,6 +520,7 @@ export function SkillsSection({ bot }: { bot: Bot }) {
         {error && <div role="alert" className="mt-2 text-[12px] text-danger">{error}</div>}
       </div>
 
+      {canRecover && <SkillRecovery key={bot.id} botId={bot.id} refresh={refresh} />}
       <WriteCommandCard bot={bot} taken={skills.map((skill) => skill.name)} onSaved={() => void refresh()} />
 
       <OrgSkillsCard bot={bot} onAdded={() => void refresh()} />

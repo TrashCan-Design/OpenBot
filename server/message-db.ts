@@ -1,3 +1,5 @@
+import { createConversationDocuments } from "./conversation-documents.ts";
+import { reorderPendingBotFollowups as reorderFollowups, writeChatFollowupOrder } from "./followup-order.ts";
 import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
@@ -176,6 +178,8 @@ function db(): DatabaseSync {
   return handle;
 }
 
+export const conversationDocuments = createConversationDocuments(db);
+
 let transactionDepth = 0;
 function transaction<T>(fn: (database: DatabaseSync) => T): T {
   const database = db();
@@ -320,10 +324,7 @@ export function saveChatFollowup(followup: Omit<ChatFollowup, "status">, ordered
   });
 }
 
-function writeChatFollowupOrder(connection: DatabaseSync, ids: readonly string[]): void {
-  const update = connection.prepare("UPDATE chat_followups SET payload = json_set(payload, '$.queuePosition', ?) WHERE id = ? AND status = 'pending'");
-  ids.forEach((id, position) => update.run(position, id));
-}
+export const reorderPendingBotFollowups = reorderFollowups.bind(null, writeFollowups);
 
 export function transitionHeldFollowups(ids: readonly string[], status: "pending" | "dispatching", order?: readonly string[]): void {
   const expected = status === "pending" ? "dispatching" : "pending";
@@ -662,6 +663,7 @@ export function deleteThreads(threadIds: readonly string[], beforeCommit?: () =>
       connection.prepare("DELETE FROM thread_state WHERE thread_id = ?"),
       connection.prepare("DELETE FROM notification_log WHERE thread_id = ?"),
     ];
+    conversationDocuments.deleteNotes(threadIds);
     for (const id of threadIds) for (const statement of statements) statement.run(id);
     beforeCommit?.();
   });

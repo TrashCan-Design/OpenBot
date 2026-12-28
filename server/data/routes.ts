@@ -133,9 +133,8 @@ export function createDataRoutes(deps: DataRouteDeps): RouteHandler {
         const input = await body(ctx, runBody);
         if (!input) return;
         const existing = input.cardId ? sheet.card(input.cardId) : undefined;
-        const chart = input.chart ?? (input.vegaLite ? undefined : existing?.chart);
-        const vegaLite = input.vegaLite ?? (chart ? undefined : existing?.vegaLite);
-        const result = await showCard(context, { id: input.cardId, title: input.title, sql: input.sql, kind: chart || vegaLite ? "chart" : "table", chart, vegaLite, live: input.live });
+        const kind = input.chart || input.vegaLite || existing?.chart || existing?.vegaLite ? "chart" : "table";
+        const result = await showCard(context, { id: input.cardId, title: input.title, sql: input.sql, kind, chart: input.chart, vegaLite: input.vegaLite, live: input.live });
         return ctx.json(res, 200, { card: sheet.card(result.id), result });
       }
       if (rest === "cancel" && method === "POST") {

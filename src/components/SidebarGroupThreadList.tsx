@@ -1,5 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { useStore, type Group } from "@/state/store";
+import { api } from "@/state/api";
+import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { activeLocale, t } from "@/lib/i18n";
 import { roomThreadSpeakerId, roomThreadWorking } from "@/lib/room-threads";
 import { BulkSelectFilters, ThreadListFooter, deleteThreadsInBulk, useBulkSelect } from "./BulkSelectBar";
@@ -7,6 +9,7 @@ import { orderedThreadList, SidebarThreadRow, stampClock, threadRecency, useRela
 
 export function GroupThreadList({ group, selected, query = "" }: { group: Group; selected: boolean; query?: string }) {
   const { state, dispatch } = useStore();
+  const canClose = useOwnerOrAdmin() && !group.dm;
   const now = useRelativeNow();
   const [showAll, setShowAll] = useState(false);
   const tasks = (group.tasks ?? [{ threadId: group.threadId, title: group.name, createdAt: group.createdAt }]).map((task) => {
@@ -29,10 +32,15 @@ export function GroupThreadList({ group, selected, query = "" }: { group: Group;
       if (task.threadId !== latest.current.threadId) dispatch({ type: "switchGroupTask", groupId, threadId: task.threadId });
       else dispatch({ type: "select", id: groupId });
     },
+    onSetClosed: canClose ? (task: { threadId: string }, closed: boolean) => {
+      void api(`/api/groups/${groupId}/tasks/${task.threadId}`, {
+        method: "PATCH", body: JSON.stringify({ closed }),
+      }).catch((error: unknown) => dispatch({ type: "error", message: error instanceof Error ? error.message : String(error) }));
+    } : undefined,
     onRename: (task: { threadId: string }, title: string) => dispatch({ type: "renameGroupTask", groupId, threadId: task.threadId, title }),
     onDelete: (task: { threadId: string }) => dispatch({ type: "deleteGroupTask", groupId, threadId: task.threadId }),
     onPin: (task: { threadId: string; title: string }, pinned: boolean) => dispatch({ type: "pinGroupTask", groupId, threadId: task.threadId, pinned, title: task.title }),
-  }), [groupId, dispatch]);
+  }), [groupId, dispatch, canClose]);
   const locale = activeLocale();
   return <div className="mb-2 space-y-0.5" role="group" aria-label={t("task.namedList", { name: group.name })}>
     {bulk.active && <BulkSelectFilters rows={visible} selected={selection} now={now} onChange={bulk.setSelected} onDone={bulk.finish} />}

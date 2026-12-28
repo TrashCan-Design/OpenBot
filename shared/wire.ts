@@ -806,6 +806,8 @@ export type GroupDefaultResponder =
 
 /** One independent conversation inside a user-created channel. */
 export interface GroupTask {
+  /** Epoch ms when the owner closed this room conversation. Only an explicit reopen allows new messages. */
+  closedAt?: number;
   threadId: string;
   title: string;
   createdAt: number;
@@ -918,9 +920,16 @@ export interface RoomHeldMessage {
  * turn (which runs one at a time per bot). */
 export type SteerQueueReason = "capacity" | "group-turn";
 
-/** Pending steer-queue chips, as `queuedSteerSnapshot` emits them and the
- * `bot.queued` frame carries them: threadId → queued items. */
-export type BotQueuedMessages = Record<string, Array<{ queueId: string; text: string; reason?: SteerQueueReason }>>;
+export interface BotQueuedMessage {
+  queueId: string;
+  text: string;
+  reason?: SteerQueueReason;
+  /** An earlier delivery is still in flight on this thread. */
+  steering?: true;
+}
+
+/** Pending direct messages keyed by thread ID. */
+export type BotQueuedMessages = Record<string, BotQueuedMessage[]>;
 
 export type { SkillsLibrarySkillWire, BotAssignedSkillsWire } from "./skills-wire.ts";
 

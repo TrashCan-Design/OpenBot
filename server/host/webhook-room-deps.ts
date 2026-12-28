@@ -4,6 +4,7 @@ import type { AppConfig } from "../config.ts";
 import { redactSecretsInText } from "../redact.ts";
 import * as tts from "../tts/index.ts";
 import type { WebhookManagerOptions } from "../webhooks.ts";
+import { CLOSED_ROOM_THREAD } from "../group-task-state.ts";
 import type { RoomTalksVerdict } from "./room-access.ts";
 import { postWebhookToRoom } from "./webhook-room-post.ts";
 
@@ -20,6 +21,7 @@ function fail(status: number, message: string): never {
 
 /** A webhook's owner configures it from the dashboard, so refusals name the webhook's bot and room rather than speaking as it. */
 function roomPostProblem(bot: BotRecord, group: GroupRecord, verdict: Exclude<RoomTalksVerdict, { ok: true }>): string {
+  if (verdict.problem === "closed") return CLOSED_ROOM_THREAD;
   if (verdict.problem === "dm") return `@${bot.name} reaches that bot in a one-to-one channel; a webhook room post needs a room`;
   if (verdict.problem === "not-member") return `@${bot.name} is not a member of the room “${group.name}”. Add @${bot.name} to the room, or point the webhook at a room it is in.`;
   return `the room “${group.name}” is still being set up — it cannot receive messages yet`;

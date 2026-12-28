@@ -88,7 +88,7 @@ export interface CompiledChart {
 export type ChartCompiler = (spec: OmbChartSpec, columns: DataColumn[], from: string) => CompiledChart;
 
 /** The JSON schema, no inline data, then one headless render; throws DataFailure(spec_invalid) with the validator's message. */
-export type VegaLiteValidator = (spec: unknown) => Promise<Record<string, unknown>>;
+export type VegaLiteValidator = (spec: unknown, source?: "stored" | "input") => Promise<Record<string, unknown>>;
 
 export interface ChartRenderer {
   svg(vegaLite: Record<string, unknown>, rows: RunResult["rows"], columns: DataColumn[], options: { theme: "light" | "dark"; width?: number }): Promise<string>;

@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Message } from "@/state/store";
 
-const fixture = vi.hoisted(() => ({ dispatch: vi.fn(), showThreads: true }));
+const fixture = vi.hoisted(() => ({ dispatch: vi.fn(), showThreads: true, bot: {} as Partial<Bot> }));
 const scout: Bot = {
   id: "scout", threadId: "scout-main", name: "Scout", title: "", description: "", notifications: true,
   color: "green", unread: false, messages: [], modelSelection: { instanceId: "fake", model: "test" },
@@ -14,7 +14,7 @@ const scout: Bot = {
 };
 vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
-  return { ...original, useStore: () => ({ state: { ...original.initialState, bots: [scout] }, dispatch: fixture.dispatch }) };
+  return { ...original, useStore: () => ({ state: { ...original.initialState, bots: [{ ...scout, ...fixture.bot }] }, dispatch: fixture.dispatch }) };
 });
 vi.mock("@/lib/thread-preferences", () => ({ useShowThreads: () => fixture.showThreads }));
 import { ThreadChip } from "./ThreadChip";
@@ -35,9 +35,42 @@ function findElement(tree: ReactNode, attribute: string): ReactElement<ElementPr
   }
 }
 
-beforeEach(() => { fixture.dispatch.mockClear(); fixture.showThreads = true; });
+beforeEach(() => { fixture.dispatch.mockClear(); fixture.showThreads = true; fixture.bot = {}; });
 
 describe("ThreadChip", () => {
+  const renderHandoff = (patch: Partial<Message> = {}) => renderToStaticMarkup(createElement(ThreadChip, {
+    message: { ...receipt(), from: { botId: "ada", name: "Ada", color: "green" }, ...patch },
+  }));
+  it("shows live status for the exact delegated thread and removes it when work settles", () => {
+    const task = scout.tasks![1]!;
+    fixture.bot = { busy: true, tasks: [{ ...scout.tasks![0]!, busy: true }, task] };
+    expect(renderHandoff()).not.toContain("data-handoff-status");
+    fixture.bot.tasks = [{ ...task, busy: true }];
+    expect(renderHandoff()).toContain("Now · Scout · Working");
+    fixture.bot.tasks = [{ ...task, waitingForTeammates: true, busy: true }];
+    expect(renderHandoff()).toContain("Now · Scout · Waiting on teammate");
+    fixture.bot.tasks = [{ ...task, activity: "waiting-on-you", waitingForTeammates: true }];
+    expect(renderHandoff()).toContain("Now · Scout · Waiting");
+    fixture.bot.tasks = [{ ...task, unread: true }];
+    expect(renderHandoff()).not.toContain("data-handoff-status");
+    expect(fixture.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("withholds current activity on private, hidden, unrelated, failed and completed receipts", () => {
+    const busy = { ...scout.tasks![1]!, busy: true };
+    fixture.bot = { tasks: [busy] };
+    expect(renderHandoff({ from: { botId: "other", name: "Ada", color: "green" } })).not.toContain("data-handoff-status");
+    expect(renderHandoff({ tool: { name: "Failed", ok: false } })).not.toContain("data-handoff-status");
+    expect(renderHandoff({ roomRequest: { id: "request", phase: "result" } })).not.toContain("data-handoff-status");
+    fixture.bot.hidden = true;
+    expect(renderHandoff()).not.toContain("data-handoff-status");
+    fixture.bot = { tasks: [busy], yourAccess: "none" };
+    expect(renderHandoff()).not.toContain("data-handoff-status");
+    fixture.bot = { tasks: [{ ...busy, private: true }] };
+    expect(renderHandoff()).not.toContain("data-handoff-status");
+    fixture.bot.tasks = [{ ...busy, archivedAt: 0 }];
+    expect(renderHandoff()).not.toContain("data-handoff-status");
+  });
   it("renders the receipt as a pill named for the thread it opens", () => {
     const markup = renderToStaticMarkup(createElement(ThreadChip, { message: receipt() }));
     expect(markup).toContain("<button");

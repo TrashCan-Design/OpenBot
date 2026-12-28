@@ -3,6 +3,7 @@ import type { ResolvedSender, WireGroup } from "../../shared/wire.ts";
 import { admit } from "../admission.ts";
 import {
   cancelChannelMessage,
+  channelDeliveryPending,
   headChannelGroup,
   holdChannelQueue,
   queueChannelMessage,
@@ -16,10 +17,12 @@ import { join } from "node:path";
 import { DATA_DIR, type AppConfig } from "../config.ts";
 import type { ProviderInstance, SteerOutcome } from "../contracts.ts";
 import { cancelledChatFollowup, settleChatFollowups } from "../message-db.ts";
+import { CLOSED_ROOM_THREAD, roomThreadClosed } from "../group-task-state.ts";
+import { requestNeedsInput } from "../guarded-requests.ts";
 import { messageTextRefusal } from "../message-text.ts";
 import type { PhoneSecretSubmissionRegistry } from "../phone-secret.ts";
 import { promptWithReply, type PersonName } from "../replies.ts";
-import { clientGroupPatchViolation, requestSource, type RequestAuth } from "../request-auth.ts";
+import { clientGroupPatchViolation, ownerOrAdmin, requestSource, type RequestAuth } from "../request-auth.ts";
 import type { RoomContextTracker } from "../room-context.ts";
 import { parseConversationTurnTimeout } from "../room-turn-timeout.ts";
 import type { RoutineManager } from "../routines.ts";
@@ -47,7 +50,7 @@ export interface ChannelRouteDeps {
   userName(threadId: string): PersonName;
   /** The desktop app owns this server, so a loopback caller is its owner. */
   desktopManaged: boolean;
-  routines(): Pick<RoutineManager, "disableForGroup"> | null;
+  routines(): Pick<RoutineManager, "disableForGroup" | "listRoutines" | "listRuns"> | null;
   broadcast(payload: Record<string, unknown>): void;
   actorKey(auth: RequestAuth & { kind: "session" }): string;
   threadStarters: Pick<ThreadStarters, "set">;
@@ -66,6 +69,9 @@ export interface ChannelRouteDeps {
   updateChannel(groupId: string, value: unknown): GroupRecord;
   groupIsWorking(group: GroupRecord): boolean;
   groupThreadIsWorking(groupId: string, threadId: string): boolean;
+  roomWorkPending(threadId: string): boolean;
+  hasPendingRoomSchedule(threadId: string, groupId: string): boolean;
+  canCloseRoomThread(auth: RequestAuth, groupId: string, threadId: string): boolean;
   readCursor(threadId: string): { lastReadMessageId?: string };
   /** A person opened this room (a Team Cloud's Needs you lines for them there are done). */
   threadRead?(auth: RequestAuth, threadId: string): void;
@@ -223,6 +229,35 @@ export function createChannelRoutes(deps: ChannelRouteDeps): RouteHandler {
       if (group.dm) return json(res, 400, { error: "bot-to-bot channels keep one canonical conversation" });
       if (!body || typeof body !== "object" || Array.isArray(body)) {
         return json(res, 400, { error: "body must be a JSON object" });
+      }
+      if (Object.hasOwn(body, "closed")) {
+        const personal = auth.kind === "session" ? !auth.session.token : DESKTOP_MANAGED && auth.companionDevice === undefined;
+        if (!personal || !ownerOrAdmin(auth) || !deps.canCloseRoomThread(auth, group.id, m[2])) {
+          return json(res, 403, { error: "An owner session is required to close or reopen a room thread." });
+        }
+        if (typeof body.closed !== "boolean" || Object.keys(body).length !== 1) {
+          return json(res, 400, { error: "Set closed to true or false separately from other changes." });
+        }
+        const threadId = m[2];
+        const notYours = cloudThreadRefusal(auth, threadId);
+        if (notYours) return json(res, 403, { error: notYours });
+        const task = store.groupTaskByThread(group.id, threadId);
+        if (!task) return json(res, 404, { error: "no such channel task" });
+        if (body.closed === (task.closedAt !== undefined)) return json(res, 200, { task });
+        if (body.closed) {
+          if (deps.hasPendingRoomSchedule(threadId, group.id) ||
+              routines?.listRoutines().some(r => r.enabled && r.sourceThreadId === threadId && !r.resultsThreadId) ||
+              routines?.listRuns().some(r => r.sourceThreadId === threadId && !r.resultsThreadId && ["queued", "running", "waiting"].includes(r.status))) {
+            return json(res, 409, { error: "Finish or pause pending schedules before closing this conversation." });
+          }
+          if (groupThreadIsWorking(group.id, threadId) || [...(groupTurnOperations.get(group.id) ?? [])].some(op => op.threadId === threadId) ||
+              deps.roomWorkPending(threadId) || phoneSecretSubmissions.hasThread(threadId) || channelDeliveryPending(threadId) ||
+              Object.values(group.heldMessages ?? {}).some(items => items.some(item => item.threadId === threadId)) ||
+              store.messagesFor(threadId).some(message => requestNeedsInput(message) || message.goalRun?.status === "working")) {
+            return json(res, 409, { error: "Finish pending work and answer open requests before closing this conversation." });
+          }
+        }
+        return json(res, 200, { task: store.patchGroupTask(group.id, threadId, { closed: body.closed }) });
       }
       const allowed = new Set(["title", "pinned", "turnTimeoutMinutes"]);
       if (Object.keys(body).some((key) => !allowed.has(key))) return json(res, 400, { error: "unsupported channel thread setting" });
@@ -402,6 +437,7 @@ export function createChannelRoutes(deps: ChannelRouteDeps): RouteHandler {
               status: 404,
             });
           }
+          if (roomThreadClosed(current, threadId)) throw Object.assign(new Error(CLOSED_ROOM_THREAD), { status: 409 });
           if (channelMode === "chat") applyRoomHoldsFromMessage(current.id, text);
           const threadWorking = groupThreadIsWorking(current.id, threadId);
           const decision = admit("room", {}, { roomWorking: threadWorking, threadWorking });
@@ -439,8 +475,8 @@ export function createChannelRoutes(deps: ChannelRouteDeps): RouteHandler {
       if (body !== null && (typeof body !== "object" || Array.isArray(body))) {
         return json(res, 400, { error: "body must be a JSON object" });
       }
-      const threadId = typeof body?.threadId === "string" ? body.threadId : undefined;
-      if (threadId !== undefined && !/^[\w-]+$/.test(threadId)) {
+      const threadId = body?.threadId;
+      if (threadId !== undefined && (typeof threadId !== "string" || !/^[\w-]+$/.test(threadId))) {
         return json(res, 400, { error: "threadId must be a task id" });
       }
       const group = store.group(m[1]);
@@ -454,6 +490,7 @@ export function createChannelRoutes(deps: ChannelRouteDeps): RouteHandler {
       }
       const current = store.group(group.id);
       if (!current) return json(res, 404, { error: "no such room" });
+      if (roomThreadClosed(current, targetThreadId)) return json(res, 409, { error: CLOSED_ROOM_THREAD });
       const speakerBotId =
         groupSpeakers.get(targetThreadId)?.botId ??
         (targetThreadId === current.threadId ? current.busyBotId : undefined);
@@ -555,6 +592,7 @@ export function createChannelRoutes(deps: ChannelRouteDeps): RouteHandler {
       if (!group.memberIds.includes(m[2])) return json(res, 404, { error: "that bot is not in this room" });
       const notYours = cloudThreadRefusal(auth, group.threadId);
       if (notYours) return json(res, 403, { error: notYours });
+      if (roomThreadClosed(group)) return json(res, 409, { error: CLOSED_ROOM_THREAD });
       if (!roomMemberContexts.request(group.threadId, m[2])) {
         return json(res, 409, { error: "this bot has no measured context in this room yet" });
       }

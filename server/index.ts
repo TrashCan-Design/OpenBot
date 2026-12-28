@@ -1,5 +1,8 @@
 // Import first: it reads a Cloud home's secrets off the launcher's pipe before any module can start a process.
 import { BOOT_CLOUD_SECRETS } from "./cloud-secrets-boot.ts";
+import { createRoomSchedules } from "./routes/room-schedules.ts";
+import { createSideQuestionRoutes } from "./routes/side-question.ts";
+import { createConversationDocumentRoutes } from "./routes/conversation-documents.ts";
 import { contextSafeguards, summaryProtection } from "./context-continuity.ts";
 import { TurnOptimization } from "./turn-optimization.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -47,7 +50,7 @@ import { isPendingSignInRequest, normalizeSignInSite, signInOutcome, signInResum
 import { createRoomTurnLevels } from "./room-turn-level.ts";
 import { createSignInSettle } from "./host/sign-in-settle.ts"; import { createPersonLanguages, THIS_COMPUTER } from "./host/person-languages.ts"; import "./server-line-packs.ts"; import { serverLine, setConversationLanguage } from "./server-lines.ts";
 import { RoomMemberLock } from "./room-member-lock.ts";
-import { approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, undeliveredApprovalTool } from "./auto-approve.ts"; import { readsOwnFiles } from "./own-file-reads.ts";
+import { approvalHeldNote, approvalHeldReason, approvalModeForOrigin, asksAPerson, autoVerdict, deliverFullAccessApproval, undeliveredApprovalTool } from "./auto-approve.ts"; import { readsOwnFiles } from "./own-file-reads.ts";
 import { bindSafetyFloor, denyAtSafetyFloor, heldAtSafetyFloor, safetyFloorOn } from "./safety-floor-gate.ts";
 import { CommandAllowlistStore, commandAllowlistCandidate } from "./command-allowlist.ts";
 import { providerMcpTool, providerToolAllowKey, providerToolConfig, savedToolGrant } from "./provider-tool-allow.ts";
@@ -185,6 +188,7 @@ import { registerEnginesBinDir } from "./engine-install.ts";
 import { appendUsage, flushUsageLedger, queuedTurnTrigger, usageTriggerFor, type UsageRow, type UsageTrigger } from "./usage-ledger.ts";
 import { createTraceRecorder } from "./usage-trace/recorder.ts";
 import { GroupUsageReader } from "./group-thread-usage.ts";
+import { CLOSED_ROOM_THREAD, roomThreadClosed } from "./group-task-state.ts";
 import { ledgerCost } from "./model-prices.ts";
 import type { PriceList } from "./prices.ts";
 import type { RequestAuth } from "./request-auth.ts";
@@ -243,7 +247,7 @@ import { createOneOnOneGoals } from "./host/one-on-one-goals.ts";
 
 import { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
 import { openCodeProviderKeysAllowed, setOpenCodeProviderKeyPolicy } from "./drivers/acp/opencode-go.ts";
-import { readMessageText, recallMessages, recentMessages, closeMessageSearch, closeMessageDb, chatFollowups, cancelledChatFollowup, settleChatFollowups, threadsReferencing, logNotification, lastRowAt } from "./message-db.ts";
+import { conversationDocuments, readMessageText, recallMessages, recentMessages, closeMessageSearch, closeMessageDb, chatFollowups, cancelledChatFollowup, settleChatFollowups, threadsReferencing, logNotification, lastRowAt } from "./message-db.ts";
 import { briefCrossingLabel, claimRecallCrossings, recallCrossingLabel } from "./recall-disclosure.ts";
 import { parseSince, parseUntil, recentWork, recentWorkPrompt, turnOutcomeLine } from "./recent-work.ts";
 import { chiefEscalationsEnabled, NEEDS_INPUT_GATE, peerApprovalGate, RAISED_GATE } from "./escalations.ts";
@@ -4540,6 +4544,7 @@ store.onChange((change) => {
       break;
     }
     case "group.deleted":
+      conversationDocuments.deletePlan(change.groupId);
       sentThreads.delete(change.groupId);
       broadcast({ kind: "group.deleted", groupId: change.groupId });
       break;
@@ -6443,12 +6448,14 @@ bus.subscribe((event: RuntimeEvent) => {
       const notAsked = !permission && asker && event.requestId ? questionRouting.notAsked({ botId: asker.id, threadId: event.threadId, level: effectiveApprovalMode, question: event.summary }) : undefined;
       if (notAsked !== undefined && asker && event.requestId) { void answerRequest(event.threadId, event.providerInstanceId ?? asker.modelSelection.instanceId, event.requestId, "answer", notAsked); pushMessage({ role: "bot", kind: "activity", tool: { name: serverLine(personLanguages.forLine(teamHost.privateTo(event.threadId) ?? undefined), "server.questions.notAsked", { question: event.summary.slice(0, 160) }), ok: true } }); break; }
       // Shell descriptors are distinct from computer/MCP permissions: a local desktop must not disable an exact shell grant.
-      const command = permission && asker && event.requestId && !event.requiresExplicitApproval && event.command && !guestDriven
+      const requiresPerson = event.requiresPerson || asksAPerson(event.tool, event.summary);
+      const canRemember = permission && !requiresPerson && !guestDriven && !event.requiresExplicitApproval;
+      const command = canRemember && asker && event.requestId && event.command
         ? commandAllowlistCandidate({ ...event.command, providerInstanceId: event.providerInstanceId ?? asker.modelSelection.instanceId })
         : null;
       // Bound to provider and server config, so a switch or edit invalidates the grant; a built-in bridge is named, never its turn token, and a local-computer ask is never remembered.
       const providerInstanceId = asker ? event.providerInstanceId ?? asker.modelSelection.instanceId : "";
-      const providerTool = permission && asker && event.requestId && !event.requiresExplicitApproval && !guestDriven && event.approvalScope !== "local-computer"
+      const providerTool = canRemember && asker && event.requestId && event.approvalScope !== "local-computer"
         ? providerMcpTool(event.tool)
         : null;
       const configuredMcp = providerTool && asker ? providerToolConfig(providerTool.server, engineMcpServers(asker)) : undefined;
@@ -6457,6 +6464,7 @@ bus.subscribe((event: RuntimeEvent) => {
         : providerToolAllowKey(providerInstanceId, event.tool, configuredMcp);
       const verdict = permission && asker && event.requestId
         ? heldAtSafetyFloor(event, autoVerdict(effectiveApprovalMode, event.tool, {
+          requiresPerson, summary: event.summary,
           requiresExplicitApproval: event.requiresExplicitApproval,
           commandAllowed: Boolean(command && commandAllowlist.matches(asker.id, command)),
           toolAllowed: savedToolGrant(toolAllowKey, asker.alwaysAllow, store.bot(asker.id)?.alwaysAllow), ownFilesRead: !guestDriven && readsOwnFiles(DATA_DIR, asker.id, event), // never in a guest's turn: the folder holds its owner's memory
@@ -6551,7 +6559,7 @@ bus.subscribe((event: RuntimeEvent) => {
           commandAllowlist: command ?? undefined,
           allowKey: toolAllowKey ?? undefined,
           // Never on a guest's turn: an "always" would outlive it.
-          allowSession: permission && event.allowSession && !event.requiresExplicitApproval && !guestDriven ? true : undefined,
+          allowSession: canRemember && event.allowSession ? true : undefined,
           held: approvalHeldReason(heldContext) ?? (permission && guestDriven && routineRun ? confinedWhy(event.threadId) : undefined),
           heldCode: approvalHeldNote(heldContext),
           approvalScope: event.approvalScope,
@@ -8671,7 +8679,7 @@ function routineSourceOwner(run: Pick<RoutineRun, "botId" | "sourceThreadId" | "
     return { bot: sourceBot, group: undefined, threadId };
   }
   const group = store.groupByThread(threadId);
-  return group?.memberIds.includes(bot.id) ? { bot, group, threadId } : null;
+  return group?.memberIds.includes(bot.id) && store.groupTaskByThread(group.id, threadId)?.closedAt === undefined ? { bot, group, threadId } : null;
 }
 
 function botMainThread(botId: string): string | undefined {
@@ -8800,7 +8808,15 @@ const limitFailovers = new LimitFailovers({ file: join(DATA_DIR, "limit-failover
   } });
 const automationDestinations = createAutomationDestinations({ store, mainThread: botMainThread, runs: () => routines?.listRuns() ?? [],
   cloud: CLOUD_HOME ? { owner: CLOUD_OWNER_KEY!, opener: routineOpener, reportFromOthers: cloudReportFromOthers, opened: (threadId, person) => threadStarters.set(threadId, person) } : null });
+const roomSchedules = createRoomSchedules({
+  store, cfg, dataDir: DATA_DIR, sessions, desktopManaged: DESKTOP_MANAGED,
+  supported: () => !CLOUD_HOME && !HOSTED_WORKSPACE && !companyShutdown && !moveFreeze.frozen() && !workspaceMaintenance.active,
+  lastRestore: workspaceRestore.restored ? workspaceRestore.id : undefined,
+  roomSetupPending, roomAudienceConflict, roomFeedsBot, groupThreadIsWorking, unattendedDispatchState,
+  startGroupTurn, visible: auth => visibleTo(viewerFor(auth)),
+});
 routines = new RoutineManager({
+  roomSchedules: roomSchedules.tick,
   emit: broadcast, limitResetAt: (engine) => limitClock.resetAt(engine), checks: proactive.checks,
   limitBackup: (botId, scope) => { const bot = store.bot(botId); return quotaSwitchEnabled() ? Boolean(bot && limitTakeover.backups(botId, bot.modelSelection, scope, approvalModeFor(bot)).length) : Boolean(bot && startupBackups(bot, cfg.automaticRecovery).length); },
   launchId: DESKTOP_MANAGED && /^[\w-]{1,100}$/.test(process.env.OMB_DESKTOP_LAUNCH_ID ?? "")
@@ -10734,6 +10750,7 @@ function startGroupTurn(
   if (!ownsThread) {
     throw Object.assign(new Error("no such room task"), { status: 404 });
   }
+  if (roomThreadClosed(group, threadId)) throw Object.assign(new Error(CLOSED_ROOM_THREAD), { status: 409 });
   const members = group.memberIds
     .map((id) => store.bot(id))
     .filter((bot): bot is NonNullable<typeof bot> => Boolean(bot));
@@ -11139,6 +11156,7 @@ function roomPostEligibility(
     return { ok: false, status: 400, error: "that is a one-to-one bot channel, not a room — use coordinate_bots to reach a single bot" };
   }
   if (verdict.problem === "not-member") return { ok: false, status: 403, error: "you are not a member of that room" };
+  if (verdict.problem === "closed") return { ok: false, status: 409, error: "This room thread is closed." };
   if (verdict.problem === "private") return { ok: false, status: 403, error: PRIVATE_CHAT_ROOM_WRITE };
   // A bot must never settle whether a room's unfinished setup still counts as pending.
   return { ok: false, status: 409, error: "that room is still being set up — it cannot receive messages yet" };
@@ -12100,6 +12118,11 @@ ROUTES.push(createSharedComputerRoutes({ enabled: lendingEnabled, computers: sha
 // `routines` is assigned at boot, so it is read per request.
 ROUTES.push(createBotMessageRoutes({
   store, registry, handoffs, liveTurn: (threadId) => liveTurns.running(threadId), phoneSecretSubmissions, directTurnDispatchClaims, groupSpeakers,
+  canReorder: (auth, botId, threadId) => {
+    if (auth.kind === "session" && !sessions.isLive(auth.session.id)) return false;
+    const visible = visibleTo(viewerFor(auth));
+    return visible.bot(botId) && visible.thread(threadId) && ["chat", "edit"].includes(visible.level(botId));
+  },
   routines: () => routines,
   fromPhone: phones.fromPhone, notePhoneSend: phones.noteSend,
   desktopManaged: DESKTOP_MANAGED, cloudHome: Boolean(CLOUD_HOME), DirectSendRefused,
@@ -12167,11 +12190,17 @@ ROUTES.push(createBotLifecycleRoutes({
   store, routines: () => routines, interruptAllDirectThreads, cancelDirectTurnDispatch, revokeInternalCapabilitiesForThread,
   activeGroupTurnForBot, cancelGroupTurnOperations, runningTurnInstance, closeOpenApprovals, deleteBotWithLifecycle,
 }));
-ROUTES.push(createBotSkillsRoutes({ store, cfg, listBotSkills, readBotSkillFile, stagedSkillListing }));
+ROUTES.push(createBotSkillsRoutes({
+  store, cfg, listBotSkills, readBotSkillFile, stagedSkillListing,
+  canRecover: (auth, id) => !CLOUD_HOME && !HOSTED_WORKSPACE && (auth.kind === "session"
+    ? !auth.session.token && sessions.isLive(auth.session.id) : DESKTOP_MANAGED && !auth.companionDevice) && visibleTo(viewerFor(auth)).bot(id),
+}));
 ROUTES.push(createHighLevelRoutes({ service: highlevel }));
 ROUTES.push(phones.routes);
 ROUTES.push(createSkillShareRoutes({ enabled: () => skillsHost.mode() !== "off", botExists: (id) => Boolean(store.bot(id)),
-  cardRefusal: (auth, threadId, requestId) => cardAnswerRefusal(auth, threadId, requestId, "allow"), shareFromReceipt: skillsHost.shareFromReceipt, shareFromBot: skillsHost.shareFromBot }));
+  cardRefusal: (auth, threadId, requestId) => auth.kind === "session" && !sessions.isLive(auth.session.id)
+    ? "Session expired" : cardAnswerRefusal(auth, threadId, requestId, "allow"),
+  shareFromReceipt: skillsHost.shareFromReceipt, shareFromBot: skillsHost.shareFromBot }));
 ROUTES.push(createTeamContextRoutes({ store, teamMemory }));
 ROUTES.push(createBotMemoryRoutes({
   bot: (id) => store.bot(id),
@@ -12227,7 +12256,22 @@ ROUTES.push(createGroupRoutes({
   publicGroupState,
   groupFor: personRooms.groupForAuth,
 }));
-ROUTES.push(createChannelRoutes({
+ROUTES.push(createSideQuestionRoutes({
+  store, sideJobs, threadStarters, phoneSecretSubmissions, actorKey, levelOf, usageTriggerFor,
+  visibleFor: auth => visibleTo(viewerFor(auth)), sessionLive: id => sessions.isLive(id),
+  modelAllowed: selection => checkedModelSelection(selection).ok, blocked: botId => botAtThreadCapacity(botId),
+  allowedHere: () => !CLOUD_HOME && !HOSTED_WORKSPACE,
+}));
+ROUTES.push(createConversationDocumentRoutes({
+  store, actorKey, desktopManaged: DESKTOP_MANAGED, live: id => sessions.isLive(id),
+  supported: () => !CLOUD_HOME && !HOSTED_WORKSPACE, visible: auth => visibleTo(viewerFor(auth)),
+}));
+ROUTES.push(roomSchedules.route, createChannelRoutes({
+  hasPendingRoomSchedule: (id, roomId) => roomSchedules.pending(id) || Boolean(calendarCalls?.list().some(call => call.roomId === roomId && call.nextRunAt !== null)),
+  canCloseRoomThread: (auth, groupId, threadId) => !CLOUD_HOME && !HOSTED_WORKSPACE && (auth.kind !== "session" || sessions.isLive(auth.session.id)) &&
+    visibleTo(viewerFor(auth)).group(groupId) && visibleTo(viewerFor(auth)).thread(threadId),
+  roomWorkPending: id => Boolean(openPersonCard(id) || activeRoutineRunForThread(id) || runtimeWorkPending(id) ||
+    coordinator.active().some(n => (n.threadId === id || laneRoomThread(n) === id) && !ENDED.has(n.status))),
   store, threadRead: teamMessages.seen,
   personMarkRoom: personRooms.personMarkRoom,
   groupFor: personRooms.groupForAuth,
@@ -13239,7 +13283,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const principal = sharedComputerPrincipal(internalCapability);
         const why = CLOUD_HOME && !principal ? cloudLendingRefusalNotice(internalCapability) : null;
         if (why) return json(res, 403, { error: why });
-        return json(res, 200, { result: lentScreenResult(parsed.data, await sharedComputers.request(parsed.data, principal, () => lendingEnabled() && internalCapabilityIsActive(internalCapability))) });
+        return json(res, 200, { result: lentScreenResult(parsed.data, await sharedComputers.request(parsed.data, principal, () => lendingEnabled() && internalCapabilityIsActive(internalCapability) && principal === sharedComputerPrincipal(internalCapability))) });
       }
       if (method === "GET" && path === "/api/internal/agents") {
         const sender = internalSender;

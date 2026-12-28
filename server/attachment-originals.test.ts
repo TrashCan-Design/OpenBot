@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -43,6 +43,34 @@ describe("kept originals", () => {
     await keepUploadedOriginal(join(root, "someone's own.md"), kept);
     expect(existsSync(kept) ? readdirSync(kept) : []).toEqual([]);
     expect(keptOriginal(join(root, name(1)), store, kept)).toBeNull();
+  });
+
+  it.skipIf(process.platform === "win32")("never copies a linked upload or returns a linked original", async () => {
+    const outside = join(root, "unshared.txt");
+    const upload = join(store, name(1));
+    writeFileSync(outside, "unshared");
+    symlinkSync(outside, upload);
+    await keepUploadedOriginal(upload, kept);
+    expect(existsSync(join(kept, name(1)))).toBe(false);
+    mkdirSync(kept, { recursive: true });
+    symlinkSync(outside, join(kept, name(2)));
+    expect(keptOriginal(join(store, name(2)), store, kept)).toBeNull();
+  });
+
+  it("refuses to keep a hard link to a document outside the store", async () => {
+    const outside = join(root, "private.txt");
+    const upload = join(store, name(1));
+    writeFileSync(outside, "unshared");
+    linkSync(outside, upload);
+    await keepUploadedOriginal(upload, kept);
+    expect(keptOriginal(upload, store, kept)).toBeNull();
+  });
+
+  it("ignores a substituted directory or oversized original", () => {
+    mkdirSync(join(kept, name(1)), { recursive: true });
+    writeFileSync(join(kept, name(2)), Buffer.alloc(KEEP_MAX_BYTES + 1));
+    expect(keptOriginal(join(store, name(1)), store, kept)).toBeNull();
+    expect(keptOriginal(join(store, name(2)), store, kept)).toBeNull();
   });
 
   it("makes room by dropping the oldest copies when the folder is full, never by keeping nothing", async () => {
