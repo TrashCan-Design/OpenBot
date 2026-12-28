@@ -322,6 +322,9 @@ desktop routing, cancellation, and computer authority cleanup.
 
 ## Evidence
 
+The [OpenBot 0.1.160 verification record](openbot-0.1.160.md) maps release
+changes to regression tests, reproduction steps and platform limitations.
+
 The [Android pairing and viewer URL core record](android-pairing-viewer-core-2026-12-04.md) records exhaustive credential handling, route-bound pairing, complete875-case core execution and remaining app/device/noVNC work.
 
 The [named-profile Vault and private transport record](named-profile-vault-transport-2026-12-04.md) records exact context export, independent correction cycles, real byte-channel/native checks and remaining provider gates.

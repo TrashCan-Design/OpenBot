@@ -3,7 +3,7 @@
 27–28 December 2026 UTC · Local changes against `85796f169`
 
 Use the IDs below with the [audit decisions and upstream commit links](../../implementation_plan.md#detailed-decisions).
-The [daily comparison](../upstream-sync.md#openbot-01160-implementation--27-december-2026-utc)
+The [daily comparison](../upstream-sync.md#openbot-01160-implementation-27-december-2026-utc)
 covers subsequent upstream work. These groups share code and test suites.
 Test counts overlap.
 

@@ -249,7 +249,7 @@ Checked upstream `aab799b4f71e4aafa337b4ee7a43960f3afbdb62` during the
   preservation and skill description escaping. These fall outside the
   version bump. No upstream code was imported.
 
-## OpenBot 0.1.160 implementation — 27 December 2026 (UTC)
+## OpenBot 0.1.160 implementation, 27 December 2026 (UTC)
 
 Fetched `milind-soni/OpenMausBot` at
 `1aa6f5fc2855e8fad4aafe66b96208a261b2a83d` and compared it with OpenBot
