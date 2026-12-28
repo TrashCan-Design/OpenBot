@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { createDeviceLinks } from "../owner/device-links.ts";
+import { personKey } from "../person-key.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import type { SessionRecord } from "../sessions.ts";
 import type { StoreChange } from "../store.ts";
@@ -22,7 +24,7 @@ function fixture() {
   const thread = { threadId: "thread", closedAt: undefined as number | undefined };
   const messages: { sendId: string }[] = [];
   let listen: (event: StoreChange) => void;
-  const live = { session: true, busy: false, visible: true, frozen: false, hidden: "" };
+  const live = { session: true, busy: false, visible: true, frozen: false, hidden: "", shared: false, replacement: true };
   const dispatch = vi.fn();
   const store = {
     onChange: (fn: typeof listen) => { listen = fn; },
@@ -32,16 +34,30 @@ function fixture() {
     messagesFor: () => messages,
   };
   const auth: RequestAuth = { kind: "loopback", scopes: ["admin"] };
-  const session: SessionRecord = { id: "owner", label: "desktop", scopes: ["admin"], createdAt: 1, lastSeenAt: 1, expiresAt: Date.now() + 600_000, tokenHash: "0".repeat(64) };
+  const session: SessionRecord = { id: randomUUID(), label: "desktop", scopes: ["admin"], createdAt: 1, lastSeenAt: 1, expiresAt: Date.now() + 600_000, tokenHash: "0".repeat(64) };
   const paired: RequestAuth = { kind: "session", via: "bearer", scopes: session.scopes, session };
+  const replacement = { ...paired, session: { ...session, id: randomUUID(), label: "phone" } };
+  const sessions = {
+    list: () => [...(live.session ? [session] : []), ...(live.replacement ? [replacement.session] : [])],
+    isLive: (id: string) => id === session.id ? live.session : id === replacement.session.id && live.replacement,
+    revoke: (id: string) => {
+      if (id !== session.id) throw new Error("Unexpected revocation");
+      live.session = false;
+      return true;
+    },
+  };
+  const devices = () => createDeviceLinks({
+    dataDir, sessions, environmentId: "main", owner: () => !live.shared, supported: () => !live.shared && !live.frozen,
+  });
+  let ownerDevices: ReturnType<typeof devices> | undefined;
   const start = (lastRestore?: string) => createRoomSchedules({
-    dataDir, cfg: {}, store, lastRestore, desktopManaged: true,
+    dataDir, cfg: {}, store, lastRestore, desktopManaged: true, ownerDevices,
     supported: () => !live.frozen, visible: () => ({
       group: () => live.visible && live.hidden !== "group",
       thread: () => live.visible && live.hidden !== "thread",
       bot: (id: string) => live.visible && live.hidden !== id,
     }),
-    sessions: { list: () => live.session ? [session] : [], isLive: () => live.session },
+    sessions,
     groupThreadIsWorking: () => live.busy, roomSetupPending: () => false, roomFeedsBot: () => live.visible, roomAudienceConflict: () => null,
     unattendedDispatchState: () => "ready", startGroupTurn: dispatch,
   } as unknown as RoomScheduleDeps);
@@ -55,9 +71,22 @@ function fixture() {
   };
   const at = Date.now() + 120_000;
   const create = { action: "schedule", id: randomUUID(), text: "@Dev status", memberIds: [...room.memberIds], responderIds: ["bot"], confirmed: true, at };
+  function link() {
+    ownerDevices = devices();
+    ownerDevices.initialize(session.id);
+    const challenge = ownerDevices.request(replacement.session.id)!;
+    ownerDevices.approve(challenge.code);
+    schedules = start();
+    return ownerDevices;
+  }
+  function restart(restore?: string) {
+    if (ownerDevices) ownerDevices = devices();
+    schedules = start(restore);
+    return ownerDevices?.recover(schedules.committed);
+  }
   return {
-    file, room, members, thread, send, create, paired, auth, dispatch, live, messages,
-    restart: (restore?: string) => { schedules = start(restore); },
+    file, room, members, thread, send, create, paired, auth, dispatch, live, messages, replacement,
+    restart, link, get schedules() { return schedules; },
     get pending() { return schedules.pending("thread"); },
     tick: (now = at) => schedules.tick(now, 12 * 60 * 60_000),
     change: () => listen({ type: "group", groupId: room.id }),
@@ -203,3 +232,77 @@ it.each(["closed", "gone", "revoked", "restore", "too late", "already sent", "st
     expect(f.dispatch).not.toHaveBeenCalled();
   },
 );
+
+it.each(["before", "after"] as const)("recovers a stop %s transfer commit and preserves the original sender", async point => {
+  const f = fixture(), devices = f.link();
+  const from = f.paired.session, to = f.replacement.session.id;
+  const [item] = (await f.send(f.create, f.paired)).entries;
+  if (point === "before") devices.beginRetirement(from.id);
+  else expect(f.schedules.transfer(from.id, to, devices.key(f.paired)!, [item], () => devices.beginRetirement(from.id))).toBe("ok");
+  expect(f.restart()).toBe(true);
+  expect(f.live.session).toBe(point === "before");
+  f.tick();
+  f.restart();
+  f.tick();
+  expect(f.dispatch).toHaveBeenCalledOnce();
+  expect(f.dispatch.mock.calls[0]![6].sender).toEqual({ id: personKey(from), name: from.label });
+});
+
+it.each(["closed", "changed", "hidden", "already sent", "revoked", "shared", "stale"] as const)(
+  "declines a selected send after its authority or target changes (%s)", async condition => {
+    const f = fixture(), devices = f.link();
+    const from = f.paired.session.id, to = f.replacement.session.id, key = devices.key(f.paired)!;
+    const [item] = (await f.send(f.create, f.paired)).entries;
+    expect(f.schedules.previewTransfer(from, to)?.schedules[0]?.transferable).toBe(true);
+    switch (condition) {
+      case "closed": f.thread.closedAt = Date.now(); break;
+      case "changed": Object.assign(f.members[0]!, { approvalMode: "full" }); break;
+      case "hidden": f.live.hidden = "other"; break;
+      case "already sent": f.messages.push({ sendId: "scheduled-" + item.id }); break;
+      case "revoked": f.live.replacement = false; break;
+      case "shared": f.live.shared = true; break;
+      case "stale": item.revision = randomUUID(); break;
+    }
+    expect(f.schedules.transfer(from, to, key, [item], () => devices.beginRetirement(from))).toBe("conflict");
+    expect(f.live.session).toBe(true);
+    if (condition === "hidden") expect(f.schedules.previewTransfer(from, to)).toMatchObject({ schedules: [], hidden: 1 });
+    if (condition === "shared") {
+      expect(devices.key(f.paired)).toBeUndefined();
+      expect((await f.send({ action: "list" }, f.replacement)).entries).toEqual([]);
+    }
+  },
+);
+
+it("keeps an unresolved receipt visible and never authorizes it again on a replacement device", async () => {
+  const f = fixture(), devices = f.link();
+  const from = f.paired.session.id, to = f.replacement.session.id, key = devices.key(f.paired)!;
+  await f.send(f.create, f.paired);
+  f.dispatch.mockImplementation(() => { throw new Error("receipt lost"); });
+  f.tick();
+  const [uncertain] = f.schedules.previewTransfer(from, to)!.schedules;
+  expect(uncertain).toMatchObject({ status: "uncertain", transferable: false });
+  const begin = () => devices.beginRetirement(from);
+  expect(f.schedules.transfer(from, to, key, [uncertain], begin)).toBe("conflict");
+  expect(f.schedules.transfer(from, to, key, [], begin)).toBe("ok");
+  f.restart();
+  f.tick();
+  expect(f.dispatch).toHaveBeenCalledOnce();
+  const { id, revision } = uncertain;
+  expect((await f.send({ action: "list" }, f.replacement)).entries).toMatchObject([{ id, status: "uncertain" }]);
+  expect((await f.send({ action: "cancel", id, revision }, f.replacement)).entries).toEqual([]);
+});
+
+it("pauses a transferred message if linked access ends before its scheduled time", async () => {
+  const f = fixture(), devices = f.link();
+  const from = f.paired.session.id, to = f.replacement.session.id;
+  const [item] = (await f.send(f.create, f.paired)).entries;
+  expect(f.schedules.transfer(from, to, devices.key(f.paired)!, [item], () => devices.beginRetirement(from))).toBe("ok");
+  f.restart();
+  f.live.shared = true;
+  f.tick();
+  expect((await f.send({ action: "list" }, f.replacement)).entries).toEqual([]);
+  f.live.shared = false;
+  f.tick();
+  expect(f.dispatch).not.toHaveBeenCalled();
+  expect((await f.send({ action: "list" }, f.replacement)).entries).toMatchObject([{ status: "review" }]);
+});
