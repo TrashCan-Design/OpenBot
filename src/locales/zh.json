@@ -3580,7 +3580,7 @@
   "room.schedule.hint": "请先在聊天室输入文字消息，并提及要回复的机器人。",
   "room.schedule.unavailable": "原先选择的机器人必须仍然可用。如需选择其他机器人，请先取消本次定时发送。",
   "room.schedule.failed": "无法确认更改。请先检查定时发送安排再重试。",
-  "room.schedule.awake": "服务器必须运行才能发送消息。消息可能延迟送达。",
+  "room.schedule.awake": "请在托管此聊天室的电脑上保持 {app} 运行。消息可能会延迟送达。",
   "chat.tabs.show": "显示会话标签页",
   "chat.tabs.hide": "隐藏会话标签页",
   "chat.history.back": "上一个聊天",

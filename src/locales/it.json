@@ -6369,7 +6369,7 @@
   "room.schedule.hint": "Prima scrivi un messaggio di testo nella stanza. Menziona un bot per farlo rispondere.",
   "room.schedule.unavailable": "I bot originali devono essere ancora disponibili. Annulla questa programmazione per sceglierne altri.",
   "room.schedule.failed": "Modifica non confermata. Controlla la programmazione prima di riprovare.",
-  "room.schedule.awake": "Per consegnare il messaggio il server deve essere attivo. Sono possibili ritardi.",
+  "room.schedule.awake": "Lascia {app} in esecuzione sul computer che ospita questa stanza. Il messaggio potrebbe arrivare in ritardo.",
   "chat.tabs.show": "Mostra le schede delle conversazioni",
   "chat.tabs.hide": "Nascondi le schede delle conversazioni",
   "chat.history.back": "Chat precedente",

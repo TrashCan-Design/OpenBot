@@ -2787,7 +2787,7 @@
   "room.schedule.hint": "Schreib zuerst eine Textnachricht im Raum. Erwähne einen Bot, um ihn antworten zu lassen.",
   "room.schedule.unavailable": "Die ursprünglichen Bots müssen verfügbar sein. Brich diesen Zeitplan ab, um andere Bots auszuwählen.",
   "room.schedule.failed": "Änderung nicht bestätigt. Prüfe vor dem nächsten Versuch den Zeitplan.",
-  "room.schedule.awake": "Der Server muss für die Zustellung laufen. Nachrichten können verspätet ankommen.",
+  "room.schedule.awake": "Lass {app} auf dem Computer laufen, auf dem dieser Raum eingerichtet ist. Die Nachricht kann verspätet ankommen.",
   "chat.tabs.show": "Unterhaltungen als Tabs anzeigen",
   "chat.tabs.hide": "Tabs ausblenden",
   "chat.history.back": "Vorheriger Chat",

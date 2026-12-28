@@ -4560,7 +4560,7 @@
   "room.schedule.hint": "請先在聊天室輸入文字訊息，並提及要回覆的機器人。",
   "room.schedule.unavailable": "原先選取的機器人必須仍可用。如要選擇其他機器人，請取消這項預約。",
   "room.schedule.failed": "無法確認變更。請先檢查預約再重試。",
-  "room.schedule.awake": "伺服器必須執行中才能傳送訊息。訊息可能延遲送達。",
+  "room.schedule.awake": "請在代管此聊天室的電腦上持續執行 {app}。訊息可能會延遲送達。",
   "chat.tabs.show": "顯示對話分頁",
   "chat.tabs.hide": "隱藏對話分頁",
   "chat.history.back": "上一個聊天",

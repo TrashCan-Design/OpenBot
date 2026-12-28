@@ -5168,7 +5168,7 @@
   "room.schedule.hint": "Trước tiên hãy viết tin nhắn văn bản trong phòng. Nhắc tên bot bạn muốn trả lời.",
   "room.schedule.unavailable": "Các bot ban đầu phải còn khả dụng. Hãy hủy lịch gửi này để chọn bot khác.",
   "room.schedule.failed": "Không thể xác nhận thay đổi. Hãy kiểm tra lịch gửi trước khi thử lại.",
-  "room.schedule.awake": "Máy chủ phải hoạt động để gửi tin nhắn. Tin nhắn có thể đến muộn.",
+  "room.schedule.awake": "Hãy để {app} chạy trên máy tính lưu trữ phòng này. Tin nhắn có thể đến muộn.",
   "chat.tabs.show": "Hiện các thẻ hội thoại",
   "chat.tabs.hide": "Ẩn các thẻ hội thoại",
   "chat.history.back": "Cuộc trò chuyện trước",

@@ -6490,7 +6490,7 @@
   "room.schedule.hint": "Najpierw wpisz wiadomość tekstową w pokoju. Wspomnij bota, który ma odpowiedzieć.",
   "room.schedule.unavailable": "Pierwotnie wybrane boty muszą być dostępne. Anuluj termin, aby wybrać inne.",
   "room.schedule.failed": "Nie udało się potwierdzić zmiany. Sprawdź harmonogram przed kolejną próbą.",
-  "room.schedule.awake": "Wysłanie wiadomości wymaga działającego serwera. Możliwe jest opóźnienie.",
+  "room.schedule.awake": "Pozostaw aplikację {app} uruchomioną na komputerze, który obsługuje ten pokój. Wiadomość może dotrzeć z opóźnieniem.",
   "chat.tabs.show": "Pokaż karty wątków",
   "chat.tabs.hide": "Ukryj karty wątków",
   "chat.history.back": "Poprzedni czat",

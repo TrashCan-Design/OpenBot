@@ -5677,7 +5677,7 @@
   "room.schedule.hint": "Escribe primero un mensaje de texto en la sala. Menciona a un bot para que responda.",
   "room.schedule.unavailable": "Los bots originales deben seguir disponibles. Cancela esta programación para elegir otros.",
   "room.schedule.failed": "No se pudo confirmar el cambio. Revisa la programación antes de intentarlo de nuevo.",
-  "room.schedule.awake": "El servidor debe estar en funcionamiento para entregar el mensaje. Puede haber retrasos.",
+  "room.schedule.awake": "Mantén {app} en ejecución en el equipo que aloja esta sala. El mensaje puede llegar tarde.",
   "chat.tabs.show": "Mostrar pestañas de hilos",
   "chat.tabs.hide": "Ocultar pestañas de hilos",
   "chat.history.back": "Chat anterior",

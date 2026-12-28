@@ -7361,7 +7361,7 @@
   "room.schedule.hint": "Write a text message in the room first. Mention a bot to choose who responds.",
   "room.schedule.unavailable": "The original responders must still be available. Cancel this schedule to choose new ones.",
   "room.schedule.failed": "Could not confirm the change. Check the schedule before trying again.",
-  "room.schedule.awake": "The server must be running to deliver the message. Late delivery is possible.",
+  "room.schedule.awake": "Keep {app} running on the computer that hosts this room. The message may arrive late.",
   "chat.tabs.show": "Show thread tabs",
   "chat.tabs.hide": "Hide thread tabs",
   "chat.history.back": "Previous chat",

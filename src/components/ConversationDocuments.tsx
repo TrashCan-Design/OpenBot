@@ -8,6 +8,7 @@ import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { api, ApiError } from "@/state/api";
 import type { Bot, Group } from "@/state/store";
 import { stripLeakedSystemHarnessMessages } from "../../shared/system-message-guard";
+import { Select } from "./Select";
 import { SideQuestionPanel, useSideQuestionAvailable } from "./SideQuestionPanel";
 
 const noteRequests = new Set<(threadId: string) => void>();
@@ -107,14 +108,14 @@ function DocumentEditor({ group, bot, onClose }: Target & { onClose(): void }) {
       </div>
       <p className="mb-3 text-[13px] text-ink-secondary">{t(group ? "room.planHint" : "chat.notesHint")}</p>
       {saved && <>
-        {proposals.length > 0 && <select className="mb-2 w-full rounded-lg bg-inset p-2 text-sm" aria-label={t("room.planProposal")}
+        {proposals.length > 0 && <Select className="mb-2 w-full" aria-label={t("room.planProposal")}
           value={proposal} disabled={pending || (dirty && draft !== proposals.find(item => item.id === proposal)?.text)} onChange={event => {
             setProposal(event.target.value);
             setDraft(proposals.find(item => item.id === event.target.value)?.text ?? saved.text);
           }}>
           <option value="">{t("room.planProposal")}</option>
           {proposals.map(item => <option value={item.id} key={item.id}>{item.name} · {item.text.slice(0, 72)}</option>)}
-        </select>}
+        </Select>}
         {proposal && saved.text && <details className="mb-2 text-[13px] text-ink-secondary">
           <summary>{t("room.currentPlan")}</summary><p className="whitespace-pre-wrap break-words">{saved.text}</p>
         </details>}

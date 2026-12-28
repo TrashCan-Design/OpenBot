@@ -2729,7 +2729,7 @@
   "room.schedule.hint": "Rédigez d’abord un message dans le salon. Mentionnez un bot pour qu’il réponde.",
   "room.schedule.unavailable": "Les bots d’origine doivent rester disponibles. Annulez cette programmation pour en choisir d’autres.",
   "room.schedule.failed": "Impossible de confirmer la modification. Vérifiez la programmation avant de réessayer.",
-  "room.schedule.awake": "Le serveur doit fonctionner pour envoyer le message. Un retard est possible.",
+  "room.schedule.awake": "Laissez {app} en cours d’exécution sur l’ordinateur qui héberge ce salon. Le message peut arriver en retard.",
   "chat.tabs.show": "Afficher les onglets des fils",
   "chat.tabs.hide": "Masquer les onglets des fils",
   "chat.history.back": "Discussion précédente",

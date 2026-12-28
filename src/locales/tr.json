@@ -5168,7 +5168,7 @@
   "room.schedule.hint": "Önce odada bir kısa mesaj yazın. Yanıt vermesini istediğiniz bottan bahsedin.",
   "room.schedule.unavailable": "İlk seçilen botlar kullanılabilir olmalıdır. Farklı botlar seçmek için bu planı iptal edin.",
   "room.schedule.failed": "Değişiklik doğrulanamadı. Yeniden denemeden önce planı kontrol edin.",
-  "room.schedule.awake": "Mesajı iletmek için sunucu çalışıyor olmalıdır. Teslimat gecikebilir.",
+  "room.schedule.awake": "Bu odayı barındıran bilgisayarda {app} uygulamasını açık tutun. Mesaj gecikebilir.",
   "chat.tabs.show": "Konu sekmelerini göster",
   "chat.tabs.hide": "Konu sekmelerini gizle",
   "chat.history.back": "Önceki sohbet",
