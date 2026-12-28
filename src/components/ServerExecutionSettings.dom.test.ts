@@ -1,0 +1,152 @@
+// @vitest-environment happy-dom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_EXECUTION_POLICY, type ExecutionStatus, type RoutineExecution } from "../../shared/execution-policy";
+import { setLocale } from "@/lib/i18n";
+import { useRoutineExecution } from "./ExecutionLimits";
+import { ServerExecutionSettings } from "./ServerExecutionSettings";
+
+const fixture = vi.hoisted(() => ({ api: vi.fn(), session: vi.fn(), config: { serverExecution: true } }));
+vi.mock("@/state/store", () => ({ api: fixture.api, useStore: () => ({ state: { config: fixture.config } }) }));
+vi.mock("@/lib/session", () => ({ readSessionState: fixture.session }));
+
+const id = "87de8359-2acf-48c2-a27f-548a39af50e0";
+const status: ExecutionStatus = {
+  revision: 3, policy: DEFAULT_EXECUTION_POLICY, primary: "unknown", active: false, queued: 2, uncertain: [id],
+};
+let container: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  setLocale("en");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  fixture.config.serverExecution = true;
+  fixture.api.mockReset().mockResolvedValue(status);
+  fixture.session.mockReset().mockResolvedValue({ kind: "session", scopes: ["admin"] });
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+});
+
+const show = async () => { await act(async () => root.render(createElement(ServerExecutionSettings))); };
+const button = (text: string) => [...container.querySelectorAll("button")].find(element => element.textContent === text)!;
+const field = (name: string) => [...container.querySelectorAll("label")].find(label => label.textContent?.startsWith(name))!.querySelector("input")!;
+const click = async (element: HTMLElement) => { await act(async () => element.click()); };
+const fill = async (element: HTMLInputElement, value: string) => {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(element, value);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
+
+describe("server execution settings", () => {
+  it("keeps unconfigured installations entirely inactive", async () => {
+    fixture.config.serverExecution = false;
+    await show();
+    expect(fixture.session).not.toHaveBeenCalled();
+    expect(fixture.api).not.toHaveBeenCalled();
+    expect(container.textContent).toBe("");
+  });
+
+  it.each([
+    { kind: "loopback" }, { kind: "session", scopes: ["read"] },
+    { kind: "session", scopes: ["admin"], cloudGuest: true },
+    { kind: "session", scopes: ["admin"], team: { role: "owner" } },
+  ])("hides controls outside a paired personal session (%j)", async session => {
+    fixture.session.mockResolvedValue(session);
+    await show();
+    expect(fixture.api).not.toHaveBeenCalled();
+    expect(container.textContent).toBe("");
+  });
+
+  it("requires owner confirmation from the server before displaying settings", async () => {
+    fixture.api.mockRejectedValue({ status: 403 });
+    await show();
+    expect(fixture.api).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toBe("");
+  });
+
+  it("validates integer limits and saves the exact revision without changing any other settings", async () => {
+    await show();
+    expect(container.textContent).toContain("Waiting for primary laptop status");
+    expect(container.textContent).toContain("Running 0 · Queued 2");
+    expect(field("Notify after").value).toBe("15");
+    expect(field("Extra time").value).toBe("5");
+    expect(button("Save").disabled).toBe(true);
+    for (const invalid of ["0", "30.5", "241", ""]) {
+      await fill(field("Notify after"), invalid);
+      expect(button("Save").disabled).toBe(true);
+    }
+    await fill(field("Notify after"), "21");
+    await click(container.querySelector<HTMLButtonElement>('button[aria-label="Pause new server tasks"]')!);
+    const policy = { ...status.policy, paused: true, approvalMinutes: 21 };
+    fixture.api.mockResolvedValueOnce({ ...status, revision: 4, policy });
+    await click(button("Save"));
+    expect(fixture.api).toHaveBeenLastCalledWith("/api/execution", { method: "PUT", body: JSON.stringify({ revision: 3, policy }) });
+    expect(field("Notify after").value).toBe("21");
+    expect(container.textContent).toContain("Saved");
+  });
+
+  it("refreshes after a conflict and drops owner controls upon access loss", async () => {
+    await show();
+    await fill(field("Maximum run time"), "70");
+    fixture.api.mockRejectedValueOnce({ status: 409 });
+    await click(button("Save"));
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    expect(fixture.api).toHaveBeenCalledTimes(2);
+    fixture.api.mockResolvedValueOnce({ ...status, revision: 8, policy: { ...status.policy, executionMinutes: 99 } });
+    await click(button("Refresh"));
+    expect(field("Maximum run time").value).toBe("99");
+    fixture.api.mockRejectedValueOnce({ status: 403 });
+    await click(button("Refresh"));
+    expect(container.textContent).toBe("");
+  });
+
+  it("requires checking the exact stopped task before releasing a slot", async () => {
+    fixture.api.mockResolvedValueOnce({ ...status, uncertain: [id, "another"] });
+    await show();
+    const buttons = [...container.querySelectorAll("button")].filter(b => b.textContent === "Release this slot");
+    const release = buttons[0]!;
+    expect(release.disabled).toBe(true);
+    await click(container.querySelector<HTMLInputElement>('input[type="checkbox"]')!);
+    expect(release.disabled).toBe(false);
+    expect(buttons[1]!.disabled).toBe(true);
+    expect(fixture.api).toHaveBeenCalledTimes(1);
+    fixture.api.mockResolvedValueOnce({ ...status, uncertain: [] });
+    await click(release);
+    expect(fixture.api).toHaveBeenLastCalledWith("/api/execution/reconcile", {
+      method: "POST", body: JSON.stringify({ id, confirmedStopped: true }),
+    });
+    expect(container.textContent).not.toContain(id);
+  });
+});
+
+function RoutineEditor({ existing }: { existing?: RoutineExecution }) {
+  const execution = useRoutineExecution(fixture.config.serverExecution, existing);
+  return createElement("div", null, execution.controls, createElement("output", { "data-valid": execution.valid }, JSON.stringify(execution.changes)));
+}
+
+it("inherits the server limits and sends only deliberate changes or an explicit reset", async () => {
+  await act(async () => root.render(createElement(RoutineEditor, { existing: { graceMinutes: 10 } })));
+  const output = container.querySelector("output")!;
+  expect(output.textContent).toBe("{}");
+  expect(field("Extra time").value).toBe("10");
+  expect(field("Maximum queue wait").placeholder).toBe("Server default · 1440 min");
+  expect(container.querySelectorAll('input[type="number"]')).toHaveLength(4);
+  await fill(field("Maximum queue wait"), "20000");
+  expect(output.dataset.valid).toBe("false");
+  await fill(field("Maximum queue wait"), "120");
+  expect(output.dataset.valid).toBe("true");
+  expect(JSON.parse(output.textContent!)).toEqual({ execution: { graceMinutes: 10, queueMinutes: 120 } });
+  await fill(field("Maximum queue wait"), "");
+  expect(output.textContent).toBe("{}");
+  await fill(field("Extra time"), "");
+  expect(JSON.parse(output.textContent!)).toEqual({ execution: null });
+});
