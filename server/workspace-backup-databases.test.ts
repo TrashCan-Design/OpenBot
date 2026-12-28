@@ -174,3 +174,27 @@ describe("backups older releases made", () => {
     expect(readFileSync(join(target, "notes.md"), "utf8")).toBe("here");
   }, TIMEOUT_MS);
 });
+
+
+it("keeps restored queries and notes without advertising excluded DuckDB results", async () => {
+  const source = directory(), target = directory();
+  const folder = join(source, "bots", "test");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "data.duckdb"), "excluded");
+  writeFileSync(join(folder, "data.duckdb.wal"), "excluded");
+  const note = { kind: "text", id: "c_2", status: "ready", text: "remember" };
+  const query = { kind: "table", id: "c_1", status: "ready", sql: "SELECT 45", result: "c_1", rowCount: 1 };
+  writeFileSync(join(folder, "sheet.json"), JSON.stringify({ version: 1, cards: [query, note], sources: [] }));
+  const backup = await createWorkspaceBackup(source, { password: PASSWORD });
+  expect(backup.summary.warnings.join(" ")).toContain("rerun queries");
+  const staged = await stageWorkspaceBackup(target, backup.path, { password: PASSWORD });
+  commitPendingWorkspaceRestore(target, staged.id);
+  expect(applyPendingWorkspaceRestore(target)).toMatchObject({ restored: true });
+  const restored = join(target, "bots", "test");
+  expect(readdirSync(restored)).toEqual(["sheet.json"]);
+  const cards = JSON.parse(readFileSync(join(restored, "sheet.json"), "utf8")).cards;
+  expect(cards[0]).toMatchObject({ status: "failed", result: null, sql: query.sql, error: { code: "table_not_found" } });
+  expect(cards[0]).not.toHaveProperty("rowCount");
+  expect(cards[1]).toEqual(note);
+  expect(JSON.parse(readFileSync(join(folder, "sheet.json"), "utf8")).cards[0]).toEqual(query);
+}, TIMEOUT_MS);

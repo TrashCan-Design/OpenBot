@@ -281,3 +281,39 @@ The local follow-up covers queue display after steering, preservation of
 named Data results and chart edits, and line endings and filenames in
 authorized shared folders. See the [verification record](verification/openbot-0.1.160.md)
 for the cases and platform limits.
+
+## Database audit follow-up — 28 December 2026 (UTC)
+
+Fetched `milind-soni/OpenMausBot` main at
+`1aa6f5fc2855e8fad4aafe66b96208a261b2a83d` and checked the twelve database
+findings against the local tree based on
+`85796f169a049cfdcb1ae3f7a1bd0cb923b4a116` before editing.
+
+| Finding | Decision |
+| --- | --- |
+| 1. Automatic Data results | Adapted `eea768514` to persist the counter before use. Added create-only allocation for occupied names and checks for in-flight writes. Explicit named replacement remains available. |
+| 2. Card edits and removals | Upstream still edits cached cards before saving. Commit a new sheet before publishing it or dropping obsolete results, including during pruning. |
+| 3. Restored Data cards | Reviewed `e76762171`. Its at-rest DuckDB export expands archive coverage. Kept this fork's exclusions, snapshot list and format. Warn on export and invalidate missing result references during restore while keeping SQL, chart specifications and text cards. No automatic query execution. |
+| 4. Bot and room deletion | Upstream uses a different registry. Use the existing local SQLite transaction and a pending command receipt to coordinate the registry save, private notes, plans and indexed memory. Startup checks ownership before completing interrupted work. |
+| 5. Command receipts | Scrub thread-scoped digest and hook payloads on deletion, retaining the keys to suppress duplicate commands. |
+| 6. Late screen frames | Upstream still publishes before relinking. Stage the insert, frame pruning and child links and commit together before changing the cache or sending events. |
+| 7. Sync trash | Upstream still renames before recording the destination. Record the pending move and invalidate the cached file hash first. Reconcile interrupted moves on reopening the existing sync store. |
+| 8. Assignment history | Apply the existing cutoff to every assignment in a tree. Preserve the retention period and schedule. |
+| 9. Full-text indexes | Adapted the unchanged-text trigger guard from `29df68960`. Install triggers and populate missing indexes atomically. Check legacy external content before trusting it. Keep the existing tokenizer and tables. |
+| 10. Unicode search | Used upstream's matcher and snippet handling from `ab24b7529`, `cf4bd6623` and `f4fd16a21`. |
+| 11. Automatic notification reads | Adapted `2562e73cd` to share the existing visibility, recipient and spend checks across room, bot and task reads. Kept the current feed schema. |
+| 12. Notification insert | Upstream hardcodes unread. Persist the supplied boolean and retain the unread default for new notifications. |
+
+No upstream branch was merged. No removed hosting, computer provider,
+account service or other integration was enabled. The tests use synthetic
+data and isolated homes. Existing personal databases were left untouched.
+
+The verification runs covered 1,424 passing tests in 74 distinct server
+and repository suites, 51 Electron sync tests and 102 local broker tests.
+Three platform-specific checkpoint cases were skipped on Linux. TypeScript,
+lint, the 16 locale catalogs, file-size and route limits, tool schemas and
+the packaged server checks passed. A disposable fake-engine conversation
+settled and its reply was read back. Both the message and runtime databases
+passed SQLite integrity and foreign-key checks. Failure tests exercised
+rejected inserts, relinking, metadata saves, registry saves, final commit
+failure, interrupted indexing and reopening a pending trash move.

@@ -4,12 +4,13 @@ import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { NotificationLogEntry } from "../../shared/notification.ts";
+import { createAskRouting } from "../ask-routing.ts";
 import { DATA_DIR } from "../config.ts";
 import { json, readBody } from "../harness/http.ts";
 import { closeMessageDb, insertNotificationLog, recentNotificationLog } from "../message-db.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import type { SessionRecord } from "../sessions.ts";
-import { createNotificationRoutes, readThreadNotifications } from "./notifications.ts";
+import { createNotificationRoutes, notificationAccessFor, readThreadNotifications } from "./notifications.ts";
 import { dispatchRoutes } from "./table.ts";
 
 const session: SessionRecord = { id: "fixture", tokenHash: "0".repeat(64), label: "Fixture", scopes: ["client"],
@@ -88,4 +89,20 @@ describe.each(callers)("$label notification feed", ({ auth, admin }) => {
     expect(recentNotificationLog().filter((entry) => !entry.read).map((entry) => entry.id).sort())
       .toEqual(admin ? [] : ["spend", "workspace-spend"]);
   });
+});
+
+it("only marks the opener's visible notifications and sends their IDs to the opener", () => {
+  const routing = createAskRouting({ team: true, bot: () => undefined, audienceOf: () => "room:room", personKeyOf: email => email });
+  const access = notificationAccessFor(() => thread => thread === "room", {
+    routing, viewer: () => ({ person: "A", admin: false }),
+  });
+  for (const forPerson of ["A", "B"]) insertNotificationLog({ ...sample, threadId: "room", id: forPerson, kind: "mention", forPerson });
+  insertNotificationLog({ ...sample, id: "ask", kind: "question", threadId: "room" });
+  const frames: unknown[] = [];
+  const broadcast = (...args: unknown[]) => { frames.push(args); };
+  readThreadNotifications("shared", broadcast, client, access);
+  readThreadNotifications("room", broadcast, client, access);
+  readThreadNotifications("room", broadcast, client, access);
+  expect(recentNotificationLog().filter(row => row.read).map(row => row.id)).toEqual(["A"]);
+  expect(frames).toEqual([[{ kind: "notifications.read", threadId: "room", ids: ["A"] }, { person: "A" }]]);
 });

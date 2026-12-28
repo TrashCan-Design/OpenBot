@@ -37,7 +37,7 @@ import type { UsageTrigger } from "../usage-ledger.ts";
 import { bulkDeleteThreadIds, type BulkDeleteRefusal } from "./bulk-delete.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 import { sawThread } from "../thread-presence.ts";
-import { readThreadNotifications } from "./notifications.ts";
+import { readThreadNotifications, type NotificationAccess } from "./notifications.ts";
 
 export type MessagePage = { messages: Array<Message | Record<string, unknown>>; hasMore?: boolean; activeLeafId: string | null };
 
@@ -75,6 +75,7 @@ export interface ChannelRouteDeps {
   readCursor(threadId: string): { lastReadMessageId?: string };
   /** A person opened this room (a Team Cloud's Needs you lines for them there are done). */
   threadRead?(auth: RequestAuth, threadId: string): void;
+  notificationAccess?: NotificationAccess;
   /** A Team Cloud: marks the room read or unread for this person alone and answers the room as they see it; null where a
    * room is read once for everyone. */
   personMarkRoom?(auth: RequestAuth, room: GroupRecord, unread: boolean): WireGroup | null;
@@ -214,7 +215,7 @@ export function createChannelRoutes(deps: ChannelRouteDeps): RouteHandler {
       const switched = store.switchGroupTask(group.id, m[2]);
       if (!switched) return json(res, 404, { error: "no such channel task" });
       deps.threadRead?.(auth, switched.threadId);
-      readThreadNotifications(switched.threadId, broadcast, auth);
+      readThreadNotifications(switched.threadId, broadcast, auth, deps.notificationAccess);
       const switchedSettings = own(publicGroupState(switched));
       // "0": settings only (no `messages` key); a positive page: that tail; omitted: the whole transcript.
       const responseGroup = requestedMessages === "0"
@@ -327,11 +328,11 @@ export function createChannelRoutes(deps: ChannelRouteDeps): RouteHandler {
       deps.threadRead?.(auth, room.threadId);
       const personal = deps.personMarkRoom?.(auth, room, false);
       if (personal) {
-        readThreadNotifications(room.threadId, broadcast, auth);
+        readThreadNotifications(room.threadId, broadcast, auth, deps.notificationAccess);
         return json(res, 200, { group: personal });
       }
       const group = store.patchGroup(room.id, { unread: false, ...readCursor(room.threadId) })!;
-      readThreadNotifications(room.threadId, broadcast, auth);
+      readThreadNotifications(room.threadId, broadcast, auth, deps.notificationAccess);
       broadcast({ kind: "group", group: publicGroupState(group) });
       return json(res, 200, { group: own(publicGroupState(group)) });
     }

@@ -20,6 +20,8 @@ export class DataFailure extends Error {
   }
 }
 
+export class ResultNameTaken extends DataFailure {}
+
 export type DataConnection = "bot" | "panel";
 export type DataExtension = "httpfs" | "excel" | "azure" | "postgres" | "mysql" | "sqlite";
 
@@ -56,7 +58,7 @@ export interface DescribeResult {
 export interface BotDatabase {
   readonly botId: string;
   run(sql: string, options: RunOptions): Promise<RunResult>;
-  materialise(sql: string, name: string, options: RunOptions): Promise<MaterialiseResult>;
+  materialise(sql: string, name: string, options: RunOptions & { createOnly?: boolean }): Promise<MaterialiseResult>;
   /** A missing table is not an error. */
   dropResult(name: string, connection?: DataConnection): Promise<void>;
   page(target: string, options: { offset: number; limit: number; sort?: { column: string; direction: "asc" | "desc" }; filter?: string; filterColumn?: string; signal?: AbortSignal }): Promise<DataPage>;

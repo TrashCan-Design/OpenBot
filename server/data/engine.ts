@@ -12,6 +12,7 @@ import { botFolder as defaultBotFolder } from "../bot-folder.ts";
 import { DATA_DIR } from "../config.ts";
 import {
   DataFailure,
+  ResultNameTaken,
   type BotDatabase,
   type DataColumn,
   type DataColumnStats,
@@ -392,14 +393,16 @@ class BotDb implements BotDatabase {
     await this.statement(options.connection, label, { timeoutMs: EXTENSION_INSTALL_TIMEOUT_MS, signal: options.signal }, (_open, conn) => loadExtensions(conn, extensions));
   }
 
-  async materialise(sql: string, name: string, options: RunOptions): Promise<MaterialiseResult> {
+  async materialise(sql: string, name: string, options: RunOptions & { createOnly?: boolean }): Promise<MaterialiseResult> {
     if (!RESULT_NAME.test(name)) throw new DataFailure({ code: "invalid_input", message: `Result name "${name}" must be a plain identifier (letters, digits, underscore).` });
     const table = `${DATA_RESULTS_SCHEMA}.${name}`;
     const body = sql.trim().replace(/;+\s*$/, "");
-    const create = `CREATE OR REPLACE TABLE ${table} AS ${body}`;
+    const create = `${options.createOnly ? "CREATE TABLE IF NOT EXISTS" : "CREATE OR REPLACE TABLE"} ${table} AS ${body}`;
     return this.statement(options.connection, sql, options, async (open, conn) => {
       const started = performance.now();
       const created = await this.read(open, conn, create);
+      // DuckDB returns one count row even for an empty SELECT, and none for a skipped CREATE.
+      if (options.createOnly && !created.rows.length) throw new ResultNameTaken({ code: "invalid_input", message: "Result name in use." });
       const described = await this.read(open, conn, `DESCRIBE ${table}`);
       return {
         table,

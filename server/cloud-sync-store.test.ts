@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -122,4 +122,39 @@ it("keeps a removed file in the trash for 30 days", async () => {
   store.sweepTrash();
   expect(store.trash()).toEqual([]);
   expect(store.trashBytes()).toBe(0);
+});
+
+
+it("leaves the original and its cached hash intact if recording a trash entry fails", async () => {
+  const { store } = setup();
+  const folder = store.register({ computerId: PC, computerName: "PC", pcPath: "/p", name: "P" });
+  const path = join(folder.cloudPath, "a.txt");
+  writeFileSync(path, "keep");
+  await store.list(folder);
+  store.db.exec("CREATE TRIGGER reject_trash BEFORE INSERT ON trash BEGIN SELECT RAISE(ABORT, 'write failed'); END");
+  expect(() => store.toTrash(folder, "a.txt", path)).toThrow("write failed");
+  expect(readFileSync(path, "utf8")).toBe("keep");
+  expect(store.bytesByKind().pc).toBe(4);
+  expect(readdirSync(join(store.syncDir(), "trash"))).toEqual([]);
+});
+
+it("recovers a moved file after restart without touching a newer original", () => {
+  const { store, dataDir } = setup();
+  const folder = store.register({ computerId: PC, computerName: "PC", pcPath: "/p", name: "P" });
+  const path = join(folder.cloudPath, "a.txt");
+  writeFileSync(path, "first");
+  store.db.exec("CREATE TRIGGER delayed BEFORE UPDATE ON trash BEGIN SELECT RAISE(ABORT, 'interrupted'); END");
+  expect(() => store.toTrash(folder, "a.txt", path)).toThrow("interrupted");
+  store.db.exec("DROP TRIGGER delayed");
+  store.db.exec("INSERT INTO trash(id, folder, path, size, deleted_at) VALUES ('unmoved', 'folder', 'other.txt', 1, -1001)");
+  store.close();
+  stores.pop();
+  writeFileSync(path, "second");
+  const reopened = new CloudSyncStore({ dataDir });
+  stores.push(reopened);
+  const entries = reopened.trash();
+  expect(entries).toEqual([expect.objectContaining({ path: "a.txt", deletedAt: 1000 })]);
+  expect(readFileSync(reopened.trashEntry(entries[0]!.id)!.file, "utf8")).toBe("first");
+  expect(readFileSync(path, "utf8")).toBe("second");
+  expect(reopened.trashEntry("unmoved")).toBeNull();
 });

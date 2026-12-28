@@ -685,7 +685,7 @@ export async function runSql(ctx: DataContext, input: SqlInput): Promise<SqlOutp
     const bounded = boundRows(result.rows, limit, DATA_LIMITS.sqlBytesMax);
     return { table: null, columns: result.columns, rowCount: result.rowCount, rows: bounded.rows, truncated: bounded.truncated || result.truncated, elapsedMs: Date.now() - started };
   }
-  const name = input.name ? tableNameFrom(input.name) : ctx.sheet.nextResultName();
+  const name = input.name ? tableNameFrom(input.name) : () => ctx.sheet.nextResultName();
   if (input.name && ctx.sheet.cards().some((card) => card.result === name || (!card.result && card.status === "running" && card.id === name))) {
     throw fail("invalid_input", `Result name "${name}" belongs to a saved card.`, { hint: "Choose another result name, or update the card with data_show and its id." });
   }

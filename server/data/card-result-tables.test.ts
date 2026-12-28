@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -16,7 +16,8 @@ async function harness() {
   const engine = createDataEngine({ dataDir: join(dir, "data"), botFolder: (id) => join(dir, id) });
   cleanup.push(async () => { await engine.closeAll(); rmSync(dir, { recursive: true, force: true }); });
   const database = await engine.forBot("bot-1");
-  const sheet = new DataSheetStore({ botId: "bot-1", dir });
+  const reopen = () => new DataSheetStore({ botId: "bot-1", dir, dropResult: name => database.dropResult(name) });
+  const sheet = reopen();
   const deps: DataRpcDeps = {
     database, sheet,
     compileChart: () => { throw new Error("not a chart request"); }, validateVegaLite,
@@ -25,10 +26,63 @@ async function harness() {
   };
   const call = (name: string, args: Record<string, unknown>) => dataRpc({ method: "tools/call", params: { name, arguments: args } }, deps);
   const rows = async (name: string) => (await database.run(`SELECT * FROM omb_results.${quoteIdentifier(name)}`, { connection: "panel" })).rows;
-  return { call, database, sheet, rows };
+  return { call, database, sheet, rows, dir, reopen, deps };
 }
 
 describe("explicit data_sql result names", () => {
+  it("skips existing query results and reserves automatic names across restart", async () => {
+    const { call, rows, reopen, deps, database } = await harness();
+    await call("data_sql", { sql: "SELECT 11", name: "q_1" });
+    expect(await call("data_sql", { sql: "SELECT 22" })).toMatchObject({ structuredContent: { table: "omb_results.q_2" } });
+    await database.close();
+    deps.sheet = reopen();
+    expect(await call("data_sql", { sql: "SELECT 33 WHERE FALSE" })).toMatchObject({ structuredContent: { table: "omb_results.q_3", rowCount: 0 } });
+    expect(await rows("q_1")).toEqual([[11]]);
+    expect(await rows("q_2")).toEqual([[22]]);
+    expect(reopen().nextResultName()).toBe("q_4");
+  });
+
+  it("skips an explicit query still writing its named result", async () => {
+    const { call, rows, database } = await harness();
+    const create = database.materialise.bind(database);
+    let release!: () => void, started!: () => void;
+    const running = new Promise<void>(resolve => { started = resolve; });
+    const pause = new Promise<void>(resolve => { release = resolve; });
+    database.materialise = async (sql, name, options) => {
+      if (sql === "SELECT 11") { started(); await pause; }
+      return create(sql, name, options);
+    };
+    const named = call("data_sql", { sql: "SELECT 11", name: "q_1" });
+    await running;
+    try {
+      expect(await call("data_sql", { sql: "SELECT 22" })).toMatchObject({ structuredContent: { table: "omb_results.q_2" } });
+    } finally { release(); await named; }
+    expect(await rows("q_1")).toEqual([[11]]);
+    expect(await rows("q_2")).toEqual([[22]]);
+  });
+
+  it.each(["edit", "remove"])("preserves the old result when metadata cannot commit a card %s", async operation => {
+    const { call, sheet, rows, dir, reopen } = await harness();
+    await call("data_show", { kind: "table", sql: "SELECT 66" });
+    const original = structuredClone(sheet.card("c_1")!);
+    const file = join(dir, "sheet.json");
+    renameSync(file, file + ".old");
+    mkdirSync(file);
+    try {
+      if (operation === "remove") await expect(sheet.removeCard("c_1")).rejects.toThrow();
+      else expect(await call("data_show", { id: "c_1", sql: "SELECT 77" })).toMatchObject({
+        isError: true, structuredContent: { code: "sql_error", sql: "SELECT 77", message: expect.stringContaining("sheet.json") },
+      });
+    } finally {
+      rmSync(file, { recursive: true });
+      renameSync(file + ".old", file);
+    }
+    expect(sheet.card("c_1")).toEqual(original);
+    await sheet.addCard({ kind: "text", title: "New", by: "person" });
+    expect(reopen().card("c_1")).toEqual(original);
+    expect(await rows(original.result!)).toEqual([[66]]);
+  });
+
   it("keeps a named result when the next card has the same id", async () => {
     const { call, sheet, rows } = await harness();
     await call("data_sql", { sql: "SELECT 11 AS value", name: "C_1" });
