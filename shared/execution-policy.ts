@@ -1,0 +1,46 @@
+export const EXECUTION_LIMITS = {
+  executionMinutes: [5, 240],
+  queueMinutes: [1, 10_080],
+  approvalMinutes: [1, 240],
+  graceMinutes: [1, 60],
+  disconnectMinutes: [1, 60],
+  retentionMinutes: [1, 1440],
+} as const;
+
+export type ExecutionLimits = Record<keyof typeof EXECUTION_LIMITS, number>;
+export type RoutineExecution = Partial<Omit<ExecutionLimits, "disconnectMinutes" | "executionMinutes">>;
+export interface ExecutionPolicy extends ExecutionLimits {
+  paused: boolean;
+  agyEnabled: boolean;
+}
+
+export const DEFAULT_EXECUTION_POLICY: Readonly<ExecutionPolicy> = Object.freeze({
+  paused: false, agyEnabled: false, executionMinutes: 60, queueMinutes: 1440,
+  approvalMinutes: 15, graceMinutes: 5, disconnectMinutes: 2, retentionMinutes: 1440,
+});
+
+export type PrimaryState = "unconfigured" | "online" | "offline" | "unknown";
+export interface ExecutionStatus {
+  revision: number;
+  policy: ExecutionPolicy;
+  primary: PrimaryState;
+  queued: number;
+  active: boolean;
+  uncertain: string[];
+}
+
+export function validExecutionLimit(key: keyof ExecutionLimits, value: unknown): value is number {
+  const [min, max] = EXECUTION_LIMITS[key];
+  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
+}
+
+export function parseRoutineExecution(input: unknown): RoutineExecution | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const result: RoutineExecution = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (key !== "queueMinutes" && key !== "approvalMinutes" && key !== "graceMinutes" && key !== "retentionMinutes") return null;
+    if (!validExecutionLimit(key, value)) return null;
+    result[key] = value;
+  }
+  return result;
+}

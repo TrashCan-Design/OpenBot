@@ -1,3 +1,4 @@
+import type { RoutineExecution } from "../shared/execution-policy.ts";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -24,7 +25,7 @@ import {
 import {
   dispatchRefusal, engineFacts, loadOwnerNotices, recoverRun, requeueOnce, roomGoalAwaitsPerson, weekRuns, type RoutineAlert, type RoutineFailureFacts, type RoutineOwnerNotice,
 } from "./routine-recovery.ts";
-import { activeMs, askOf, settleAsk, waitingFor, type RoutineRunAsk } from "./routine-waits.ts";
+import { accountExecutionWait, activeMs, askOf, settleAsk, waitingFor, type RoutineRunAsk } from "./routine-waits.ts";
 import { failsLikeLastOutcome, outcomesNewestFirst } from "./routine-outcomes.ts";
 import { retainEventReceipt, loadEventReceipts, MAX_EVENT_RECEIPTS, type EventRunReceipt } from "./routine-event-receipts.ts";
 import { cloneRoutine, cloneRun } from "./routine-clone.ts";
@@ -58,6 +59,7 @@ export interface Routine {
   schedule: RoutineSchedule;
   durationMinutes: number;
   timeoutMinutes?: number;
+  execution?: RoutineExecution;
   attachments?: RoutineContextAttachment[];
   continuity?: boolean;
   overlap?: "skip" | "queue";
@@ -95,6 +97,7 @@ export interface RoutineRun {
   prompt?: string;
   durationMinutes?: number;
   timeoutMinutes?: number;
+  execution?: RoutineExecution;
   attachments?: RoutineContextAttachment[];
   target: RoutineTarget;
   goalStatus?: RoutineGoalStatus;
@@ -173,6 +176,7 @@ export interface RoutineInput {
   schedule: RoutineScheduleInput;
   durationMinutes?: number;
   timeoutMinutes?: number | null;
+  execution?: RoutineExecution | null;
   attachments?: RoutineContextAttachment[];
   continuity?: boolean;
   overlap?: "skip" | "queue";
@@ -216,6 +220,7 @@ export interface RoutineChecks {
 }
 
 export interface RoutineManagerOptions {
+  routineDispatched?: (runId: string) => boolean;
   roomSchedules?: (now: number, catchUp: number) => void;
   waitDeliveryPending?: (id: string) => boolean;
   file?: string;
@@ -360,7 +365,7 @@ export class RoutineManager {
         this.wait(run, "Waiting for delegated work to finish");
         continue;
       }
-      if (!requeueOnce(run, "restarted", ROUTINE_RESTARTED, this.now())) {
+      if (this.options.routineDispatched?.(run.id) || !requeueOnce(run, "restarted", ROUTINE_RESTARTED, this.now())) {
         Object.assign(run, { status: "failed", error: ROUTINE_RESTARTED, attention: undefined, finishedAt: this.now() } satisfies Partial<RoutineRun>);
         if (run.target === "room-goal") run.goalStatus = "failed";
       }
@@ -575,6 +580,7 @@ export class RoutineManager {
       enabled: patch.enabled ?? routine.enabled,
       schedule: patch.schedule ? mergeScheduleUpdate(routine.schedule, patch.schedule) : routine.schedule,
       durationMinutes: patch.durationMinutes ?? routine.durationMinutes,
+      execution: Object.hasOwn(patch, "execution") ? patch.execution : routine.execution,
       timeoutMinutes: Object.hasOwn(patch, "timeoutMinutes") ? patch.timeoutMinutes : routine.timeoutMinutes,
       attachments: patch.attachments ?? routine.attachments,
       continuity: patch.continuity ?? routine.continuity,
@@ -613,9 +619,8 @@ export class RoutineManager {
       if (!clean.access) delete routine.access;
       if (!clean.deliver) delete routine.deliver;
       if (!clean.checks) for (const key of ["checks", "checkedAt", "checkTrouble", "wakeAt"] as const) delete routine[key];
-      if (Object.hasOwn(patch, "timeoutMinutes") && patch.timeoutMinutes == null) {
-        delete routine.timeoutMinutes;
-      }
+      if (!clean.execution) delete routine.execution;
+      if (Object.hasOwn(patch, "timeoutMinutes") && patch.timeoutMinutes == null) delete routine.timeoutMinutes;
       if (patch.enabled === false) {
         for (const run of this.runs) {
           if (run.routineId !== routine.id || run.status !== "queued") continue;
@@ -1220,6 +1225,7 @@ export class RoutineManager {
             timeoutMinutes: current.timeoutMinutes,
             resultsThreadId: resolveRoutineResultsThread(current, this.options.resolveResultsThread, allocations, this.now(), run.sourceThreadId),
           });
+          if (!current.execution) delete run.execution;
           if (run.timeoutMinutes === undefined) delete run.timeoutMinutes;
           Object.assign(run, { prompt: result.run.prompt, checkKey: result.run.key });
         } else if (queued && !result.trouble) {
@@ -1240,6 +1246,7 @@ export class RoutineManager {
     const run = this.runs.find((r) => r.threadId === event.threadId && ["running", "waiting"].includes(r.status));
     if (!run || (run.target === "bot" && run.status === "waiting" && !run.asked && this.options.routineTurn?.(event.threadId) === false)) return null;
     if (roomGoalAwaitsPerson(run)) return null;
+    accountExecutionWait(run, event, this.now());
     if (event.type === "turn.started" || event.type === "turn.completed") settleAsk(run, undefined, this.now());
     if (run.target === "room-goal" && (event.type === "turn.completed" ||
         (event.type === "item.completed" && event.itemType === "assistant_text"))) return null;

@@ -1,3 +1,4 @@
+import { parseRoutineExecution } from "../shared/execution-policy.ts";
 // A routine as a person, a bot or an import asked for it, checked and cleaned before RoutineManager keeps it.
 import { runsOnce } from "../shared/limit-reset.ts";
 import { cleanAttachments, cleanTimeoutMinutes } from "./routine-attachments.ts";
@@ -18,6 +19,8 @@ export function sanitizeInput(input: RoutineInput, after: number): Omit<Routine,
   const runOn = input.runOn ?? "maus";
   if (runOn !== "maus" && runOn !== "cloud") throw new Error("Choose where this routine runs");
   const attachments = cleanAttachments(input.attachments);
+  const execution = input.execution == null ? undefined : parseRoutineExecution(input.execution);
+  if (execution === null) throw new Error("Invalid routine execution limits");
   const timeoutMinutes = cleanTimeoutMinutes(input.timeoutMinutes);
   if (target === "room-goal" && runOn === "cloud") {
     throw new Error("Room goals can only run on this computer");
@@ -52,6 +55,7 @@ export function sanitizeInput(input: RoutineInput, after: number): Omit<Routine,
     enabled: input.enabled !== false,
     schedule,
     durationMinutes: Math.min(240, Math.max(5, Math.round(Number(input.durationMinutes) || 30))),
+    ...(execution && Object.keys(execution).length ? { execution } : {}),
     ...(timeoutMinutes === undefined ? {} : { timeoutMinutes }),
     attachments,
     ...(continuity ? { continuity: true } : {}),

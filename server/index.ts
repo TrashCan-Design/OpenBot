@@ -628,6 +628,9 @@ import { viewerTargetId } from "../shared/desktop-viewer.ts";
 import { createComputerPreviews } from "./computer-previews.ts";
 import { createAntigravityLeftoverRoutes } from "./routes/antigravity-leftovers.ts";
 import { createAntigravityAccountRoutes } from "./routes/antigravity-accounts.ts";
+import { createExecutionRoutes } from "./routes/execution.ts";
+import { createMainExecution } from "./execution/main.ts";
+import { oneOwner } from "./own-home.ts";
 import { createConfigRoutes } from "./routes/config.ts";
 import { createInstanceRoutes } from "./routes/instances.ts";
 import { createMcpServerRoutes } from "./routes/mcp-servers.ts";
@@ -818,7 +821,15 @@ function customDomainStatus() {
     serverIpv4: DESKTOP_MANAGED ? null : customDomainIpv4(),
   };
 }
-const registry = new ProviderRegistry(BUILT_IN_DRIVERS, { statusFile: join(DATA_DIR, "providers", "engine-status.json") });
+const mainExecution = createMainExecution(DATA_DIR, DESKTOP_MANAGED || CLOUD_HOME !== null || HOSTED_WORKSPACE, {
+  routine: threadId => activeRoutineRunForThread(threadId) ?? undefined,
+  singleOwner: () => oneOwner({ managed: false, shared: sharedMembership(), admins: signInAllowList().admins }),
+  notify: (threadId, botId, message) => {
+    const bot = botId && store.bot(botId);
+    if (bot) notify(buildNoticeNotification(bot, threadId, message));
+  },
+});
+const registry = new ProviderRegistry(BUILT_IN_DRIVERS, { wrapExecution: mainExecution?.wrap, statusFile: join(DATA_DIR, "providers", "engine-status.json") });
 const supportsApprovalMode = createApprovalModeSupport(registry);
 registerEnginesBinDir();
 
@@ -8815,6 +8826,7 @@ const roomSchedules = createRoomSchedules({
   startGroupTurn, visible: auth => visibleTo(viewerFor(auth)),
 });
 routines = new RoutineManager({
+  routineDispatched: mainExecution?.routineDispatched,
   roomSchedules: roomSchedules.tick,
   emit: broadcast, limitResetAt: (engine) => limitClock.resetAt(engine), checks: proactive.checks,
   limitBackup: (botId, scope) => { const bot = store.bot(botId); return quotaSwitchEnabled() ? Boolean(bot && limitTakeover.backups(botId, bot.modelSelection, scope, approvalModeFor(bot)).length) : Boolean(bot && startupBackups(bot, cfg.automaticRecovery).length); },
@@ -11770,6 +11782,7 @@ function configStatus() {
     automaticRecovery: cfg.automaticRecovery ?? { enabled: false },
     cacheKeepWarm: cacheKeepWarmSettings(cfg),
     newBots: cfg.newBots?.effort ? { effort: cfg.newBots.effort } : {},
+    ...(mainExecution ? { serverExecution: true } : {}),
     threads: {
       maxConcurrentPerBot: maxConcurrentBotThreads(cfg),
       ...(eventLogMaxBytes !== null ? { eventLogMaxBytes } : {}),
@@ -12262,6 +12275,8 @@ ROUTES.push(createSideQuestionRoutes({
   modelAllowed: selection => checkedModelSelection(selection).ok, blocked: botId => botAtThreadCapacity(botId),
   allowedHere: () => !CLOUD_HOME && !HOSTED_WORKSPACE,
 }));
+if (mainExecution) ROUTES.push(createExecutionRoutes(mainExecution.admission, auth =>
+  ownHome.owner(auth) && sessions.isLive(auth.session.id)));
 ROUTES.push(createConversationDocumentRoutes({
   store, actorKey, desktopManaged: DESKTOP_MANAGED, live: id => sessions.isLive(id),
   supported: () => !CLOUD_HOME && !HOSTED_WORKSPACE, visible: auth => visibleTo(viewerFor(auth)),
@@ -14763,6 +14778,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       });
     }
     const routineResultsRefusal = (body: unknown): string | null =>
+      body && typeof body === "object" && "execution" in body &&
+        (!mainExecution || !ownHome.owner(auth) || auth.via === "ticket" || auth.session.token || !sessions.isLive(auth.session.id))
+        ? "Server execution limits require a paired owner device" :
       body && typeof body === "object" && typeof (body as { resultsThreadId?: unknown }).resultsThreadId === "string"
         ? cloudThreadRefusal(auth, (body as { resultsThreadId: string }).resultsThreadId) : null;
     if (path === "/api/routines" && method === "POST") {
@@ -15627,7 +15645,7 @@ const gracefulShutdown = createGracefulShutdown({
       webhookIngress?.server.close();
       tunnelListener?.close(); stopCloudHomeConnectedApps();
     },
-    async () => { await managedDesktop.close(); await registry.disposeAll(); },
+    async () => { await managedDesktop.close(); await registry.disposeAll(); mainExecution?.close(); },
     async () => { await dataEngine.closeAll().catch((error) => console.warn("data: close failed", error)); },
     async () => {
       await closeDualBrowsers();
@@ -15642,7 +15660,7 @@ const gracefulShutdown = createGracefulShutdown({
     () => flushDecisionLog(DATA_DIR),
     () => flushAdminActivity(DATA_DIR),
     () => bus.flush(),
-    () => closeMessageSearch(),
+    () => { store.disposeThreadCache(); return closeMessageSearch(); },
   ],
   exit: createShutdownExit({ closeSessions: () => sessions.close(), closeMessages: closeMessageDb, disposeOAuth: () => mcpOAuth.dispose(),
     releaseLease: releaseDataDirLeaseAtExit, flushWithin: (ms) => bus.flushWithin(ms), restart: () => restartRequested,

@@ -3,6 +3,7 @@
 // session/load replays history as ordinary session/update notifications, so nothing emits before
 // the prompt is sent and `_meta.isReplay` updates are dropped. Permissions fail closed: only an
 // `allow`-kind option approves, and option order is never a security contract.
+import { permissionTimeout } from "../../execution/approval-deadline.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
@@ -832,7 +833,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           const timer = setTimeout(() => {
             emit({ ...base(threadId, current.turnId), type: "runtime.error", message: DENY_TIMEOUT_NOTE });
             finish("deny", "timeout");
-          }, 15 * 60_000);
+          }, isQuestion ? 15 * 60_000 : permissionTimeout(threadId));
           timer.unref?.();
           current.asks.set(requestId, finish);
           emit({

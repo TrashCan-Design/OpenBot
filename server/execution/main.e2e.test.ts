@@ -1,0 +1,41 @@
+import { expect, it } from "vitest";
+import { launchOwnHomeFixture } from "../../scripts/testing/own-home-fixture.ts";
+import { DEFAULT_EXECUTION_POLICY } from "../../shared/execution-policy.ts";
+import { hostTimeout } from "../testing/host-timeout.ts";
+
+it.skipIf(process.platform !== "linux")("a paired owner controls the server queue independently from the desktop", async () => {
+  const fixture = await launchOwnHomeFixture();
+  try {
+    const { as: request, base } = await fixture.addServer("Main", { OPENBOT_MAX_CONCURRENT_TURNS: "1" });
+    const status = async () => (await request("GET", "/api/execution")).body;
+    expect((await fetch(base + "/api/execution")).status).toBe(403);
+    const poll = { timeout: hostTimeout(30_000), interval: 200 };
+    await expect.poll(status, poll).toMatchObject({ revision: 1, policy: DEFAULT_EXECUTION_POLICY, queued: 0, active: false });
+    const policy = { ...DEFAULT_EXECUTION_POLICY, paused: true, graceMinutes: 6 };
+    const update = (revision: number, paused: boolean) => request("PUT", "/api/execution", { revision, policy: { ...policy, paused } });
+    expect((await update(1, true)).status).toBe(200);
+    expect((await update(1, false)).status).toBe(409);
+    expect((await request("PUT", "/api/execution", { revision: 2, policy: { ...policy, graceMinutes: 0 } })).status).toBe(400);
+    expect((await request("POST", "/api/execution/reconcile", { confirmedStopped: false })).status).toBe(400);
+    const created = await request("POST", "/api/bots", { name: "Queue test", modelSelection: { instanceId: "claude", model: "claude-sonnet-5" } });
+    const { id, threadId } = created.body.bot;
+    const execution = { queueMinutes: 10, graceMinutes: 7, approvalMinutes: 8, retentionMinutes: 15 };
+    const made = await request("POST", "/api/routines", {
+      botId: id, name: "Test limits", prompt: "Hello", enabled: false,
+      schedule: { type: "daily", time: "10:00", weekdays: [1] }, execution, timeoutMinutes: 15,
+    });
+    expect(made.body.routine).toMatchObject({ execution, timeoutMinutes: 15 });
+    const path = "/api/routines/" + made.body.routine.id;
+    expect((await request("PATCH", path, { name: "Test updates" })).body.routine.execution).toEqual(execution);
+    expect((await request("PATCH", path, { execution: null })).body.routine.execution).toBeUndefined();
+    expect((await request("POST", "/api/bots/" + id + "/messages", { text: "Hello from the queue", threadId })).status).toBe(202);
+    await expect.poll(status, poll).toMatchObject({ queued: 1, active: false });
+    const transcript = async () => (await request("GET", "/api/threads/" + threadId + "/messages?limit=20")).body.messages;
+    expect(JSON.stringify(await transcript())).not.toContain("hello from fake claude");
+    expect((await update(2, false)).status).toBe(200);
+    await expect.poll(async () => JSON.stringify(await transcript()), poll).toContain("hello from fake claude");
+    await expect.poll(status, poll).toMatchObject({ revision: 3, queued: 0, active: false, uncertain: [] });
+  } finally {
+    await fixture.close();
+  }
+}, hostTimeout(150_000));

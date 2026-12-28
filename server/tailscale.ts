@@ -1,4 +1,5 @@
 // Never log Tailscale's raw stderr (it can contain auth keys and node names): failures are classified into a closed set.
+import { readPrimaryObservation, type PrimaryObservation } from "./execution/placement.ts";
 import { execFile } from "node:child_process";
 
 import { tailscaleCandidates, tailscaleEnvironment } from "../companion/src/listener.ts";
@@ -79,6 +80,15 @@ export function parseTailscaleStatus(cli: string, stdout: string): TailscaleStat
     addresses: Array.isArray(ips) ? ips.filter((v): v is string => typeof v === "string") : [],
     backendState: typeof state === "string" ? state : "unknown",
   };
+}
+
+export async function primaryDeviceStatus(id: string): Promise<PrimaryObservation> {
+  for (const cli of tailscaleCandidates()) {
+    const result = await run(cli, ["status", "--json"], 5_000);
+    if (result.ok) return readPrimaryObservation(result.stdout, id);
+    if (result.code !== null) return "unknown";
+  }
+  return "unknown";
 }
 
 export async function tailscaleStatus(): Promise<{ status: TailscaleStatus } | { failure: TailscaleFailure }> {

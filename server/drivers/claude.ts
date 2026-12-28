@@ -1,5 +1,6 @@
 // Claude Code over stream-json both ways: prompt on stdin, one retained CLI process per thread,
 // each turn settled by the CLI's own `result` frame.
+import { permissionTimeout } from "../execution/approval-deadline.ts";
 import { builtinToolEnv } from "../tool-list-budget.ts";
 import { claudeAgentsMount } from "./agents-claude-defer.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -7,7 +8,6 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, wr
 import { createServer as createNetServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join, dirname, isAbsolute, normalize } from "node:path";
-
 import { DATA_DIR, stripWorkspaceCredentialEnv } from "../config.ts";
 import { openStartupModelCatalog, writeStartupModelCache } from "../startup-model-catalog.ts";
 import { writeFileAtomic, writeFileAtomicIfChanged } from "../atomic.ts";
@@ -468,12 +468,12 @@ export function brokerSocketCandidates(threadId: string, botId?: string): string
 
 export async function createPermissionBroker(opts: {
   socketPaths: string[];
+  threadId?: string;
   onAsk: (ask: Ask) => void;
   onResolve: (resolved: Ask & { behavior: AskBehavior; source: AskResolutionSource }) => void;
   isActive?: () => boolean;
   timeoutMs?: number;
 }) {
-  const timeoutMs = opts.timeoutMs ?? 15 * 60_000;
   const pending = new Map<
     string,
     { ask: Ask; finish: (behavior: AskBehavior, message: string | undefined, source: AskResolutionSource, always?: boolean) => void }
@@ -536,7 +536,7 @@ export async function createPermissionBroker(opts: {
           } catch {}
           opts.onResolve({ ...ask, behavior, source });
         };
-        const timer = kind === "question" ? undefined : setTimeout(() => finish("deny", DENY_TIMEOUT_NOTE, "timeout"), timeoutMs);
+        const timer = kind === "question" ? undefined : setTimeout(() => finish("deny", DENY_TIMEOUT_NOTE, "timeout"), opts.timeoutMs ?? permissionTimeout(opts.threadId));
         timer?.unref?.();
         pending.set(askId, { ask, finish });
         opts.onAsk(ask);
@@ -1301,7 +1301,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         if (socketPath) {
           const askTools = new Map<string, string | undefined>();
           broker = await createPermissionBroker({
-            socketPaths: brokerSocketCandidates(threadId, botId),
+            threadId, socketPaths: brokerSocketCandidates(threadId, botId),
             isActive: () => Boolean(sessions.get(threadId)?.turn),
             onAsk: (ask) => {
               const eventTurnId = sessions.get(threadId)?.turn?.turnId ?? turnId;

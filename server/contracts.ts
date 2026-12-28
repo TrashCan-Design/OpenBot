@@ -123,6 +123,8 @@ export interface SendTurnInput {
   /** The conversation's level right now, which the person may change while the turn runs. A driver that gates its own
    * tool calls reads it before each one; a native engine keeps `approvalMode` until its next turn. */
   approvalModeNow?: () => ApprovalMode;
+  /** Only for an in-process, sequential tool loop with no work in flight. No continuation may run before this resolves. */
+  waitForToolApproval?: (ask: () => Promise<boolean>, signal: AbortSignal) => Promise<boolean>;
   /** Fresh owner selection, independent of execution approval and resume state. */
   toolScope?: ToolScope;
   /** A guest turn: no shell or command execution, no reads outside its folder. Sent only to drivers whose guestTurns is "confined". */

@@ -1,0 +1,160 @@
+import { afterEach, expect, it, vi } from "vitest";
+import type { ProviderInstance, RuntimeEvent, RuntimeEventListener, SendTurnInput } from "../contracts.ts";
+import { DEFAULT_EXECUTION_POLICY as defaults } from "../../shared/execution-policy.ts";
+import { ExecutionAdmission } from "./admission.ts";
+import { ExecutionStore } from "./job-store.ts";
+import { withExecution } from "./provider.ts";
+import { permissionTimeout } from "./approval-deadline.ts";
+
+function setup(queue = new ExecutionAdmission(new ExecutionStore(":memory:")), driverKind = "test") {
+  const listeners = new Set<RuntimeEventListener>();
+  const notify = vi.fn();
+  const sendTurn = vi.fn(async ({ threadId }: SendTurnInput) => ({ turnId: threadId + "-turn" }));
+  const stop = vi.fn(async () => {});
+  const respond = vi.fn(async () => "sent");
+  const generate = vi.fn(async () => "text");
+  const instance = withExecution({
+    driverKind, generateText: generate, dispose: async () => {},
+    adapter: {
+      sendTurn, interruptTurn: stop, respondToRequest: respond, hasSession: () => true,
+      onEvent(listener: RuntimeEventListener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+  } as unknown as ProviderInstance, queue, { routine: () => undefined, notify });
+  const fire = (threadId: string, type: string, fields = {}) => {
+    const event = { eventId: "example", provider: "test", createdAt: new Date().toISOString(), type, threadId, turnId: threadId + "-turn", ok: true, requestId: "r", requestType: "permission", ...fields } as RuntimeEvent;
+    for (const listener of listeners) listener(event);
+  };
+  const start = (threadId: string) => instance.adapter.sendTurn({ threadId } as SendTurnInput);
+  return { queue, sendTurn, instance, start, fire, stop, respond, generate, notify };
+}
+afterEach(() => { vi.useRealTimers(); });
+
+it("serializes two drivers until exact completion and lets a queued thread cancel", async () => {
+  const a = setup();
+  const b = setup(a.queue);
+  const events: string[] = [];
+  b.instance.adapter.onEvent(event => { events.push(event.type); });
+  await a.start("one");
+  const second = b.start("two");
+  const third = a.start("three");
+  const fourth = b.start("four");
+  await a.instance.adapter.interruptTurn("three");
+  await expect(third).rejects.toThrow(/cancelled/);
+  await expect(b.instance.generateText!("helper")).rejects.toThrow(/deferred/);
+  expect(b.generate).not.toHaveBeenCalled();
+  a.fire("one", "turn.completed", { turnId: "stale" });
+  await Promise.resolve();
+  expect(b.sendTurn).not.toHaveBeenCalled();
+  a.fire("one", "turn.completed");
+  expect(await second).toMatchObject({ turnId: "two-turn" });
+  expect(events).toEqual(["turn.wait_started", "turn.wait_started", "turn.wait_ended"]);
+  expect(b.sendTurn).toHaveBeenCalledTimes(1);
+  b.fire("two", "turn.completed");
+  await fourth;
+  b.fire("four", "turn.completed");
+  expect(a.queue.status()).toMatchObject({ queued: 0, active: false });
+  a.queue.close();
+});
+
+it("processes a completion before sendTurn resolves and never repeats a failed launch", async () => {
+  const a = setup();
+  a.sendTurn.mockImplementationOnce(async () => {
+    a.fire("one", "turn.completed");
+    return { turnId: "one-turn" };
+  });
+  await a.start("one");
+  expect(a.queue.status().active).toBe(false);
+  a.sendTurn.mockRejectedValueOnce(new Error("ambiguous"));
+  await expect(a.start("two")).rejects.toThrow("ambiguous");
+  expect(a.queue.status().uncertain).toHaveLength(1);
+  expect(a.sendTurn).toHaveBeenCalledTimes(2);
+  a.queue.close();
+});
+
+it("notifies once, accepts approval at the exact grace boundary and excludes approval time", async () => {
+  vi.useFakeTimers();
+  const a = setup();
+  a.queue.update(1, { ...defaults, executionMinutes: 5 });
+  await a.start("one");
+  await vi.advanceTimersByTimeAsync(60_000);
+  a.fire("one", "request.opened");
+  a.fire("one", "request.opened");
+  expect(permissionTimeout("one")).toBe(1_205_000);
+  await vi.advanceTimersByTimeAsync(899_999);
+  expect(a.notify).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(300_001);
+  expect(a.notify).toHaveBeenCalledTimes(1);
+  await a.instance.adapter.respondToRequest("one", "r", { behavior: "allow" });
+  expect(a.respond).toHaveBeenCalledTimes(1);
+  a.fire("one", "request.resolved");
+  await vi.advanceTimersByTimeAsync(239_999);
+  expect(a.stop).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(a.stop).toHaveBeenCalledTimes(1);
+  a.fire("one", "turn.completed");
+  expect(permissionTimeout("one")).toBe(900_000);
+  a.queue.close();
+});
+
+it("prevents late approvals and blocks other work after unverified cleanup", async () => {
+  vi.useFakeTimers();
+  const a = setup();
+  await a.start("one");
+  a.fire("one", "request.opened");
+  const next = a.start("two");
+  await vi.advanceTimersByTimeAsync(1_200_001);
+  expect(a.stop).toHaveBeenCalledTimes(1);
+  expect(a.queue.status().active).toBe(true);
+  await expect(a.instance.adapter.respondToRequest("one", "r", { behavior: "allow" })).resolves.toBe("unavailable");
+  await vi.advanceTimersByTimeAsync(30_000);
+  a.fire("one", "turn.completed");
+  expect(a.queue.status()).toMatchObject({ active: false, queued: 1 });
+  expect(a.sendTurn).toHaveBeenCalledTimes(1);
+  expect(a.queue.reconcile(a.queue.status().uncertain[0]!)).toBe(true);
+  await next;
+  a.fire("two", "turn.completed");
+  a.queue.close();
+});
+
+it("only parks an explicitly blocked local tool loop and reclaims its permit before resuming", async () => {
+  vi.useFakeTimers();
+  const a = setup();
+  await a.start("one");
+  const wait = a.sendTurn.mock.calls[0]![0].waitForToolApproval!;
+  let answer!: (allowed: boolean) => void;
+  const approved = new Promise<boolean>(resolve => { answer = resolve; });
+  const resume = vi.fn();
+  const blocked = wait(() => {
+    a.fire("one", "request.opened");
+    return approved;
+  }, new AbortController().signal).then(resume);
+  const next = a.start("two");
+  await vi.advanceTimersByTimeAsync(899_999);
+  expect(a.sendTurn).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  await next;
+  expect(a.sendTurn).toHaveBeenCalledTimes(2);
+  a.fire("one", "request.resolved");
+  answer(true);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(resume).not.toHaveBeenCalled();
+  expect(a.queue.status()).toMatchObject({ active: true, queued: 1 });
+  a.fire("two", "turn.completed");
+  await blocked;
+  expect(resume).toHaveBeenCalledWith(true);
+  expect(a.queue.status()).toMatchObject({ active: true, queued: 0 });
+  a.fire("one", "turn.completed");
+  expect(a.queue.status().active).toBe(false);
+  a.queue.close();
+});
+
+it("quarantines a Codex process that reports completion while its child is still active", async () => {
+  const a = setup(undefined, "codex");
+  await a.start("one");
+  a.fire("one", "turn.completed");
+  expect(a.queue.status().uncertain).toHaveLength(1);
+  a.queue.close();
+});

@@ -56,7 +56,20 @@ export function settleAsk(run: RoutineRun, event: Resolved | undefined, now: num
   return ask.approval && event?.source === "timeout" ? `Stopped: nobody answered the approval ${ask.subject}` : null;
 }
 
-/** Time the run has worked: waiting on the person never counts toward its limit. */
+const executionWait = new WeakMap<RoutineRun, number>();
+
+export function accountExecutionWait(run: RoutineRun, event: RuntimeEvent, now: number) {
+  if ((event.type !== "turn.wait_started" && event.type !== "turn.wait_ended") || event.resource !== "execution") return;
+  if (event.type === "turn.wait_started") {
+    if (!executionWait.has(run)) executionWait.set(run, now);
+    return;
+  }
+  const start = executionWait.get(run);
+  if (start === undefined) return;
+  executionWait.delete(run);
+  run.waitedMs = (run.waitedMs ?? 0) + Math.max(0, now - start);
+}
+
 export function activeMs(run: RoutineRun, now: number): number {
-  return now - (run.startedAt ?? now) - (run.waitedMs ?? 0) - (run.asked ? Math.max(0, now - run.asked.since) : 0);
+  return (executionWait.get(run) ?? now) - (run.startedAt ?? now) - (run.waitedMs ?? 0) - (run.asked ? Math.max(0, now - run.asked.since) : 0);
 }

@@ -1,3 +1,4 @@
+import { permissionTimeout } from "../execution/approval-deadline.ts";
 import { fingerprint, replayDelivered, type DeliveredUserMessage } from "./openai-chat-replay.ts";
 import type {
   DriverCreateInput,
@@ -536,6 +537,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     sessionGrants.set(grantsKey, granted);
     if (sessionGrants.size > MAX_DELIVERED_THREADS) sessionGrants.delete(sessionGrants.keys().next().value!);
     const approval = createChatToolApproval({
+      timeoutMs: permissionTimeout(turn.threadId),
       signal: abort.signal,
       granted: turn.guestConfined ? undefined : granted,
       open: (ask) => emit({
@@ -800,8 +802,10 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
                 // This runtime has no provider reviewer, so Full access is honoured here.
                 const full = (turn.approvalModeNow?.() ?? turn.approvalMode) === "full";
                 const floored = approval.floored({ full, threadId: turn.threadId, botId: turn.botId, shown, summary: shownPreview });
-                const allowed = !floored && (full || !shown.ask
-                  || await approval.ask(shown.permissionTool ?? shown.title, shownPreview ?? "This tool has no arguments.", shown.grant));
+                const ask = () => approval.ask(shown.permissionTool ?? shown.title, shownPreview ?? "This tool has no arguments.", shown.grant);
+                const allowed = !floored && (full || !shown.ask || (turn.waitForToolApproval
+                  ? await turn.waitForToolApproval(ask, abort.signal).catch(error => { throw new ChatToolSessionError(asError(error).message); })
+                  : await ask()));
                 abort.signal.throwIfAborted();
                 emit({ ...base(turn.threadId, turnId), type: "item.started", itemType: "tool", itemId: call.id,
                   title: shown.title, ...(shownPreview ? { input: shownPreview } : {}),

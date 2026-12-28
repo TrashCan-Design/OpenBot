@@ -1,3 +1,4 @@
+import type { RoutineExecution } from "./execution-policy.ts";
 /** Routine wire shapes: the routine and run records as they ride the REST
  * snapshot and the `routine` / `routine.run` live frames. */
 import type { LimitResetSchedule, LimitResetScheduleInput } from "./limit-reset.ts";
@@ -128,6 +129,7 @@ export interface Routine {
   durationMinutes: number;
   /** Optional wall-clock safety limit. Missing means the run is unlimited. */
   timeoutMinutes?: number;
+  execution?: RoutineExecution;
   overlap?: "skip" | "queue";
   /** Each run starts with the previous run's report. */
   continuity?: boolean;
@@ -167,6 +169,7 @@ export interface RoutineRun {
   prompt?: string;
   durationMinutes?: number;
   timeoutMinutes?: number;
+  execution?: RoutineExecution;
   attachments?: RoutineContextAttachment[];
   target: RoutineTarget;
   goalStatus?: RoutineGoalStatus;
@@ -218,6 +221,7 @@ export interface RoutineInput {
   durationMinutes?: number;
   /** `null` explicitly removes the limit; omission preserves it on updates. */
   timeoutMinutes?: number | null;
+  execution?: RoutineExecution | null;
   overlap?: "skip" | "queue";
   /** Each run starts with the previous run's report. */
   continuity?: boolean;

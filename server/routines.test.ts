@@ -1462,6 +1462,25 @@ describe("RoutineManager", () => {
     }
   });
 
+  it("keeps the original limits on an interrupted run and never replays a server dispatch", async () => {
+    const h = harness();
+    const routine = h.manager.create({
+      name: "Morning brief", prompt: "Summarize what changed", botId: "maus-1",
+      schedule: { type: "once", at: new Date(2026, 7, 17, 8, 5).getTime() },
+      execution: { queueMinutes: 20, approvalMinutes: 6 },
+    });
+    h.setNow(routine.nextRunAt!);
+    await h.manager.tick();
+    const run = h.manager.listRuns()[0]!;
+    h.manager.update(routine.id, { execution: { queueMinutes: 15 } });
+    const restarted = new RoutineManager({ ...h.options, routineDispatched: id => id === run.id });
+    expect(restarted.listRuns()[0]).toMatchObject({ id: run.id, status: "failed", execution: { queueMinutes: 20, approvalMinutes: 6 } });
+    expect(restarted.listRoutines()[0]?.execution).toEqual({ queueMinutes: 15 });
+    h.setNow(routine.nextRunAt! + 20_000);
+    await restarted.tick();
+    expect(h.started).toHaveLength(1);
+  });
+
   it("persists definitions separately from permanent run receipts", async () => {
     const h = harness();
     const routine = h.manager.create({

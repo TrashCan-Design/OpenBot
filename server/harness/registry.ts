@@ -113,12 +113,14 @@ export class ProviderRegistry {
   private readonly npmPresent: () => boolean;
   private readonly status: ReturnType<typeof engineStatusFile> | null;
   private readonly installStandalone: InstallStandalone;
+  private readonly wrapExecution?: (instance: ProviderInstance) => ProviderInstance;
 
   constructor(
     drivers: readonly AnyProviderDriver[],
-    options: { enginesBaseDir?: string; npmAvailable?: () => boolean; statusFile?: string; installStandalone?: InstallStandalone } = {},
+    options: { enginesBaseDir?: string; npmAvailable?: () => boolean; statusFile?: string; installStandalone?: InstallStandalone; wrapExecution?: (instance: ProviderInstance) => ProviderInstance } = {},
   ) {
     this.enginesBaseDir = options.enginesBaseDir;
+    this.wrapExecution = options.wrapExecution;
     this.npmPresent = options.npmAvailable ?? npmAvailable;
     this.status = options.statusFile ? engineStatusFile(options.statusFile) : null;
     this.installStandalone = options.installStandalone ?? installStandaloneEngine;
@@ -180,7 +182,8 @@ export class ProviderRegistry {
         config,
       }))));
       this.shareSnapshot(live);
-      return { instanceId, live: decorate ? decorate(live) : live };
+      const ready = decorate ? decorate(live) : live;
+      return { instanceId, live: this.wrapExecution ? this.wrapExecution(ready) : ready };
     } catch (e) {
       return {
         instanceId,
