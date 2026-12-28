@@ -5,6 +5,11 @@ import { spawnCli } from "../procs.ts";
 
 type BackgroundFlag = "--tools" | "--no-session-persistence" | "--strict-mcp-config" | "--setting-sources";
 
+export function isolatedCallAvailable(isolated: boolean, supports: (flag: BackgroundFlag) => boolean): boolean {
+  return isolated && supports("--tools") && supports("--no-session-persistence") &&
+    supports("--strict-mcp-config") && supports("--setting-sources");
+}
+
 export const BACKGROUND_CALL_TIMEOUT_MS = 60_000;
 
 /** No extended thinking and none of the person's hooks. Claude CLI 2.1.303: only this setting keeps Haiku 5.5 from thinking;

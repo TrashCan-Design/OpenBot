@@ -1,11 +1,12 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import { textRequest, validTextRequest } from "../electron/shared-text-rules.mjs";
 import type { DeviceLinks, LinkedComputer } from "./device-links.ts";
 import { awayNotice, deviceWord, lendScreenSteps, LENT_PLATFORMS, type LentComputers, type LentPlatform } from "./lent-computers.ts";
 import type { LentCopies } from "./lent-copies.ts";
 export { LentComputers } from "./lent-computers.ts";
 
-const folder = z.object({ id: z.string().uuid(), name: z.string().min(1).max(120), write: z.boolean() }).strict();
+const folder = z.object({ id: z.string().uuid(), name: z.string().min(1).max(120), write: z.boolean(), fileText: z.literal(true).optional() }).strict();
 export const sharedComputerRegistration = z.object({
   id: z.string().uuid(), name: z.string().min(1).max(120), environmentId: z.string().uuid(),
   folders: z.array(folder).max(20), terminal: z.boolean(), computer: z.boolean(),
@@ -25,14 +26,16 @@ export const sharedComputerRegistration = z.object({
 }).strict();
 export const sharedComputerOperation = z.object({
   computer_id: z.string().uuid(),
-  action: z.enum(["list_files", "read_file", "write_file", "edit_file", "append_file", "delete_file", "run_command", "computer_tools", "computer_call"]),
+  action: z.enum(["list_files", "read_file", "search_text", "write_file", "edit_file", "append_file", "delete_file", "run_command", "computer_tools", "computer_call"]),
   folder_id: z.string().uuid().optional(), path: z.string().max(2048).optional(),
+  start_line: z.number().int().positive().optional(), end_line: z.number().int().positive().optional(),
+  pattern: z.string().min(1).max(256).optional(), max_matches: z.number().int().min(1).max(150).optional(),
   content: z.string().max(350_000).optional(), encoding: z.enum(["utf8", "base64"]).optional(),
   old_text: z.string().min(1).max(350_000).optional(), new_text: z.string().max(350_000).optional(),
   expected_sha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   command: z.string().max(8000).optional(), timeout_seconds: z.number().int().min(1).max(900).optional(), tool_name: z.string().max(100).optional(),
   arguments: z.record(z.string(), z.unknown()).optional(),
-}).strict();
+}).strict().refine(validTextRequest);
 type Registration = z.infer<typeof sharedComputerRegistration>;
 type Operation = z.infer<typeof sharedComputerOperation>;
 const COMMAND_SECONDS = 120;
@@ -76,7 +79,7 @@ export function responseGone(res: { once(event: "close", listener: () => void): 
 }
 
 /** The desktop's grant is the authority and checks every operation again; the server just never queues work outside what it lends. */
-export function sharedComputerScopeRefusal(registration: Registration, operation: Pick<Operation, "action" | "folder_id">, askTool: string | null = null): string | null {
+export function sharedComputerScopeRefusal(registration: Registration, operation: Omit<Operation, "computer_id">, askTool: string | null = null): string | null {
   switch (operation.action) {
     case "run_command":
       if (!registration.terminal && askTool) return `${registration.name} doesn't let this Cloud run commands right now. Call ${askTool} with need "terminal" and why: it asks them with a one-tap Turn on, and you carry on once it's on. Never run the command another way or anywhere else.`;
@@ -87,13 +90,15 @@ export function sharedComputerScopeRefusal(registration: Registration, operation
       return registration.computer ? null : `Apps and screen are not lent to this server. ${lendScreenSteps(deviceWord(registration.platform))}`;
     case "list_files":
     case "read_file":
+    case "search_text":
     case "write_file":
     case "edit_file":
     case "append_file":
     case "delete_file": {
       const lent = registration.folders.find(entry => entry.id === operation.folder_id);
       if (!lent) return "This folder has not been shared with this server.";
-      if (operation.action === "list_files" || operation.action === "read_file") return null;
+      if (textRequest(operation) && !lent.fileText) return "This folder does not support text search or line reads.";
+      if (operation.action === "list_files" || operation.action === "read_file" || operation.action === "search_text") return null;
       if (!lent.write) return "This folder is read-only.";
       return operation.action === "write_file" || registration.fileEdits ? null
         : `${registration.name} runs an older OpenBot that only writes whole files: read the file and write it whole with write_file, and tell the person that updating OpenBot there lets you change files by a passage.`;
@@ -307,10 +312,13 @@ export class SharedComputers {
   /** Another person's computer answers exactly like one that does not exist. */
   async request(operation: Operation, principal: string | null, active: () => boolean): Promise<unknown> {
     if (!principal) throw failure("This conversation cannot use a shared computer: only a conversation started by the person who shared it can.", 403);
+    if (!validTextRequest(operation)) throw failure("Invalid shared text request", 400);
+    const needsText = textRequest(operation);
     const lent = () => [...this.computers.values()].find(candidate => candidate.registration.id === operation.computer_id && candidate.owner.person === principal);
     for (const deadline = Date.now() + RECONNECT_WAIT_MS; ;) {
       const known = lent();
       if (known && this.online(known)) break;
+      if (needsText) throw failure(OFFLINE);
       if (!known || Date.now() - known.seen > RECONNECTING_MS || Date.now() >= deadline || !active()) {
         // Away: its lent folders answer from their copy here, a write to one lent with editing waits for it.
         const copy = active() ? this.copies?.answer(operation, principal, this.list(principal)) : null;
@@ -336,7 +344,10 @@ export class SharedComputers {
     const forDesktop = entry.registration.fileEdits ? timed : withoutEdits;
     return new Promise((resolve, reject) => {
       const id = randomUUID();
-      const job: Job = { id, operation: forDesktop, active, sent: false, leased: false, resolve, reject, timer: setTimeout(() => this.finish(entry, job, failure("Computer action timed out. Its outcome is unknown; inspect before retrying.")), jobDeadlineMs(entry.registration, operation)) };
+      const registration = entry.registration;
+      const authorized = () => active() && (!needsText || registration === entry.registration) &&
+        (!operation.folder_id || sharedComputerScopeRefusal(entry.registration, operation) === null);
+      const job: Job = { id, operation: forDesktop, active: authorized, sent: false, leased: false, resolve, reject, timer: setTimeout(() => this.finish(entry, job, failure("Computer action timed out. Its outcome is unknown; inspect before retrying.")), jobDeadlineMs(entry.registration, operation)) };
       entry.jobs.set(id, job); entry.wake?.();
     });
   }

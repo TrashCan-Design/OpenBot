@@ -97,6 +97,31 @@ function setup(options: { helper?: { instanceId: string; model?: string } | null
   return { jobs, state, claude, openrouter, acp, codex };
 }
 
+describe("manual side questions", () => {
+  const selection = { instanceId: "openrouter", model: "selected/model" };
+  it("requires a specifically isolated call on the chosen engine, even with a configured helper", async () => {
+    const { jobs, state, claude, openrouter } = setup();
+    const ask = () => jobs.question("claude", "other-thread", selection, { kind: "owner" });
+    expect(ask()).toBeNull();
+    const isolated = vi.fn(openrouter.instance.generateText!);
+    openrouter.instance.isolatedText = isolated;
+    await expect(ask()!.generateText("a question")).resolves.toBe("openrouter wrote this");
+    expect(isolated).toHaveBeenCalledWith("a question", expect.objectContaining({ model: "selected/model" }));
+    expect(isolated.mock.calls[0]![1]).not.toHaveProperty("fallback");
+    expect(claude.calls).toEqual([]);
+    expect(state.booked).toMatchObject([{ notificationThreadId: "other-thread", row: {
+      instanceId: "openrouter", model: "selected/model", trigger: { kind: "owner" }, botId: "claude", input: 120, output: 30,
+    } }]);
+    state.overBudget = true;
+    await expect(ask()!.generateText("over budget")).rejects.toThrow(/spend limit/);
+    expect(isolated).toHaveBeenCalledOnce();
+    expect(state.logs).toEqual([]);
+    state.refused.add(selection.instanceId);
+    expect(ask()).toBeNull();
+    expect(jobs.question("codex", "thread", { ...selection, instanceId: "codex" }, { kind: "owner" })).toBeNull();
+  });
+});
+
 describe("the helper setting", () => {
   const file = join(DATA_DIR, "config.json");
   beforeEach(() => {

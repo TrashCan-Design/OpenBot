@@ -149,8 +149,8 @@ describe("skill sources", () => {
       .toEqual({ error: expect.stringContaining('no skill named "nope"') });
   });
 
-  it("matches a skills.sh slug against the SKILL.md name when the folder differs", async () => {
-    const skillMd = "---\nname: Find Skills\ndescription: finds things\n---\n# A skill";
+  it.each(["", "\uFEFF"])("matches a skills.sh slug against the SKILL.md name when the folder differs (%j)", async prefix => {
+    const skillMd = prefix + "---\nname: Find Skills\ndescription: finds things\n---\n# A skill";
     const fetcher = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
       if (url.endsWith("/contents/")) return Response.json([dir("skills")]);

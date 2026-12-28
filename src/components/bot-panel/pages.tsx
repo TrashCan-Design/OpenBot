@@ -14,6 +14,7 @@ import { ServiceIcon } from "../PluginsPanel";
 import { RoutineEditor } from "../RoutinesPage";
 import { useWorkingFolder } from "../bot-settings/AccessSection";
 import { useBotEditor } from "../bot-settings/BotEditorContext";
+import { SkillRecovery } from "../bot-settings/SkillRecovery";
 import { SkillReviewDialog, useManagedSkills, type ManagedSkill } from "../bot-settings/SkillsSection";
 import { useBotApps, type BotApp } from "../bot-settings/useBotApps";
 import type { useBotSettingsDerived } from "../bot-settings/useBotSettingsDerived";
@@ -297,6 +298,7 @@ export function SkillsPage({ bot }: PageContext) {
         />
         <LinkRow data-panel-link="browse-skills" onClick={browse}>{t("botPanel.skills.browse")}</LinkRow>
       </Card>
+      {skills.canRecover && <SkillRecovery key={bot.id} botId={bot.id} refresh={skills.refresh} />}
       {skills.reviewing && (
         <SkillReviewDialog
           skill={skills.reviewing.skill}

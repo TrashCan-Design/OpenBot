@@ -70,6 +70,16 @@ describe("createOpenAIChatRuntime one-shot usage", () => {
   };
   const choices = [{ message: { content: "helper result" }, finish_reason: "stop" }];
 
+  it("keeps side questions on the chosen model with no tools, redirects or hidden reasoning in the answer", async () => {
+    const instance = await fixture({ choices: [{ message: { content: "", reasoning_content: "private" }, finish_reason: "stop" }] });
+    await expect(instance.isolatedText!("ask", { model: "grok-4.7" })).resolves.toBe("");
+    const request = vi.mocked(fetch).mock.calls[0]![1]!;
+    expect(request.redirect).toBe("error");
+    const payload = JSON.parse(request.body as string);
+    expect(payload).toMatchObject({ model: "grok-4.7", messages: [{ role: "user", content: "ask" }] });
+    expect(payload).not.toHaveProperty("tools");
+    await instance.dispose();
+  });
   it("reports the actual helper model and known provider usage once, preserving the text result", async () => {
     const instance = await fixture({
       model: "grok-3-mini-actual", choices,
@@ -931,6 +941,22 @@ describe("createOpenAIChatRuntime rejected keys", () => {
   const answer = (respond: () => Response) =>
     vi.stubGlobal("fetch", vi.fn(async (url: string | URL) =>
       String(url).endsWith("/chat/completions") ? respond() : new Response("", { status: 404 })));
+
+  it.each([
+    ["3600", "Rate limit reached", 90_000],
+    ["", "Rate limit reached, try again in 1.25s", 1_250],
+  ] as const)("counts provider-supplied waits toward the retry limit (%s)", async (header, message, delayMs) => {
+    const instance = await create("limited-key");
+    let requests = 0;
+    answer(() => ++requests > 3 ? new Response("", { status: 400 }) :
+      new Response(JSON.stringify({ error: { message } }), { status: 429, headers: { "retry-after": header } }));
+    try {
+      const events = await turn(instance);
+      expect(requests).toBe(3);
+      expect(events.filter(event => event.type === "turn.retrying")).toMatchObject([{ attempt: 1, delayMs }, { attempt: 2, delayMs }]);
+      expect(events.at(-1)).toMatchObject({ type: "turn.completed", ok: false });
+    } finally { await instance.dispose(); }
+  });
 
   it("a 401 marks the key until a later request with it succeeds; a new key is never marked", async () => {
     const instance = await create("fixture-revoked-key");

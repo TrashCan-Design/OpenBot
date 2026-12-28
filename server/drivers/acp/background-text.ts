@@ -1,6 +1,7 @@
 // One tool-free ACP exchange for memory upkeep: a fresh process and session, no MCP servers, an empty
 // folder. It fails closed: any agent request, or any tool call it reports, ends the call.
 import type { TextGenerationOptions, TextGenerationUsage } from "../../contracts.ts";
+import { promptCounts } from "./prompt-usage.ts";
 import type { spawnCli } from "../../procs.ts";
 
 export const BACKGROUND_TEXT_TIMEOUT_MS = 120_000;
@@ -170,8 +171,10 @@ export function runAcpOneShot(input: AcpOneShotInput): Promise<string> {
       const result = await request("session/prompt", { sessionId, prompt: [{ type: "text", text: input.prompt }] });
       const reported = result?.usage ?? result?._meta ?? {};
       const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined);
-      if (count(reported.inputTokens) !== undefined || count(reported.outputTokens) !== undefined) {
-        usage = { model: model ?? input.defaultModel, input: count(reported.inputTokens), output: count(reported.outputTokens) };
+      const prompt = count(reported.inputTokens), output = count(reported.outputTokens);
+      if (prompt !== undefined || output !== undefined) {
+        const counts = prompt === undefined ? {} : promptCounts(prompt, output ?? 0, reported);
+        usage = { model: model ?? input.defaultModel, ...counts, output };
       }
       if (result?.stopReason !== "end_turn") throw new Error(`${name} background call stopped: ${String(result?.stopReason ?? "unknown")}`);
       finish();

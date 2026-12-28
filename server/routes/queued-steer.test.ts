@@ -20,7 +20,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function fixture(room: boolean) {
+function fixture(room: boolean, cards?: [string | null, string | null]) {
   const threadId = "thread";
   const bot = { id: "bot", threadId, busy: true };
   const group = { id: "group", threadId, busyBotId: bot.id };
@@ -49,14 +49,32 @@ function fixture(room: boolean) {
   const enqueue = (text: string) => room
     ? queueChannelMessage(group.id, threadId, text, { sendId: "send-" + text })
     : queueSteeredMessage(bot.id, threadId, text, { sendId: "send-" + text });
-  const head = enqueue("first");
+  const head = cards ? cards.map((messageId, i) => queueSteeredMessage(bot.id, threadId, i ? "second" : "first",
+    messageId ? { fromApp: { messageId, title: "App" } } : {}))[0]! : enqueue("first");
   const json = vi.fn();
   const request = route({
     req: { headers: {} }, auth: { kind: "loopback" }, method: "POST", json, readBody: async () => ({ threadId }),
     path: "/api/" + (room ? "groups/group" : "bots/bot") + "/queue/" + head.id + "/steer",
   } as unknown as RouteContext);
-  return { entered: entered.promise, delivery, request, bot, group, task, json, head, enqueue, appendMessage, drain };
+  return { entered: entered.promise, delivery, request, bot, group, task, json, head, enqueue, appendMessage, drain, steer };
 }
+
+it.each([["A", null], [null, "A"], ["A", "B"]])("leaves separate sources %s and %s pending during manual steering", async (first, second) => {
+  const f = fixture(false, [first, second]);
+  f.delivery.resolve("steered");
+  await f.request;
+  expect(f.steer).not.toHaveBeenCalled();
+  expect(f.json).toHaveBeenCalledWith(undefined, 200, expect.objectContaining({ queued: true, threadId: "thread" }));
+  expect(chatFollowups().map(row => [row.payload.text, row.status])).toEqual([["first", "pending"], ["second", "pending"]]);
+});
+
+it("still steers messages from the same app card together", async () => {
+  const f = fixture(false, ["A", "A"]);
+  f.delivery.resolve("steered");
+  await f.request;
+  expect(f.steer).toHaveBeenCalledWith("thread", "first\n\nsecond");
+  expect(chatFollowups()).toEqual([]);
+});
 
 describe.each([false, true])("queued delivery, channel %s", room => {
   it("records a late acknowledgement without dispatching the instruction again", async () => {
@@ -131,4 +149,19 @@ describe.each([false, true])("queued delivery, channel %s", room => {
     expect(f.drain).not.toHaveBeenCalled();
     expect(chatFollowups()).toEqual([]);
   });
+});
+
+it("rejects a malformed room thread selector without holding its queue", async () => {
+  const id = queueChannelMessage("room", "thread", "first").id;
+  const json = vi.fn();
+  const route = createChannelRoutes({
+    store: { group: () => ({ id: "room", threadId: "thread", dm: true }) },
+    groupSpeakers: new Map(), routines: () => null,
+  } as unknown as ChannelRouteDeps);
+  await route({
+    req: { headers: {} }, auth: { kind: "loopback" }, method: "POST", json, readBody: async () => ({ threadId: false }),
+    path: "/api/groups/room/queue/" + id + "/steer",
+  } as unknown as RouteContext);
+  expect(json).toHaveBeenCalledWith(undefined, 400, expect.anything());
+  expect(queuedChannelSends("thread")).toBe(1);
 });

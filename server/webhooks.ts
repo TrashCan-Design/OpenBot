@@ -19,6 +19,8 @@ export type WebhookTrigger = Omit<StoredWebhookTrigger, "secretHash" | "sealedSe
 type DeliveryReceipt = z.output<typeof deliveryReceiptSchema>;
 type WebhookFile = z.output<typeof webhookFileSchema>;
 
+type CanTarget = (target: Pick<WebhookTrigger, "botId" | "groupId">) => boolean;
+
 type CleanWebhookInput = Omit<
   WebhookTrigger,
   | "id"
@@ -404,10 +406,10 @@ export class WebhookManager {
     return this.attempts.map((attempt) => ({ ...attempt }));
   }
 
-  create(input: JsonValue): CreatedWebhook {
+  create(input: JsonValue, canTarget?: CanTarget): CreatedWebhook {
     this.assertWritable();
     const clean = cleanInput(parseTriggerInput(input));
-    if (this.options.botState(clean.botId) === "missing") fail(400, "That MAUS no longer exists");
+    if ((canTarget && !canTarget(clean)) || this.options.botState(clean.botId) === "missing") fail(400, "That MAUS no longer exists");
     if (clean.groupId) this.assertRoomMember(clean.botId, clean.groupId);
     const now = this.now();
     const secret = newSecret();
@@ -452,7 +454,7 @@ export class WebhookManager {
     return publicTrigger(trigger);
   }
 
-  update(id: string, value: JsonValue): WebhookTrigger | null {
+  update(id: string, value: JsonValue, canTarget?: CanTarget): WebhookTrigger | null {
     this.assertWritable();
     const trigger = this.webhooks.find((candidate) => candidate.id === id);
     if (!trigger) return null;
@@ -470,6 +472,7 @@ export class WebhookManager {
       eventTypes: patch.eventTypes ?? trigger.eventTypes,
       maxPendingRuns: patch.maxPendingRuns === undefined ? trigger.maxPendingRuns : patch.maxPendingRuns,
     });
+    if (canTarget && !canTarget(clean)) return null;
     if (this.options.botState(clean.botId) === "missing") fail(400, "That MAUS no longer exists");
     if (clean.groupId) this.assertRoomMember(clean.botId, clean.groupId);
     Object.assign(trigger, clean, { updatedAt: this.now() });

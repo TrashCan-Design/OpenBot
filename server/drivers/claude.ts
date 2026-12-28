@@ -56,7 +56,7 @@ import {
 } from "./local-inject.ts";
 import { appendNative } from "./native.ts";
 import type { KeepWarmContract } from "./claude-keepwarm.ts"; import { claudeForks } from "./claude-warm-summary.ts";
-import { BACKGROUND_CALL_TIMEOUT_MS, backgroundCallArgs, spawnBackgroundCall } from "./claude-background.ts";
+import { BACKGROUND_CALL_TIMEOUT_MS, backgroundCallArgs, isolatedCallAvailable, spawnBackgroundCall } from "./claude-background.ts";
 import { permissionLaunchCwd, shellRequest } from "./permission-command.ts"; import { readToolPaths } from "../own-file-reads.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts"; import { OWN_APPS_SERVER } from "../../shared/own-apps.ts";
 import { extractMcpImages } from "../mcp-tool-images.ts"; import { turnRequestsScreenshot } from "../screenshot-request.ts"; import { claudeToolDraft } from "./tool-progress.ts";
@@ -1150,7 +1150,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // --strict-mcp-config makes this the CLI's only MCP source, so the bot project's servers merge
       // last, never shadowing a harness mount. Never for a guest: its folder could declare a command.
       if (isolated && turn.cwd && !turn.guestConfined) {
-        for (const [name, server] of Object.entries(projectMcpServers(turn.cwd))) {
+        for (const [name, server] of Object.entries(await projectMcpServers(turn.cwd))) {
           if (Object.hasOwn(mcpServers, name)) continue;
           mcpServers[name] = server;
           botOwned.add(name);
@@ -1728,7 +1728,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         emit({ ...base(threadId, currentTurnId()), type: "runtime.error", ...describeSpawnFailure(e, config.cli, cwd) });
         settle(false, "spawn_error");
       });
-
       let closeFinalized = false;
       const finalizeClose = async (code: number | null) => {
         if (closeFinalized) return;
@@ -1909,7 +1908,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         session.finishClose = () => finalizeClose(code);
         void session.finishClose().finally(markClosed);
       });
-
       const stop = () => {
         if (session.turn) session.turn.stopRequested = true;
         // taskkill is asynchronous on Windows: retire steering and approvals before the child submits more.
@@ -1920,16 +1918,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       };
       active.set(threadId, { stop, turnId, broker });
       if (!relaunch) emit({ ...base(threadId, turnId), type: "turn.started" });
-
       // Prompt over stdin, never argv (ARG_MAX); stdin stays open for steers and the next turn.
       if (!(await writeUser(session, threadId, halves.stable !== null && halves.volatile.trim() ? claudeUserMessage(withVolatileNote(turn.text, halves.volatile, true), turn.images) : promptMsg))) {
         if (!session.turn?.stopRequested) settle(false, "stdin_write_failed");
         closeSession(threadId, "stdin write failed");
       }
-
       return { turnId };
     };
-
     const steer = async (threadId: string, text: string, images?: readonly ClaudeImage[]): Promise<SteerOutcome> => {
       const s = sessions.get(threadId);
       if (!s || !s.turn || s.turn.settled || s.closing || s.child.exitCode !== null) return "refused";
@@ -1950,10 +1945,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (!turn.settled && turn.continuationGrace) turn.armGrace?.();
       return "steered";
     };
-
     const login = new ClaudeLoginController({ cli: config.cli, environment, onAuthenticated: async () => { await refreshModels(); } });
     let lastAuth: Awaited<ReturnType<typeof claudeAuthStatus>> = {};
-
     const snapshot = async (): Promise<ProviderSnapshot> => {
       const env = environment();
       const probe = await readCliVersion(env);
@@ -1969,9 +1962,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const auth = probed.authenticated === undefined ? lastAuth : (lastAuth = probed);
       return { state: "available", version, ...auth, ...claudeBilling(env, auth.account), ...(update ? { update } : {}), ...(warning ? { warning } : {}) };
     };
-
     /** One-shot call, prompt on stdin (approval summaries can hold secrets), no tools or MCP servers. */
-    const generateReview = async (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], timeoutMs?: number, named?: string): Promise<string> => {
+    const supportsBackground = (flag: Parameters<typeof claudeCliSupports>[1]) => cliVersion !== null && claudeCliSupports(cliVersion, flag);
+    const generateReview = async (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], timeoutMs?: number, named?: string, requireIsolation = false): Promise<string> => {
       await ensureCliVersion(environment());
       return new Promise((resolve, reject) => {
         if (config.requireApiKey && !input.environment.ANTHROPIC_API_KEY) {
@@ -1980,7 +1973,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         }
         const model = named ?? config.managedModels?.[0] ?? "claude-haiku-5-5";
         const env = environment(model);
-        const args = backgroundCallArgs({ model, outputFormat: onUsage ? "json" : "text", supports: (flag) => cliVersion !== null && claudeCliSupports(cliVersion, flag), isolated: !inheritsUserConfig(env) });
+        const isolated = !inheritsUserConfig(env);
+        if (requireIsolation && !isolatedCallAvailable(isolated, supportsBackground)) return reject(new Error("Isolated text is unavailable"));
+        const args = backgroundCallArgs({ model, outputFormat: onUsage ? "json" : "text", supports: supportsBackground, isolated });
         const { child, removeCwd } = spawnBackgroundCall(config.cli, args, env);
         let stdout = "";
         let stderr = "";
@@ -2118,6 +2113,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         },
       },
       generateText: (prompt, options) => generateReview(prompt, options?.signal, options?.onUsage, options?.timeoutMs, options?.model),
+      get isolatedText() {
+        if (!isolatedCallAvailable(!inheritsUserConfig(environment()), supportsBackground)) return undefined;
+        return (prompt: string, opts: TextGenerationOptions & { model: string }) =>
+          generateReview(prompt, opts.signal, opts.onUsage, opts.timeoutMs, opts.model, true);
+      },
       reviewPermission: generateReview,
       dispose: async () => {
         try {

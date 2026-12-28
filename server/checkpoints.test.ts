@@ -69,6 +69,47 @@ function userGit(cwd: string, ...args: string[]): string {
 }
 
 describe("snapshot", () => {
+  it("preserves exact bytes in new shadows despite project attributes", async () => {
+    const { bot, cwd } = workspace();
+    const attributes = "*.txt text eol=lf\n*.dat text\n*.md ident\n*.other working-tree-encoding=UTF-16LE\n";
+    writeFileSync(join(cwd, ".gitattributes"), attributes);
+    const files = {
+      "dos.txt": Buffer.from("a\r\nb\r\n"),
+      "unix.txt": Buffer.from("a\nb\n"),
+      "id.md": Buffer.from("$Id: keep this $\n"),
+      "data.dat": Buffer.from([0, 1, 13, 10, 255]),
+      "wide.other": Buffer.from("aΩ", "utf16le"),
+    };
+    for (const [name, bytes] of Object.entries(files)) writeFileSync(join(cwd, name), bytes);
+    const first = await snapshot(bot, cwd, "capture", undefined, { pin: "read" });
+    expect(first).toMatch(/^[0-9a-f]{40}$/);
+    const shadow = shadowOf(bot, cwd);
+    for (const [name, bytes] of Object.entries(files)) {
+      expect(execFileSync("git", ["cat-file", "blob", `${first}:${name}`], { cwd: shadow }), name).toEqual(bytes);
+    }
+    expect(await snapshot(bot, cwd, "same")).toBe(first);
+    writeFileSync(join(cwd, "dos.txt"), files["unix.txt"]);
+    expect(await diffWorkingTree(bot, cwd, first!)).toEqual({ changed: ["dos.txt"], added: [], deleted: [] });
+    expect(readFileSync(join(cwd, ".gitattributes"), "utf8")).toBe(attributes);
+    expect(existsSync(join(cwd, ".git"))).toBe(false);
+    await release(bot, cwd, "read");
+  });
+
+  it("leaves the index and byte interpretation of preexisting shadows unchanged", async () => {
+    const { bot, cwd } = workspace();
+    const shadow = shadowOf(bot, cwd);
+    mkdirSync(shadow, { recursive: true });
+    userGit(shadow, "init", "--initial-branch=main", "--template=");
+    writeFileSync(join(cwd, ".gitattributes"), "*.txt text eol=lf\n");
+    writeFileSync(join(cwd, "dos.txt"), "a\r\n");
+    const first = await snapshot(bot, cwd, "legacy");
+    expect(first).toMatch(/^[0-9a-f]{40}$/);
+    expect(userGit(shadow, "cat-file", "blob", `${first}:dos.txt`)).toBe("a\n");
+    expect(await snapshot(bot, cwd, "unchanged")).toBe(first);
+    expect(existsSync(join(shadow, ".git", "info", "attributes"))).toBe(false);
+    expect(readFileSync(join(cwd, "dos.txt"), "utf8")).toBe("a\r\n");
+  });
+
   it("cancels optional digest capture without disabling later checkpoints", async () => {
     const { bot, cwd } = workspace();
     writeFileSync(join(cwd, "a.txt"), "one");

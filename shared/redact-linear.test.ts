@@ -72,3 +72,29 @@ describe("redactSecretsInText: names, schemes, JWTs and key blocks of any length
     expect(redactSecretsInText(open)).toBe(open);
   });
 });
+
+describe("overlapping credentials", () => {
+  const key = `sk-ant-${"k".repeat(26)}`;
+  const jwt = "eyJabcdefgh.ijklmnop.qrstuvwx";
+  it.each([
+    [`token=pre-${key}.suffix`, `token=«redacted ${key.length + 11} chars»`],
+    [`https://a:pre-${key}-tail@example.test`, `https://a:«redacted ${key.length + 9} chars»@example.test`],
+    [`Bearer pre-${jwt}...`, `Bearer «redacted ${jwt.length + 4} chars»...`],
+    [`--token ${key}.`, `--token «redacted ${key.length} chars».`],
+    [`token=abc-${key}.${jwt}/foo`, `token=«redacted ${key.length + jwt.length + 9} chars»`],
+  ])("redacts the entire sensitive span of %s", (source, expected) => {
+    const first = redactSecretsInText(source);
+    expect(first).toBe(expected);
+    expect(redactSecretsInText(first)).toBe(first);
+  });
+
+  it("keeps private key boundaries and masks the original body just once", () => {
+    const body = `Bearer pre-${key}`;
+    const block = `-----BEGIN PRIVATE KEY-----
+${body}
+-----END PRIVATE KEY-----`;
+    const masked = redactSecretsInText(block);
+    expect(masked).toBe(block.replace(body, `«redacted ${body.length} chars»`));
+    expect(redactSecretsInText(masked)).toBe(masked);
+  });
+});

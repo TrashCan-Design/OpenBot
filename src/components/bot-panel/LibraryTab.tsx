@@ -1,11 +1,21 @@
 import { AppWindow, Brain, FileText, Folder, Globe, Zap } from "lucide-react";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { t } from "@/lib/i18n";
 import { usePageOpener } from "@/lib/page-open";
 import { shortPath } from "@/lib/short-path";
 import { SIDEBAR_INLINE, useMediaQuery } from "@/lib/use-media-query";
-import { useStore, visibleMessages, type Bot, type Message } from "@/state/store";
+import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
+import { useCanWriteIn } from "@/lib/cloud-guest";
+import { isOwnerOrAdmin, readSessionState } from "@/lib/session";
+import { appendComposerDraft } from "@/lib/drafts";
+import { skillAuthoringEnabled } from "@/lib/feature-flags";
+import { liveToolIds } from "@/lib/tool-liveness";
+import { askText, runSkill, runSteps, runSummary, showRun, skillPrompt } from "@/lib/verify-steps";
+import { useShowRunCard } from "@/lib/run-card-preferences";
+import { api, openBotThread, useStore, visibleMessages, type Bot, type Message } from "@/state/store";
+import { Select } from "../Select";
+import { isArchived, orderedThreadList } from "../SidebarThreadRow";
 import { AttachedFileChip } from "../AttachmentPreview";
 import { recentChangedFiles, sharedFileReferences } from "../ComputerFilesPane";
 import { useDesktopCapabilities } from "../DesktopCapabilities";
@@ -51,6 +61,7 @@ const fileName = (path: string) => path.slice(Math.max(path.lastIndexOf("/"), pa
 
 export function LibraryTab({ bot, onOpen }: { bot: Bot; onOpen: (page: SimplePageId) => void }) {
   const { dispatch } = useStore();
+  const owner = useOwnerOrAdmin();
   const { capabilities } = useDesktopCapabilities();
   const openPage = usePageOpener();
   const phone = !useMediaQuery(SIDEBAR_INLINE, true);
@@ -87,12 +98,14 @@ export function LibraryTab({ bot, onOpen }: { bot: Bot; onOpen: (page: SimplePag
     </Card>
   );
 
+  const more = owner && <OwnerOutputs key={`${bot.id}:${bot.threadId}`} bot={bot} />;
   if (pages.length + apps.length + shared.length + unshared.length === 0) {
     return (
       <div data-panel-tabpanel="library">
         <p data-panel-empty="library" className="px-3 py-7 text-center text-[13px] leading-[18px] text-ink-tertiary">
           {t("botPanel.library.empty")}
         </p>
+        {more}
         {keeps}
       </div>
     );
@@ -133,7 +146,88 @@ export function LibraryTab({ bot, onOpen }: { bot: Bot; onOpen: (page: SimplePag
         </section>
       )}
       <p className="mt-3 text-center text-[12px] text-ink-tertiary">{t("botPanel.library.scope")}</p>
+      {more}
       {keeps}
     </div>
+  );
+}
+
+function OwnerOutputs({ bot }: { bot: Bot }) {
+  const { dispatch, state } = useStore();
+  const [selected, setSelected] = useState("");
+  const showCard = useShowRunCard();
+  const canWrite = useCanWriteIn(bot.threadId, bot.yourAccess);
+  const tasks = orderedThreadList((bot.tasks ?? []).filter((task) =>
+    task.threadId !== bot.threadId && !task.routineRunId && !isArchived(task)));
+  const task = tasks.find((item) => item.threadId === selected);
+  const messages = useMemo(() => visibleMessages(bot), [bot]);
+  const steps = useMemo(() => runSteps(messages, liveToolIds(messages, bot)), [messages, bot]);
+  const counts = runSummary(steps);
+  const canSave = canWrite && showCard && skillAuthoringEnabled(state.config)
+    && state.instances.some((instance) => instance.instanceId === bot.modelSelection.instanceId && instance.capabilities?.agentsMcp)
+    && !bot.busy && !bot.switchingTo && !bot.awaitingThreadSnapshot && showRun(steps)
+    && counts.passed > 0 && counts.running === 0 && counts.unverified === 0 && !runSkill(messages, steps);
+  if (!canSave && !tasks.length) return null;
+
+  return (
+    <section className="mt-3 flex flex-col gap-2">
+      {canSave && (
+        <Card>
+          <NavRow icon={Zap} title={t("chat.verify.save")} hint={counts.label} onClick={() => {
+            appendComposerDraft(`bot:${bot.id}:${bot.threadId}`, skillPrompt(steps, askText(messages)));
+            dispatch({ type: "toggleSettings", open: false });
+          }} />
+        </Card>
+      )}
+      {tasks.length > 0 && (
+        <Select aria-label={t("botPanel.library.other")} value={task?.threadId ?? ""} onChange={(event) => setSelected(event.target.value)}>
+          <option value="">{t("botPanel.library.other")}</option>
+          {tasks.map((item) => <option value={item.threadId} key={item.threadId}>{item.title || t("task.newShort")}</option>)}
+        </Select>
+      )}
+      {task && <ThreadOutputs key={`${selected}:${task.updatedAt}`} bot={bot} threadId={selected} />}
+    </section>
+  );
+}
+
+type OutputPage = { messages: Message[]; activeLeafId?: string | null };
+
+function ThreadOutputs({ bot, threadId }: { bot: Bot; threadId: string }) {
+  const { dispatch } = useStore();
+  const [page, setPage] = useState<OutputPage | null>();
+  useEffect(() => {
+    let cancelled = false;
+    void readSessionState().then(async (session) => {
+      if (cancelled || !isOwnerOrAdmin(session)) return null;
+      return api<OutputPage>(`/api/threads/${encodeURIComponent(threadId)}/messages?limit=50`);
+    }).then((result) => {
+      if (!cancelled) setPage(result);
+    }, () => {
+      if (!cancelled) setPage(null);
+    });
+    return () => { cancelled = true; };
+  }, [threadId]);
+  if (page === undefined) return <p role="status">{t("botPanel.library.loading")}</p>;
+  if (!Array.isArray(page?.messages) || (page.activeLeafId && !page.messages.some((message) => message.id === page.activeLeafId))) {
+    return <p role="alert">{t("botPanel.library.unavailable")}</p>;
+  }
+  const { pages, apps, shared } = libraryItems({ ...bot, threadId, messages: page.messages, activeLeafId: page.activeLeafId ?? undefined });
+  const outputs = [
+    ...pages.map((item) => ({ ...item, icon: Globe })),
+    ...apps.map((item) => ({ ...item, icon: AppWindow })),
+    ...shared.map(({ file, message }) => ({ messageId: message.messageId, title: fileName(file.path), icon: FileText })),
+  ];
+  if (!outputs.length) return <p className="text-[13px] text-ink-tertiary">{t("botPanel.library.noRecent")}</p>;
+  return (
+    <Card label={t("botPanel.library.recent")}>
+      {outputs.map(({ title, icon, messageId }, index) => (
+        <NavRow key={`${messageId}:${index}`} icon={icon} title={<span className="block truncate">{title}</span>}
+          hint={t("inbox.action.openInChat")} onClick={() => {
+            openBotThread(dispatch, bot, threadId, false);
+            dispatch({ type: "focusMessage", threadId, messageId });
+            dispatch({ type: "toggleSettings", open: false });
+          }} />
+      ))}
+    </Card>
   );
 }

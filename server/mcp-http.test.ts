@@ -1,3 +1,6 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { McpRpcError, RemoteMcpClient, bypassesProxy, plainHttpProxyFetch } from "./mcp-http.ts";
@@ -8,6 +11,78 @@ let client: RemoteMcpClient | undefined;
 afterEach(async () => {
   await client?.close(); client = undefined;
   await fake?.close(); fake = undefined;
+});
+
+describe("MCP credential destinations", () => {
+  const url = "https://mcp.example/sse";
+  const headers = { "x-api-key": "fixture" };
+  it.each(["http://mcp.example/messages", "https://mcp.example:8443/messages", "//other.example/messages", "https://user@mcp.example/messages", "blob:https://mcp.example/messages", "http://["])(
+    "cancels the stream and never posts to %s", async (endpoint) => {
+      const calls: string[] = [];
+      let cancelled = false;
+      client = new RemoteMcpClient({ type: "sse", url, headers }, { fetch: async (input, init) => {
+        calls.push(String(input));
+        if (init?.method !== "GET") return new Response(null, { status: 400 });
+        return new Response(new ReadableStream({
+          start(controller) { controller.enqueue(new TextEncoder().encode(`event: endpoint\ndata: ${endpoint}\n\n`)); },
+          cancel() { cancelled = true; },
+        }));
+      } });
+      const opening = new AbortController();
+      await expect(client.initialize("fixture", opening.signal)).rejects.toMatchObject({ kind: "protocol", message: "invalid endpoint event" });
+      expect(calls).toEqual([url]);
+      expect(cancelled).toBe(true);
+    },
+  );
+
+  it.each(["http", "sse"] as const)("does not follow a redirect on %s initialization", async (type) => {
+    const calls: RequestInit[] = [];
+    client = new RemoteMcpClient({ type, url, headers }, { fetch: async (_input, init) => {
+      calls.push(init!);
+      return new Response(null, { status: 307, headers: { location: "https://other.example/mcp" } });
+    } });
+    await expect(client.initialize("fixture", AbortSignal.timeout(5000))).rejects.toMatchObject({ kind: "status", status: 307 });
+    expect(calls).toMatchObject([{ method: type === "http" ? "POST" : "GET", redirect: "manual" }]);
+  });
+
+  it.each(["GET", "POST", "DELETE", "endpoint"])("sends no request to a second loopback origin via %s", async method => {
+    fake = await startFakeHttpMcp();
+    const destination = fake.url;
+    const requests: string[] = [];
+    const server = createServer((req, res) => {
+      requests.push(req.method!);
+      if (method === "endpoint") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`event: endpoint\ndata: ${destination}\n\n`);
+      } else if (req.method === method) {
+        res.writeHead(307, { location: destination }).end();
+      } else {
+        res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "test" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }));
+      }
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const target = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
+    client = new RemoteMcpClient({ type: method === "GET" || method === "endpoint" ? "sse" : "http", url: target, headers });
+    try {
+      const opening = client.initialize("fixture", AbortSignal.timeout(5000));
+      if (method === "DELETE") {
+        await opening;
+        await client.close();
+        expect(requests.at(-1)).toBe("DELETE");
+      } else {
+        await expect(opening).rejects.toMatchObject(method === "endpoint" ? { kind: "protocol" } : { status: 307 });
+      }
+      expect(fake.seenHeaders).toEqual([]);
+    } finally {
+      await client.close();
+      const closed = once(server, "close");
+      server.close();
+      server.closeAllConnections();
+      await closed;
+    }
+  });
 });
 
 describe("a server's own requests to the client", () => {

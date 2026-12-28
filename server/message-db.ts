@@ -1,3 +1,6 @@
+import { ensureMessageIndexes } from "./message-indexes.ts";
+import { createConversationDocuments } from "./conversation-documents.ts";
+import { reorderPendingBotFollowups as reorderFollowups, writeChatFollowupOrder } from "./followup-order.ts";
 import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
@@ -10,6 +13,7 @@ import type { ChatFollowup, FollowupPayload, FollowupStatus } from "./chat-follo
 import { MessageSearchWorker } from "./message-search-worker.ts";
 import { searchMessagesInDatabase, type SearchHit } from "./message-search-query.ts";
 import type { Notification, NotificationLogEntry } from "../shared/notification.ts";
+export { describeMissingFts5 } from "./message-indexes.ts";
 export type { SearchHit } from "./message-search-query.ts";
 export type { ChatFollowup, FollowupPayload, FollowupStatus } from "./chat-followup-types.ts";
 
@@ -92,72 +96,8 @@ function open(): DatabaseSync {
   `);
   const notificationColumns = db.prepare("PRAGMA table_info(notification_log)").all() as Array<{ name: string }>;
   if (!notificationColumns.some((column) => column.name === "for_person")) db.exec("ALTER TABLE notification_log ADD COLUMN for_person TEXT");
-  ensureRecallIndex(db);
-  ensureMemoryIndex(db);
+  try { ensureMessageIndexes(db); } catch (error) { db.close(); throw error; }
   return db;
-}
-
-function ensureMemoryIndex(db: DatabaseSync): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS memory_files (
-      bot_id TEXT NOT NULL,
-      path TEXT NOT NULL,
-      text TEXT NOT NULL,
-      mtime_ms INTEGER NOT NULL,
-      bytes INTEGER NOT NULL,
-      PRIMARY KEY (bot_id, path)
-    );
-    CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
-      text, content='memory_files', content_rowid='rowid', tokenize='unicode61'
-    );
-    CREATE TRIGGER IF NOT EXISTS memory_fts_ai AFTER INSERT ON memory_files BEGIN
-      INSERT INTO memory_fts(rowid, text) VALUES (new.rowid, new.text);
-    END;
-    CREATE TRIGGER IF NOT EXISTS memory_fts_ad AFTER DELETE ON memory_files BEGIN
-      INSERT INTO memory_fts(memory_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
-    END;
-    CREATE TRIGGER IF NOT EXISTS memory_fts_au AFTER UPDATE ON memory_files BEGIN
-      INSERT INTO memory_fts(memory_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
-      INSERT INTO memory_fts(rowid, text) VALUES (new.rowid, new.text);
-    END;
-  `);
-}
-
-export function describeMissingFts5(error: unknown): Error | null {
-  const message = error instanceof Error ? error.message : String(error);
-  if (!/no such module:\s*fts5/i.test(message)) return null;
-  return new Error(
-    `OpenBot needs SQLite with FTS5, which is built into Node 24 and newer (and into the app). ` +
-    `This Node (${process.version}) has none: install Node 24 or newer. (${message})`,
-  );
-}
-
-function ensureRecallIndex(db: DatabaseSync): void {
-  const existed = db
-    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts'")
-    .get();
-  try {
-    db.exec(`
-      CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-        text, content='messages', content_rowid='rowid', tokenize='unicode61'
-      );
-    `);
-  } catch (error) {
-    throw describeMissingFts5(error) ?? error;
-  }
-  db.exec(`
-    CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN
-      INSERT INTO messages_fts(rowid, text) VALUES (new.rowid, new.text);
-    END;
-    CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN
-      INSERT INTO messages_fts(messages_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
-    END;
-    CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE ON messages BEGIN
-      INSERT INTO messages_fts(messages_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
-      INSERT INTO messages_fts(rowid, text) VALUES (new.rowid, new.text);
-    END;
-  `);
-  if (!existed) db.exec("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')");
 }
 
 // INSERT OR REPLACE skips the delete trigger (SQLite fires it only with recursive triggers on), so upsert to keep FTS in step.
@@ -175,6 +115,8 @@ function db(): DatabaseSync {
   handlePath = DB_FILE();
   return handle;
 }
+
+export const conversationDocuments = createConversationDocuments(db);
 
 let transactionDepth = 0;
 function transaction<T>(fn: (database: DatabaseSync) => T): T {
@@ -275,8 +217,8 @@ const rowToNotificationLogEntry = (row: {
 export function insertNotificationLog(entry: NotificationLogEntry): void {
   transaction((database) => {
     database.prepare(
-      "INSERT INTO notification_log(id, at, kind, bot_id, bot_name, thread_id, group_id, title, body, avatar_url, for_person, read) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
-    ).run(entry.id, entry.at, entry.kind, entry.botId, entry.botName, entry.threadId, entry.groupId ?? null, entry.title, entry.body, entry.avatarUrl ?? null, entry.forPerson ?? null);
+      "INSERT INTO notification_log(id, at, kind, bot_id, bot_name, thread_id, group_id, title, body, avatar_url, for_person, read) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(entry.id, entry.at, entry.kind, entry.botId, entry.botName, entry.threadId, entry.groupId ?? null, entry.title, entry.body, entry.avatarUrl ?? null, entry.forPerson ?? null, entry.read ? 1 : 0);
     database.prepare(
       "DELETE FROM notification_log WHERE id NOT IN (SELECT id FROM notification_log ORDER BY at DESC, rowid DESC LIMIT ?)",
     ).run(NOTIFICATION_LOG_LIMIT);
@@ -306,9 +248,14 @@ export function markNotificationLogRead(ids: readonly string[]): void {
 }
 
 /** Opening a conversation reads its notifications, questions and approvals included. Returns the ids it flipped. */
-export function markThreadNotificationLogRead(threadId: string, includeSpend = true): string[] {
-  const rows = db().prepare("UPDATE notification_log SET read = 1 WHERE thread_id = ? AND read = 0 AND (? OR kind != 'spend') RETURNING id").all(threadId, includeSpend ? 1 : 0) as Array<{ id: string }>;
-  return rows.map((row) => row.id);
+export function markThreadNotificationLogRead(threadId: string, includeSpend = true,
+  listed: (entry: NotificationLogEntry) => boolean = entry => !entry.forPerson): string[] {
+  const unread = db().prepare("SELECT * FROM notification_log WHERE thread_id = ? AND read = 0 AND (? OR kind != 'spend')")
+    .all(threadId, includeSpend ? 1 : 0) as Array<Parameters<typeof rowToNotificationLogEntry>[0]>;
+  const ids = unread.map(rowToNotificationLogEntry).filter(listed).map(entry => entry.id);
+  if (!ids.length) return [];
+  return db().prepare("UPDATE notification_log SET read = 1 WHERE thread_id = ? AND read = 0 AND id IN (SELECT value FROM json_each(?)) RETURNING id")
+    .all(threadId, JSON.stringify(ids)).map(row => String(row.id));
 }
 
 export function saveChatFollowup(followup: Omit<ChatFollowup, "status">, orderedIds?: readonly string[]): void {
@@ -320,10 +267,7 @@ export function saveChatFollowup(followup: Omit<ChatFollowup, "status">, ordered
   });
 }
 
-function writeChatFollowupOrder(connection: DatabaseSync, ids: readonly string[]): void {
-  const update = connection.prepare("UPDATE chat_followups SET payload = json_set(payload, '$.queuePosition', ?) WHERE id = ? AND status = 'pending'");
-  ids.forEach((id, position) => update.run(position, id));
-}
+export const reorderPendingBotFollowups = reorderFollowups.bind(null, writeFollowups);
 
 export function transitionHeldFollowups(ids: readonly string[], status: "pending" | "dispatching", order?: readonly string[]): void {
   const expected = status === "pending" ? "dispatching" : "pending";
@@ -478,6 +422,13 @@ export function updateMessage(threadId: string, message: Message): void {
   db()
     .prepare("UPDATE messages SET at = ?, role = ?, kind = ?, text = ?, json = ? WHERE thread_id = ? AND id = ?")
     .run(message.at, message.role, message.kind, message.text ?? null, JSON.stringify(message), threadId, message.id);
+}
+
+export function insertBetween(threadId: string, message: Message, patches: Message[]): void {
+  transaction(() => {
+    insertMessage(threadId, message);
+    for (const patch of patches) updateMessage(threadId, patch);
+  });
 }
 
 export function workingGoalRunMessages(): Array<{ threadId: string; message: Message }> {
@@ -662,9 +613,57 @@ export function deleteThreads(threadIds: readonly string[], beforeCommit?: () =>
       connection.prepare("DELETE FROM thread_state WHERE thread_id = ?"),
       connection.prepare("DELETE FROM notification_log WHERE thread_id = ?"),
     ];
+    const redact = connection.prepare(`UPDATE command_receipts SET result = 'null'
+      WHERE kind IN ('digest.append', 'digest.files', 'hook.ingest') AND key >= ? AND key < ?`);
+    for (const id of threadIds) redact.run(id + ":", id + ";");
+    conversationDocuments.deleteNotes(threadIds);
     for (const id of threadIds) for (const statement of statements) statement.run(id);
     beforeCommit?.();
   });
+}
+
+type ThreadOwner = { kind: "bot" | "group"; id: string; threads: string[] };
+const DELETING = "conversation.delete.pending";
+
+function finishDeletion(owner: ThreadOwner, save?: () => void): void {
+  deleteThreads(owner.threads, () => {
+    if (owner.kind === "bot") deleteBotMemoryFiles(owner.id);
+    else conversationDocuments.deletePlan(owner.id);
+    db().prepare("DELETE FROM command_receipts WHERE kind = ? AND key = ?").run(DELETING, owner.kind + ":" + owner.id);
+    save?.();
+  });
+}
+
+export function deleteOwner(owner: ThreadOwner, save: () => void, restore: () => void): void {
+  const key = owner.kind + ":" + owner.id;
+  writeFollowups(connection => {
+    connection.prepare("INSERT INTO command_receipts(kind, key, at, result) VALUES (?, ?, ?, ?) ON CONFLICT(kind, key) DO UPDATE SET result = excluded.result")
+      .run(DELETING, key, Date.now(), JSON.stringify(owner));
+  });
+  let saved = false;
+  try {
+    finishDeletion(owner, () => { save(); saved = true; });
+  } catch (error) {
+    if (saved) restore();
+    db().prepare("DELETE FROM command_receipts WHERE kind = ? AND key = ?").run(DELETING, key);
+    throw error;
+  }
+}
+
+export function resumeOwnerDeletions(isPresent: (owner: ThreadOwner) => boolean | undefined): void {
+  if (!existsSync(DB_FILE())) return;
+  const pending = db().prepare("SELECT key, result FROM command_receipts WHERE kind = ?").all(DELETING);
+  for (const row of pending) {
+    let owner: ThreadOwner;
+    try { owner = JSON.parse(String(row.result)) as ThreadOwner; }
+    catch { continue; }
+    if (!owner || (owner.kind !== "bot" && owner.kind !== "group") || typeof owner.id !== "string" || !owner.id ||
+        row.key !== owner.kind + ":" + owner.id || !Array.isArray(owner.threads) || !owner.threads.length ||
+        !owner.threads.every(id => typeof id === "string" && id.length > 0)) continue;
+    const present = isPresent(owner);
+    if (present === false) finishDeletion(owner);
+    if (present === true) db().prepare("DELETE FROM command_receipts WHERE kind = ? AND key = ?").run(DELETING, row.key);
+  }
 }
 
 /** Option-card rows whose card names one of `tools`, oldest first; the caller judges each card itself. */

@@ -264,6 +264,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     onDelta?: (delta: string, kind: "assistant_text" | "reasoning_text") => void,
     tools: ChatToolDefinition[] = [],
     onUsage?: TextGenerationOptions["onUsage"],
+    isolated = false,
   ): Promise<Completion> => {
     const timeoutController = new AbortController();
     let idleTimer: NodeJS.Timeout | null = null;
@@ -289,7 +290,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       const send = options.timeoutMs > FETCH_LIMIT_MS ? fetchPastLimit : fetch;
       const response = await send(`${options.apiUrl}/chat/completions`, {
         method: "POST",
-        ...(messages.some(message => Array.isArray(message.content) && message.content.some(part => part.type === "image_url")) ? { redirect: "error" as const } : {}),
+        ...(isolated || messages.some(message => Array.isArray(message.content) && message.content.some(part => part.type === "image_url")) ? { redirect: "error" as const } : {}),
         headers: { authorization: `Bearer ${options.apiKey}`, "content-type": "application/json" },
         body: payload,
         signal: activeSignal,
@@ -679,7 +680,8 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
               // Once a call has been handled, never replay it through a turn retry.
               if (options.retryScale === undefined || abort.signal.aborted || streamed || seenCalls.size ||
                   (error instanceof ChatProtocolError && !retryable) || (!verdict.transient && !retryable) || attempt >= RETRY_MAX_ATTEMPTS - 1) throw error;
-              const delayMs = (error as { retryAfterMs?: number }).retryAfterMs ?? computeBackoff(attempt++);
+              const delayMs = (error as { retryAfterMs?: number }).retryAfterMs ?? computeBackoff(attempt);
+              attempt++;
               const reason = retryable && !verdict.transient ? "stream_truncated" : verdict.reason;
               emit({ ...base(turn.threadId, turnId), type: "turn.retrying", attempt, delayMs, reason });
               await interruptibleDelay(delayMs * options.retryScale, abort.signal).promise;
@@ -947,6 +949,11 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
+    },
+    isolatedText: async (prompt, { signal, onUsage, model }) => {
+      const { text, toolCalls } = await complete([{ role: "user", content: prompt }], model, false, signal, undefined, [], onUsage, true);
+      if (toolCalls.length) throw new ChatProtocolError("provider returned tool calls to a text-only request");
+      return text;
     },
     generateText: async (prompt, { signal, onUsage, model: named } = {}) => {
       const model = named ?? options.generateModel?.() ?? options.models().default;

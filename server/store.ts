@@ -43,6 +43,8 @@ import { initialGreetingMessage } from "./initial-greeting.ts"; import { createD
 import { appsFromCreator } from "./inherited-apps.ts";
 import { repairLegacyWorkThreads } from "./legacy-work-threads.ts";
 import type { NewThreadLevel } from "./task-record.ts";
+import { applyGroupTaskPatch, ClosedRoomThreads, mirrorActiveGroupTask, type GroupTaskPatch } from "./group-task-state.ts";
+import { insertAfter, pruneScreenFrames } from "./message-insertion.ts";
 import { ThreadCache, type ThreadState } from "./thread-cache.ts";
 export type {
   BotActivity, ConnectorCardData, GroupDefaultResponder, OptionCardData,
@@ -112,11 +114,7 @@ const TASK_PATCH_FIELDS = [
 ] as const satisfies readonly (keyof TaskRecord)[];
 export type TaskPatch = Partial<Pick<TaskRecord, typeof TASK_PATCH_FIELDS[number]>>;
 
-export type GroupTaskPatch = Partial<Pick<GroupTaskRecord, "title" | "pinned">> & { turnTimeoutMinutes?: number | null };
-
-function mirrorActiveGroupTask(group: GroupRecord, task: GroupTaskRecord): void {
-  Object.assign(group, { threadId: task.threadId, pinnedCwd: task.pinnedCwd, pinnedMessageId: task.pinnedMessageId });
-}
+export type { GroupTaskPatch } from "./group-task-state.ts";
 
 function persistedPin<T extends { pinned?: boolean }>(task: T): T {
   if (task.pinned === true) return task;
@@ -306,6 +304,7 @@ function taskCountsAsBotUnread(task: { unread?: boolean; routineRunId?: string }
 export class Store {
   bots: BotRecord[] = [];
   groups: GroupRecord[] = [];
+  private closedRoomThreads = new ClosedRoomThreads();
   private threads = new ThreadCache(() => this.busyThreadIds());
   private defaultSelection: () => ModelSelection;
   private completeNewBotSelection: (selection: ModelSelection) => ModelSelection;
@@ -342,11 +341,19 @@ export class Store {
     } catch {
       this.bots = [];
     }
+    let groupsLoaded = false;
     try {
       this.groups = JSON.parse(readFileSync(GROUPS_FILE, "utf8"));
+      groupsLoaded = Array.isArray(this.groups);
     } catch {
       this.groups = [];
     }
+    mdb.resumeOwnerDeletions(({ kind, id, threads }) => {
+      if (kind === "bot" ? !botsLoaded : !groupsLoaded) return undefined;
+      if ((!botsLoaded && existsSync(BOTS_FILE)) || (!groupsLoaded && existsSync(GROUPS_FILE))) return undefined;
+      return Boolean(kind === "bot" ? this.bot(id) : this.group(id)) ||
+        threads.some(thread => this.botByThread(thread) || this.groupByThread(thread));
+    });
     this.rememberSections([...this.bots, ...this.groups].map((record) => record.section));
     const legacyWork = repairLegacyWorkThreads(DATA_DIR, this.bots, botsLoaded || !existsSync(BOTS_FILE)); let botsMigrated = Boolean(legacyWork?.changed);
     const browserProfileAliases = loadBrowserProfileIdAliases();
@@ -520,6 +527,7 @@ export class Store {
         g.tasks = [initialTask];
         groupsMigrated = true;
       }
+      for (const task of g.tasks) this.closedRoomThreads.remember(task);
       let active = g.tasks.find((task) => task.threadId === g.threadId);
       if (!active) {
         active = g.tasks[0]!;
@@ -921,9 +929,9 @@ export class Store {
     return group;
   }
 
-  private deleteThreadRecord(threadId: string, dbAlreadyDeleted = false) {
+  private deleteThreadRecord(threadId: string) {
+    this.closedRoomThreads.forget(threadId);
     this.threads.delete(threadId);
-    if (!dbAlreadyDeleted) mdb.deleteThread(threadId);
     for (const file of [
       messagesFile(threadId),
       `${messagesFile(threadId)}.imported`,
@@ -941,11 +949,12 @@ export class Store {
     const group = this.group(id);
     if (!group) return false;
     const remaining = this.groups.filter((g) => g.id !== id);
-    saveRegistryFor("groups.json", group.dm ? "the chat deletion" : "the room deletion", () => this.saveGroups(remaining));
+    const threads = [...new Set([group.threadId, ...(group.tasks ?? []).map(task => task.threadId)])];
+    mdb.deleteOwner({ kind: "group", id, threads },
+      () => saveRegistryFor("groups.json", group.dm ? "the chat deletion" : "the room deletion", () => this.saveGroups(remaining)),
+      () => this.saveGroups());
     this.groups = remaining;
-    for (const threadId of new Set([group.threadId, ...(group.tasks ?? []).map((task) => task.threadId)])) {
-      this.deleteThreadRecord(threadId);
-    }
+    for (const threadId of threads) this.deleteThreadRecord(threadId);
     this.emit({ type: "group.deleted", groupId: id });
     return true;
   }
@@ -1041,13 +1050,8 @@ export class Store {
     const group = this.group(groupId);
     const task = this.groupTaskByThread(groupId, threadId);
     if (!group || !task) return null;
-    this.commitGroupChange(group, "the thread change", () => {
-      if (patch.title !== undefined) task.title = patch.title.trim().slice(0, 80) || UNTITLED_TASK;
-      if (patch.pinned) task.pinned = true;
-      else if (patch.pinned === false) delete task.pinned;
-      if (patch.turnTimeoutMinutes === null) delete task.turnTimeoutMinutes;
-      else if (patch.turnTimeoutMinutes !== undefined) task.turnTimeoutMinutes = patch.turnTimeoutMinutes;
-    });
+    this.commitGroupChange(group, "the thread change", () => applyGroupTaskPatch(task, patch, UNTITLED_TASK));
+    this.closedRoomThreads.remember(task);
     this.emit({ type: "group", groupId });
     return task;
   }
@@ -1090,7 +1094,7 @@ export class Store {
       group.tasks = group.tasks!.filter((task) => !doomed.has(task.threadId));
       if (doomed.has(group.threadId)) mirrorActiveGroupTask(group, group.tasks[0]!);
     }));
-    for (const id of deleted) this.deleteThreadRecord(id, true);
+    for (const id of deleted) this.deleteThreadRecord(id);
     this.emit({ type: "group", groupId });
     return { group, deleted, missing };
   }
@@ -1144,6 +1148,7 @@ export class Store {
   }
 
   importTranscript(threadId: string, messages: Message[], activeLeafId: string | null, relinked?: ReadonlyArray<{ id: string; parentId: string | null }>): void {
+    this.closedRoomThreads.assertWritable(threadId);
     if (!relinked && this.messagesFor(threadId).length) throw new Error("Cannot import over an existing conversation");
     mdb.importThread(threadId, messages, activeLeafId, relinked);
     this.threads.delete(threadId);
@@ -1181,15 +1186,17 @@ export class Store {
   }
 
   appendMessage(threadId: string, message: Omit<Message, "id" | "at"> & { at?: number }, command?: Command): Message {
+    this.closedRoomThreads.assertWritable(threadId);
     const t = this.thread(threadId);
     const full: Message = { id: newId(), at: Date.now(), parentId: t.activeLeafId, ...redactBotAuthored(message) };
     const persist = () => { mdb.appendMessage(threadId, full); return full; };
     const committed = command ? runCommand(command, persist) : persist();
+    if (!committed) throw new Error("This command belongs to a deleted conversation.");
     if (committed.id !== full.id) return committed;
     t.messages.push(full);
     t.activeLeafId = full.id;
     if (full.kind === "screen") {
-      for (const pruned of this.pruneScreenFrames(t)) {
+      for (const pruned of pruneScreenFrames(t.messages)) {
         mdb.updateMessage(threadId, pruned);
         this.emit({ type: "message.patch", threadId, message: pruned });
       }
@@ -1201,23 +1208,18 @@ export class Store {
   }
 
   insertMessageAfter(threadId: string, anchorId: string | undefined, message: Omit<Message, "id" | "at">): Message {
+    this.closedRoomThreads.assertWritable(threadId);
     const t = this.thread(threadId);
     const anchorExists = anchorId !== undefined && t.messages.some((m) => m.id === anchorId);
     if (!anchorExists || t.activeLeafId === anchorId) return this.appendMessage(threadId, message);
     const full: Message = { id: newId(), at: Date.now(), ...redactBotAuthored(message), parentId: anchorId };
-    const children = t.messages.filter((m) => m.parentId === anchorId);
-    t.messages.push(full);
-    mdb.insertMessage(threadId, full);
-    if (full.kind === "screen") {
-      for (const pruned of this.pruneScreenFrames(t)) {
-        mdb.updateMessage(threadId, pruned);
-        this.emit({ type: "message.patch", threadId, message: pruned });
-      }
-    }
+    const { messages, pruned, children } = insertAfter(t.messages, full);
+    mdb.insertBetween(threadId, full, [...pruned, ...children]);
+    t.messages = messages;
+    for (const message of pruned) this.emit({ type: "message.patch", threadId, message });
     this.noteThreadActivity(threadId, full.at, movesThreadToTop(full), full.turnCompletedAt ?? full.at);
     this.emit({ type: "message", threadId, message: full });
-    // After the insert, so no client ever sees two siblings claiming the same parent.
-    for (const child of children) this.patchMessage(threadId, child.id, { parentId: full.id });
+    for (const message of children) this.emit({ type: "message.patch", threadId, message });
     return full;
   }
 
@@ -1230,22 +1232,8 @@ export class Store {
     return this.patchMessage(threadId, card.id, { card: { ...card.card, dismissed: true } });
   }
 
-  private pruneScreenFrames(t: { messages: Message[] }, keep = 4): Message[] {
-    const pruned: Message[] = [];
-    let seen = 0;
-    for (let i = t.messages.length - 1; i >= 0 && seen < t.messages.length; i--) {
-      const m = t.messages[i];
-      if (m.kind !== "screen" || !m.png) continue;
-      seen += 1;
-      if (seen > keep) {
-        m.png = undefined;
-        pruned.push(m);
-      }
-    }
-    return pruned;
-  }
-
   branchMessage(threadId: string, sourceId: string, text: string, sendId?: string, sender?: Message["sender"], dataContext?: Message["dataContext"]): Message | null {
+    this.closedRoomThreads.assertWritable(threadId);
     const t = this.thread(threadId);
     const source = t.messages.find((m) => m.id === sourceId);
     if (!source) return null;
@@ -1262,9 +1250,9 @@ export class Store {
       ...(sender ? { sender } : {}),
       ...(dataContext ? { dataContext } : {}),
     };
+    mdb.appendMessage(threadId, full);
     t.messages.push(full);
     t.activeLeafId = full.id;
-    mdb.appendMessage(threadId, full);
     this.noteThreadActivity(threadId, full.at, true);
     this.emit({ type: "message", threadId, message: full });
     // A client adopts a new message as its leaf only when it chains onto its leaf; a sibling needs this pointer.
@@ -1273,6 +1261,7 @@ export class Store {
   }
 
   setActiveLeaf(threadId: string, messageId: string): string | null {
+    this.closedRoomThreads.assertWritable(threadId);
     const t = this.thread(threadId);
     if (!t.messages.some((m) => m.id === messageId)) return null;
     let cur = messageId;
@@ -1281,13 +1270,14 @@ export class Store {
       if (!children.length) break;
       cur = children.reduce((a, b) => (b.at >= a.at ? b : a)).id;
     }
-    t.activeLeafId = cur;
     mdb.setActiveLeaf(threadId, cur);
+    t.activeLeafId = cur;
     this.emit({ type: "thread", threadId, activeLeafId: cur });
     return cur;
   }
 
   patchMessage(threadId: string, messageId: string, patch: Partial<Message>, command?: Command): Message | null {
+    this.closedRoomThreads.assertWritable(threadId);
     const t = this.thread(threadId);
     const idx = t.messages.findIndex((m) => m.id === messageId);
     if (idx === -1) return null;
@@ -1485,8 +1475,8 @@ export class Store {
       ] } };
       nextBots = nextBots.map((candidate) => candidate.id === chief.id ? { ...candidate, lastTeamSetupReceipt } : candidate);
     }
-    // Persist removal before deleting data: a failed save must leave the bot recoverable.
-    this.saveBots(nextBots);
+    const threads = [...new Set([bot.threadId, ...(bot.tasks ?? []).map(task => task.threadId)])];
+    mdb.deleteOwner({ kind: "bot", id, threads }, () => this.saveBots(nextBots), () => this.saveBots());
     this.bots = nextBots;
     this.legacyActivities.delete(id);
     const rooms = this.groups.filter((g) => !g.dm && g.memberIds.includes(id));
@@ -1498,16 +1488,13 @@ export class Store {
     if (rooms.length) {
       try { this.saveGroups(); } catch (error) { console.warn("store: room cleanup will retry on restart", error); }
     }
-    for (const threadId of new Set([bot.threadId, ...(bot.tasks ?? []).map((t) => t.threadId)])) {
-      this.deleteThreadRecord(threadId);
-    }
+    for (const threadId of threads) this.deleteThreadRecord(threadId);
     try {
       rmSync(workspaceDir(id), { recursive: true, force: true });
     } catch {}
     try {
       rmSync(journalFile(id), { force: true });
     } catch {}
-    mdb.deleteBotMemoryFiles(id);
     forgetBotMemoryJournal(id);
     try {
       rmSync(join(DATA_DIR, "skill-state", id), { recursive: true, force: true });
@@ -2307,7 +2294,7 @@ export class Store {
       bot.unread = bot.tasks.some(taskCountsAsBotUnread);
       this.refreshBotActivity(bot);
     }));
-    for (const id of deleted) this.deleteThreadRecord(id, true);
+    for (const id of deleted) this.deleteThreadRecord(id);
     this.emit({ type: "bot", botId });
     return { bot, deleted, missing };
   }

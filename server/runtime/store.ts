@@ -222,7 +222,8 @@ export function openRuntimeStore(path: string): RuntimeStore {
     deliver: db.prepare("UPDATE inbox SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL"),
     prunable: db.prepare(`SELECT id FROM assignments r WHERE r.parent_id IS NULL AND r.status IN (${terminalList})
       AND r.finished_at IS NOT NULL AND r.finished_at < ?
-      AND NOT EXISTS (SELECT 1 FROM assignments c WHERE c.root_id = r.id AND c.status NOT IN (${terminalList}))`),
+      AND NOT EXISTS (SELECT 1 FROM assignments c WHERE c.root_id = r.id
+        AND (c.status NOT IN (${terminalList}) OR c.finished_at IS NULL OR c.finished_at >= ?))`),
     pruneEvents: db.prepare("DELETE FROM assignment_events WHERE assignment_id IN (SELECT id FROM assignments WHERE root_id = ?)"),
     pruneInbox: db.prepare("DELETE FROM inbox WHERE assignment_id IN (SELECT id FROM assignments WHERE root_id = ?)"),
     pruneRows: db.prepare("DELETE FROM assignments WHERE root_id = ?"),
@@ -336,7 +337,7 @@ export function openRuntimeStore(path: string): RuntimeStore {
     },
     prune(before) {
       return transaction(() => {
-        const roots = (statements.prunable.all(before) as Row[]).map(row => String(row.id));
+        const roots = (statements.prunable.all(before, before) as Row[]).map(row => String(row.id));
         let removed = 0;
         for (const rootId of roots) {
           statements.pruneEvents.run(rootId);

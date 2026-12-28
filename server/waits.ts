@@ -216,7 +216,17 @@ export class WaitManager {
     };
     this.commit(() => this.waits.push(wait));
     if (wait.followUp) {
-      const cardMessageId = this.options.showCard(wait as WaitRecord & { followUp: string });
+      let cardMessageId: string | undefined;
+      try {
+        cardMessageId = this.options.showCard(wait as WaitRecord & { followUp: string });
+      } catch (error) {
+        try {
+          this.commit(() => { this.waits = this.waits.filter((w) => w !== wait); });
+        } catch (cleanupError) {
+          console.error(`wait ${wait.id}: could not take the wait back out`, cleanupError);
+        }
+        throw error;
+      }
       if (cardMessageId) {
         try { this.commit(() => { wait.cardMessageId = cardMessageId; }); } catch (error) { console.error(`wait ${wait.id}: could not store the card id`, error); }
       }

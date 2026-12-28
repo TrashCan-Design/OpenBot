@@ -36,7 +36,7 @@ describe("thread link through an isolated HTTP fixture", () => {
     expect(assigned.status).toBe(200);
     expect(assigned.body.task.link).toBe("https://github.com/o/r/pull/7");
     expect(persistedTask(bot.id, task.threadId).link).toBe("https://github.com/o/r/pull/7");
-    for (const link of ["javascript:alert(1)", "not a url", 7, `https://x.dev/${"a".repeat(2_048)}`]) {
+    for (const link of ["javascript:alert(1)", "https://user:password@github.com/o/r/pull/2", "not a url", 7, `https://x.dev/${"a".repeat(2_048)}`]) {
       expect((await api("PATCH", path, { link })).status).toBe(400);
     }
     expect(persistedTask(bot.id, task.threadId).link).toBe("https://github.com/o/r/pull/7");

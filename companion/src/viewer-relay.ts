@@ -47,6 +47,7 @@ const CONTROL_LEASE = /^[A-Za-z0-9_-]{16,120}$/;
 const CONTROL_CHECK_MS = 3_000;
 const SESSION_TTL_MS = 8 * 60 * 60_000;
 const MAX_SESSIONS = 64;
+const LEASE_PREFACE_BYTES = 64 * 1024;
 const MAX_WS_MESSAGE = 4 * 1024 * 1024;
 
 export function viewerWebSocketGuard(masked: boolean): Transform {
@@ -496,19 +497,36 @@ export class CompanionViewerRelay {
     if (!session.leaseHolds) return this.#pipe(resolved, socket, head, headers);
 
     // The lease may have lapsed while no socket was open to check it. Reading meanwhile is what shows a hang-up.
-    const early = [head];
-    let earlyBytes = head.length;
-    const keep = (chunk: Buffer) => { earlyBytes += chunk.length; if (earlyBytes > 65536) socket.destroy(); else early.push(chunk); };
-    const hangUp = () => socket.destroy();
-    socket.on("data", keep).once("end", hangUp);
+    const early: Buffer[] = [];
+    let earlyBytes = 0;
+    const detach = () => {
+      socket.off("data", keep).off("end", hangUp).off("close", discard).pause();
+    };
+    const discard = () => {
+      detach();
+      early.length = 0;
+    };
+    const hangUp = () => { discard(); socket.destroy(); };
+    const keep = (chunk: Buffer) => {
+      earlyBytes += chunk.length;
+      if (earlyBytes > LEASE_PREFACE_BYTES) return hangUp();
+      if (chunk.length) early.push(chunk);
+    };
+    keep(head);
+    if (socket.destroyed) return;
+    socket.on("data", keep).once("end", hangUp).once("close", discard);
     const fail = () => {
-      socket.off("data", keep).off("end", hangUp).pause();
+      discard();
       if (!socket.destroyed) socketError(socket, 502, "viewer lease check failed");
     };
     try {
       void session.leaseHolds().then((owned) => {
-        socket.off("data", keep).off("end", hangUp).pause();
-        if (owned && this.#isActive(session) && !socket.destroyed) return this.#pipe(resolved, socket, Buffer.concat(early), headers);
+        detach();
+        if (socket.destroyed) return;
+        if (owned && this.#isActive(session) && device.cloudDesktopAccess && device.id === session.deviceId && session.current?.() !== false) {
+          return this.#pipe(resolved, socket, Buffer.concat(early), headers);
+        }
+        early.length = 0;
         if (!owned && this.#isActive(session)) this.#remove(session);
         socketError(socket, 404, "viewer session not found");
       }).catch(fail);

@@ -237,6 +237,37 @@ describe("WaitManager", () => {
     expect(h.showCard).toHaveBeenCalledTimes(1);
   });
 
+  it("stores no wait when its card could not be written, so a failed call leaves nothing behind", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const h = harness();
+    h.showCard.mockImplementation(() => { throw new Error("disk full"); });
+    await expect(h.create({ kind: "file_exists", path: "/r.txt" }, { followUp: "Summarise it." })).rejects.toThrow("disk full");
+    expect(h.manager.list("bot-1")).toEqual([]);
+    expect(h.reload().owners()).toEqual([]);
+    error.mockRestore();
+  });
+
+  it("reports the card's own error when taking the wait back out also fails", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const h = harness();
+    h.showCard.mockImplementation(() => { throw new Error("card append failed"); });
+    const disk = h.manager as unknown as { save(): void };
+    const save = disk.save.bind(disk);
+    vi.spyOn(disk, "save").mockImplementationOnce(save).mockImplementationOnce(() => { throw new Error("cleanup save failed"); });
+    await expect(h.create({ kind: "file_exists", path: "/r.txt" }, { followUp: "Summarise it." })).rejects.toThrow("card append failed");
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("wait"), expect.objectContaining({ message: "cleanup save failed" }));
+    expect(h.reload().list("bot-1")).toHaveLength(1);
+    error.mockRestore();
+  });
+
+  it("preserves a wait without a card ID and rolls back only the wait with a failed card", async () => {
+    const h = harness();
+    h.showCard.mockReturnValueOnce(undefined).mockImplementationOnce(() => { throw new Error("failed card"); });
+    const kept = await h.create({ kind: "file_exists", path: "/a.txt" }, { followUp: "A." });
+    await expect(h.create({ kind: "file_exists", path: "/b.txt" }, { followUp: "B." })).rejects.toThrow("failed card");
+    expect(h.reload().list("bot-1").map((w) => w.id)).toEqual([kept.state === "created" && kept.wait.id]);
+  });
+
   it("fires once: one line, one follow-up, the card settled, and the wait gone", async () => {
     const h = harness();
     await h.create({ kind: "file_exists", path: "/r.txt" }, { label: "the report", followUp: "Summarise it." });

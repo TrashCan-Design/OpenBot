@@ -15,14 +15,14 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => new Promise((done) => server.close(done))));
 });
 
-async function serve(enabled = true) {
+async function serve(enabled = true, auth: RequestAuth = { kind: "loopback", scopes: ["admin"] }) {
   const calls: string[] = [];
   const routes = [createSkillShareRoutes({
     enabled: () => enabled,
     botExists: (id) => id === "bot-1",
     cardRefusal: (_auth, threadId) => threadId === "guest-thread" ? "read-only access" : null,
-    shareFromReceipt: (threadId, requestId) => {
-      calls.push(`receipt ${threadId} ${requestId}`);
+    shareFromReceipt: (threadId, requestId, reviewedSha256) => {
+      calls.push(["receipt", threadId, requestId, reviewedSha256].filter(Boolean).join(" "));
       return requestId === "stale" ? { ok: false, status: 409, error: "changed since" } : { ok: true, shared: SHARED };
     },
     shareFromBot: (botId, name) => {
@@ -32,7 +32,6 @@ async function serve(enabled = true) {
   })];
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
-    const auth = { kind: "loopback", scopes: ["admin"] } as unknown as RequestAuth;
     if (!await dispatchRoutes(routes, { req, res, url, path: url.pathname, method: req.method ?? "GET", auth, json, readBody })) json(res, 404, { from: "inline routes" });
   });
   servers.push(server);
@@ -43,6 +42,18 @@ async function serve(enabled = true) {
 }
 
 describe("skill share routes", () => {
+  it("forwards an owner review only with a well-formed digest and rejects service callers", async () => {
+    const path = "/api/threads/thread-1/share-skill";
+    const reviewed = { requestId: "r", reviewedSha256: "a".repeat(64) };
+    const owner = await serve();
+    expect((await owner.post(path, { ...reviewed, reviewedSha256: "wrong" })).status).toBe(400);
+    expect((await owner.post(path, reviewed)).status).toBe(200);
+    expect(owner.calls).toEqual([`receipt thread-1 r ${reviewed.reviewedSha256}`]);
+    const service = await serve(true, { kind: "loopback", scopes: [], trust: "service" });
+    expect((await service.post(path, reviewed)).status).toBe(403);
+    expect(service.calls).toEqual([]);
+  });
+
   it("shares a receipt's skill and passes a stale receipt's conflict through", async () => {
     const { calls, post } = await serve();
     const ok = await post("/api/threads/thread-1/share-skill", { requestId: "req-1" });

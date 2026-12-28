@@ -11,7 +11,7 @@ import { niceDate, niceTime, scheduleLabel } from "@/lib/schedule-label";
 import { cronScheduleLabel } from "../../shared/cron-label";
 import { PROFILE_REQUEST_FIELDS, type ProfileRequestField } from "../../shared/profile-request";
 import type { RoutineRequestSchedule } from "../../shared/routine-request";
-import type { SkillShareRecord } from "../../shared/skill-request";
+import { reviewedSkillSha256, type SkillShareRecord } from "../../shared/skill-request";
 import { cardAutomation } from "@/lib/automations";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { yourComputerAsk } from "@/lib/your-computer";
@@ -214,23 +214,27 @@ function AppliedChangeLine({
   const [undoing, setUndoing] = useState(false);
   const [error, setError] = useState<string>();
   const [sharing, setSharing] = useState(false);
+  const [reviewingShare, setReviewingShare] = useState<string>();
   // Kept until the card's own patch arrives, so the Share button cannot come back in between.
   const [sharedNow, setSharedNow] = useState<{ requestId: string; shared: SkillShareRecord }>();
   const config = useContext(StoreContext)?.state.config ?? null;
-  const reviewsTeamMemory = useOwnerOrAdmin() !== false;
+  const owner = useOwnerOrAdmin();
+  const reviewsTeamMemory = owner !== false;
   const canUndo = summary.canUndo && (!card.teamMemoryRequest || reviewsTeamMemory);
   const undone = card.undone === true;
   const cancels = summary.cancels === true;
   const skill = card.skillRequest;
   const shared = skill?.shared ?? (sharedNow && sharedNow.requestId === card.requestId ? sharedNow.shared : undefined);
-  const canShare = Boolean(skill && !shared && !undone && threadId && card.requestId)
+  const reviewedSha256 = skill && !skill.references?.length && !skill.referencesSha256 ? reviewedSkillSha256(skill) : undefined;
+  const reviewId = JSON.stringify([threadId, card.requestId, reviewedSha256]);
+  const canShare = owner && reviewedSha256 && !shared && !undone && threadId && card.requestId
     && shareLearnedSkillsMode(config) === "ask";
   const share = () => {
     const requestId = card.requestId;
-    if (!threadId || !requestId || sharing) return;
+    if (!canShare || reviewingShare !== reviewId || !threadId || !requestId || sharing) return;
     setSharing(true);
     setError(undefined);
-    api<{ shared: SkillShareRecord }>(`/api/threads/${threadId}/share-skill`, { method: "POST", body: JSON.stringify({ requestId }) })
+    api<{ shared: SkillShareRecord }>(`/api/threads/${threadId}/share-skill`, { method: "POST", body: JSON.stringify({ requestId, reviewedSha256 }) })
       .then((response) => setSharedNow({ requestId, shared: response.shared }))
       .catch((failure: unknown) => {
         setError(t("approval.applied.shareFailed", { error: failure instanceof Error ? failure.message : String(failure) }));
@@ -275,14 +279,14 @@ function AppliedChangeLine({
             {cancels ? t(undoing ? "approval.applied.cancelling" : "common.cancel") : t(undoing ? "approval.applied.undoing" : "approval.applied.undo")}
           </button>
         )}
-        {canShare && (
+        {canShare && reviewingShare !== reviewId && (
           <button
             type="button"
-            onClick={share}
+            onClick={() => setReviewingShare(reviewId)}
             disabled={sharing}
             className="rounded-md px-1.5 py-0.5 font-medium text-accent hover:bg-inset disabled:opacity-60"
           >
-            {sharing ? t("approval.applied.sharingSkill") : t("approval.applied.shareSkill")}
+            {t("approval.applied.previewShare")}
           </button>
         )}
         <button
@@ -294,6 +298,18 @@ function AppliedChangeLine({
           {open ? t("approval.applied.hideDetails") : t("approval.applied.details")}
         </button>
       </div>
+      {canShare && reviewingShare === reviewId && (
+        <section className="mt-2 rounded-lg bg-inset p-3 text-ink-secondary">
+          <p>{t("approval.applied.sharePrivacy")}</p>
+          <pre tabIndex={0} className="my-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] text-ink">{skill?.preview}</pre>
+          <button type="button" disabled={sharing} onClick={share} className={cn(TEXT_ACTION, "text-accent disabled:opacity-60")}>
+            {sharing ? t("approval.applied.sharingSkill") : t("approval.applied.shareSkill")}
+          </button>
+          <button type="button" disabled={sharing} onClick={() => setReviewingShare(undefined)} className={cn(TEXT_ACTION, "ml-3")}>
+            {t("common.cancel")}
+          </button>
+        </section>
+      )}
       {shared && !undone && skippedNames.length > 0 && (
         <div className="mt-1 text-[13px] text-ink-tertiary">{t("approval.applied.shareSkipped", { names: skippedNames.join(", ") })}</div>
       )}

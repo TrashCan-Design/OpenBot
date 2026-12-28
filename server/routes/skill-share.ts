@@ -1,12 +1,12 @@
 import type { SkillShareRecord } from "../../shared/skill-request.ts";
-import type { RequestAuth } from "../request-auth.ts";
+import { ownerOrAdmin, type RequestAuth } from "../request-auth.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface SkillShareRouteDeps {
   enabled(): boolean;
   botExists(botId: string): boolean;
   cardRefusal(auth: RequestAuth, threadId: string, requestId: string): string | null;
-  shareFromReceipt(threadId: string, requestId: string): { ok: true; shared: SkillShareRecord } | { ok: false; status: number; error: string };
+  shareFromReceipt(threadId: string, requestId: string, reviewedSha256?: string): { ok: true; shared: SkillShareRecord } | { ok: false; status: number; error: string };
   shareFromBot(botId: string, name: string): SkillShareRecord | { error: string };
 }
 
@@ -17,11 +17,16 @@ export function createSkillShareRoutes(deps: SkillShareRouteDeps): RouteHandler 
     if (m) {
       if (!deps.enabled()) return json(res, 404, { error: "sharing learned skills is not enabled" });
       const body = await readBody(req);
+      if (!ownerOrAdmin(auth)) return json(res, 403, { error: "owner required" });
       const requestId = typeof body?.requestId === "string" ? body.requestId : "";
       if (!requestId) return json(res, 400, { error: "requestId is required" });
+      const reviewed = body?.reviewedSha256;
+      if (reviewed !== undefined && (typeof reviewed !== "string" || !/^[0-9a-f]{64}$/.test(reviewed))) {
+        return json(res, 400, { error: "invalid review" });
+      }
       const refusal = deps.cardRefusal(auth, m[1]!, requestId);
       if (refusal) return json(res, 403, { error: refusal });
-      const result = deps.shareFromReceipt(m[1]!, requestId);
+      const result = deps.shareFromReceipt(m[1]!, requestId, reviewed);
       if (!result.ok) return json(res, result.status, { error: result.error });
       return json(res, 200, { ok: true, shared: result.shared });
     }

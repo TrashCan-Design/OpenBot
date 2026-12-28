@@ -1,6 +1,8 @@
 import { t } from "@/lib/i18n";
-import type { Group, GroupTask } from "@/state/store";
-import type { RoomQueueEntry } from "../../shared/wire";
+import { navigableBot } from "./chat-history";
+import { localizedTaskTitle } from "./task-title";
+import type { Bot, Group, GroupTask } from "@/state/store";
+import { isSnoozed, type RoomQueueEntry } from "../../shared/wire";
 
 type RoomThreads = Pick<Group, "threadId" | "working" | "busyBotId" | "tasks">;
 type RoomThread = Pick<GroupTask, "threadId" | "working" | "busyBotId">;
@@ -39,8 +41,36 @@ export function roomThreadQueue(group: Pick<Group, "queue">, threadId: string): 
   return (group.queue ?? []).filter((entry) => entry.threadId === threadId && entry.state === "queued");
 }
 
-export function roomQueueLabel(entry: RoomQueueEntry, nameOf: (botId: string) => string | undefined): string {
+type BusyElsewhere = { place?: string };
+type QueueRoom = Pick<Group, "id" | "threadId" | "tasks" | "busyBotId">;
+
+export function queuedMemberBusyElsewhere(
+  group: QueueRoom,
+  groups: readonly (QueueRoom & Pick<Group, "name" | "memberIds" | "dm">)[],
+  member: Pick<Bot, "id" | "hidden" | "yourAccess" | "movedTo" | "tasks" | "busy" | "activity">,
+): BusyElsewhere | undefined {
+  if (!navigableBot(member) || roomThreadSpeakerId(group, group.threadId) === member.id) return undefined;
+  const elsewhere = groups.filter((other) => other.id !== group.id && other.memberIds.includes(member.id) &&
+    (roomThreadSpeakerId(other, other.threadId) === member.id ||
+      other.tasks?.some((task) => task.threadId !== other.threadId && task.busyBotId === member.id)));
+  const tasks = member.tasks?.filter((task) => task.threadId !== group.threadId && task.busy) ?? [];
+  if (group.tasks?.some((task) => task.threadId !== group.threadId && task.busyBotId === member.id) ||
+      elsewhere.length + tasks.length > 1) return {};
+  const other = elsewhere[0];
+  if (other) return other.dm ? {} : { place: other.name.trim() };
+  const task = tasks[0];
+  if (task) return task.private || task.inbox || task.setupRequest || task.routineRunId || task.openedBy || task.archivedAt !== undefined || task.closedBy || isSnoozed(task)
+    ? {} : { place: localizedTaskTitle(task.title.trim()) };
+  return member.busy || member.activity === "working" ? {} : undefined;
+}
+
+export function roomQueueLabel(entry: RoomQueueEntry, nameOf: (botId: string) => string | undefined, busy?: BusyElsewhere): string {
   const name = entry.waitingForBotId ? nameOf(entry.waitingForBotId) : undefined;
+  if (!name && busy) {
+    return busy.place
+      ? t("room.queue.busyIn", { place: busy.place, position: entry.position, of: entry.of })
+      : t("room.queue.busyElsewhere", { position: entry.position, of: entry.of });
+  }
   return name
     ? t("room.queue.waitingFor", { name, position: entry.position, of: entry.of })
     : t("room.queue.waiting", { position: entry.position, of: entry.of });

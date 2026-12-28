@@ -62,6 +62,8 @@ openmausbot doctor --host [--desktop] [--data-dir DIR] [--port 8799] [--domain H
   the files its replies link to, and screen captures. --root keeps one job.
   ${T}`,
   events: `openmausbot events [--thread ID]… [--job THREAD_ID [--until-settled]] [--kind K,…] [--since CURSOR] [--screens] [--jsonl]
+  openbot events --conversation --thread ID [--since CURSOR] --token-file FILE
+  --conversation displays recent text and live replies from one chat until Ctrl-C. It cannot send messages.
   The server's live events, one JSON line each: messages, threads, bots and rooms, or the kinds --kind names
   (--kind message,runtime adds token-level events to messages).
   --job follows the threads of one conversation's job; --until-settled ends with it.`,

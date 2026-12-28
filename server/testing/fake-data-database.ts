@@ -2,7 +2,7 @@
 import { writeFileSync } from "node:fs";
 
 import type { DataColumn, DataColumnStats, DataHistogram, DataPage } from "../../shared/data-surface.ts";
-import { DataFailure, type BotDatabase, type DataConnection, type DescribeResult, type MaterialiseResult, type RunOptions, type RunResult } from "../data/types.ts";
+import { DataFailure, ResultNameTaken, type BotDatabase, type DataConnection, type DescribeResult, type MaterialiseResult, type RunOptions, type RunResult } from "../data/types.ts";
 
 type Rows = RunResult["rows"];
 export interface FakeTable { columns: DataColumn[]; rows: Rows }
@@ -95,9 +95,10 @@ export class FakeDataDatabase implements BotDatabase {
     return done(next.columns, next.rows, next.rowCount);
   }
 
-  async materialise(sql: string, name: string, options: RunOptions): Promise<MaterialiseResult> {
+  async materialise(sql: string, name: string, options: RunOptions & { createOnly?: boolean }): Promise<MaterialiseResult> {
     this.calls.push({ method: "materialise", sql, name, connection: options.connection });
     await this.settle(options);
+    if (options.createOnly && this.results.has(name)) throw new ResultNameTaken({ code: "invalid_input", message: "Result name in use." });
     const next = this.take();
     this.results.set(name, { columns: next.columns, rows: next.rows });
     return { table: `omb_results.${name}`, columns: next.columns, rowCount: next.rowCount, elapsedMs: 2 };

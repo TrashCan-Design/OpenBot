@@ -1,4 +1,5 @@
-import { Code, Copy, Eye, Pencil, Pin, PinOff, RefreshCw, Square, Volume2 } from "lucide-react";
+import { Code, Copy, Download, Eye, Pencil, Pin, PinOff, RefreshCw, Square, Volume2 } from "lucide-react";
+import { downloadMarkdownTranscript, formatReplyMarkdown, replyFilename } from "@/lib/export-transcript";
 import { copyText } from "@/lib/copy-text";
 import { t } from "@/lib/i18n";
 import type { ConfigStatus, Group, Message, useStore } from "@/state/store";
@@ -40,6 +41,7 @@ export function useBotMessageMenu({
   tts,
   localVoice,
   canSpeak,
+  reply,
   viewRaw,
   onToggleRaw,
   onRegenerate,
@@ -52,6 +54,7 @@ export function useBotMessageMenu({
   tts: ConfigStatus["tts"];
   localVoice: boolean;
   canSpeak: boolean;
+  reply?: { author: string; at: number };
   viewRaw: boolean;
   onToggleRaw: () => void;
   onRegenerate?: () => void;
@@ -77,6 +80,12 @@ export function useBotMessageMenu({
       onSelect: onToggleRaw,
     });
   }
+  if (reply && text.trim()) items.push({
+    key: "download",
+    icon: <Download {...ACTION_ICON} />,
+    label: t("chat.export.download"),
+    onSelect: () => downloadMarkdownTranscript(replyFilename(reply.author, reply.at), formatReplyMarkdown({ text, ...reply })),
+  });
   if (onRegenerate) items.push({ key: "regenerate", icon: <RefreshCw {...ACTION_ICON} />, label: t("chat.regenerate"), onSelect: onRegenerate });
   items.push(...pinItem(pin), idItem(messageId));
   return items;

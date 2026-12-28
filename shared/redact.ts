@@ -65,30 +65,52 @@ function* jwtSpans(text: string): Generator<[number, number]> {
     from = third;
   }
 }
-function maskJwts(text: string): string {
-  let out = "", last = 0;
-  for (const [start, end] of jwtSpans(text)) { out += text.slice(last, start) + mask(text.slice(start, end)); last = end; }
-  return last === 0 ? text : out + text.slice(last);
-}
 
 // A private key block: its BEGIN line, the body up to the first END line after it, and that END line. Found by a scan for
 // the same reason as a JWT: a lazy pattern read from every BEGIN with no END to the end of the text. With no END after one
 // BEGIN there is none after any later one, so the scan stops.
 const PEM_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/g;
 const PEM_END = /-----END [A-Z ]*PRIVATE KEY-----/g;
-function maskPemBlocks(text: string): string {
-  let out = "", last = 0;
+interface MaskSpan { start: number; end: number; }
+
+function maskSpans(text: string, spans: MaskSpan[]): string {
+  spans.sort((a, b) => a.start - b.start);
+  // Overlaps must be masked as a union. A credential inside a password cannot leave its prefix or suffix visible.
+  const merged: MaskSpan[] = [];
+  for (const span of spans) {
+    const previous = merged.at(-1);
+    if (previous && span.start <= previous.end) previous.end = Math.max(previous.end, span.end);
+    else merged.push(span);
+  }
+  let out = "", last = 0, index = 0;
+  const maskThrough = (limit: number) => {
+    while (index < merged.length && merged[index]!.start < limit) {
+      const { start, end } = merged[index]!;
+      const from = Math.max(last, start);
+      const to = Math.min(limit, end);
+      if (from < to) {
+        out += text.slice(last, from) + mask(text.slice(from, to));
+        last = to;
+      }
+      if (end > limit) break;
+      index++;
+    }
+    out += text.slice(last, limit);
+    last = limit;
+  };
   for (PEM_BEGIN.lastIndex = 0; ;) {
     const begin = PEM_BEGIN.exec(text);
     if (!begin) break;
     PEM_END.lastIndex = PEM_BEGIN.lastIndex;
     const end = PEM_END.exec(text);
     if (!end) break;
-    out += `${text.slice(last, begin.index)}${begin[0]}\n${mask(text.slice(PEM_BEGIN.lastIndex, end.index).trim())}\n${end[0]}`;
+    maskThrough(begin.index);
+    out += `${begin[0]}\n${mask(text.slice(PEM_BEGIN.lastIndex, end.index).trim())}\n${end[0]}`;
     last = PEM_END.lastIndex;
     PEM_BEGIN.lastIndex = last;
   }
-  return last === 0 ? text : out + text.slice(last);
+  maskThrough(text.length);
+  return out;
 }
 
 /** Only shapes that are unmistakably a credential (a provider's key prefix, a private key block), never a name or a
@@ -122,6 +144,10 @@ const SECRET_FLAG = /(--(?:token|password|passwd|api-key|apikey|secret|access-ke
  * (a longer one keeps the rest as it was), with no word boundary before it, for the reason KEY_VALUE's name is not. */
 const URL_USERINFO = /([a-z][a-z0-9+.-]{0,31}:\/\/[^\s/:@'"]+:)([^\s/@'"«»]+)(@)/gi;
 
+const VALUE_PATTERNS = [
+  [BEARER, 2], [BASIC_AUTH, 2], [KEY_VALUE, 4], [KEY_SUFFIX_ASSIGNMENT, 4], [SECRET_FLAG, 3], [URL_USERINFO, 2],
+] as const;
+
 // A saved website password has no shape: it is known by value. The server
 // registers a scrubber for the values it holds, and every redaction below
 // runs it first. Nothing registers one in a client, where this is a no-op.
@@ -149,17 +175,33 @@ export function redactSecretsInText(text: string): string {
   // Held values first: a short one-time code is still a secret.
   const held = scrubHeldSecrets(text);
   if (held.length < 8) return held;
-  let out = held;
-  out = maskPemBlocks(out);
-  for (const re of KEY_PREFIXES) out = out.replace(re, (m) => mask(m));
-  out = maskJwts(out);
-  out = out.replace(BEARER, (_m, lead: string, tok: string) => `${lead}${mask(tok)}`);
-  out = out.replace(BASIC_AUTH, (_m, lead: string, creds: string) => `${lead}${mask(creds)}`);
-  out = out.replace(KEY_VALUE, (_m, key: string, sep: string, quote: string, value: string) => `${key}${sep}${quote}${mask(value)}${quote}`);
-  out = out.replace(KEY_SUFFIX_ASSIGNMENT, (_m, key: string, sep: string, quote: string, value: string) => `${key}${sep}${quote}${mask(value)}${quote}`);
-  out = out.replace(SECRET_FLAG, (_m, flag: string, quote: string, value: string) => `${flag}${quote}${mask(value)}${quote}`);
-  out = out.replace(URL_USERINFO, (_m, lead: string, secret: string, at: string) => `${lead}${mask(secret)}${at}`);
-  return out;
+  const spans: MaskSpan[] = [];
+  const keyEnds = new Set<number>();
+  for (const re of KEY_PREFIXES) {
+    for (const match of held.matchAll(re)) {
+      const end = match.index + match[0].length;
+      keyEnds.add(end);
+      spans.push({ start: match.index, end });
+    }
+  }
+  for (const [start, end] of jwtSpans(held)) {
+    keyEnds.add(end);
+    spans.push({ start, end });
+  }
+  for (const [re, group] of VALUE_PATTERNS) {
+    for (const match of held.matchAll(re)) {
+      const value = match[group]!;
+      const start = match.index + match[0].lastIndexOf(value);
+      let end = start + value.length;
+      if (end === match.index + match[0].length) {
+        let bare = end;
+        while (bare > start && held[bare - 1] === ".") bare--;
+        if (bare < end && keyEnds.has(bare)) end = bare;
+      }
+      spans.push({ start, end });
+    }
+  }
+  return maskSpans(held, spans);
 }
 
 export function redactParams<T extends Record<string, string | number>>(params: T): T {

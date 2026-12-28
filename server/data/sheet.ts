@@ -15,6 +15,12 @@ export function sheetFile(botId: string): string {
 /** Card ids and result tables draw from one counter: an old id can never answer with another card. */
 type StoredSheet = DataSheet & { seq: number };
 
+function nextSequence(sheet: StoredSheet): number {
+  const next = sheet.seq + 1;
+  if (!Number.isSafeInteger(next)) throw new Error("The Data sheet cannot allocate another result ID.");
+  return next;
+}
+
 export interface SheetDeps {
   botId: string;
   dir?: string;
@@ -81,12 +87,15 @@ export class DataSheetStore {
     return this.stored;
   }
 
-  private save(): void {
-    const stored = this.load();
-    stored.updatedAt = this.now();
+  private save(next: StoredSheet, publish = true): void {
+    if (publish) next.updatedAt = this.now();
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-    writeFileAtomic(join(this.dir, SHEET_FILE), JSON.stringify(stored, null, 2), { mode: 0o600 });
-    this.deps.broadcast?.({ kind: "data", botId: this.botId, sheet: this.sheet() });
+    writeFileAtomic(join(this.dir, SHEET_FILE), JSON.stringify(next, null, 2), { mode: 0o600 });
+    this.stored = next;
+    if (publish) {
+      try { this.deps.broadcast?.({ kind: "data", botId: this.botId, sheet: this.sheet() }); }
+      catch { console.warn("data: could not broadcast the saved sheet"); }
+    }
   }
 
   sheet(): DataSheet {
@@ -108,18 +117,25 @@ export class DataSheetStore {
 
   nextResultName(prefix = "q"): string {
     const stored = this.load();
-    stored.seq += 1;
-    return `${prefix}_${stored.seq}`;
+    const seq = nextSequence(stored);
+    this.save({ ...stored, seq }, false);
+    return `${prefix}_${seq}`;
   }
 
   async addCard(input: NewCard): Promise<DataCard> {
     const stored = this.load();
-    stored.seq += 1;
+    const seq = nextSequence(stored);
     const now = this.now();
-    const card: DataCard = { ...input, id: `c_${stored.seq}`, status: input.status ?? "running", createdAt: now, updatedAt: now };
-    stored.cards.push(card);
-    await this.prune();
-    this.save();
+    const card: DataCard = { ...input, id: `c_${seq}`, status: input.status ?? "running", createdAt: now, updatedAt: now };
+    const cards = [...stored.cards, card];
+    const removed: DataCard[] = [];
+    const max = this.deps.cardsMax ?? DATA_LIMITS.sheetCardsMax;
+    while (cards.length > max) {
+      const index = Math.max(0, cards.slice(0, -1).findIndex((item) => !item.pinned));
+      removed.push(...cards.splice(index, 1));
+    }
+    this.save({ ...stored, seq, cards });
+    for (const old of removed) await this.dropResultOf(old);
     return card;
   }
 
@@ -128,8 +144,9 @@ export class DataSheetStore {
     const index = stored.cards.findIndex((card) => card.id === id);
     if (index === -1) return undefined;
     const card: DataCard = { ...stored.cards[index]!, ...patch, id, createdAt: stored.cards[index]!.createdAt, updatedAt: this.now() };
-    stored.cards[index] = card;
-    this.save();
+    const cards = stored.cards.slice();
+    cards[index] = card;
+    this.save({ ...stored, cards });
     return card;
   }
 
@@ -137,35 +154,26 @@ export class DataSheetStore {
     const stored = this.load();
     const index = stored.cards.findIndex((card) => card.id === id);
     if (index === -1) return false;
-    const [card] = stored.cards.splice(index, 1);
+    const cards = stored.cards.slice();
+    const [card] = cards.splice(index, 1);
+    this.save({ ...stored, cards });
     await this.dropResultOf(card!);
-    this.save();
     return true;
   }
 
   recordSource(source: DataSource): void {
     const stored = this.load();
     const index = stored.sources.findIndex((entry) => entry.name === source.name);
-    if (index === -1) stored.sources.push(source);
-    else stored.sources[index] = source;
-    this.save();
+    const sources = stored.sources.slice();
+    if (index === -1) sources.push(source);
+    else sources[index] = source;
+    this.save({ ...stored, sources });
   }
 
   removeSource(name: string): void {
     const stored = this.load();
-    const before = stored.sources.length;
-    stored.sources = stored.sources.filter((entry) => entry.name !== name);
-    if (stored.sources.length !== before) this.save();
-  }
-
-  private async prune(): Promise<void> {
-    const stored = this.load();
-    const max = this.deps.cardsMax ?? DATA_LIMITS.sheetCardsMax;
-    while (stored.cards.length > max) {
-      const index = Math.max(0, stored.cards.slice(0, -1).findIndex((card) => !card.pinned));
-      const [card] = stored.cards.splice(index, 1);
-      await this.dropResultOf(card!);
-    }
+    const sources = stored.sources.filter((entry) => entry.name !== name);
+    if (stored.sources.length !== sources.length) this.save({ ...stored, sources });
   }
 
   private async dropResultOf(card: DataCard): Promise<void> {

@@ -212,4 +212,8 @@ export function queuedChannelSends(threadId: string): number {
   return queues.get(threadId)?.items.length ?? 0;
 }
 
+export function channelDeliveryPending(threadId: string): boolean {
+  return steering.has(threadId) || queuedChannelSends(threadId) > 0;
+}
+
 export const _queuedChannelCount = queuedChannelSends;

@@ -250,6 +250,54 @@ describe("durable accepted follow-ups", () => {
     settle.mockRestore();
   });
 
+  it.each([0, 1])("settles only the claimed batch on append failure at %i with no restart replay", (failureAt) => {
+    const store = storeFor("bot", "thread");
+    const saved = store.appendMessage;
+    const failure = new Error("append failed");
+    store.appendMessage = (thread, message) => {
+      if (store.messages.length === failureAt) throw failure;
+      return saved(thread, message);
+    };
+    const first = queueSteeredMessage("bot", "thread", "first");
+    const next = queueSteeredMessage("bot", "thread", "second");
+    const after = queueSteeredMessage("bot", "thread", "later", { unattended: true });
+    const run = vi.fn();
+    expect(() => drainSteeredMessages(store, run)).toThrow(failure);
+    expect(run).not.toHaveBeenCalled();
+    expect(store.messages.map((m) => m.text)).toEqual(["first"].slice(0, failureAt));
+    journal.closeMessageDb();
+    restoreSteeredMessages();
+    expect(journal.chatFollowups().map(({ id, status }) => [id, status])).toEqual([
+      [first.id, "interrupted"], [next.id, "interrupted"], [after.id, "pending"],
+    ]);
+    expect(queuedSteerSnapshot(() => true)).toEqual({ thread: [{ queueId: after.id, text: "later" }] });
+  });
+
+  it.each(["app", "owner"] as const)("keeps separate card and typed messages, %s first, through a restart", (first) => {
+    const store = storeFor("bot", "thread");
+    const run = vi.fn();
+    const sources = first === "app" ? ["card-A", "owner", "card-B", "card-C"] : ["owner", "card-A", "card-B", "card-C"];
+    for (const source of sources) {
+      for (const word of ["one", "two"]) queueSteeredMessage("bot", "thread", source + word,
+        source !== "owner" ? { fromApp: { messageId: source, title: "Test" } } : {});
+    }
+    journal.closeMessageDb();
+    restoreSteeredMessages();
+    for (const _ of sources) drainSteeredMessages(store, run);
+    expect(run.mock.calls.map(([, , prompt, line]) => [prompt, line.fromApp?.messageId])).toEqual(
+      sources.map((s) => [s + "one\n\n" + s + "two", s === "owner" ? undefined : s]));
+  });
+
+  it.each([{ unattended: true }, { peerAsk: { botId: "peer", name: "Peer" } }])("keeps app identity with other sender metadata %j", (sender) => {
+    const store = storeFor("bot", "thread");
+    const run = vi.fn();
+    queueSteeredMessage("bot", "thread", "card", { ...sender, fromApp: { messageId: "app", title: "App" } });
+    queueSteeredMessage("bot", "thread", "next", sender);
+    drainSteeredMessages(store, run);
+    expect(run.mock.calls[0]?.[2]).toBe("card");
+    expect(queuedSteerSnapshot(() => true).thread.map(item => item.text)).toEqual(["next"]);
+  });
+
   it("never restores a claim whose dispatch may have started", async () => {
     const bot = queueSteeredMessage("bot", "thread", "possibly executed");
     const channel = queueChannelMessage("group", "channel", "possibly executed");
@@ -264,7 +312,7 @@ describe("durable accepted follow-ups", () => {
     drainChannelMessages(() => false, run);
     expect(run).not.toHaveBeenCalled();
     expect(journal.chatFollowups()).toEqual([
-      expect.objectContaining({ id: bot.id, status: "dispatching" }),
+      expect.objectContaining({ id: bot.id, status: "interrupted" }),
       expect.objectContaining({ id: channel.id, status: "interrupted" }),
     ]);
   });

@@ -9,8 +9,11 @@ import {
   buildTeamMapSections,
   teamMapBotCount,
   type TeamMapEdge,
+  type TeamMapSection,
   type TeamMapSnapshot,
 } from "@/lib/team-map";
+import { botOwner } from "../../shared/bot-owner";
+import { navigableBot } from "@/lib/chat-history";
 import { cn } from "@/lib/cn";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { useCaptionChrome } from "@/components/DesktopCapabilities";
@@ -25,6 +28,29 @@ import { t } from "@/lib/i18n";
 import { MapComposer } from "./MapComposer";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { openBotSettings } from "./bot-panel/panel-link";
+
+function DepartmentChiefs({ sections }: { sections: TeamMapSection<Bot>[] }) {
+  const chiefs = sections.flatMap((section) => section.chiefs).filter((bot) => navigableBot(bot) && !botOwner(bot));
+  if (!chiefs.length) return null;
+  return (
+    <details data-department-chiefs className="shrink-0 border-t border-hairline/40 bg-panel px-6 py-3">
+      <summary className="cursor-pointer text-[12px] text-ink-secondary">{t("canvas.departmentChiefs")} · {chiefs.length}</summary>
+      <dl className="mt-2 max-h-36 space-y-1 overflow-y-auto text-[12px]">
+        {chiefs.map((chief) => {
+          const teams = new Set([chief.section?.trim() ?? ""]);
+          if (Array.isArray(chief.managedSections)) {
+            for (const name of chief.managedSections) if (typeof name === "string") teams.add(name.trim());
+          }
+          return <div key={chief.id} className="flex flex-wrap gap-x-2">
+            <dt className="font-medium">{chief.name}</dt>
+            <dd className="text-ink-secondary">{sections.filter((section) => teams.has(section.key))
+              .map((section) => section.key || t("settings.section.general")).join(" · ")}</dd>
+          </div>;
+        })}
+      </dl>
+    </details>
+  );
+}
 
 export function EdgeRow({ edge, bots }: { edge: TeamMapEdge; bots: Bot[] }) {
   const { state, dispatch } = useStore();
@@ -383,6 +409,7 @@ export function TeamMapPage() {
       {bots.length > 0 && <MapComposer bots={bots} teams={composerTeams} onTagged={setTaggedBotIds} onSent={acknowledgeSent} />}
       </div>
       </div>
+      {!reportsChart && <DepartmentChiefs sections={sections} />}
       {edges.length > 0 && <details className="shrink-0 border-t border-hairline/40 bg-panel px-6 py-3">
         <summary className="cursor-pointer text-[12px] text-ink-secondary">{t("canvas.handoffs")} · {edges.length}</summary>
         <div className="mt-3 max-h-48 space-y-2 overflow-y-auto">{edges.slice(0, 12).map((edge) => <EdgeRow key={`${edge.sourceBotId}:${edge.targetBotId}`} edge={edge} bots={bots} />)}</div>

@@ -158,6 +158,13 @@ describe("package v2 reader", () => {
     expect(error.message).toContain(sentence);
   });
 
+  it("preserves a skill's BOM and CRLF during library import", () => {
+    const library = fixture("full-team.v2.json");
+    const skill = library.package.skills!.entries[0]!;
+    skill.instructions = "\uFEFF" + skill.instructions.replace(/\r?\n/g, "\r\n");
+    expect(parsePackageDocument(library).package.skills?.entries[0]?.instructions).toBe(skill.instructions);
+  });
+
   it("keeps library packages to skills and presets", () => {
     const library = fixture("library-only.v2.json");
     expect(parsePackageDocument(library).package.agents).toEqual([]);

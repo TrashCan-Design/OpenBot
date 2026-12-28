@@ -442,3 +442,61 @@ it("a lent call's screen lock left behind by an earlier lent call frees itself f
   control.release(next);
   expect(resources.free("computer:host")).toBe(true);
 });
+
+describe("text tools on a selected, online folder", () => {
+  const shared = { id: randomUUID(), name: "Notes", write: false, fileText: true as const };
+  const computer = registration({ folders: [shared], fileEdits: true });
+  const base = { computer_id: computer.id, folder_id: shared.id, path: "report.md" };
+  const search = { ...base, action: "search_text" as const, pattern: "Budget" };
+  const range = { ...base, action: "read_file" as const, start_line: 4, end_line: 9 };
+
+  it("validates actions, paths and ranges at the request boundary", () => {
+    for (const valid of [search, range, { ...search, path: ".", max_matches: 1 }, { ...range, start_line: undefined }]) {
+      expect(sharedComputerOperation.safeParse(valid).success).toBe(true);
+    }
+    for (const invalid of [
+      { ...search, folder_id: undefined }, { ...search, pattern: "" }, { ...search, pattern: "one\ntwo" },
+      { ...search, max_matches: 151 }, { ...search, regex: true }, { ...search, start_line: 1 },
+      { ...range, encoding: "base64" }, { ...range, path: undefined }, { ...range, start_line: 0 },
+      { ...range, end_line: 3 }, { ...range, pattern: "x" }, { ...range, action: "edit_file" },
+      ...["../report", "C:/report", "folder\\hidden", ".git/config", ".env", "/etc", "a/../b"].map(path => ({ ...search, path })),
+    ]) expect(sharedComputerOperation.safeParse(invalid).success).toBe(false);
+  });
+
+  it("preserves legacy whole reads and denies new reads on peers without the folder capability", () => {
+    const old = registration({ folders: [{ id: shared.id, name: shared.name, write: true }] });
+    expect(sharedComputerScopeRefusal(old, { action: "read_file", folder_id: shared.id })).toBeNull();
+    for (const op of [search, range]) {
+      expect(sharedComputerScopeRefusal(old, op)).toMatch(/support/);
+      expect(sharedComputerScopeRefusal(computer, op)).toBeNull();
+      expect(sharedComputerScopeRefusal(computer, { ...op, folder_id: randomUUID() })).toMatch(/not been shared/);
+    }
+    expect(sharedComputerScopeRefusal(computer, { action: "edit_file", folder_id: shared.id })).toMatch(/read-only/);
+  });
+
+  it("never uses an offline copy for a search or range, even if a legacy reader offers it", async () => {
+    const answer = vi.fn(() => Promise.resolve({ content: [{ type: "text" as const, text: "whole contents" }] }));
+    const broker = new SharedComputers(() => true, undefined, undefined, { away: () => ({}), answer });
+    for (const op of [search, range]) await expect(broker.request(op, alice.person, () => true)).rejects.toThrow(/offline/);
+    expect(answer).not.toHaveBeenCalled();
+    await expect(broker.request({ ...base, action: "read_file" }, alice.person, () => true)).resolves.toEqual({ content: [{ type: "text", text: "whole contents" }] });
+    broker.close();
+  });
+
+  it("rejects results if the selected folder goes away or loses its capability during the lease", async () => {
+    for (const folders of [[], [{ ...shared, fileText: undefined }]]) {
+      const broker = new SharedComputers(() => true);
+      broker.register(computer, alice, secret);
+      const result = broker.request(search, alice.person, () => true);
+      const rejected = expect(result).rejects.toThrow(/ended|changed/);
+      const job = await broker.poll(computer.id, alice.session, secret);
+      expect(job?.operation).toEqual(search);
+      expect(broker.liveJob(computer.id, alice.session, secret, job!.id)).toBe(true);
+      broker.register({ ...computer, folders }, alice, secret);
+      expect(broker.liveJob(computer.id, alice.session, secret, job!.id)).toBe(false);
+      broker.complete(computer.id, alice.session, secret, job!.id, "no longer visible");
+      await rejected;
+      broker.close();
+    }
+  });
+});

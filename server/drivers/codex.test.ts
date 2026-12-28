@@ -3655,6 +3655,40 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       delete process.env.FAKE_CODEX_ACK_CRASH;
     }
   }, 20_000);
+  it.each([32, 410, 2350, 8550])("redacts stderr before trimming a failed turn with a %i-character secret", async (length) => {
+    const ackGate = join(scratch, "ack-crash-gate");
+    process.env.FAKE_CODEX_ACK_CRASH = ackGate;
+    const realSpawnCli = procs.spawnCli;
+    const spawnSpy = vi.spyOn(procs, "spawnCli").mockImplementation((...args: Parameters<typeof procs.spawnCli>) => {
+      const child = realSpawnCli(...args);
+      let stdoutSeen = "";
+      child.stdout.on("data", (c: Buffer) => {
+        stdoutSeen += c.toString();
+        if (stdoutSeen.includes(`"result":{"turn":{"id":"turn-1"}}`)) writeFileSync(ackGate, "");
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        if (!chunk.toString().includes("connection reset")) return;
+        child.stderr.emit("data", Buffer.from(" token=fixture-head-"));
+        child.stderr.emit("data", Buffer.from("X".repeat(length) + "-sensitive-tail whsec_" + "A".repeat(32)));
+      });
+      return child;
+    });
+    try {
+      await create();
+      await instance.adapter.sendTurn({ threadId: "t-codex-ack-crash", text: "hi" });
+      const done = await recorder.until((e) => e.type === "turn.completed" && e.ok === false);
+      expect(done).toMatchObject({ stopReason: "exit_before_result" });
+      expect(recorder.events.some((e) => e.type === "turn.retrying")).toBe(false);
+      const error = recorder.events.find((e) => e.type === "runtime.error");
+      expect(error?.message).toContain("before turn/completed");
+      if (length < 8192) expect(error?.message).toContain("connection reset");
+      expect(error?.message).not.toContain("sensitive-tail");
+      expect(error?.message).not.toContain("whsec_");
+    } finally {
+      spawnSpy.mockRestore();
+      delete process.env.FAKE_CODEX_ACK_CRASH;
+    }
+  }, 20_000);
   it("does not blame stale stderr when the app-server is killed mid-turn", async () => {
     const stderrGate = join(scratch, "exit-mid-turn-stderr-gate");
     const killGate = join(scratch, "exit-mid-turn-kill-gate");

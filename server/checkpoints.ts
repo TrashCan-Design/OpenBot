@@ -279,8 +279,15 @@ async function ensureShadow(cwd: string, env: NodeJS.ProcessEnv, shadow: string,
   writeFileSync(join(shadow, "gitconfig"), GITCONFIG, { mode: 0o600 });
   writeFileSync(join(shadow, "gitconfig_empty"), "", { mode: 0o600 });
   if (!existsSync(join(shadow, ".git", "HEAD"))) {
+    const fresh = !existsSync(join(shadow, ".git"));
     // --template= keeps the user's init.templateDir hooks/config out
     await runGit(["init", "--initial-branch=main", "--template="], cwd, env, signal);
+    if (fresh) {
+      // Git's info/attributes overrides working-tree conversions. An existing index may already hold converted bytes.
+      const info = join(shadow, ".git", "info");
+      mkdirSync(info, { recursive: true });
+      writeFileSync(join(info, "attributes"), "* -text -ident -filter !working-tree-encoding\n# openmausbot: exact bytes\n", { flag: "wx", mode: 0o600 });
+    }
   }
   mkdirSync(join(shadow, ".git", "info"), { recursive: true });
   writeFileSync(join(shadow, ".git", "info", "exclude"), EXCLUDES);

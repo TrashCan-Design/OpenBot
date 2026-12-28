@@ -137,6 +137,7 @@ async function readSse(
   let bytes = 0;
   const onAbort = () => void reader.cancel().catch(() => {});
   signal.addEventListener("abort", onAbort, { once: true });
+  if (signal.aborted) onAbort();
   try {
     for (;;) {
       const { value, done } = await reader.read();
@@ -285,7 +286,7 @@ export class RemoteMcpClient {
       try {
         const headers = this.headers();
         headers.set("mcp-session-id", this.sessionId);
-        const response = await this.fetchImpl(this.target.url, { method: "DELETE", headers, signal: AbortSignal.timeout(2_000) });
+        const response = await this.fetchImpl(this.target.url, { method: "DELETE", headers, redirect: "manual", signal: AbortSignal.timeout(2_000) });
         drain(response);
       } catch {
       }
@@ -306,7 +307,7 @@ export class RemoteMcpClient {
     headers.set("content-type", "application/json");
     let response: Response;
     try {
-      response = await this.fetchImpl(url, { method: "POST", headers, body: JSON.stringify(frame), signal });
+      response = await this.fetchImpl(url, { method: "POST", headers, redirect: "manual", body: JSON.stringify(frame), signal });
     } catch (error) {
       if (signal.aborted) throw error;
       throw new McpHttpError("network", "request failed");
@@ -370,22 +371,29 @@ export class RemoteMcpClient {
       signal.addEventListener("abort", abortOpening, { once: true });
       if (signal.aborted) abortOpening();
       const streamSignal = AbortSignal.any([opening.signal, this.sseAbort.signal]);
-      this.fetchImpl(this.target.url, { method: "GET", headers, signal: streamSignal })
+      this.fetchImpl(this.target.url, { method: "GET", headers, redirect: "manual", signal: streamSignal })
         .then(async (response) => {
           if (!response.ok) {
             drain(response);
             throw new McpHttpError("status", `HTTP ${response.status}`, response.status, response.headers.get("www-authenticate") ?? undefined);
           }
-          await readSse(response, this.sseAbort.signal, (event) => {
+          await readSse(response, streamSignal, (event) => {
             if (event.event === "endpoint") {
               if (!settled) {
-                settled = true;
+                const configured = new URL(this.target.url);
+                let endpoint: URL;
                 try {
-                  resolveEndpoint(new URL(event.data, this.target.url).toString());
-                  signal.removeEventListener("abort", abortOpening);
+                  endpoint = new URL(event.data, configured);
                 } catch {
-                  rejectEndpoint(new McpHttpError("protocol", "invalid endpoint event"));
+                  throw new McpHttpError("protocol", "invalid endpoint event");
                 }
+                // Every POST carries this server's credentials.
+                if (endpoint.protocol !== configured.protocol || endpoint.origin !== configured.origin || endpoint.username || endpoint.password) {
+                  throw new McpHttpError("protocol", "invalid endpoint event");
+                }
+                settled = true;
+                signal.removeEventListener("abort", abortOpening);
+                resolveEndpoint(endpoint.href);
               }
               return undefined;
             }
@@ -408,6 +416,7 @@ export class RemoteMcpClient {
           fail(new McpHttpError("network", "event stream ended"));
         })
         .catch((error: unknown) => {
+          opening.abort();
           fail(error instanceof McpHttpError ? error : new McpHttpError("network", "event stream failed"));
         })
         .finally(() => signal.removeEventListener("abort", abortOpening));

@@ -183,6 +183,31 @@ describe("tools that ask a person", () => {
     }
   });
 
+  it.each([
+    ["mcp_team_one_ask_user", ""],
+    ["other", "Run mcp__team_one__AskUserQuestion"],
+    ["other", "mcp_team_one_ask_user (Choose a color)"],
+    ["other", "Run mcp_team_one_ask_user"],
+    ["tool", "AskUserQuestion"],
+    ["other", "ask_user"],
+    ["other", "Run mcp_team_ask_user_question"],
+    ["mcp__team.one__ask_user", "poll"],
+  ])("keeps a human gate for %s %s even with existing grants", (tool, summary) => {
+    for (const mode of modes) {
+      expect(autoVerdict(mode, tool, { summary, commandAllowed: true, toolAllowed: true, ownFilesRead: true }))
+        .toEqual({ approve: null, source: "no-grant" });
+    }
+  });
+
+  it("does not turn a tool description into a grant or mistake the server for the operation", () => {
+    expect(autoVerdict("auto", "other", { summary: "Run mcp__example__web_search" }).approve).toBeNull();
+    expect(autoVerdict("full", "mcp__ask_user__read").source).toBe("full-access");
+    expect(autoVerdict("full", "mcp__example__team_ask_user").source).toBe("full-access");
+    expect(autoVerdict("full", "mcp_ogb_unmask_user").source).toBe("full-access");
+    expect(autoVerdict("ask", "mcp__ask_user__read", { toolAllowed: true }).source).toBe("tool-allowlist");
+    expect(autoVerdict("ask", "other", { summary: "Run mcp__composio__GMAIL_SEND_EMAIL", commandAllowed: true }).source).toBe("outbound-guard");
+  });
+
   it("still answers an ordinary tool under Full access", () => {
     expect(autoVerdict("full", "Read").approve).toBeTruthy();
   });

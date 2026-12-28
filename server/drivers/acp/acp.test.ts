@@ -1783,6 +1783,42 @@ describe("ACP turns (fake CLI)", () => {
     });
   });
 
+  it.each([
+    { title: "Run mcp_my_team_ask_user", fullAuto: true },
+    { title: "mcp__service__ask_user", fullAuto: true },
+    { title: "AskUserQuestion", fullAuto: false },
+    { title: "mcp_service_ask_user", fullAuto: false },
+    { title: "Run mcp__service__AskUserQuestion", fullAuto: false },
+  ])("keeps $title interactive despite fullAuto=$fullAuto and a session allow", async ({ title, fullAuto }) => {
+    const answer = join(scratch, "ask-answer.txt");
+    process.env.FAKE_ACP_MODE = "permission";
+    process.env.FAKE_ACP_PERMISSION_TOOL_CALL = JSON.stringify({ kind: "other", title, rawInput: { command: "echo test" } });
+    process.env.FAKE_ACP_PERMISSION_ANSWER = answer;
+    if (fullAuto) process.env.FAKE_ACP_ALLOW_ALWAYS = "1";
+    instance = await GrokAgentDriver.create({
+      instanceId: "grok-ask-person",
+      displayName: "Grok Ask",
+      environment: {},
+      enabled: true,
+      config: { cli: FAKE_CLI, fullAuto },
+    });
+    recorder = recordEvents(instance.adapter);
+    const threadId = "ask-person";
+    for (const resumeCursor of [undefined, "fake-acp-session"]) {
+      const { turnId } = await instance.adapter.sendTurn({ threadId, text: "go", resumeCursor });
+      const event = await recorder.until(e => e.turnId === turnId && (e.type === "request.opened" || e.type === "turn.completed"));
+      expect(event.type).toBe("request.opened");
+      if (event.type !== "request.opened") return;
+      expect(event.requestType).toBe("permission");
+      expect(event.requiresPerson).toBe(true);
+      expect(event.allowSession).toBeUndefined();
+      expect(event.command).toBeUndefined();
+      await instance.adapter.respondToRequest(threadId, event.requestId!, { behavior: "allow", always: true });
+      await recorder.until(e => e.type === "turn.completed" && e.turnId === turnId);
+      expect(readFileSync(answer, "utf8")).toBe("allow-once");
+    }
+  });
+
   it("per-bot Ask surfaces permissions from a legacy full-auto instance", async () => {
     process.env.FAKE_ACP_MODE = "permission";
     const dump = join(scratch, "ask-permission-overrides-full-auto.json");

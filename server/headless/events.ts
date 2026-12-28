@@ -1,6 +1,7 @@
 // Resumes from its cursor after a drop: the server's hello line says whether it could (resumed: false means "read the
 // state again"). --until-settled ends when the job does, with the job's exit code.
 import { EXIT, flag, usageError } from "./args.ts";
+import { conversationTarget, conversationView } from "./conversation.ts";
 import { readJob } from "./client.ts";
 import type { VerbContext, VerbOutcome } from "./context.ts";
 import { redactDeep } from "./output.ts";
@@ -56,6 +57,7 @@ export async function eventsVerb(ctx: VerbContext): Promise<VerbOutcome> {
   const kinds = new Set(flag(ctx.flags, "kind") ? flag(ctx.flags, "kind")!.split(",").map((kind) => kind.trim()).filter(Boolean) : DEFAULT_EVENT_KINDS);
   if (screens) kinds.add("screen");
   const named = (ctx.flags.thread as string[] | undefined) ?? [];
+  const target = conversationTarget(ctx, named);
   const threads = named.length || job ? new Set([...named, ...(job ? [job] : [])]) : null;
   let cursor = flag(ctx.flags, "since")?.trim();
   const client = await ctx.client();
@@ -66,6 +68,7 @@ export async function eventsVerb(ctx: VerbContext): Promise<VerbOutcome> {
   let again = false;
   const stop = new AbortController();
   const signal = AbortSignal.any([ctx.signal, stop.signal]);
+  const showConversation = target && conversationView(client, target, text => ctx.io.out(text), signal);
   const refresh = async () => {
     const view = await readJob(client, job!, since === undefined ? {} : { since: String(since) });
     since ??= Number(view.since);
@@ -90,7 +93,7 @@ export async function eventsVerb(ctx: VerbContext): Promise<VerbOutcome> {
     let response: Response;
     try {
       const query = new URLSearchParams({ screens: screens ? "on" : "off", ...(cursor ? { since: cursor } : {}) });
-      response = await client.raw(`/api/events?${query.toString()}`, { stream: true, headers: { accept: "text/event-stream" }, signal });
+      response = await client.raw(`/api/events?${query.toString()}`, { stream: true, ...(target ? { redirect: "error" } : {}), headers: { accept: "text/event-stream" }, signal });
       // A refusal (an expired token, a missing scope) does not go away by asking again.
       if (response.status >= 400 && response.status < 500) {
         const said = ((await response.json().catch(() => ({}))) as Frame).error;
@@ -102,6 +105,11 @@ export async function eventsVerb(ctx: VerbContext): Promise<VerbOutcome> {
         if (id) cursor = id;
         let frame: Frame;
         try { frame = JSON.parse(data); } catch { continue; }
+        if (showConversation) {
+          await showConversation(frame);
+          if (frame.kind === "hello" && !frame.resumed && typeof frame.cursor === "string") cursor = frame.cursor;
+          continue;
+        }
         if (wantFrame(frame, kinds, threads)) ctx.io.out(JSON.stringify(redactDeep(frame)));
         if (job && ["bot", "group", "message", "hello", "ping"].includes(frame.kind)) schedule();
       }

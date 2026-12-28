@@ -19,7 +19,7 @@ import type { ModelSelectionCheck } from "./bots-create.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 import { pinnedClientThreadGuard } from "./pinned-client-thread.ts";
 import { sawThread } from "../thread-presence.ts";
-import { readThreadNotifications } from "./notifications.ts";
+import { readThreadNotifications, type NotificationAccess } from "./notifications.ts";
 
 export interface BotSettingsRouteDeps {
   store: Store;
@@ -49,6 +49,7 @@ export interface BotSettingsRouteDeps {
   cardAnswerRefusal(auth: RequestAuth, threadId: string, requestId: string, behavior: string): string | null;
   /** A person opened this conversation (a Team Cloud's Needs you lines for them there are done). */
   threadRead?(auth: RequestAuth, threadId: string): void;
+  notificationAccess?: NotificationAccess;
 }
 
 export function createBotSettingsRoutes(deps: BotSettingsRouteDeps): RouteHandler {
@@ -166,7 +167,7 @@ export function createBotSettingsRoutes(deps: BotSettingsRouteDeps): RouteHandle
       sawThread(current.threadId);
       deps.threadRead?.(auth, current.threadId);
       store.patchTask(current.id, current.threadId, { unread: false, ...readCursor(current.threadId) });
-      readThreadNotifications(current.threadId, broadcast, auth);
+      readThreadNotifications(current.threadId, broadcast, auth, deps.notificationAccess);
       const bot = store.bot(current.id)!;
       const visible = wireBot(bot);
       broadcast({ kind: "bot", bot: visible });
