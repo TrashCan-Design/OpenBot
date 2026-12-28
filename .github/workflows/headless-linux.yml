@@ -1,0 +1,48 @@
+name: Build headless Linux packages
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Headless server and AGY runner (Ubuntu x86-64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check Linux release contracts
+        run: pnpm exec vitest run scripts/headless-linux.test.ts scripts/package-win-workflow.test.ts
+      - name: Verify and compile the job runner
+        working-directory: tools/agy-server
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --locked --release
+      - name: Build the web UI and the standalone server
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: |
+          rm -rf dist dist-server
+          pnpm build
+          pnpm build:server
+      - name: Check the runner and start the unpacked server outside the repository
+        run: node scripts/package-headless.mjs build "${RUNNER_TEMP}/headless"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: headless-linux-x86_64
+          path: ${{ runner.temp }}/headless/
+          if-no-files-found: error
+          retention-days: 14
