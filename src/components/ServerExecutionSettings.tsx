@@ -3,6 +3,7 @@ import type { ExecutionPolicy, ExecutionStatus } from "../../shared/execution-po
 import { t } from "@/lib/i18n";
 import { api, useStore } from "@/state/store";
 import { LimitFields, useExecutionStatus, validLimits } from "./ExecutionLimits";
+import { OwnerDevices } from "./OwnerDevices";
 import { Card, Switch } from "./SettingsPrimitives";
 
 const action = "cursor-pointer rounded-lg px-3 py-2 text-[13px] font-medium disabled:cursor-not-allowed disabled:opacity-50";
@@ -89,6 +90,7 @@ function ExecutionCard({ initial }: { initial: ExecutionStatus }) {
           </div>
         ))}
       </fieldset>
+      <OwnerDevices />
     </Card>
   );
 }

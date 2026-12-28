@@ -81,3 +81,12 @@ it("shows uncertainty without a resend control and refuses reconfirming a differ
   await vi.waitFor(() => expect(host.textContent).toContain("The original responders must still be available"));
   expect(button("Confirm schedule")).toBeUndefined();
 });
+
+it("leaves another linked device's scheduled send read-only", async () => {
+  const row = { id: "x", text: "@Indigo report", memberIds: ["b"], responderIds: ["a"], at: Date.now() + 60_000, readOnly: true, status: "review" };
+  vi.stubGlobal("fetch", async (_path: string, init: RequestInit) =>
+    Response.json(JSON.parse(String(init.body)).action === "status" ? { review: false } : { schedules: [row] }));
+  await open();
+  expect(host.querySelector("li")?.textContent).toContain("Managed on another linked device");
+  expect(host.querySelector("li button")).toBeNull();
+});

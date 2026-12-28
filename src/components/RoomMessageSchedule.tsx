@@ -94,7 +94,7 @@ function ScheduleDialog({ group, members, text, onScheduled, path, close }: Prop
   }, [path, roster, refresh]);
 
   async function submit(cancel?: RoomSchedule) {
-    if (busy || error || (!cancel && (!eligible || !validTime))) return;
+    if (busy || error || cancel?.readOnly || selected?.readOnly || (!cancel && (!eligible || !validTime))) return;
     const draftId = `group:${group.id}:${group.threadId}`;
     const revision = draftRevision(draftId);
     const order = ++sequence.current;
@@ -153,7 +153,7 @@ function ScheduleDialog({ group, members, text, onScheduled, path, close }: Prop
           <p className="text-xs text-ink-secondary">{t("routines.trigger.schedule")} · {showTime(row.at)}</p>
           <p dir="auto" className="my-1 line-clamp-3 whitespace-pre-wrap break-words">{row.text}</p>
           {row.status === "uncertain" && <p className="text-warning">{t("room.schedule.uncertain")}</p>}
-          <div className="flex flex-wrap justify-end">
+          {row.readOnly ? <p className="text-xs text-ink-secondary">{t("ownerDevices.readOnly")}</p> : <div className="flex flex-wrap justify-end">
             {row.status === "review" && <button type="button" disabled={busy || error} className={button} onClick={() => {
               setSelected(row);
               setWhen(localInput(row.at > Date.now() ? row.at : Date.now() + 3_600_000));
@@ -162,7 +162,7 @@ function ScheduleDialog({ group, members, text, onScheduled, path, close }: Prop
             <button type="button" disabled={busy || error} className={button} onClick={() => void submit(row)}>
               {t(row.status === "uncertain" ? "chat.error.dismiss" : "common.cancel")}
             </button>
-          </div>
+          </div>}
         </li>)}
       </ul>}
     </dialog>
