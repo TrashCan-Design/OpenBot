@@ -1,0 +1,344 @@
+import argparse
+import fcntl
+import http.client
+import json
+import os
+import pwd
+import re
+import secrets
+import socket
+import stat
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from host import PROXY, SERVICES, inventory, run, serve_state, unit
+from release import Stop, check, latest, stage, tree_hash, validate_pin
+from resources import ROOT, apply_swap, plan_swap
+
+RELEASES = Path("/opt/openbotdeploy")
+JOURNAL = ROOT / "receipt.json"
+HANDOFF = Path("/run/openbotdeploy")
+PAIR = HANDOFF / "pairing.json"
+OWNER = HANDOFF / "owner"
+DROP = Path("/run/systemd/system/openbot.service.d/openbot-bootstrap.conf")
+UNITS = Path("/etc/systemd/system")
+
+
+def file_ok(path, owner=0, mode=0o600):
+    s = path.lstat()
+    check(stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and s.st_uid == owner and
+          stat.S_IMODE(s.st_mode) == mode, "Unexpected file ownership or mode")
+
+
+def directory(path, mode=0o700, owner=0, gid=0):
+    if not path.exists():
+        path.mkdir(mode=mode)
+        path.chmod(mode)
+        os.chown(path, owner, gid)
+    s = path.lstat()
+    check(stat.S_ISDIR(s.st_mode) and s.st_uid == owner and stat.S_IMODE(s.st_mode) == mode,
+          "Unexpected installation directory or access mode")
+
+
+def write_once(path, data, uid=0, gid=0, mode=0o644):
+    if path.exists() or path.is_symlink():
+        file_ok(path, uid, mode)
+        check(path.read_bytes() == data.encode(), "Existing file differs, refusing replacement")
+        return
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+        stream.write(data.encode())
+        stream.flush()
+        os.fchmod(stream.fileno(), mode)
+        os.fchown(stream.fileno(), uid, gid)
+        os.fsync(stream.fileno())
+
+
+def save(receipt):
+    with tempfile.NamedTemporaryFile(dir=ROOT, delete=False) as tmp:
+        tmp.write(json.dumps(receipt, sort_keys=True).encode())
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, JOURNAL)
+    fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def protected_secret(path, account, source):
+    if path.exists() or path.is_symlink():
+        file_ok(path, account.pw_uid)
+        check(path.stat().st_size <= 129 and re.fullmatch(rb"[A-Za-z0-9_-]{32,128}\n?", path.read_bytes()),
+              "Check existing private peer credential")
+        return
+    check(not source.isatty(), "Requires protected input from the setup channel")
+    secret = source.read(130)
+    check(re.fullmatch(rb"[A-Za-z0-9_-]{32,128}\n?", secret), "Invalid peer credential input")
+    write_once(path, secret.decode().rstrip() + "\n", account.pw_uid, account.pw_gid, 0o600)
+
+
+def version_key(pin):
+    return tuple(map(int, pin["version"].split(".")))
+
+
+def validate_receipt(receipt, target, pin, action):
+    validate_pin(pin)
+    if receipt is None:
+        check(action in ("inspect", "stage"), "Stage the verified pair before activation")
+        return {"schema": 1, "target": target, "releases": {}, "active": None}
+    check(receipt["schema"] == 1 and receipt["target"] == target, "Machine, tailnet identity or role changed")
+    for item in receipt["releases"].values():
+        if item["pin"]["version"] == pin["version"]:
+            check(item["pin"] == pin, "Reused release version has a different pin")
+    if receipt["active"]:
+        current = receipt["releases"][receipt["active"]]["pin"]
+        check(version_key(pin) >= version_key(current), "Downgrade refused")
+        check(action in ("inspect", "stage") or current == pin,
+              "Upgrade is staged only, reconcile active jobs and migration safety before switching")
+    return receipt
+
+
+def account_for(role):
+    try:
+        return pwd.getpwnam("openbot-" + role)
+    except KeyError:
+        return None
+
+
+def service_preflight(role, receipt):
+    name = SERVICES[role]
+    if role == "main":
+        check(run("systemctl", "show", "-p", "LoadState", "--value", "openmausbot.service") == "not-found",
+              "Existing openmausbot service needs review")
+    fragment = run("systemctl", "show", "-p", "FragmentPath", "--value", name)
+    check(not fragment or (receipt["active"] and fragment == str(UNITS / name)), "Service name already occupied")
+    dropins = run("systemctl", "show", "-p", "DropInPaths", "--value", name)
+    check(not dropins or (role == "main" and receipt.get("phase") == "starting" and dropins == str(DROP)),
+          "Unexpected systemd drop-ins")
+    if not receipt["active"]:
+        ports = [8799, 8800] if role == "main" else [8798]
+        for port in ports:
+            check(not run("ss", "-Hlt", "sport", "=", f":{port}"), "Service port already in use")
+        check(not (UNITS / name).is_symlink() and not (UNITS / name).exists(), "Service already configured")
+    if receipt.get("phase") is None:
+        paths = [Path("/var/lib/openbot-" + role)]
+        if role == "main":
+            for base in [Path("/root"), *Path("/home").glob("*")]:
+                paths.extend([base / ".openbot", base / ".openmausbot"])
+        check(not account_for(role) and not any(path.exists() or path.is_symlink() for path in paths),
+              "Previous account or workspace detected, migration must be explicit")
+
+
+def create_account(role):
+    user = "openbot-" + role
+    base = Path("/var/lib") / user
+    if not account_for(role):
+        run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", str(base / "home"),
+            "--shell", "/usr/sbin/nologin", user)
+    account = account_for(role)
+    check(account and account.pw_uid != 0 and account.pw_gid != 0 and account.pw_dir == str(base / "home") and
+          account.pw_shell == "/usr/sbin/nologin", "Service account identity changed")
+    directory(base, 0o755)
+    for child in ("state", "home"):
+        directory(base / child, 0o700, account.pw_uid, account.pw_gid)
+    return account, base
+
+
+def verify_peer(target):
+    key = Path("/var/lib/openbot-main/peer")
+    file_ok(key, account_for("main").pw_uid)
+    check(key.stat().st_size <= 129, "Unexpected peer credential size")
+    token = key.read_text().strip()
+    check(re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token), "Unexpected peer credential")
+    path = "/jobs/readiness-" + secrets.token_hex(16)
+    for headers, expected in (({}, 403), ({"Authorization": "Bearer " + token}, 404)):
+        conn = http.client.HTTPConnection(target["peer_ip"], 8798, timeout=3)
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(3)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"tailscale0\0")
+                sock.bind((target["own_ip"], 0))
+                sock.connect((target["peer_ip"], 8798))
+                conn.sock = sock
+                conn.request("GET", path, headers=headers)
+                check(conn.getresponse().status == expected, "Private AGY authorization probe failed")
+        finally:
+            conn.close()
+
+
+def readiness(target, pin):
+    role = target["role"]
+    name = SERVICES[role]
+    pid = run("systemctl", "show", "--value", "-p", "MainPID", name)
+    check(pid.isdigit() and int(pid) > 1, "Wait for the service to start")
+    port = 8799 if role == "main" else 8798
+    addr = "127.0.0.1" if role == "main" else target["own_ip"]
+    sockets = run("ss", "-Hltpn", "sport", "=", f":{port}").splitlines()
+    listener = f"{addr}%tailscale0:{port}" if role == "second" else f"{addr}:{port}"
+    check(len(sockets) == 1 and listener in sockets[0].split() and f"pid={pid}," in sockets[0],
+          "Wait for the expected private service listener")
+    if role == "second":
+        return
+    verify_peer(target)
+    info = request(http.client.HTTPConnection("127.0.0.1", port, timeout=3), "/.well-known/openmausbot/environment")
+    check(info.get("version") == pin["version"] and info.get("environmentId"), "Unexpected local Main descriptor")
+    remote = request(http.client.HTTPSConnection(target["dns"], timeout=5), "/.well-known/openmausbot/environment")
+    check(remote.get("environmentId") == info["environmentId"], "Private HTTPS points to a different environment")
+
+
+def request(conn, path, owner=None):
+    try:
+        if owner:
+            conn.request("POST", path, '{"label":"Primary owner","ttlMs":600000}', {
+                "Content-Type": "application/json", "x-openbot-cli": "1", "x-openbot-cli-owner": owner,
+            })
+        else:
+            conn.request("GET", path)
+        res = conn.getresponse()
+        check(res.status == 200, "Private service request failed")
+        return json.loads(res.read(65536))
+    finally:
+        conn.close()
+
+
+def bootstrap():
+    directory(HANDOFF)
+    if not OWNER.exists():
+        write_once(OWNER, secrets.token_urlsafe(32) + "\n", mode=0o600)
+    file_ok(OWNER)
+    check(not DROP.parent.is_symlink(), "Unexpected systemd bootstrap directory")
+    DROP.parent.mkdir(mode=0o755, exist_ok=True)
+    write_once(DROP, f"[Service]\nEnvironment=OPENBOT_CLI_OWNER_STDIN=1\nStandardInput=file:{OWNER}\n")
+
+
+def handoff():
+    if not PAIR.exists():
+        file_ok(OWNER)
+        value = request(http.client.HTTPConnection("127.0.0.1", 8799, timeout=5),
+                        "/api/auth/pairing", OWNER.read_text().strip())
+        write_once(PAIR, json.dumps({"code": value["code"], "expiresAt": value["expiresAt"]}), mode=0o600)
+    OWNER.unlink(missing_ok=True)
+    DROP.unlink(missing_ok=True)
+    run("systemctl", "daemon-reload")
+
+
+def activate(info, receipt, pin, plan, verify_only):
+    target, role, version = info["target"], info["target"]["role"], pin["version"]
+    release = RELEASES / version
+    selected = receipt["releases"].get(version)
+    check(selected and selected["pin"] == pin and not release.is_symlink() and
+          tree_hash(release) == selected["tree"], "Stage an intact verified release first")
+    name = SERVICES[role]
+    definition = unit(target, info["bins"], release)
+    if verify_only or receipt.get("phase") == "ready":
+        check(receipt.get("phase") == "ready" and receipt["active"] == version, "Installation incomplete")
+        file_ok(UNITS / name, mode=0o644)
+        check((UNITS / name).read_text() == definition and info["serve"] != "create" and
+              not any(plan.values()), "Review changed service configuration, Serve or swap")
+        check(run("systemctl", "is-enabled", name) == "enabled", "Service is not enabled")
+        readiness(target, pin)
+        return
+    receipt["phase"] = receipt.get("phase", "preparing")
+    save(receipt)
+    account, base = create_account(role)
+    protected_secret(base / "peer", account, sys.stdin.buffer)
+    if role == "second":
+        for flag, expected in (("--version", "agy-server " + version), ("--protocol-version", "1")):
+            check(run("runuser", "-u", account.pw_name, "--", str(release / "agy-server"), flag) == expected,
+                  "AGY version or protocol mismatch")
+    apply_swap(run, plan, write_once)
+    receipt.update(active=version, phase="starting")
+    save(receipt)
+    write_once(UNITS / name, definition)
+    if role == "main":
+        if not PAIR.exists():
+            bootstrap()
+        if info["serve"] == "create":
+            check(serve_state(json.loads(run("tailscale", "serve", "status", "--json")), target["dns"]) == "create",
+                  "Serve configuration changed")
+            run("tailscale", "serve", "--bg", "--https=443", PROXY)
+            receipt["created_serve"] = True
+            save(receipt)
+        check(serve_state(json.loads(run("tailscale", "serve", "status", "--json")), target["dns"]) == "reuse",
+              "Private HTTPS configuration needs review")
+    run("systemctl", "daemon-reload")
+    run("systemctl", "start", name)
+    for attempt in range(30):
+        try:
+            readiness(target, pin)
+            break
+        except (Stop, OSError, http.client.HTTPException):
+            if attempt == 29:
+                raise Stop("Service readiness timed out, inspect privately before resuming")
+            time.sleep(1)
+    if role == "main":
+        handoff()
+    run("systemctl", "enable", name)
+    receipt["phase"] = "ready"
+    save(receipt)
+
+
+def provision(options, pin):
+    info = inventory(options.role, options.peer_ip, options.primary_device_id)
+    plan = plan_swap(info["swap"], info["disk_free"])
+    if ROOT.exists() or ROOT.is_symlink():
+        meta = ROOT.lstat()
+        check(stat.S_ISDIR(meta.st_mode) and meta.st_uid == 0 and stat.S_IMODE(meta.st_mode) == 0o700,
+              "Installer receipt directory ownership changed")
+    existing = None
+    if JOURNAL.exists():
+        file_ok(JOURNAL)
+        existing = json.loads(JOURNAL.read_bytes())
+    if existing is None:
+        check(not ROOT.exists() or not any(ROOT.iterdir()), "Unclaimed installer state needs review")
+        check(not RELEASES.exists() or not any(RELEASES.iterdir()), "Unclaimed release directory needs review")
+    receipt = validate_receipt(existing, info["target"], pin, options.action)
+    service_preflight(options.role, receipt)
+    if options.action == "inspect":
+        return {"inventory": info, "swap_plan": plan, "active": receipt["active"]}
+    if options.action == "stage":
+        directory(ROOT)
+        directory(RELEASES, 0o755)
+        if existing is None:
+            save(receipt)
+        fingerprint = stage(pin, options.role, RELEASES)
+        receipt["releases"][pin["version"]] = {"pin": pin, "tree": fingerprint}
+        save(receipt)
+        return {"status": "staged", "pin": pin, "role": options.role}
+    activate(info, receipt, pin, plan, options.action == "verify")
+    return {"status": "service-verified", "role": options.role, "pin": pin}
+
+
+def main():
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("action", choices=["resolve", "inspect", "stage", "activate", "verify"])
+    parser.add_argument("--role", choices=["main", "second"])
+    parser.add_argument("--peer-ip")
+    parser.add_argument("--primary-device-id")
+    parser.add_argument("--version")
+    parser.add_argument("--commit")
+    parser.add_argument("--manifest")
+    options = parser.parse_args()
+    if options.action == "resolve":
+        return latest()
+    check(options.role and options.peer_ip, "Select a role and a distinct Tailscale peer")
+    pin = {"version": options.version or "", "commit": options.commit or "", "manifest": options.manifest or ""}
+    validate_pin(pin)
+    if options.action == "inspect":
+        return provision(options, pin)
+    check(os.geteuid() == 0, "Requires installer rights")
+    with os.fdopen(os.open("/run/openbotdeploy.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return provision(options, pin)
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main()))
+    except Stop as problem:
+        sys.exit(str(problem))
+    except Exception:
+        sys.exit("Provisioning stopped. Check the pinned release, host and private service diagnostics before retrying.")
