@@ -303,7 +303,7 @@ export function EventEditor({
 }) {
   const { state, dispatch } = useStore();
   const existingRoutine = seed.routine;
-  const { request: editorRequest } = useBotEditor();
+  const { request: editorRequest, draft } = useBotEditor();
   const existingCall = seed.call;
   const [kind, setKind] = useState<EventKind>(routinesOnly ? "routine" : seed.kind);
   const [editorOpenedAt] = useState(() => Date.now());
@@ -325,7 +325,7 @@ export function EventEditor({
   const [startTime, setStartTime] = useState(toLocalTimeInput(initialAt));
   const [durationMinutes, setDurationMinutes] = useState(existingRoutine?.durationMinutes ?? existingCall?.durationMinutes ?? seed.durationMinutes);
   const [timeoutMinutes, setTimeoutMinutes] = useState<number | null>(existingRoutine?.timeoutMinutes ?? null);
-  const execution = useRoutineExecution(kind === "routine" && state.config?.serverExecution === true, existingRoutine?.execution);
+  const execution = useRoutineExecution(!draft && kind === "routine" && state.config?.serverExecution === true, existingRoutine?.execution);
   const [intervalTimeoutDefaultApplied, setIntervalTimeoutDefaultApplied] = useState(Boolean(existingRoutine));
   const [overlap, setOverlap] = useState<"skip" | "queue">(existingRoutine?.overlap ?? "skip");
   const [continuity, setContinuity] = useState(Boolean(existingRoutine?.continuity));
