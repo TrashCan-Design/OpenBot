@@ -317,3 +317,24 @@ settled and its reply was read back. Both the message and runtime databases
 passed SQLite integrity and foreign-key checks. Failure tests exercised
 rejected inserts, relinking, metadata saves, registry saves, final commit
 failure, interrupted indexing and reopening a pending trash move.
+
+## Always-on server planning — 28 December 2026 (UTC)
+
+Fetched `milind-soni/OpenMausBot` at
+[`acc42ea92267955f53d04d73016a05acf5a29f7d`](https://github.com/milind-soni/OpenMausBot/commit/acc42ea92267955f53d04d73016a05acf5a29f7d)
+and compared it with `release/0.1.160` at
+`f899b317cd9ae69320ebb84fe3380afb09f11532` before writing the
+[always-on design and verification plan](plans/always-on-openbot.md).
+The histories have 337 fork-only and 11,247 upstream-only commits.
+Two upstream commits followed the previous check at `1aa6f5fc2`.
+
+- `7b1b2d69b` stabilizes workspace tabs during switching, native resizing
+  and page recovery. Its tab implementation depends on upstream's
+  `PlaceTabs.tsx`, which this fork does not ship.
+- `acc42ea92` removes the vertical workspace switcher. Keep this fork's
+  current desktop navigation and saved preferences.
+
+Neither change affects server execution, shared contracts, Android or
+release workflows. No port was needed. The plan records isolated checks
+of the existing move, scheduling, desktop sharing, server limits, Data
+and packaging behavior. No app settings or deployment were changed.
