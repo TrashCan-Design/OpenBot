@@ -162,6 +162,8 @@ fun SettingsScreen(
                 }
             }
 
+            connection?.let { ExecutionSettings(session, it.id, it.name) }
+
             val otherComputers = connections.filter { it.id != connection?.id }
             if (otherComputers.isNotEmpty()) {
                 SettingsSection(stringResource(R.string.mobile_settings_other_computers)) {
@@ -511,7 +513,7 @@ private fun <T> ChoiceDialog(
 }
 
 @Composable
-private fun SettingsSection(title: String?, content: @Composable () -> Unit) {
+internal fun SettingsSection(title: String?, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         title?.let {
             Text(

@@ -1,0 +1,259 @@
+package com.openmausbot.companion.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.openmausbot.companion.R
+import com.openmausbot.companion.core.APIError
+import com.openmausbot.companion.core.ExecutionControl
+import com.openmausbot.companion.core.ExecutionLimit
+import com.openmausbot.companion.core.ExecutionPolicy
+import com.openmausbot.companion.core.RoutineExecution
+import com.openmausbot.companion.core.RoutineInput
+import com.openmausbot.companion.core.Session
+import kotlinx.coroutines.launch
+
+internal data class RoutineLimitsDraft(
+    val original: Map<ExecutionLimit, String>,
+    val values: Map<ExecutionLimit, String> = original,
+) {
+    constructor(seed: RoutineExecution?) : this(
+        RoutineExecution.fields.associateWith { seed?.get(it)?.toString().orEmpty() },
+    )
+
+    val modified: Boolean get() = original != values
+    val valid: Boolean get() = values.all { (key, text) -> key.accepts(text, inherit = true) }
+
+    fun applyTo(input: RoutineInput): RoutineInput {
+        if (!modified) return input
+        require(valid)
+        val limits = RoutineExecution(
+            queueMinutes = values[ExecutionLimit.QUEUE]?.toIntOrNull(),
+            approvalMinutes = values[ExecutionLimit.APPROVAL]?.toIntOrNull(),
+            graceMinutes = values[ExecutionLimit.GRACE]?.toIntOrNull(),
+            retentionMinutes = values[ExecutionLimit.RETENTION]?.toIntOrNull(),
+        )
+        val clear = limits == RoutineExecution()
+        return input.copy(execution = limits.takeUnless { clear }, clearExecution = clear)
+    }
+
+    companion object {
+        val Saver = listSaver<RoutineLimitsDraft, String>(
+            save = { draft ->
+                RoutineExecution.fields.flatMap { listOf(draft.original.getValue(it), draft.values.getValue(it)) }
+            },
+            restore = { saved ->
+                val fields = RoutineExecution.fields
+                RoutineLimitsDraft(
+                    fields.zip(saved.filterIndexed { index, _ -> index % 2 == 0 }).toMap(),
+                    fields.zip(saved.filterIndexed { index, _ -> index % 2 == 1 }).toMap(),
+                )
+            },
+        )
+    }
+}
+
+internal fun ExecutionPolicy.withLimits(inputs: Map<ExecutionLimit, String>): ExecutionPolicy? {
+    if (!ExecutionLimit.entries.all { it.accepts(inputs[it].orEmpty(), inherit = false) }) return null
+    return copy(
+        executionMinutes = inputs.getValue(ExecutionLimit.ACTIVE).toInt(),
+        queueMinutes = inputs.getValue(ExecutionLimit.QUEUE).toInt(),
+        approvalMinutes = inputs.getValue(ExecutionLimit.APPROVAL).toInt(),
+        graceMinutes = inputs.getValue(ExecutionLimit.GRACE).toInt(),
+        disconnectMinutes = inputs.getValue(ExecutionLimit.DISCONNECT).toInt(),
+        retentionMinutes = inputs.getValue(ExecutionLimit.RETENTION).toInt(),
+    )
+}
+
+@Composable
+internal fun ExecutionFields(
+    values: Map<ExecutionLimit, String>,
+    defaults: ExecutionPolicy? = null,
+    enabled: Boolean,
+    onChange: (Map<ExecutionLimit, String>) -> Unit,
+) {
+    Text(stringResource(R.string.mobile_execution_limits), style = MaterialTheme.typography.labelLarge)
+    for ((limit, text) in values) {
+        val title = when (limit) {
+            ExecutionLimit.ACTIVE -> R.string.mobile_execution_active
+            ExecutionLimit.QUEUE -> R.string.mobile_execution_queue
+            ExecutionLimit.APPROVAL -> R.string.mobile_execution_approval
+            ExecutionLimit.GRACE -> R.string.mobile_execution_grace
+            ExecutionLimit.DISCONNECT -> R.string.mobile_execution_disconnect
+            ExecutionLimit.RETENTION -> R.string.mobile_execution_retention
+        }
+        OutlinedTextField(
+            value = text,
+            onValueChange = { onChange(values + (limit to it)) },
+            enabled = enabled,
+            label = { Text(stringResource(title)) },
+            supportingText = {
+                val range = limit.minutes
+                val inherited = defaults?.let { stringResource(R.string.mobile_execution_default, it[limit]) }
+                Text(listOfNotNull("${range.first}–${range.last}", inherited).joinToString(" · "))
+            },
+            singleLine = true,
+            isError = !limit.accepts(text, inherit = defaults != null),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+internal fun ExecutionSettings(session: Session, connectionId: String, name: String) {
+    key(connectionId) {
+        var control by remember { mutableStateOf<ExecutionControl?>(null) }
+        LaunchedEffect(session) { control = session.executionControl(connectionId) }
+        val current = control
+        if (current != null) {
+            SettingsSection(stringResource(R.string.mobile_execution_title, name)) {
+                ExecutionPanel(current, onChanged = { control = it })
+                key(current) {
+                    OwnerDeviceSettings(current)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExecutionPanel(control: ExecutionControl, onChanged: (ExecutionControl?) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val status = control.status
+    var expanded by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf(false) }
+    var error by remember(control) { mutableStateOf<Int?>(null) }
+    var verified by remember(control) { mutableStateOf<String?>(null) }
+    val initial = remember(control) { ExecutionLimit.entries.associateWith { status.policy[it].toString() } }
+    var limits by remember(control) { mutableStateOf(initial) }
+    var flags by remember(control) { mutableStateOf(status.policy) }
+    val dirty = limits != initial || flags != status.policy
+    val validPolicy = flags.withLimits(limits)
+    val enabled = !pending && error == null
+
+    fun request(operation: suspend () -> ExecutionControl) {
+        if (pending) return
+        pending = true
+        verified = null
+        scope.launch {
+            try {
+                onChanged(operation())
+            } catch (failure: APIError) {
+                when ((failure as? APIError.Status)?.code) {
+                    401, 403, 404 -> onChanged(null)
+                    409 -> error = R.string.mobile_execution_conflict
+                    else -> error = R.string.mobile_execution_error
+                }
+            } finally {
+                pending = false
+            }
+        }
+    }
+
+    val primaryLabel = when (status.primary) {
+        "unconfigured" -> R.string.mobile_execution_unconfigured
+        "online" -> R.string.mobile_execution_online
+        "offline" -> R.string.mobile_execution_offline
+        else -> R.string.mobile_execution_unknown
+    }
+    Text(stringResource(primaryLabel))
+    val laptop = status.laptop
+    if (laptop != null && status.primary == "online") {
+        val reason = when (laptop.state) {
+            "locked" -> R.string.mobile_laptop_locked
+            "busy" -> R.string.mobile_laptop_busy
+            "unavailable" -> R.string.mobile_laptop_unavailable
+            "disconnected" -> R.string.mobile_laptop_disconnected
+            "unenrolled" -> R.string.mobile_laptop_unenrolled
+            else -> null
+        }
+        reason?.let { Text(stringResource(it)) }
+    }
+    if (laptop != null && laptop.active > 0) {
+        Text(stringResource(R.string.mobile_laptop_active, laptop.active, status.queued))
+    } else {
+        val activity = if (status.active) R.string.mobile_execution_running else R.string.mobile_execution_idle
+        Text(stringResource(activity, status.queued))
+    }
+    if (status.policy.paused) Text(stringResource(R.string.mobile_execution_paused))
+    if (status.uncertain.isNotEmpty()) Text(stringResource(R.string.mobile_execution_blocked))
+    error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+    Row {
+        TextButton(
+            enabled = !pending && !dirty,
+            onClick = { request { control.refresh() } },
+        ) { Text(stringResource(R.string.mobile_refresh_56e3badc)) }
+        TextButton(
+            enabled = !pending && !dirty,
+            onClick = {
+                expanded = !expanded
+                verified = null
+            },
+        ) {
+            Text(stringResource(if (expanded) R.string.mobile_hide_34d8b60f else R.string.mobile_settings_c7f73bb5))
+        }
+    }
+    if (!expanded) return
+    SwitchRow(stringResource(R.string.mobile_execution_pause), flags.paused, enabled) {
+        flags = flags.copy(paused = it)
+        verified = null
+    }
+    SwitchRow(stringResource(R.string.mobile_execution_agy), flags.agyEnabled, enabled) {
+        flags = flags.copy(agyEnabled = it)
+        verified = null
+    }
+    ExecutionFields(limits, enabled = enabled) {
+        limits = it
+        verified = null
+    }
+    if (dirty) {
+        Row {
+            Button(
+                enabled = enabled && validPolicy != null,
+                onClick = { validPolicy?.let { request { control.save(it) } } },
+            ) { Text(stringResource(R.string.mobile_save_efc007a3)) }
+            TextButton(
+                enabled = !pending,
+                onClick = {
+                    flags = status.policy
+                    limits = initial
+                },
+            ) { Text(stringResource(R.string.mobile_cancel_77dfd213)) }
+        }
+    }
+    for (id in status.uncertain) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(id, style = MaterialTheme.typography.bodySmall)
+            SwitchRow(stringResource(R.string.mobile_execution_confirm), verified == id, enabled && !dirty) {
+                verified = if (it) id else null
+            }
+            Button(
+                enabled = enabled && !dirty && verified == id,
+                onClick = {
+                    if (verified == id && !dirty) request { control.reconcile(id, confirmedStopped = true) }
+                },
+            ) { Text(stringResource(R.string.mobile_execution_release)) }
+        }
+    }
+}

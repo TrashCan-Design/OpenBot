@@ -9,6 +9,61 @@ running OpenBot, then read and answer from the phone.
 - Two modules: `:core` (protocol, ported from `ios/Sources/CompanionCore`) and
   `:app` (Compose UI, Android platform)
 
+## Server execution
+
+Pair directly to a personal server with an administrator session. Open Settings
+and find **Server execution** under the computer name. Refresh to check the
+primary laptop, active work, queue and interrupted tasks. When the Windows
+worker reports its status, the screen shows the number of concurrent laptop
+tasks and explains whether it is busy, locked, disconnected, awaiting
+enrollment or missing an authorized model. Open the section’s
+settings to pause new work, allow AGY or edit the six limits in minutes.
+Save applies the revision you saw. If someone else saved first, cancel your
+draft and refresh. Only release an interrupted task after you verify that
+its original process and any remote operation have stopped.
+
+In a routine, open **Advanced**. An empty field uses the server default.
+You can override active time, queue wait, approval wait, additional grace
+and AGY result retention. The laptop disconnect delay is workspace-wide.
+Old servers keep the existing timeout picker. Ordinary Companion pairing
+and client-only sessions do not unlock owner controls.
+
+### Linked devices
+
+On the personal server, open **Server execution → Linked devices** on
+your first paired device and choose **Link this device first**. Pair each
+additional device with the same server before linking it. Create a link
+code on the new device. Enter it on an already linked device, confirm that
+the code matches, then refresh on the new device. This shares access to new
+private notes and scheduled room messages. Existing notes remain separate.
+
+To retire a device, use **Review and remove** on a linked device you want to
+keep. Check the device ID and expiry, select the future room messages to move
+to this device, and confirm the removal. The server signs out the removed
+device and cancels unselected pending sends, including hidden ones. A send
+with uncertain delivery cannot transfer. Check the conversation before
+deciding whether to send it again. If the device list or schedules changed,
+refresh and review the selection again.
+
+### Coverage for the 0.1.161 server
+
+The [Android acceptance matrix](../docs/plans/always-on-openbot.md#android-acceptance-matrix)
+includes work beyond the settings panel. The table distinguishes the
+native features available for testing from the remaining integration checks.
+
+| Surface | Current coverage | Remaining work |
+| --- | --- | --- |
+| Owner settings | Capability check, server identity, laptop status, revision conflict, pause, AGY switch, all limits, refresh and confirmed release. See `ExecutionClientTest` and `ExecutionSettingsWiringTest`. | Verify real server pairing, reconnect, and owner revocation during a request. |
+| Owner devices | Code approval, device expiry, removal and selective schedule transfer. See `OwnerDevicesTest` and `ExecutionSettingsWiringTest`. | Exercise replacement pairing, lost responses and revocation with real devices. |
+| Tasks and routines | Creation, edits, run receipts, stop and approvals, sparse limits, explicit reset and draft restoration. See `RoutineClientTest`, `RoutineRunCardTest`, `ExecutionSettingsTest` and `ApprovalCardTest`. | Per-job executor, handoff reason, progress and recovery details. Verify AGY messages and attachments with the real service. |
+| Room collaboration | Existing group chats and thread navigation. See `SessionTaskCrudTest` and `TaskRulesTest`. | Plan revisions, manual acceptance, one-time sharing and room thread close/reopen. |
+| Private content | No cross-device note or temporary side-question editor yet. | Linked notes, conflicts, explicit sharing, draft insertion, expiry and account-switch isolation. |
+| Scheduled room messages | Immediate sends and queued sends have receipts. Selected messages can transfer from another linked device. See `QueuedSendTest` and `OwnerDevicesTest`. | Scheduled send creation, recipient review, edits and cancellation from room chat. |
+| Navigation | Thread switching, history, pins, Inbox, drafts, commands and queued send cancellation. See `ThreadNavigationTest`, `AttentionInboxTest`, `ChatDraftHolderTest` and `SlashCommandTest`. | Queue reordering, individual reply export, completed room threads and delegation status. |
+| Files and data | Uploads, downloads, attachment display, tables and model choice. See `FileDownloadClientTest`, `TableReadingOrderTest` and `BotModelClientTest`. | Shared-file search and exact edits, saved Data charts, skills, Library review, usage and recovery controls. |
+| Computer access | Viewer, control leases and browser input. See `ViewerHandleTest` and `BrowserControlWiringTest`. | Verify takeover and target changes during a laptop handoff. Windows worker installation and host provisioning stay on Windows. |
+| Alerts | Standard approval, question, completion and routine failure channels, notification navigation and stream recovery. See `NotificationTapCoordinatorTest` and `SessionStreamRecoveryTest`. | Verify login expiry, delayed approval warning, duplicate suppression and private lock-screen content on a device. |
+
 ## Build and test
 
 Requires **JDK 17** and an Android SDK. Gradle arrives through the wrapper, so

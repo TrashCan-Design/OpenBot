@@ -950,6 +950,7 @@ data class ConfigStatus(
     val profile: Profile? = null,
     /** Live-call settings; absent on a harness older than Live calls. */
     val live: LiveSettings? = null,
+    val serverExecution: Boolean = false,
 ) {
     /**
      * "This engine can speak", not "a key is on file" — under the built-in
@@ -1227,11 +1228,12 @@ data class Routine(
     val schedule: RoutineSchedule,
     /** Legacy calendar/display length retained for older desktop compatibility. */
     val durationMinutes: Int,
-    /** Optional execution guard. Missing means the routine has no time limit. */
+    /** Missing means the paired server may supply its workspace default. */
     val timeoutMinutes: Int? = null,
     val nextRunAt: Double? = null,
     val createdAt: Double,
     val updatedAt: Double,
+    val execution: RoutineExecution? = null,
 ) {
     val runLocation: RoutineRunLocation
         get() = RoutineRunLocation.entries.firstOrNull { it.wireValue == runOn }
@@ -1269,6 +1271,7 @@ data class RoutineRun(
     val error: String? = null,
     val createdAt: Double,
     val seenAt: Double? = null,
+    val execution: RoutineExecution? = null,
 )
 
 @Serializable
@@ -1285,6 +1288,8 @@ data class RoutineInput(
     val timeoutMinutes: Int? = null,
     /** Interpreted by CompanionClient as an explicit JSON null. */
     @kotlinx.serialization.Transient val clearTimeout: Boolean = false,
+    val execution: RoutineExecution? = null,
+    @kotlinx.serialization.Transient val clearExecution: Boolean = false,
 )
 
 @Serializable
@@ -1307,9 +1312,12 @@ data class RoutineRunAvailability(
     val cloudConfigured: Boolean,
     /** The available engines that have computer tools, by instance id. */
     val cloudEngines: Set<String>,
+    val serverExecution: Boolean = false,
+    val executionPolicy: ExecutionPolicy? = null,
 ) {
     constructor(config: ConfigStatus?, instances: List<Instance>) : this(
         cloudConfigured = config?.box?.configured == true,
+        serverExecution = config?.serverExecution == true,
         cloudEngines = instances
             .filter { it.capabilities?.computerMcp == true && it.snapshot.isAvailable }
             .map { it.instanceId }

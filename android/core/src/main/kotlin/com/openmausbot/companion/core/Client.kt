@@ -434,6 +434,41 @@ class CompanionClient(
 
     suspend fun config(): ConfigStatus = send(makeRequest("GET", "/api/config"))
 
+    internal suspend fun executionStatus(): ExecutionStatus =
+        send<ExecutionStatus>(makeRequest("GET", "/api/execution")).checked()
+
+    private fun ownerDeviceRequest(body: JsonObject): Request {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        return makeRequest("POST", "/api/owner-devices", body = body)
+    }
+
+    internal suspend fun ownerDeviceStatus(body: JsonObject = jsonBody("action" to "status")): OwnerDeviceStatus =
+        send<OwnerDeviceStatus>(ownerDeviceRequest(body)).checked(connection.serverEnvironmentId)
+
+    internal suspend fun ownerDeviceChallenge(body: JsonObject): OwnerDeviceChallenge =
+        send<OwnerDeviceChallenge>(ownerDeviceRequest(body)).checked()
+
+    internal suspend fun ownerDevicePreview(body: JsonObject): OwnerDevicePreview =
+        send<OwnerDevicePreview>(ownerDeviceRequest(body)).checked()
+
+    internal suspend fun updateExecution(revision: Long, policy: ExecutionPolicy): ExecutionStatus {
+        require(revision > 0 && policy.valid)
+        val body = buildJsonObject {
+            put("revision", revision)
+            put("policy", CompanionJson.encodeToJsonElement(policy))
+        }
+        return send<ExecutionStatus>(makeRequest("PUT", "/api/execution", body = body)).checked()
+    }
+
+    internal suspend fun reconcileExecution(id: String, confirmedStopped: Boolean): ExecutionStatus {
+        require(ExecutionStatus.stepId.matches(id) && confirmedStopped)
+        val body = buildJsonObject {
+            put("id", id)
+            put("confirmedStopped", confirmedStopped)
+        }
+        return send<ExecutionStatus>(makeRequest("POST", "/api/execution/reconcile", body = body)).checked()
+    }
+
     /**
      * The engine is a setting, not a secret, so it rides the ordinary config
      * write — the same one `VoiceSettings.tsx` sends from its Voice engine
@@ -1396,6 +1431,10 @@ class CompanionClient(
             put("durationMinutes", input.durationMinutes)
             if (input.timeoutMinutes != null) put("timeoutMinutes", input.timeoutMinutes)
             else if (input.clearTimeout) put("timeoutMinutes", JsonNull)
+            if (input.execution != null) {
+                require(input.execution.valid && !input.clearExecution)
+                put("execution", CompanionJson.encodeToJsonElement(input.execution))
+            } else if (input.clearExecution) put("execution", JsonNull)
         }
 
         suspend fun pairWithServer(

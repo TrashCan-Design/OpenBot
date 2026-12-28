@@ -1,0 +1,130 @@
+package com.openmausbot.companion.core
+
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.serialization.Serializable
+
+enum class ExecutionLimit(val minutes: IntRange) {
+    ACTIVE(5..240),
+    QUEUE(1..10_080),
+    APPROVAL(1..240),
+    GRACE(1..60),
+    DISCONNECT(1..60),
+    RETENTION(1..1_440);
+
+    fun accepts(text: String, inherit: Boolean): Boolean =
+        if (text.isEmpty()) inherit else text.all { it in '0'..'9' } && text.toIntOrNull()?.let { it in minutes } == true
+}
+
+@Serializable
+data class ExecutionPolicy(
+    val paused: Boolean,
+    val agyEnabled: Boolean,
+    val executionMinutes: Int,
+    val queueMinutes: Int,
+    val approvalMinutes: Int,
+    val graceMinutes: Int,
+    val disconnectMinutes: Int,
+    val retentionMinutes: Int,
+) {
+    operator fun get(limit: ExecutionLimit): Int = when (limit) {
+        ExecutionLimit.ACTIVE -> executionMinutes
+        ExecutionLimit.QUEUE -> queueMinutes
+        ExecutionLimit.APPROVAL -> approvalMinutes
+        ExecutionLimit.GRACE -> graceMinutes
+        ExecutionLimit.DISCONNECT -> disconnectMinutes
+        ExecutionLimit.RETENTION -> retentionMinutes
+    }
+
+    val valid: Boolean get() = ExecutionLimit.entries.all { this[it] in it.minutes }
+}
+
+@Serializable
+data class RoutineExecution(
+    val queueMinutes: Int? = null,
+    val approvalMinutes: Int? = null,
+    val graceMinutes: Int? = null,
+    val retentionMinutes: Int? = null,
+) {
+    operator fun get(limit: ExecutionLimit): Int? = when (limit) {
+        ExecutionLimit.QUEUE -> queueMinutes
+        ExecutionLimit.APPROVAL -> approvalMinutes
+        ExecutionLimit.GRACE -> graceMinutes
+        ExecutionLimit.RETENTION -> retentionMinutes
+        ExecutionLimit.ACTIVE, ExecutionLimit.DISCONNECT -> null
+    }
+
+    val valid: Boolean get() = fields.all { field -> this[field]?.let { it in field.minutes } != false }
+
+    companion object {
+        val fields = listOf(ExecutionLimit.QUEUE, ExecutionLimit.APPROVAL, ExecutionLimit.GRACE, ExecutionLimit.RETENTION)
+    }
+}
+
+@Serializable
+data class LaptopStatus(val state: String, val active: Int)
+
+@Serializable
+data class ExecutionStatus(
+    val revision: Long,
+    val policy: ExecutionPolicy,
+    val primary: String,
+    val queued: Int,
+    val active: Boolean,
+    val uncertain: List<String>,
+    val laptop: LaptopStatus? = null,
+) {
+    internal fun checked(): ExecutionStatus {
+        if (revision < 1 || queued < 0 || !policy.valid || uncertain.any { !stepId.matches(it) } ||
+            (laptop != null && laptop.active < 0)
+        ) {
+            throw APIError.Transport("Invalid server execution status.")
+        }
+        return this
+    }
+
+    internal companion object {
+        val stepId = Regex("[A-Za-z0-9_-]{1,80}")
+    }
+}
+
+internal suspend fun CompanionClient.executionIfAvailable(
+    current: () -> Boolean,
+    config: ConfigStatus? = null,
+): ExecutionStatus? = try {
+    if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty() || !current()) null
+    else if ((config ?: this.config()).serverExecution && current()) executionStatus().takeIf { current() }
+    else null
+} catch (error: APIError) {
+    null
+}
+
+class ExecutionControl internal constructor(
+    private val client: CompanionClient,
+    val status: ExecutionStatus,
+    private val current: () -> Boolean,
+) {
+    suspend fun ownerDevices(): OwnerDevices = OwnerDevices(this, checked { ownerDeviceStatus() })
+
+    suspend fun refresh(): ExecutionControl = request { executionStatus() }
+
+    suspend fun save(policy: ExecutionPolicy): ExecutionControl =
+        request { updateExecution(status.revision, policy) }
+
+    suspend fun reconcile(id: String, confirmedStopped: Boolean): ExecutionControl {
+        require(id in status.uncertain && confirmedStopped)
+        return request { reconcileExecution(id, confirmedStopped) }
+    }
+
+    private suspend fun request(block: suspend CompanionClient.() -> ExecutionStatus): ExecutionControl =
+        ExecutionControl(client, checked(block), current)
+
+    internal suspend fun <T> checked(block: suspend CompanionClient.() -> T): T {
+        currentCoroutineContext().ensureActive()
+        if (!current()) throw APIError.Status(403)
+        val next = client.block()
+        currentCoroutineContext().ensureActive()
+        if (!current()) throw APIError.Status(403)
+        return next
+    }
+}

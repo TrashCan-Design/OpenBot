@@ -2416,13 +2416,24 @@ class Session(
         }
     }
 
+    suspend fun executionControl(connectionId: String): ExecutionControl? {
+        val activeClient = client ?: return null
+        val current = { client === activeClient && _connection.value?.id == connectionId }
+        val status = activeClient.executionIfAvailable(current) ?: return null
+        return ExecutionControl(activeClient, status, current)
+    }
+
     suspend fun loadRoutineRunAvailability(): RoutineRunAvailability? {
         val activeClient = client ?: return null
         return try {
             coroutineScope {
                 val config = async { activeClient.config() }
                 val instances = async { activeClient.instances() }
-                RoutineRunAvailability(config.await(), instances.await())
+                val available = config.await()
+                val current = { client === activeClient }
+                val execution = activeClient.executionIfAvailable(current, available)
+                RoutineRunAvailability(available, instances.await())
+                    .copy(executionPolicy = execution?.policy).takeIf { current() }
             }
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
@@ -2431,13 +2442,16 @@ class Session(
         }
     }
 
-    suspend fun saveRoutine(input: RoutineInput, id: String?): Routine? {
+    suspend fun saveRoutine(input: RoutineInput, id: String?, connectionId: String? = connection.value?.id): Routine? {
         val activeClient = client ?: return null
+        fun current() = client === activeClient && _connection.value?.id == connectionId
+        if (connectionId == null || !current()) return null
         return try {
-            if (id == null) activeClient.createRoutine(input) else activeClient.updateRoutine(id, input)
+            val saved = if (id == null) activeClient.createRoutine(input) else activeClient.updateRoutine(id, input)
+            saved.takeIf { current() }
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
-            _actionError.value = error.message
+            if (current()) _actionError.value = error.message
             null
         }
     }
