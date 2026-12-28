@@ -94,6 +94,56 @@ describe("the Data routes", () => {
     expect(database.calls).toEqual([]);
   });
 
+  it("shows saved cards without a native engine and keeps all query and write routes closed", async () => {
+    const engine = {
+      metadataOnly: true, unavailable: () => "Saved cards are read-only.",
+      forBot: async (): Promise<never> => { throw new Error("no queries"); },
+    };
+    const { call, sheets, database, frames } = await serve({ engine });
+    const sheet = sheets.for("bot-1");
+    const chart = await sheet.addCard({ kind: "chart", title: "Orders", by: "person", chart: { type: "bar", x: "id" },
+      sql: "select id from orders", status: "ready", result: "c_1", rowCount: 3 });
+    const text = await sheet.addCard({ kind: "text", title: "Notes", by: "bot", text: "Saved notes", status: "ready" });
+    sheet.recordSource({ name: "orders", source: "orders.csv", kind: "csv", rowCount: 3, columns: [], loadedAt: new Date().toISOString() });
+    const before = structuredClone(sheet.sheet());
+    frames.length = 0;
+    const base = "/api/bots/bot-1/data";
+    expect((await call("GET", "/api/bots/nobody/data")).status).toBe(404);
+    const reply = await call("GET", base);
+    expect(reply.status).toBe(200);
+    expect(reply.body).toMatchObject({ tables: [], executionAvailable: false, sheet: {
+      readOnly: true, sources: before.sources, cards: [
+        { sql: chart.sql, chart: chart.chart, result: null, status: "failed", error: { code: "engine_unavailable" } }, text,
+      ],
+    } });
+    for (const [method, path] of [["POST", "run"], ["POST", "page"], ["POST", "export"], ["POST", "cancel"],
+      ["PATCH", "cards/c_1"], ["DELETE", "cards/c_1"], ["GET", "cards/c_1/image"], ["GET", "tables/orders/stats"]]) {
+      const response = await call(method, `${base}/${path}`);
+      expect(response.status).toBe(503);
+      expect(response.body.error.code).toBe("engine_unavailable");
+    }
+    expect(sheet.sheet()).toEqual(before);
+    expect(frames).toEqual([]);
+    expect(database.calls).toEqual([]);
+  });
+
+  it("skips dependency discovery and preserves inaccessible databases only on lightweight Linux", async () => {
+    const engine = createDataEngine({
+      env: { OPENBOT_LIGHTWEIGHT: "1", get OMB_DUCKDB_DIR(): string { throw new Error("tried to load native code"); } },
+      botFolder: () => { throw new Error("tried to touch database files"); },
+    });
+    if (process.platform !== "linux") {
+      expect(engine.metadataOnly).toBeUndefined();
+      return;
+    }
+    expect(engine.metadataOnly).toBe(true);
+    expect(engine.unavailable()).toContain("read-only");
+    for (const op of [() => engine.forBot("bot-1"), () => engine.deleteBot("bot-1")]) {
+      await expect(op()).rejects.toMatchObject({ error: { code: "engine_unavailable" } });
+    }
+    await engine.closeAll();
+  });
+
   it("turns the person's SQL into a card on the panel's connection, then edits, pages and deletes it", async () => {
     const { call, database, sheets, frames } = await serve();
     database.next = { columns: [{ name: "id", type: "INTEGER" }], rows: [[1], [2]], rowCount: 2 };

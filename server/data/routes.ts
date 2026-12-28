@@ -4,13 +4,14 @@ import { z } from "zod";
 
 import { DATA_LIMITS, type DataError, type DataErrorCode } from "../../shared/data-surface.ts";
 import { PASS, type RouteContext, type RouteHandler } from "../routes/table.ts";
+import { savedSheet } from "./saved-sheet.ts";
 import type { DataSheetRegistry } from "./sheet.ts";
 import { cancelCardRun, exportData, renderCard, resultRelation, showCard, toDataError, type DataContext } from "./tools.ts";
 import { DataFailure, type ChartCompiler, type ChartRenderer, type DataEngine, type VegaLiteValidator } from "./types.ts";
 
 export interface DataRouteDeps {
   bot(id: string): { id: string; cwd?: string } | null | undefined;
-  engine: Pick<DataEngine, "unavailable" | "forBot">;
+  engine: Pick<DataEngine, "unavailable" | "forBot" | "metadataOnly">;
   sheets: Pick<DataSheetRegistry, "for">;
   compileChart: ChartCompiler;
   validateVegaLite: VegaLiteValidator;
@@ -99,6 +100,10 @@ export function createDataRoutes(deps: DataRouteDeps): RouteHandler {
     const bot = deps.bot(match[1]!);
     if (!bot) return replyError(ctx, { code: "source_not_found", message: "no such bot" });
     const unavailable = deps.engine.unavailable();
+    if (unavailable !== null && deps.engine.metadataOnly && !match[2] && method === "GET") {
+      const sheet = savedSheet(deps.sheets.for(bot.id).sheet(), unavailable);
+      return ctx.json(res, 200, { sheet, tables: [], executionAvailable: false });
+    }
     if (unavailable !== null) return replyError(ctx, { code: "engine_unavailable", message: unavailable });
     const rest = match[2] ?? "";
     const [head, second, third] = rest.split("/");

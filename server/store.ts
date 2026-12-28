@@ -306,6 +306,7 @@ export class Store {
   groups: GroupRecord[] = [];
   private closedRoomThreads = new ClosedRoomThreads();
   private threads = new ThreadCache(() => this.busyThreadIds());
+  disposeThreadCache() { this.threads.dispose(); }
   private defaultSelection: () => ModelSelection;
   private completeNewBotSelection: (selection: ModelSelection) => ModelSelection;
   private driverKindOf: (instanceId: string) => string | undefined;
