@@ -47,6 +47,15 @@ const fill = async (element: HTMLInputElement, value: string) => {
 };
 
 describe("server execution settings", () => {
+  it("shows a locked laptop and counts concurrent Windows tasks on refresh", async () => {
+    fixture.api.mockResolvedValueOnce({ ...status, primary: "online", laptop: { state: "locked", active: 0 } });
+    await show();
+    expect(container.textContent).toContain("Unlock the primary laptop");
+    fixture.api.mockResolvedValueOnce({ ...status, primary: "online", active: true, laptop: { state: "ready", active: 2 } });
+    await click(button("Refresh"));
+    expect(container.textContent).toContain("Running 2 · Queued 2");
+  });
+
   it("keeps unconfigured installations entirely inactive", async () => {
     fixture.config.serverExecution = false;
     await show();

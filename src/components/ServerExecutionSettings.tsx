@@ -24,6 +24,8 @@ function ExecutionCard({ initial }: { initial: ExecutionStatus }) {
   const locked = useRef(false);
   if (!status) return null;
   const policy = draft ?? status.policy;
+  const laptop = status.laptop;
+  const subtitle = laptop && laptop.state !== "ready" ? t(`execution.laptop.${laptop.state}`) : t(`execution.primary.${status.primary}`);
   const edit = (patch: Partial<ExecutionPolicy>) => {
     setSaved(false);
     setDraft({ ...policy, ...patch });
@@ -56,9 +58,9 @@ function ExecutionCard({ initial }: { initial: ExecutionStatus }) {
   };
 
   return (
-    <Card title={t("execution.title")} subtitle={t(`execution.primary.${status.primary}`)}>
+    <Card title={t("execution.title")} subtitle={subtitle}>
       <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-ink-secondary" aria-live="polite">
-        <span>{t("execution.status", { active: Number(status.active), queued: status.queued })}</span>
+        <span>{t("execution.status", { active: Math.max(laptop?.active ?? 0, Number(status.active)), queued: status.queued })}</span>
         <button type="button" disabled={pending || (!!draft && !error)} className={action + " bg-inset text-ink"}
           onClick={() => void request("refresh")}>{t("workspaces.refresh")}</button>
       </div>

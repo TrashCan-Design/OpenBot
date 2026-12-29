@@ -35,11 +35,11 @@ const profile = (extra: Partial<Bot>): Bot => ({
 
 let root: Root;
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-async function draw(bot: Bot) {
+async function draw(bot: Bot, agySummary?: boolean) {
   const state: AppState = {
     ...initialState, connected: true, selectedId: "pepper", bots: [bot],
     instances: [{ instanceId: "test", driverKind: "codex", displayName: "Test", snapshot: { state: "available" } } as InstanceInfo],
-    config: { features: {} } as AppState["config"],
+    config: { features: {}, agySummary } as AppState["config"],
   };
   const value = { state, dispatch: vi.fn(), flushBotPatches: async () => null, refreshInstances: async () => {}, refreshModels: async () => {} };
   flushSync(() => root.render(createElement(BotEditorStore, { value, children: createElement(ChatView, { bot }) })));
@@ -111,6 +111,23 @@ describe("conversational replies", () => {
     flushSync(() => more.click());
     const items = [...document.querySelectorAll('[role="menu"][aria-label="Message actions"] [role="menuitem"]')].map((item) => item.textContent);
     expect(items.slice(0, 2)).toEqual(["Reply", "Copy message"]);
+  });
+
+  it("opens the AGY preview from a saved user message only when Main advertises it", async () => {
+    const id = "48df7633-56b2-445c-9bd0-4b55897211d9";
+    const bot = profile({ messages: [{ ...messages[0]!, id }], activeLeafId: id });
+    const more = () => document.querySelector<HTMLButtonElement>(`[data-mid='${id}'] button[aria-label="Message actions"]`)!;
+    const item = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(button => button.textContent === "AGY summary");
+    await draw(bot);
+    flushSync(() => more().click());
+    expect(item()).toBeUndefined();
+    flushSync(() => more().click());
+    await draw(bot, true);
+    flushSync(() => more().click());
+    flushSync(() => item()!.click());
+    expect(document.querySelector('[role="dialog"][aria-label="AGY summary"]')).not.toBeNull();
+    await draw(bot, false);
+    expect(document.querySelector('[role="dialog"][aria-label="AGY summary"]')).toBeNull();
   });
 
   it("puts a formatted reply in the bot's bubble in Simple mode, and on the open page in Advanced", async () => {
