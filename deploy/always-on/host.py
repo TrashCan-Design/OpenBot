@@ -35,7 +35,8 @@ def trustworthy(path):
 
 
 def dependencies(role):
-    programs = ["tailscale"] + (["node", "codex", "ssh", "docker"] if role == "main" else ["agy", "bwrap"])
+    programs = ["tailscale", "ss", "systemctl", "runuser", "useradd", "findmnt", "mkswap"]
+    programs += ["node", "codex", "ssh", "docker"] if role == "main" else ["agy", "bwrap"]
     bins = {}
     for name in programs:
         exe = shutil.which(name, path=ENV["PATH"])

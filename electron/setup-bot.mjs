@@ -90,17 +90,30 @@ export async function provisionPair({ profiles, transport, worker, journal, prog
     check(validProbe(probes[role], role) && probes[role].self_id !== deviceId);
   }
   for (const field of ["host", "self_id", "own_ip"]) check(probes.main[field] !== probes.second[field]);
-  const pin = saved?.pin ?? await send("main", "resolve");
+  let pin = saved?.pin ?? await send("main", "resolve");
   check(validPin(pin));
   const targets = {};
+  const changes = [];
   for (const role of roles) {
     targets[role] = targetOf(role, probes, deviceId, worker);
-    const { inventory, active } = await send(role, "inspect", { pin, target: targets[role] });
+    const { inventory, active, phase, change } = await send(role, "inspect", { pin, target: targets[role] });
     check(isDeepStrictEqual(inventory.target, targets[role]));
-    check(saved ? (active === pin.version || (!saved.complete && active === null)) : active === null);
+    if (saved?.complete && active !== pin.version) {
+      check(phase === "ready" && change?.health === "verified" && ["upgrade", "rollback"].includes(change.action) &&
+        change.peer === probes[role === "main" ? "second" : "main"].host &&
+        isDeepStrictEqual(change.source, saved.pin) && validPin(change.destination) && active === change.destination.version);
+      changes.push(change);
+    } else {
+      check(saved ? (active === pin.version || (!saved.complete && active === null)) : active === null);
+    }
   }
   const binding = hash(targets);
   if (saved) check(saved.binding === binding);
+  if (changes.length) {
+    check(changes.length === 2 && changes[0].action === changes[1].action &&
+      isDeepStrictEqual(changes[0].destination, changes[1].destination));
+    pin = changes[0].destination;
+  }
   const base = { schema: 1, assignment, binding, script: SCRIPT_DIGEST, pin };
   async function service(role, action, extra = {}, secret = "") {
     const target = targets[role];
@@ -121,7 +134,7 @@ export async function provisionPair({ profiles, transport, worker, journal, prog
   await service("second", "verify");
   const { environmentId } = await service("main", "verify");
   check(expected === environmentId);
-  if (!saved?.complete) journal.write({ ...base, complete: true, environmentId }, false);
+  if (!saved?.complete || changes.length) journal.write({ ...base, complete: true, environmentId }, false);
   const origin = "https://" + targets.main.dns;
   const pair = await service("main", "pair", { environmentId });
   check(pair.environmentId === environmentId);

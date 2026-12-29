@@ -17,6 +17,8 @@ from host import PROXY, SERVICES, enroll_worker, inventory, probe, run, serve_st
 from release import Stop, check, flush_directory, latest, stage, tree_hash, validate_pin, withdraw
 from resources import ROOT, apply_swap, plan_swap
 
+MAINTENANCE = "[Service]\nRestart=no\n"
+SWITCH = ("check-switch", "upgrade", "rollback", "abort-switch")
 RELEASES = Path("/opt/openbotdeploy")
 JOURNAL = ROOT / "receipt.json"
 HANDOFF = Path("/run/openbotdeploy")
@@ -95,6 +97,12 @@ def validate_receipt(receipt, target, pin, action):
     for item in receipt["releases"].values():
         if item["pin"]["version"] == pin["version"]:
             check(item["pin"] == pin, "Reused release version has a different pin")
+    if receipt.get("phase") in ("switching", "restoring"):
+        check(action in SWITCH or action == "inspect", "Interrupted release change needs explicit recovery")
+    if action in SWITCH:
+        check(receipt["active"] and receipt["phase"] in ("ready", "switching", "restoring"),
+              "Complete the original installation before maintenance")
+        return receipt
     if receipt.get("phase") == "preparing":
         preparing = receipt.get("preparing")
         if preparing is None and len(receipt["releases"]) == 1:
@@ -102,7 +110,7 @@ def validate_receipt(receipt, target, pin, action):
         check(preparing == pin["version"], "Resume preparation with its original release")
     if receipt["active"]:
         current = receipt["releases"][receipt["active"]]["pin"]
-        check(version_key(pin) >= version_key(current), "Downgrade refused")
+        check(action == "inspect" or version_key(pin) >= version_key(current), "Downgrade refused")
         check(receipt.get("phase") != "starting" or current == pin,
               "Resume startup with its original release")
         check(action in ("inspect", "stage", "unstage") or current == pin,
@@ -125,7 +133,8 @@ def service_preflight(role, receipt):
     fragment = run("systemctl", "show", "-p", "FragmentPath", "--value", name)
     check(not fragment or (receipt["active"] and fragment == str(UNITS / name)), "Service name already occupied")
     dropins = run("systemctl", "show", "-p", "DropInPaths", "--value", name)
-    check(not dropins or (role == "main" and receipt.get("phase") == "starting" and dropins == str(DROP)),
+    maintenance = receipt.get("phase") in ("switching", "restoring") and dropins == str(switch_guard(name))
+    check(not dropins or maintenance or (role == "main" and receipt.get("phase") == "starting" and dropins == str(DROP)),
           "Unexpected systemd drop-ins")
     if not receipt["active"]:
         ports = [8799, 8800] if role == "main" else [8798]
@@ -190,6 +199,8 @@ def readiness(target, pin):
     check(len(sockets) == 1 and listener in sockets[0].split() and f"pid={pid}," in sockets[0],
           "Wait for the expected private service listener")
     if role == "second":
+        check(Path(f"/proc/{pid}/exe").readlink() == RELEASES / pin["version"] / "agy-server",
+              "Unexpected running AGY release")
         return
     verify_peer(target)
     info = request(http.client.HTTPConnection("127.0.0.1", port, timeout=3), "/.well-known/openmausbot/environment")
@@ -197,7 +208,7 @@ def readiness(target, pin):
           re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", info.get("environmentId", "")),
           "Unexpected local Main descriptor")
     remote = request(http.client.HTTPSConnection(target["dns"], timeout=5), "/.well-known/openmausbot/environment")
-    check(remote.get("environmentId") == info["environmentId"], "Private HTTPS points to a different environment")
+    check(remote.get("environmentId") == info["environmentId"] and remote.get("version") == pin["version"], "Private HTTPS points to a different environment")
     return info["environmentId"]
 
 
@@ -292,12 +303,25 @@ def enable_service(receipt, name):
     save(receipt)
 
 
-def activate(info, receipt, pin, plan, verify_only):
-    target, role, version = info["target"], info["target"]["role"], pin["version"]
+def verified_release(receipt, pin):
+    validate_pin(pin)
+    version = pin["version"]
     release = RELEASES / version
     selected = receipt["releases"].get(version)
     check(selected and not selected.get("withdrawn") and selected["pin"] == pin and not release.is_symlink() and
           tree_hash(release) == selected["tree"], "Stage an intact verified release first")
+    return release
+
+
+def check_protocol(account, release):
+    for flag, expected in (("--version", "agy-server " + release.name), ("--protocol-version", "1")):
+        check(run("runuser", "-u", account.pw_name, "--", str(release / "agy-server"), flag) == expected,
+              "AGY version or protocol mismatch")
+
+
+def activate(info, receipt, pin, plan, verify_only):
+    target, role, version = info["target"], info["target"]["role"], pin["version"]
+    release = verified_release(receipt, pin)
     name = SERVICES[role]
     definition = unit(target, info["bins"], release)
     resume_pairing = (not verify_only and role == "main" and receipt.get("phase") == "starting" and
@@ -326,9 +350,7 @@ def activate(info, receipt, pin, plan, verify_only):
     account, base = create_account(role)
     protected_secret(base / "peer", account, sys.stdin.buffer)
     if role == "second":
-        for flag, expected in (("--version", "agy-server " + version), ("--protocol-version", "1")):
-            check(run("runuser", "-u", account.pw_name, "--", str(release / "agy-server"), flag) == expected,
-                  "AGY version or protocol mismatch")
+        check_protocol(account, release)
     apply_swap(run, plan, write_once)
     receipt.pop("preparing", None)
     receipt.update(active=version, phase="starting")
@@ -347,31 +369,250 @@ def activate(info, receipt, pin, plan, verify_only):
               "Private HTTPS configuration needs review")
     run("systemctl", "daemon-reload")
     run("systemctl", "start", name)
-    for attempt in range(30):
-        try:
-            environment = readiness(target, pin)
-            break
-        except (Stop, OSError, http.client.HTTPException):
-            if attempt == 29:
-                raise Stop("Service readiness timed out, inspect privately before resuming")
-            time.sleep(1)
+    environment = await_readiness(target, pin)
     if role == "main":
         handoff(receipt, environment)
     enable_service(receipt, name)
     return environment
 
 
+def await_readiness(target, pin):
+    for attempt in range(30):
+        try:
+            return readiness(target, pin)
+        except (Stop, OSError, http.client.HTTPException):
+            if attempt == 29:
+                raise Stop("Service readiness timed out, inspect privately before resuming")
+            time.sleep(1)
+
+
 def unstage(info, receipt, pin, plan):
     check(receipt.get("phase") == "ready" and receipt["active"], "Complete the original installation first")
     current = receipt["releases"][receipt["active"]]["pin"]
     selected = receipt["releases"].get(pin["version"])
-    check(selected and selected["pin"] == pin and version_key(pin) > version_key(current),
+    check(selected and selected["pin"] == pin and version_key(pin) > version_key(current) and
+          pin["version"] != receipt.get("previous"),
           "Only a staged newer release can be withdrawn")
     activate(info, receipt, current, plan, True)
     withdraw(pin, RELEASES, selected["tree"])
     selected["withdrawn"] = True
     save(receipt)
     return {"status": "unstaged", "pin": pin, "active": receipt["active"], "target": info["target"]}
+
+
+def property_of(name, key):
+    return run("systemctl", "show", "--value", "-p", key, name)
+
+
+def check_idle(role, account, offline):
+    # Service-owned SQLite and JSON data must never be parsed as root.
+    source = Path(__file__).with_name("idle.py").read_text()
+    try:
+        result = run("runuser", "-u", account.pw_name, "--", "/usr/bin/python3", "-ISB", "-c", source,
+                     role, "offline" if offline else "online")
+    except Stop:
+        raise Stop("Check paused execution, disabled AGY, outstanding work and storage compatibility privately")
+    check(result == "idle", "Idle check did not complete")
+
+
+def no_processes(uid):
+    for path in Path("/proc").glob("[0-9]*"):
+        try:
+            fields = (path / "status").read_bytes().splitlines()
+            identities = next(row.split()[1:] for row in fields if row.startswith(b"Uid:"))
+            if uid in map(int, identities):
+                return False
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return True
+
+
+def peer_proof(target, pin):
+    check(not sys.stdin.isatty(), "Supply a fresh private peer receipt on stdin")
+    payload = sys.stdin.buffer.read(16385)
+    check(len(payload) <= 16384, "Unexpected peer receipt size")
+    proof = json.loads(payload)
+    peer = proof["target"]
+    expected = "switch-ready" if target["role"] == "second" else "service-verified"
+    check(proof["status"] == expected and proof["pin"] == pin and
+          type(proof["verifiedAt"]) is int and 0 <= time.time() - proof["verifiedAt"] <= 900 and
+          peer["role"] == ("main" if target["role"] == "second" else "second") and
+          re.fullmatch("[a-f0-9]{64}", peer["host"]) and peer["host"] != target["host"] and
+          peer["self_id"] == target["peer_id"] and
+          peer["peer_id"] == target["self_id"] and peer["own_ip"] == target["peer_ip"] and
+          peer["peer_ip"] == target["own_ip"], "Check the peer receipt, release and switch order")
+    return peer["host"]
+
+
+def replace_unit(path, expected, selected):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        stream.write(selected.encode())
+        stream.flush()
+        os.fchmod(stream.fileno(), 0o644)
+        os.fsync(stream.fileno())
+    try:
+        file_ok(path, mode=0o644)
+        check(path.read_bytes() == expected.encode(), "Service changed during maintenance")
+        os.replace(stream.name, path)
+        flush_directory(path.parent)
+    finally:
+        Path(stream.name).unlink(missing_ok=True)
+
+
+def switch_guard(name):
+    return Path("/run/systemd/system") / (name + ".d") / "openbot-maintenance.conf"
+
+
+def prepare_guard(name):
+    path = switch_guard(name)
+    check(not path.parent.is_symlink(), "Unexpected systemd override directory")
+    path.parent.mkdir(mode=0o755, exist_ok=True)
+    write_once(path, MAINTENANCE)
+
+
+def remove_guard(name):
+    path = switch_guard(name)
+    if path.exists() or path.is_symlink():
+        check(not path.parent.is_symlink(), "Unexpected systemd override directory")
+        file_ok(path, mode=0o644)
+        check(path.read_bytes() == MAINTENANCE.encode(), "Maintenance override changed")
+        path.unlink()
+        run("systemctl", "daemon-reload")
+
+
+def pending_status(info, receipt):
+    pending = receipt.get("pending")
+    if not pending:
+        return None
+    target = info["target"]
+    name = SERVICES[target["role"]]
+    path = UNITS / name
+    file_ok(path, mode=0o644)
+    installed = path.read_bytes()
+    for pin in (pending["source"], pending["destination"]):
+        validate_pin(pin)
+        if installed == unit(target, info["bins"], RELEASES / pin["version"]).encode():
+            state = property_of(name, "ActiveState")
+            healthy = False
+            if state == "active":
+                try:
+                    healthy = readiness(target, pin) == receipt.get("environment")
+                except (Stop, OSError, http.client.HTTPException):
+                    pass
+            return dict(pending, installed=pin["version"], service=state, healthy=healthy)
+    raise Stop("Unexpected service definition during maintenance")
+
+
+def switch(options, info, receipt, pin, plan):
+    action, target = options.action, info["target"]
+    role, version = target["role"], pin["version"]
+    name, account = SERVICES[role], account_for(role)
+    path = UNITS / name
+    active = receipt["releases"][receipt["active"]]["pin"]
+    check(active["version"] == receipt["active"] and not any(plan.values()) and
+          (role != "main" or (info["serve"] == "reuse" and receipt.get("pairing_acknowledged") is True)),
+          "Review service configuration, pairing, Serve or swap")
+    check(account and account.pw_uid != 0 and account.pw_gid != 0 and
+          account.pw_dir == f"/var/lib/openbot-{role}/home" and account.pw_shell == "/usr/sbin/nologin",
+          "Service account identity changed")
+    pending = receipt.get("pending")
+    check((receipt["phase"] == "ready") == (pending is None), "Inconsistent maintenance receipt")
+    if pending:
+        check(pending["source"] == active, "Unexpected previous release")
+    original = unit(target, info["bins"], verified_release(receipt, active))
+    release = verified_release(receipt, pin)
+    selected = unit(target, info["bins"], release)
+    check(version_key(active)[:2] == version_key(pin)[:2], "Only compatible patch releases are supported")
+    file_ok(path, mode=0o644)
+    actual = path.read_bytes().decode()
+    allowed = {original}
+    if pending:
+        other = pending["destination"]
+        validate_pin(other)
+        allowed.add(unit(target, info["bins"], RELEASES / other["version"]))
+        check(pin in (active, other), "Unexpected recovery release")
+    check(actual in allowed and property_of(name, "FragmentPath") == str(path),
+          "Installed service differs from the recorded release")
+    if role == "second":
+        check_protocol(account, release)
+    if action != "check-switch":
+        check(options.confirm_idle and options.confirm_compatible and options.recovery,
+              "Confirm idle hosts, data compatibility and recovery choice")
+        last = receipt.get("change")
+        if not pending and active == pin and last and last["action"] == action and last["destination"] == pin:
+            check(last["source"]["commit"] == options.from_commit, "Unexpected previous commit")
+            activate(info, receipt, pin, plan, True)
+            return {"status": "already-verified", "pin": pin, "target": target}
+        check(options.from_commit == active["commit"], "Confirm the recorded active commit")
+        if action == "abort-switch":
+            check(pending and pin == active, "Recovery requires the original release pin")
+        else:
+            check((action == "upgrade" and version_key(pin) > version_key(active)) or
+                  (action == "rollback" and version == receipt.get("previous") and
+                   version_key(pin) < version_key(active)), "Only the retained previous release can be rolled back")
+            check(not pending or (receipt["phase"] == "switching" and pending["action"] == action and
+                                  pending["destination"] == pin), "Resume the pending change or explicitly abort it")
+        peer = peer_proof(target, pin)
+        if pending or last:
+            check(peer == (pending or last)["peer"], "Peer machine changed during maintenance")
+    state = property_of(name, "ActiveState")
+    enabled = property_of(name, "UnitFileState")
+    retry = pending and (receipt["phase"] == "restoring") == (action == "abort-switch")
+    if state == "inactive":
+        check(enabled == "disabled" and property_of(name, "MainPID") == "0", "Disable the drained service first")
+        for port in ([8799, 8800] if role == "main" else [8798]):
+            check(not run("ss", "-Hlt", "sport", "=", f":{port}"), "Service port still in use")
+        check_idle(role, account, True)
+        check(no_processes(account.pw_uid), "The service account still owns processes")
+        if action == "check-switch":
+            check(pin == active or version_key(pin) > version_key(active) or version == receipt.get("previous"),
+                  "Release unavailable for rollback")
+            return {"status": "switch-ready", "pin": pin, "target": target, "verifiedAt": int(time.time())}
+        if not pending:
+            guard = switch_guard(name)
+            check(not guard.exists() and not guard.is_symlink(), "Unexpected maintenance override")
+            pending = {"source": active, "destination": pin, "peer": peer, "action": action}
+            receipt.update(phase="switching", pending=pending)
+        if action == "abort-switch":
+            receipt["phase"] = "restoring"
+        check(not retry or not pending.get("attempted") or options.confirm_restart,
+              "Review the interrupted start before explicitly confirming restart or recovery")
+        pending.update(recovery=options.recovery, attempted=False, check="unit")
+        save(receipt)
+        prepare_guard(name)
+        if actual != selected:
+            replace_unit(path, actual, selected)
+        run("systemctl", "daemon-reload")
+        check(property_of(name, "DropInPaths") == str(switch_guard(name)) and
+              property_of(name, "Restart") == "no" and property_of(name, "ActiveState") == "inactive",
+              "Check the temporary maintenance override")
+        pending.update(attempted=True, check="readiness")
+        save(receipt)
+        run("systemctl", "start", name)
+    else:
+        check(action != "check-switch" and retry and pending.get("attempted") and state == "active" and
+              actual == selected and enabled in ("disabled", "enabled") and
+              pending["recovery"] == options.recovery, "Drain, stop and disable the service before changing releases")
+    environment = await_readiness(target, pin)
+    check(environment == receipt.get("environment"), "Environment changed during maintenance")
+    check_idle(role, account, False)
+    pending["check"] = "enable"
+    save(receipt)
+    remove_guard(name)
+    check(not property_of(name, "DropInPaths") and property_of(name, "NeedDaemonReload") == "no" and
+          path.read_bytes() == selected.encode(), "Service changed during maintenance")
+    if enabled != "enabled":
+        run("systemctl", "enable", name)
+    check(property_of(name, "UnitFileState") == "enabled" and readiness(target, pin) == environment,
+          "Final readiness check failed")
+    if action != "abort-switch":
+        receipt["previous"] = active["version"]
+    receipt["change"] = {"action": action, "source": active, "destination": pin, "peer": peer,
+                         "recovery": options.recovery, "verifiedAt": int(time.time()), "health": "verified"}
+    receipt.pop("pending")
+    receipt.update(phase="ready", active=version)
+    save(receipt)
+    return {"status": "service-verified", "pin": pin, "target": target, "verifiedAt": receipt["change"]["verifiedAt"]}
 
 
 def provision(options, pin, expected=None):
@@ -395,7 +636,10 @@ def provision(options, pin, expected=None):
     receipt = validate_receipt(existing, info["target"], pin, options.action)
     service_preflight(options.role, receipt)
     if options.action == "inspect":
-        return {"inventory": info, "swap_plan": plan, "active": receipt["active"]}
+        return {"inventory": info, "swap_plan": plan, "active": receipt["active"], "phase": receipt.get("phase"),
+                "pending": pending_status(info, receipt), "change": receipt.get("change")}
+    if options.action in SWITCH:
+        return switch(options, info, receipt, pin, plan)
     if options.action == "unstage":
         return unstage(info, receipt, pin, plan)
     if options.action == "stage":
@@ -408,7 +652,8 @@ def provision(options, pin, expected=None):
         save(receipt)
         return {"status": "staged", "pin": pin, "role": options.role, "target": info["target"]}
     environment = activate(info, receipt, pin, plan, options.action != "activate")
-    result = {"status": "service-verified", "role": options.role, "pin": pin, "target": info["target"]}
+    result = {"status": "service-verified", "role": options.role, "pin": pin, "target": info["target"],
+              "verifiedAt": int(time.time())}
     if options.role == "main":
         result["environmentId"] = environment
     return result
@@ -451,7 +696,7 @@ def installer_lock():
 
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("action", choices=["resolve", "inspect", "stage", "unstage", "activate", "verify"])
+    parser.add_argument("action", choices=["resolve", "inspect", "stage", "unstage", "activate", "verify", *SWITCH])
     parser.add_argument("--role", choices=["main", "second"])
     parser.add_argument("--peer-ip")
     parser.add_argument("--primary-device-id")
@@ -459,6 +704,11 @@ def main():
     parser.add_argument("--version")
     parser.add_argument("--commit")
     parser.add_argument("--manifest")
+    parser.add_argument("--from-commit")
+    parser.add_argument("--confirm-idle", action="store_true")
+    parser.add_argument("--confirm-restart", action="store_true")
+    parser.add_argument("--confirm-compatible", action="store_true")
+    parser.add_argument("--recovery", choices=["retain", "backup-verified"])
     options = parser.parse_args()
     if options.action == "resolve":
         return latest()

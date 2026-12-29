@@ -191,6 +191,44 @@ test("stage both pinned hosts before Second and Main, verify, acknowledge privat
   assert.equal(f.shown.length, 1);
 });
 
+test("refresh a completed pin only after both hosts confirm the same operator change and pass verification", async () => {
+  const next = { version: "0.1.162", commit: "a".repeat(40), manifest: "e".repeat(64) };
+  for (const failure of ["one-host", "source", "destination", "phase", "identity", "health", "environment", null]) {
+    const f = fixture();
+    await f.run();
+    f.actions.length = 0;
+    const send = f.params.transport.send;
+    f.params.transport.send = (host, request, secret) => {
+      const { action, role, target } = request;
+      if (action === "inspect") {
+        const result = send(host, request, secret);
+        if (failure === "one-host" && role === "second") return result;
+        const change = { source: pin, destination: next, action: "upgrade", health: "verified",
+          peer: f.probes[role === "main" ? "second" : "main"].host };
+        if (failure === "source") change.source = { ...pin, commit: next.commit };
+        if (failure === "destination" && role === "second") change.destination = { ...next, manifest: pin.manifest };
+        if (failure === "identity") change.peer = target.host;
+        if (failure === "health") change.health = "unknown";
+        return { ...result, active: next.version, phase: failure === "phase" ? "switching" : "ready", change };
+      }
+      if (action === "probe") return send(host, request, secret);
+      assert.deepEqual(request.pin, next);
+      assert.ok(["verify", "pair"].includes(action));
+      assert.equal(secret, "");
+      f.actions.push(action + "/" + role);
+      return { role, target, pin: next, status: "service-verified", pairing: null,
+        environmentId: failure === "environment" ? environmentId.replace(/^8/, "7") : environmentId };
+    };
+    if (failure) await assert.rejects(f.run());
+    else {
+      await f.run();
+      assert.deepEqual(f.actions.slice(-3), ["verify/second", "verify/main", "pair/main"]);
+    }
+    assert.deepEqual(f.params.journal.read().pin, failure ? pin : next);
+    assert.equal(f.secrets.length, 2);
+  }
+});
+
 test("mismatched hosts, peers, stage receipts and release identifiers never reach activation", async () => {
   for (const failure of ["host", "self_id", "own_ip", "pin", "inspect", "stage", "key"]) {
     const f = fixture(), transport = f.params.transport;
