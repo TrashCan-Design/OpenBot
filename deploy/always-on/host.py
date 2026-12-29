@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import ipaddress
 import json
@@ -96,7 +97,7 @@ def serve_state(config, dns):
     return "reuse"
 
 
-def inventory(role, peer_ip, primary):
+def host_status(role):
     check(os.geteuid() == 0 and platform.system() == "Linux" and platform.machine() == "x86_64" and
           Path("/run/systemd/system").is_dir() and Path("/sys/fs/cgroup/cgroup.controllers").exists(),
           "Requires an x86-64 Linux systemd host with cgroup v2 and installer rights")
@@ -104,8 +105,29 @@ def inventory(role, peer_ip, primary):
     check(system["ID"] == "ubuntu" and system["VERSION_ID"] == "24.04", "Expected Ubuntu 24.04 LTS")
     bins = dependencies(role)
     check(Path("/sys/class/net/tailscale0").exists(), "Expected Tailscale kernel networking")
-    target = identity(json.loads(run("tailscale", "status", "--json")), role, peer_ip, primary)
-    target["host"] = hashlib.sha256(Path("/etc/machine-id").read_bytes()).hexdigest()
+    return bins, json.loads(run(bins["tailscale"], "status", "--json"))
+
+
+def machine():
+    machine_id = Path("/etc/machine-id").read_bytes()
+    check(re.fullmatch(rb"[a-f0-9]{32}\n?", machine_id), "Check host identity")
+    return hashlib.sha256(machine_id).hexdigest()
+
+
+def probe(role):
+    _, status = host_status(role)
+    own = status["Self"]
+    ips = [item for item in own["TailscaleIPs"] if address(item)]
+    check(status.get("BackendState") == "Running" and own.get("Online") is True and
+          not status.get("Health") and len(ips) == 1, "Check Tailscale on this host")
+    return {"host": machine(), "role": role, "self_id": own["ID"], "own_ip": ips[0],
+            "dns": own.get("DNSName", "").rstrip(".").lower()}
+
+
+def inventory(role, peer_ip, primary):
+    bins, status = host_status(role)
+    target = identity(status, role, peer_ip, primary)
+    target["host"] = machine()
     route = serve_state(json.loads(run("tailscale", "serve", "status", "--json")), target["dns"]) if role == "main" else None
     memory = {parts[0][:-1]: int(parts[1]) for row in Path("/proc/meminfo").read_text().splitlines()
               if (parts := row.split())[0] in ("MemTotal:", "MemAvailable:")}
@@ -120,6 +142,17 @@ def inventory(role, peer_ip, primary):
     }
 
 
+def enroll_worker(target, key):
+    if key is None:
+        return target
+    check(target["role"] == "main" and re.fullmatch(r"[A-Za-z0-9_-]{59}", key),
+          "Select the Windows worker public key for Main only")
+    public = base64.urlsafe_b64decode(key + "=")
+    check(public.startswith(bytes.fromhex("302a300506032b6570032100")) and
+          base64.urlsafe_b64encode(public).decode() == key + "=", "Invalid Windows worker public key")
+    return dict(target, worker=key)
+
+
 def unit(target, bins, release):
     role = target["role"]
     user = "openbot-" + role
@@ -128,6 +161,8 @@ def unit(target, bins, release):
     state = root + "/state"
     env = {"HOME": home, "PATH": ENV["PATH"]}
     if role == "main":
+        if target.get("worker"):
+            env["OPENBOT_PRIMARY_WORKER_KEY"] = target["worker"]
         env.update({
             "OPENBOT_ALWAYS_ON": "1", "OPENBOT_PRIMARY_DEVICE_ID": target["primary"],
             "OPENBOT_MAX_CONCURRENT_TURNS": "1", "OPENBOT_ENGINE_MEMORY": "1", "OPENBOT_LIGHTWEIGHT": "1",

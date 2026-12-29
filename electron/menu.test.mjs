@@ -55,6 +55,18 @@ describe("buildApplicationMenu", () => {
     expect(build(platform).flatMap((menu) => menu.submenu ?? []).some((entry) => entry.id === "open-at-login")).toBe(false);
   });
 
+  it("keeps setup and laptop permissions available on Windows even after a move", () => {
+    const serverSetup = { install: vi.fn(), manage: vi.fn() };
+    const home = { origin: environments[0].origin, onBack: vi.fn() };
+    const entries = platform => build(platform, { serverSetup, home }).flatMap(item => item.submenu ?? [])
+      .filter(item => item.id === "setup-servers" || item.id === "laptop-execution");
+    for (const entry of entries("win32")) entry.click();
+    expect(serverSetup.install).toHaveBeenCalledOnce();
+    expect(serverSetup.manage).toHaveBeenCalledOnce();
+    expect(entries("darwin")).toEqual([]);
+    expect(entries("linux")).toEqual([]);
+  });
+
   it("macOS app menu wires an explicit Preferences item to the settings callback", () => {
     const onOpenSettings = vi.fn();
     const template = build("darwin", { onOpenSettings });

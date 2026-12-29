@@ -13,7 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from host import PROXY, SERVICES, inventory, run, serve_state, unit
+from host import PROXY, SERVICES, enroll_worker, inventory, probe, run, serve_state, unit
 from release import Stop, check, latest, stage, tree_hash, validate_pin
 from resources import ROOT, apply_swap, plan_swap
 
@@ -184,9 +184,12 @@ def readiness(target, pin):
         return
     verify_peer(target)
     info = request(http.client.HTTPConnection("127.0.0.1", port, timeout=3), "/.well-known/openmausbot/environment")
-    check(info.get("version") == pin["version"] and info.get("environmentId"), "Unexpected local Main descriptor")
+    check(info.get("version") == pin["version"] and
+          re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", info.get("environmentId", "")),
+          "Unexpected local Main descriptor")
     remote = request(http.client.HTTPSConnection(target["dns"], timeout=5), "/.well-known/openmausbot/environment")
     check(remote.get("environmentId") == info["environmentId"], "Private HTTPS points to a different environment")
+    return info["environmentId"]
 
 
 def request(conn, path, owner=None):
@@ -225,6 +228,24 @@ def handoff():
     run("systemctl", "daemon-reload")
 
 
+def private_pairing(acknowledged=None):
+    if not PAIR.exists() and not PAIR.is_symlink():
+        return None
+    file_ok(PAIR)
+    check(PAIR.stat().st_size <= 1024, "Unexpected pairing data")
+    value = json.loads(PAIR.read_bytes())
+    code, expires = value["code"], value["expiresAt"]
+    check(re.fullmatch(r"[2-9A-HJ-NP-Z]{4}(?:-[2-9A-HJ-NP-Z]{4}){2}", code) and
+          type(expires) is int, "Check the private pairing handoff")
+    if acknowledged is not None:
+        check(secrets.compare_digest(acknowledged, code), "Pairing code changed")
+        PAIR.unlink()
+        return None
+    if expires <= time.time() * 1000:
+        return {"expired": True}
+    return {"code": code, "expiresAt": expires}
+
+
 def activate(info, receipt, pin, plan, verify_only):
     target, role, version = info["target"], info["target"]["role"], pin["version"]
     release = RELEASES / version
@@ -239,8 +260,9 @@ def activate(info, receipt, pin, plan, verify_only):
         check((UNITS / name).read_text() == definition and info["serve"] != "create" and
               not any(plan.values()), "Review changed service configuration, Serve or swap")
         check(run("systemctl", "is-enabled", name) == "enabled", "Service is not enabled")
-        readiness(target, pin)
-        return
+        environment = readiness(target, pin)
+        check(receipt.get("environment") == environment, "Main environment changed")
+        return environment
     receipt["phase"] = receipt.get("phase", "preparing")
     save(receipt)
     account, base = create_account(role)
@@ -268,21 +290,26 @@ def activate(info, receipt, pin, plan, verify_only):
     run("systemctl", "start", name)
     for attempt in range(30):
         try:
-            readiness(target, pin)
+            environment = readiness(target, pin)
             break
         except (Stop, OSError, http.client.HTTPException):
             if attempt == 29:
                 raise Stop("Service readiness timed out, inspect privately before resuming")
             time.sleep(1)
     if role == "main":
+        receipt["environment"] = environment
         handoff()
     run("systemctl", "enable", name)
     receipt["phase"] = "ready"
     save(receipt)
+    return environment
 
 
-def provision(options, pin):
+def provision(options, pin, expected=None):
     info = inventory(options.role, options.peer_ip, options.primary_device_id)
+    info["target"] = enroll_worker(info["target"], getattr(options, "primary_worker_key", None))
+    if expected is not None:
+        check(info["target"] == expected, "Host changed after inspection")
     plan = plan_swap(info["swap"], info["disk_free"])
     if ROOT.exists() or ROOT.is_symlink():
         meta = ROOT.lstat()
@@ -307,9 +334,47 @@ def provision(options, pin):
         fingerprint = stage(pin, options.role, RELEASES)
         receipt["releases"][pin["version"]] = {"pin": pin, "tree": fingerprint}
         save(receipt)
-        return {"status": "staged", "pin": pin, "role": options.role}
-    activate(info, receipt, pin, plan, options.action == "verify")
-    return {"status": "service-verified", "role": options.role, "pin": pin}
+        return {"status": "staged", "pin": pin, "role": options.role, "target": info["target"]}
+    environment = activate(info, receipt, pin, plan, options.action != "activate")
+    result = {"status": "service-verified", "role": options.role, "pin": pin, "target": info["target"]}
+    if options.role == "main":
+        result["environmentId"] = environment
+    return result
+
+
+def desktop(request):
+    action, role = request["action"], request["role"]
+    check(role in SERVICES, "Select a server")
+    if action == "probe":
+        return probe(role)
+    if action == "resolve":
+        return latest()
+    check(action in ("inspect", "stage", "activate", "verify", "pair", "acknowledge"), "Invalid operation")
+    pin, target = request["pin"], request["target"]
+    validate_pin(pin)
+    options = argparse.Namespace(action=action, role=role, peer_ip=target["peer_ip"],
+                                 primary_device_id=target.get("primary"), primary_worker_key=target.get("worker"))
+    if action == "inspect":
+        return provision(options, pin)
+    check(role != "main" or options.primary_worker_key, "Windows worker key required")
+    with installer_lock():
+        receipt = provision(options, pin, target)
+        if action in ("pair", "acknowledge"):
+            check(role == "main" and receipt["environmentId"] == request["environmentId"],
+                  "Unexpected pairing destination")
+            receipt["pairing"] = private_pairing(request["code"] if action == "acknowledge" else None)
+        return receipt
+
+
+def installer_lock():
+    check(os.geteuid() == 0, "Requires installer rights")
+    lock = os.fdopen(os.open("/run/openbotdeploy.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+b")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        raise
+    return lock
 
 
 def main():
@@ -318,6 +383,7 @@ def main():
     parser.add_argument("--role", choices=["main", "second"])
     parser.add_argument("--peer-ip")
     parser.add_argument("--primary-device-id")
+    parser.add_argument("--primary-worker-key")
     parser.add_argument("--version")
     parser.add_argument("--commit")
     parser.add_argument("--manifest")
@@ -329,9 +395,7 @@ def main():
     validate_pin(pin)
     if options.action == "inspect":
         return provision(options, pin)
-    check(os.geteuid() == 0, "Requires installer rights")
-    with os.fdopen(os.open("/run/openbotdeploy.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+b") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with installer_lock():
         return provision(options, pin)
 
 

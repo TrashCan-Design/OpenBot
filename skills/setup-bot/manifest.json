@@ -1,0 +1,9 @@
+{
+  "id": "setup-bot",
+  "name": "Setup Bot",
+  "version": "0.1.0",
+  "description": "Guide the owner through private Windows setup of Main and Second.",
+  "defaultEnabled": true,
+  "triggerTerms": ["/setup-bot", "set up my openbot servers", "set up my always-on openbot"],
+  "requiredCapabilities": []
+}

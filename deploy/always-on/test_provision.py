@@ -7,6 +7,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -149,6 +150,56 @@ class ReleaseTest(unittest.TestCase):
 
 
 class HostTest(unittest.TestCase):
+    def test_probe_exposes_only_the_selected_machine(self):
+        with patch.object(host, "host_status", return_value=({}, STATUS)), patch.object(host, "machine", return_value="a" * 64):
+            self.assertEqual(host.probe("main"), {"role": "main", "host": "a" * 64, "own_ip": "100.64.0.1",
+                                                  "self_id": "main1", "dns": "robot.test.ts.net"})
+            with patch.dict(STATUS, {"Health": ["Needs attention"]}), self.assertRaises(release.Stop):
+                host.probe("main")
+
+    def test_desktop_refuses_host_substitution_before_disk_changes(self):
+        target = dict(TARGET, host="a" * 64)
+        actual = {"target": dict(target, host="b" * 64)}
+        with patch.object(setup, "inventory", return_value=actual), patch.object(setup, "plan_swap") as plan, \
+             patch.object(setup, "stage") as stage, patch.object(setup, "activate") as activate:
+            for action in ("stage", "activate", "verify"):
+                with self.assertRaisesRegex(release.Stop, "changed after inspection"):
+                    setup.provision(SimpleNamespace(role="main", peer_ip="100.64.0.2", primary_device_id="laptop1",
+                                                    action=action), PIN, target)
+            plan.assert_not_called()
+            stage.assert_not_called()
+            activate.assert_not_called()
+
+    def test_desktop_handoff_requires_verified_environment_and_correct_role(self):
+        request = {"action": "pair", "role": "main", "target": dict(TARGET, worker="public"),
+                   "environmentId": "expected", "pin": PIN}
+        with patch.object(setup, "installer_lock", return_value=nullcontext()), \
+             patch.object(setup, "provision", return_value={"environmentId": "changed"}) as provision, \
+             patch.object(setup, "private_pairing", return_value=None) as pairing:
+            for changed in ({}, {"role": "second"}, {"target": TARGET}, {"action": "login"}):
+                with self.assertRaises(release.Stop):
+                    setup.desktop(dict(request, **changed))
+            pairing.assert_not_called()
+            provision.return_value = {"environmentId": "expected"}
+            self.assertEqual(setup.desktop(request), {"environmentId": "expected", "pairing": None})
+            pairing.assert_called_once_with(None)
+
+    def test_pairing_code_is_private_until_acknowledged_and_expires(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(setup, "PAIR", Path(tmp) / "pair.json"), \
+             patch.object(setup, "file_ok") as file_ok, patch.object(setup.time, "time", return_value=1000):
+            value = {"code": "ABCD-EFGH-JKLM", "expiresAt": 1500000}
+            self.assertIsNone(setup.private_pairing())
+            setup.PAIR.write_text(json.dumps(dict(value, credential="not for desktop")))
+            self.assertEqual(setup.private_pairing(), value)
+            file_ok.assert_called_once_with(setup.PAIR)
+            with self.assertRaises(release.Stop):
+                setup.private_pairing("WXYZ-WXYZ-WXYZ")
+            with patch.object(setup.time, "time", return_value=1500):
+                self.assertEqual(setup.private_pairing(), {"expired": True})
+            self.assertTrue(setup.PAIR.exists())
+            self.assertIsNone(setup.private_pairing(value["code"]))
+            self.assertFalse(setup.PAIR.exists())
+
     def test_rejects_ambiguous_or_missing_hosts(self):
         for peer, laptop in [("100.64.0.1", "laptop1"), ("100.64.0.2", "second1"),
                              ("203.0.113.1", "laptop1"), ("100.64.0.2", "laptop1\nBad=true")]:
@@ -165,6 +216,23 @@ class HostTest(unittest.TestCase):
             host.serve_state(dict(config, AllowFunnel={endpoint: True}), name)
         with self.assertRaises(release.Stop):
             host.serve_state(dict(config, Web={}), name)
+
+    def test_worker_key_is_pinned_only_on_main(self):
+        import base64
+        public = bytes.fromhex("302a300506032b6570032100") + bytes(range(32))
+        key = base64.urlsafe_b64encode(public).decode().rstrip("=")
+        enrolled = host.enroll_worker(TARGET, key)
+        unit = host.unit(enrolled, {"node": "/usr/bin/node"}, "/opt/openbotdeploy/0.1.161")
+        self.assertIn("OPENBOT_PRIMARY_WORKER_KEY=" + key, unit)
+        self.assertNotIn("worker", TARGET)
+        for invalid in ("", "a" * 59, key + "\nEnvironment=OTHER=1"):
+            with self.assertRaises(release.Stop):
+                host.enroll_worker(TARGET, invalid)
+        with self.assertRaises(release.Stop):
+            host.enroll_worker(dict(TARGET, role="second"), key)
+        receipt = setup.validate_receipt(None, enrolled, PIN, "stage")
+        with self.assertRaises(release.Stop):
+            setup.validate_receipt(receipt, TARGET, PIN, "verify")
 
     def test_role_units(self):
         main = host.unit(TARGET, {"node": "/usr/bin/node"}, "/opt/openbotdeploy/0.1.161")
@@ -262,7 +330,8 @@ class HostTest(unittest.TestCase):
         for key, value in {"RELEASES": root, "UNITS": root, "PAIR": root / "pairing.json",
                            "ROOT": root, "JOURNAL": root / "receipt.json"}.items():
             self.enterContext(patch.object(setup, key, value))
-        for method in ("apply_swap", "protected_secret", "bootstrap", "handoff", "readiness", "file_ok"):
+        self.enterContext(patch.object(setup, "readiness", return_value="4d0e1276-3e99-4c66-befb-c71eceb47424"))
+        for method in ("apply_swap", "protected_secret", "bootstrap", "handoff", "file_ok"):
             self.enterContext(patch.object(setup, method))
         self.enterContext(patch.object(setup, "create_account", return_value=(object(), root)))
         self.enterContext(patch.object(setup, "write_once", side_effect=lambda path, data: path.write_text(data)))
@@ -281,6 +350,7 @@ class HostTest(unittest.TestCase):
                                    json.dumps(serve) if args[0] == "tailscale" else "enabled"))
         setup.activate(info, receipt, PIN, plan, False)
         self.assertEqual(receipt["phase"], "ready")
+        self.assertEqual(receipt["environment"], setup.readiness.return_value)
         config = (root / "openbot.service").read_text()
         runner.reset_mock()
         setup.activate(info, receipt, PIN, plan, False)
@@ -291,6 +361,9 @@ class HostTest(unittest.TestCase):
         setup.bootstrap.assert_called_once()
         setup.handoff.assert_called_once()
         self.assertEqual(setup.readiness.call_count, 2)
+        setup.readiness.return_value = "0d9090ad-ee96-4cba-a56c-51a4c8155fc2"
+        with self.assertRaises(release.Stop):
+            setup.activate(info, receipt, PIN, plan, True)
 
     def test_journal_is_private_and_resumable(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(setup, "ROOT", Path(tmp)), \
