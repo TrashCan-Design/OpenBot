@@ -3,7 +3,7 @@ import { parseExecutionPolicy } from "../execution/policy.ts";
 import { AgyAssignments, proofSchema, scopeSchema, type AgyScope, type Assignment, type EffectProof } from "./assignments.ts";
 import { AgyClient, type AgyDelivery, type AgyHooks, type AgyOutcome, type AgyTask } from "./client.ts";
 import { committedReply, importReply, sourceMessage, supportedOutput, type ChatStore } from "./delivery.ts";
-import { check, validateIdentity, type Receipt } from "./wire.ts";
+import { check, digest, validateIdentity, type Receipt } from "./wire.ts";
 
 export type { AgyScope, EffectProof } from "./assignments.ts";
 export interface AgyAuthority {
@@ -66,11 +66,14 @@ export class AgyDispatcher {
   }
 
   pending() { return this.jobs.pending(); }
+  get grants() { return this.jobs.grants; }
 
   pendingScope(id: string, ownerId: string) {
     const scope = this.jobs.load(id)?.scope;
     return scope?.ownerId === ownerId ? scope : undefined;
   }
+
+  replyId(id: string, ownerId: string) { return this.jobs.replyId(id, ownerId); }
 
   status(id: string, ownerId: string) {
     const status = this.jobs.status(id, ownerId);
@@ -139,24 +142,27 @@ export class AgyDispatcher {
       task = snapshot(task, scope);
       check(!scope.effect || this.authority.verifyEffect);
       check(this.authorized(scope, "execute") && !signal?.aborted);
-      if (this.flights.has(task.id) || this.jobs.has(task.id, scope)) {
+      const duplicate = this.jobs.has(task.id, scope);
+      if (this.flights.has(task.id) || (duplicate && !this.jobs.resume(task.id, scope))) {
         return Promise.resolve({ status: "failed", code: "duplicate_attempt" });
       }
-      this.jobs.enqueue(task.id, scope);
+      if (!duplicate) this.jobs.enqueue(task.id, scope);
     } catch { return Promise.resolve(denied); }
 
     return this.track(task.id, async controller => {
       const cancellation = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
-      const stop = () => this.jobs.stop(task.id);
+      let reserved = false;
+      const stop = () => {
+        if (reserved || !this.closed || !scope.handoff) this.jobs.stop(task.id);
+      };
       cancellation.addEventListener("abort", stop, { once: true });
       const current = () => {
         try { return !cancellation.aborted && (!task.handoff || task.handoff.current()); } catch { return false; }
       };
       const allowed = () => current() && this.authorized(scope, "execute");
       const canDeliver = () => current() && this.authorized(scope, "deliver");
-      let reserved = false;
       const hooks: AgyHooks = {
-        allowed, canDeliver,
+        allowed, canDeliver, threadId: scope.threadId,
         reserve: async ref => {
           check(allowed());
           this.jobs.reserve(ref, scope);
@@ -170,20 +176,38 @@ export class AgyDispatcher {
       };
       try {
         const outcome = await this.client.run(task, hooks, cancellation);
-        if (!reserved) this.jobs.unclaimed(task.id, outcome);
+        if (!reserved && !(this.closed && scope.handoff)) this.jobs.unclaimed(task.id, outcome);
         return outcome;
       } finally { cancellation.removeEventListener("abort", stop); }
     });
   }
 
-  recover(id: string): Promise<AgyOutcome> {
+  async recoverHandoff(id: string, grant: AgyScope, signal: AbortSignal): Promise<AgyOutcome> {
+    try {
+      const scope = scopeSchema.parse(grant);
+      check(!signal.aborted && !scope.effect && !scope.questionDigest && this.authorized(scope, "deliver"));
+      const receipt = this.jobs.handoffReceipt(id, scope);
+      if (!receipt.pending) {
+        check(receipt.status === "completed" && typeof receipt.messageId === "string" &&
+          committedReply(this.authority.store, scope, { id, digest: receipt.digest }, receipt.messageId));
+        return { status: "completed" };
+      }
+      const job = this.jobs.load(id);
+      check(job && digest(job.scope) === digest(scope));
+      const remaining = job.ref.executionMs - Math.max(0, Date.now() - receipt.started);
+      return await this.recover(id, { signal, deadline: performance.now() + remaining });
+    } catch { return uncertain; }
+  }
+
+  recover(id: string, watch?: { signal: AbortSignal; deadline: number }): Promise<AgyOutcome> {
     if (this.closed) return Promise.resolve(denied);
     const flight = this.flights.get(id);
     if (flight) return flight.result;
     const job = this.jobs.load(id);
     if (!job) return Promise.resolve(denied);
     return this.track(id, async controller => {
-      const allowed = () => !controller.signal.aborted && this.authorized(job.scope, "deliver");
+      const signal = watch ? AbortSignal.any([controller.signal, watch.signal]) : controller.signal;
+      const allowed = () => !signal.aborted && this.authorized(job.scope, "deliver");
       const hooks = {
         allowed,
         deliver: (result: AgyDelivery) => this.deliver(result, () => check(allowed())),
@@ -191,9 +215,17 @@ export class AgyDispatcher {
           r.result_digest === job.resultDigest && r.status === job.resultStatus &&
           committedReply(this.authority.store, job.scope, job.ref, job.messageId),
       };
-      let outcome = await this.client.recover(job.ref, hooks, job.revision);
+      let outcome = await this.client.recover(job.ref, hooks, job.revision, watch && {
+        signal, deadline: job.stopping ? 0 : watch.deadline,
+        observe: r => {
+          if (r.revision > job.revision) {
+            this.jobs.observe(job.ref, r.revision);
+            job.revision = r.revision;
+          }
+        },
+      });
       if (outcome.status === "staged" || ((outcome.status === "running" || outcome.status === "stopping")
-          && (job.stopping || controller.signal.aborted || !this.authorized(job.scope, "execute")))) {
+          && (job.stopping || signal.aborted || !this.authorized(job.scope, "execute")))) {
         if (outcome.revision) this.jobs.observe(job.ref, outcome.revision);
         this.jobs.stop(id);
         outcome = await this.client.cancel(job.ref, outcome.revision);

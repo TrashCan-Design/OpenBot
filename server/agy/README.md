@@ -34,6 +34,21 @@ The response is HTTP 202 with an opaque `id`. Acceptance can mean queued. While 
 
 A repeated submission for the same source message receives HTTP 409. Check the original status. Recovery and cancellation remain available when new AGY jobs are disabled. Restart cancels unstarted local queue entries. A pending remote attempt can require explicit recovery by the initiating session. Verify cleanup and external effects independently before clearing an unresolved execution hold.
 
+## Ask a bot or routine to delegate
+
+On a paired owner device, start a new direct chat message or a bot routine's saved instructions with one of these prefixes. The space after the prefix matters.
+
+| Example | What AGY may read |
+| --- | --- |
+| `@AGY Draft a two-line reply declining the invitation.` | Only the text after the prefix. |
+| `@AGY+files Compare the due dates in these drafts.` | That text and the uploads attached to the message or routine. |
+
+The prefix authorizes a single text answer for this request or occurrence. A compatible bot may call `delegate_agy` with no arguments. The tool also works for a teammate handling that request. Main takes the original owner's text, even if the teammate supplies its own instructions. It excludes previous messages, provider context, local project folders and routine history. Every bot on the assignment path must permit the AGY tools. The prefix gives AGY no permission to send messages, change files or perform other external actions. If you need to review exactly what will be sent before asking, use the saved message menu instead.
+
+Save the marked prompt from a paired owner session with the intended schedule enabled to authorize scheduled runs. **Run now** also needs a paired owner session for that occurrence. For a changed schedule, destination, file set, execution limits or bot, save the marked prompt again. A paused routine needs fresh approval of the marked prompt to resume scheduled delegation. A revoked or expired authorizing session, a replaced upload or a changed source prevents delivery. Imported routines, loopback callers, webhooks, room goals, queued follow-up messages and model-written prefixes do not grant this permission.
+
+The bot finishes its turn before AGY starts. Main waits for confirmed offline placement and shares the original time budget across the handoff. A delegated answer appears in the requesting bot's task. A teammate's answer returns to its caller, and the routine reports the outcome through its usual destination. After a restart, an identical queued handoff can resume if its execution never started. For an already dispatched handoff, Main checks the existing receipt and the saved reply without launching another job. Treat an unresolved result as uncertain and inspect that attempt before starting other work.
+
 ## Trusted callers
 
 Use `AgyDispatcher.run(task, scope, signal)` after the parent CLI and tools have yielded or stopped. Bind a stable job ID, generation, originating user message, owner, bot, thread and authorization reference to each grant. The dispatcher acquires a shared execution permit. Supply remaining active time in `remainingMs` when handing off an existing job. A routine must include its original run ID, queue timestamp and applicable limits.

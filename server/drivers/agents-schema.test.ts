@@ -8,11 +8,11 @@ import { advertisedSchema, ENFORCED_KEYWORDS, outOfBounds } from "./agents-schem
 
 const record = (value: unknown): value is Json => value !== null && typeof value === "object" && !Array.isArray(value);
 
-/** Every switch on: each tool the catalog can list, in the form tools/list sends it. */
-const LISTED = availableTools(catalogProfileFromEnv({
-  OMB_BOT_ID: WATCHER_OPTIONS_CARD_BOT_ID, OMB_CHIEF_OF_STAFF: "1", OMB_SKILL_AUTHORING_ENABLED: "1", OMB_SHARED_COMPUTERS_ENABLED: "1",
+const enabled = catalogProfileFromEnv({
+  OPENBOT_AGY_DELEGATION: "1", OMB_BOT_ID: WATCHER_OPTIONS_CARD_BOT_ID, OMB_CHIEF_OF_STAFF: "1", OMB_SKILL_AUTHORING_ENABLED: "1", OMB_SHARED_COMPUTERS_ENABLED: "1",
   OMB_VOICE_NOTES: "1", OMB_X_RESEARCH: "1", OMB_RESEARCH: "1", OMB_ESCALATIONS: "1", OMB_TEAM_PEOPLE: "1", OMB_MAUSBOT: "1",
-}));
+});
+const LISTED = [...availableTools(enabled), ...availableTools({ ...enabled, team: false }).filter(t => t.name === "delegate_agy")];
 
 /** Each keyword the advertised node lacks, with where it sat in the full one. */
 function omitted(full: unknown, listed: unknown, path: string, out: Array<{ path: string; keyword: string; value: unknown }>) {
@@ -84,6 +84,14 @@ function recordingContext(): { context: ToolCallContext; calls: string[] } {
 }
 
 describe("the advertised agents tool schemas", () => {
+  it("takes no AGY arguments, even when the model bypasses schema validation", async () => {
+    const { context, calls } = recordingContext();
+    expect(LISTED.find(t => t.name === "delegate_agy")?.inputSchema).toEqual({ type: "object", properties: {}, additionalProperties: false });
+    expect(await callTool("delegate_agy", { instructions: "Use my own text" }, context)).toMatchObject({ isError: true });
+    expect(await callTool("delegate_agy", {}, { ...context, externalRuntime: true })).toMatchObject({ isError: true });
+    expect(calls).toEqual([]);
+  });
+
   it("leave out only bounds every call is held to", () => {
     const left = LISTED.flatMap((tool) => omitted(fullInputSchema(tool.name), tool.inputSchema, tool.name, []));
     expect(left.length).toBeGreaterThan(0);

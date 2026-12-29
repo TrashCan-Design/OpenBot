@@ -25,7 +25,7 @@ import {
 import {
   dispatchRefusal, engineFacts, loadOwnerNotices, recoverRun, requeueOnce, roomGoalAwaitsPerson, weekRuns, type RoutineAlert, type RoutineFailureFacts, type RoutineOwnerNotice,
 } from "./routine-recovery.ts";
-import { accountExecutionWait, activeMs, askOf, settleAsk, waitingFor, type RoutineRunAsk } from "./routine-waits.ts";
+import { accountDelegationWait, accountExecutionWait, activeMs, askOf, settleAsk, waitingFor, type RoutineRunAsk } from "./routine-waits.ts";
 import { failsLikeLastOutcome, outcomesNewestFirst } from "./routine-outcomes.ts";
 import { retainEventReceipt, loadEventReceipts, MAX_EVENT_RECEIPTS, type EventRunReceipt } from "./routine-event-receipts.ts";
 import { cloneRoutine, cloneRun } from "./routine-clone.ts";
@@ -45,7 +45,6 @@ export type { RoutineIntervalSchedule, RoutineIntervalScheduleInput, RoutineSche
 export type RoutineRunOn = "maus" | "cloud";
 export type RoutineTarget = "bot" | "room-goal";
 export type RoutineGoalStatus = Exclude<GroupGoalRunStatus, "working">;
-
 
 export interface Routine {
   id: string;
@@ -115,7 +114,7 @@ export interface RoutineRun {
   /** When its current wait began; read only while the run is waiting. */
   waitingSince?: number;
   asked?: RoutineRunAsk;
-  /** Time spent waiting on the person's answers, which the run limit does not count. */
+  /** Time excluded from the run limit while queued, handed off or waiting for a person. */
   waitedMs?: number;
   triggerSource?: RoutineRunTrigger;
   /** "app": a connected-app event started it; "wait": a wait's follow-up did (its triggerSource stays "webhook", an outside event). */
@@ -152,15 +151,7 @@ export interface RoutineRequestReceipt {
   appliedAt: number;
 }
 
-export interface RoutineRequestCommit {
-  requestId: string;
-  messageId: string;
-  botId: string;
-  threadId: string;
-  action: RoutineRequestOperation["action"];
-  fingerprintVersion: 1;
-  fingerprint: string;
-}
+export type RoutineRequestCommit = Omit<RoutineRequestReceipt, "resultId" | "appliedAt">;
 
 type RoutineRequestCommitFor<Action extends RoutineRequestOperation["action"]> =
   Omit<RoutineRequestCommit, "action"> & { action: Action };
@@ -274,6 +265,7 @@ export interface RoutineManagerOptions {
   limitBackup?: (botId: string, scope?: "engine" | "model" | "credits" | "signed-out") => boolean;
   /** Work this thread handed to another bot is still open, so its wait is not only on the person. */
   handedOffWorkLive?: (threadId: string) => boolean;
+  sharedExecutionBudget?: boolean;
   launchId?: string;
   /** A Cloud home woken from a sleep it was stopped for (server/cloud-power.ts): not a startup, so no "run on startup". */
   skipStartupRuns?: boolean;
@@ -362,7 +354,7 @@ export class RoutineManager {
       }
       settleAsk(run, undefined, this.now());
       if (run.threadId && run.target === "bot" && this.options.hasPendingDelegations?.(run.threadId) === true) {
-        this.wait(run, "Waiting for delegated work to finish");
+        this.waitForDelegation(run, run.threadId);
         continue;
       }
       if (this.options.routineDispatched?.(run.id) || !requeueOnce(run, "restarted", ROUTINE_RESTARTED, this.now())) {
@@ -1251,6 +1243,7 @@ export class RoutineManager {
     if (run.target === "room-goal" && (event.type === "turn.completed" ||
         (event.type === "item.completed" && event.itemType === "assistant_text"))) return null;
     if (event.type === "turn.started") {
+      accountDelegationWait(run, false, this.now());
       run.status = "running";
       run.attention = undefined;
     } else if (event.type === "request.opened") {
@@ -1278,7 +1271,7 @@ export class RoutineManager {
         return cloneRun(run);
       }
       this.failureFacts.delete(run.id);
-      if (this.options.hasPendingDelegations?.(event.threadId) === true) this.wait(run, "Waiting for delegated work to finish");
+      if (this.options.hasPendingDelegations?.(event.threadId) === true) this.waitForDelegation(run, event.threadId);
       else {
         Object.assign(run, { status: "completed", attention: undefined, finishedAt: this.now() } satisfies Partial<RoutineRun>);
         this.ownerNotices = this.ownerNotices.filter((notice) => notice.botId !== run.botId);
@@ -1318,12 +1311,18 @@ export class RoutineManager {
     queueMicrotask(() => this.tickInBackground());
   }
 
+  finishAgy(threadId: string, runId: string, status: string, detail: string) {
+    const run = this.runs.find(r => r.id === runId && r.target === "bot" && r.threadId === threadId && r.status === "waiting" && !r.asked);
+    if (!run || !["completed", "cancelled", "failed"].includes(status)) return;
+    accountDelegationWait(run, false, this.now());
+    if (status === "failed") this.failRun(run, detail || "AGY did not finish");
+    else this.finishReport(run, status === "cancelled", redactSecretsInText(detail).trim());
+    queueMicrotask(() => this.tickInBackground());
+    return cloneRun(run);
+  }
+
   finishGoalRun(runId: string, status: GroupGoalRunStatus, detail: string): RoutineRun | null {
-    const run = this.runs.find(
-      (candidate) => candidate.id === runId &&
-        candidate.target === "room-goal" &&
-        ["running", "waiting"].includes(candidate.status),
-    );
+    const run = this.runs.find(r => r.id === runId && r.target === "room-goal" && ["running", "waiting"].includes(r.status));
     if (!run || status === "working") return null;
     const safeDetail = redactSecretsInText(detail).trim();
     run.goalStatus = status;
@@ -1338,17 +1337,24 @@ export class RoutineManager {
       run.error = undefined;
       this.save();
       this.emitRun(run);
-    } else {
-      run.status = status === "stopped" ? "cancelled" : "completed";
-      run.attention = undefined;
-      run.finishedAt = this.now();
-      run.error = undefined;
-      if (status !== "stopped") run.output = safeDetail.slice(0, 2_000) || undefined;
-      this.save();
-      this.emitRun(run);
-    }
+    } else this.finishReport(run, status === "stopped", safeDetail);
     queueMicrotask(() => this.tickInBackground());
     return cloneRun(run);
+  }
+
+  private finishReport(run: RoutineRun, stopped: boolean, detail: string) {
+    run.status = stopped ? "cancelled" : "completed";
+    run.attention = undefined;
+    run.finishedAt = this.now();
+    run.error = undefined;
+    if (!stopped) run.output = detail.slice(0, 2_000) || undefined;
+    this.save();
+    this.emitRun(run);
+  }
+
+  private waitForDelegation(run: RoutineRun, threadId: string) {
+    this.wait(run, "Waiting for delegated work to finish");
+    if (this.options.sharedExecutionBudget && this.options.handedOffWorkLive?.(threadId)) accountDelegationWait(run, true, this.now());
   }
 
   /** Timed from when it began, so a later occurrence can tell a wait that went unanswered. */
@@ -1492,14 +1498,8 @@ export class RoutineManager {
   private matchingRoutineRequestReceipt(request: RoutineRequestCommit): RoutineRequestReceipt | null {
     const receipt = this.routineRequestReceipts.find((candidate) => candidate.requestId === request.requestId);
     if (!receipt) return null;
-    if (
-      receipt.action !== request.action ||
-      receipt.messageId !== request.messageId ||
-      receipt.botId !== request.botId ||
-      receipt.threadId !== request.threadId ||
-      receipt.fingerprintVersion !== request.fingerprintVersion ||
-      receipt.fingerprint !== request.fingerprint
-    ) {
+    if (routineRequestOwnerKey(receipt) !== routineRequestOwnerKey(request) || receipt.action !== request.action ||
+        receipt.fingerprintVersion !== request.fingerprintVersion || receipt.fingerprint !== request.fingerprint) {
       throw new Error("Routine request receipt does not match this confirmation card");
     }
     return receipt;

@@ -17,19 +17,22 @@ export type ChatStore = Pick<Store, "bot" | "taskByThread" | "groupByThread" | "
 type Output = AgyDelivery["outputs"][number];
 type Attachment = NonNullable<Message["attachments"]>[number];
 
-export function sourceMessage(store: ChatStore, scope: AgyScope) {
+export function sourceMessage(store: ChatStore, scope: Pick<AgyScope, "botId" | "threadId" | "requestId" | "routineRunId" | "handoff">) {
   const { botId, threadId, requestId } = scope;
   const bot = store.bot(botId);
   if (!bot || bot.hidden) return;
+  const source = store.activePath(threadId).find(msg => msg.id === requestId);
+  if (!source || source.kind !== "text" || source.requestCancelled) return;
+  const assigned = source.role === "bot" && scope.handoff && scope.handoff.assignmentId !== scope.handoff.rootId &&
+    source.roomRequest?.id === scope.handoff.assignmentId && source.roomRequest.phase === "request";
+  if (source.role !== "user" && !assigned) return;
   const room = store.groupByThread(threadId);
   if (room) {
     if (!room.memberIds.includes(botId) || room.tasks?.some(task => task.threadId === threadId && task.closedAt !== undefined)) return;
   } else {
     const task = store.taskByThread(botId, threadId);
-    if (!task || task.archivedAt !== undefined || task.closedBy || task.routineRunId !== scope.routineRunId) return;
+    if (!task || task.archivedAt !== undefined || task.closedBy || task.routineRunId !== (assigned ? undefined : scope.routineRunId)) return;
   }
-  const source = store.activePath(threadId).find(msg => msg.id === requestId);
-  if (source?.role !== "user" || source.kind !== "text" || source.requestCancelled) return;
   return source;
 }
 
@@ -87,7 +90,7 @@ async function verifyAttachment(attachment: Attachment, output: Output, guard: (
   }));
 }
 
-function replyKey({ threadId, requestId }: AgyScope, ref: AgyRef) {
+function replyKey({ threadId, requestId }: AgyScope, ref: Pick<AgyRef, "id" | "digest">) {
   return { kind: "agy.reply", key: threadId + ":" + digest([ref.id, ref.digest, requestId]) };
 }
 
@@ -97,7 +100,7 @@ function matchesReply(store: ChatStore, scope: AgyScope, saved: Message) {
     saved.text === message.text && digest(saved.attachments ?? []) === digest(message.attachments ?? []);
 }
 
-export function committedReply(store: ChatStore, scope: AgyScope, ref: AgyRef, id: string) {
+export function committedReply(store: ChatStore, scope: AgyScope, ref: Pick<AgyRef, "id" | "digest">, id: string) {
   const { kind, key } = replyKey(scope, ref);
   const saved = commandReceipt<Message>(kind, key)?.result;
   return saved?.id === id && matchesReply(store, scope, saved);
@@ -134,6 +137,9 @@ export async function importReply(store: ChatStore, scope: AgyScope, result: Agy
     check(text.trim() || attachments.length);
     id = store.appendMessage(threadId, {
       role: "bot", kind: "text", replyToId: requestId, text, ...(from ? { from } : {}),
+      ...(scope.handoff ? { turnId: "agy-" + result.ref.id, turnTerminal: true, turnCompletedAt: Date.now(),
+        turnSucceeded: !absent && !result.partial,
+        ...(scope.handoff.assignmentId === scope.handoff.rootId ? { requestMessageId: requestId } : {}) } : {}),
       ...(attachments.length ? { attachments } : {}),
     }, { kind, key }).id;
   }

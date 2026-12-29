@@ -40,7 +40,7 @@ async function* contents(path: string, guard: () => void) {
   }
 }
 
-export function messageMaterial(message: Message) {
+export function messageMaterial(message: Pick<Message, "text" | "attachments">) {
   const raw = message.text ?? "";
   check(Buffer.byteLength(raw) <= 256 * 1024);
   const cited = splitTranscriptCitations(raw);
@@ -73,7 +73,7 @@ export function messageMaterial(message: Message) {
   return { text, files };
 }
 
-export function messagePreview(message: Message, material: ReturnType<typeof messageMaterial>) {
+export function messagePreview(message: Pick<Message, "id">, material: ReturnType<typeof messageMaterial>) {
   const snapshots = material.files.map(({ path }) => {
     const info = storedAttachment(ATTACHMENTS_DIR, path, FILE_MAX_BYTES);
     return info ? [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].map(String) : null;

@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import type { AgyDelivery, AgyOutcome } from "./client.ts";
+import { AgyGrants } from "./grants.ts";
 import { check, digest, validateRef, type AgyRef } from "./wire.ts";
 
 const key = z.string().trim().min(1).max(256).regex(/^[^\p{Cc}\p{Cs}]+$/u);
@@ -34,6 +35,7 @@ export interface Assignment {
 
 export class AgyAssignments {
   private readonly db: DatabaseSync;
+  readonly grants: AgyGrants;
   constructor(dataDir: string) {
     const db = this.db = new DatabaseSync(join(dataDir, "runtime.db"));
     db.exec(`
@@ -48,16 +50,34 @@ export class AgyAssignments {
       );
       CREATE INDEX IF NOT EXISTS agy_pending ON agy_assignments(updated_at) WHERE ref IS NOT NULL;
     `);
+    this.grants = new AgyGrants(db);
     if (!db.prepare("SELECT 1 FROM pragma_table_info('agy_assignments') WHERE name='result_status'").get()) {
       db.exec(`ALTER TABLE agy_assignments ADD COLUMN result_status TEXT;
         UPDATE agy_assignments SET result_status=status WHERE result_digest IS NOT NULL AND status IN ('completed','partial')`);
     }
+    db.prepare(`UPDATE agy_assignments SET status='interrupted',updated_at=?
+      WHERE status='queued' AND stopping=0 AND launched=0 AND ref IS NULL AND input_digest IS NULL
+      AND json_valid(scope) AND json_type(scope,'$.handoff')='object'
+      AND EXISTS (SELECT 1 FROM execution_steps s WHERE s.id=agy_assignments.id AND s.kind='agy'
+        AND s.state='cancelled' AND s.started IS NULL)`).run(Date.now());
     db.prepare("UPDATE agy_assignments SET status='cancelled',scope=NULL,ref=NULL,updated_at=? WHERE status='queued' AND launched=0")
       .run(Date.now());
   }
 
   has(id: string, scope: AgyScope) {
     return !!this.db.prepare("SELECT 1 FROM agy_assignments WHERE id=? OR origin=?").get(id, origin(scope));
+  }
+
+  resume(id: string, scope: AgyScope) {
+    const prior = this.db.prepare("SELECT scope FROM agy_assignments WHERE id=? AND origin=? AND status='interrupted'").get(id, origin(scope));
+    if (!prior || !scope.handoff) return false;
+    const saved = scopeSchema.parse(JSON.parse(String(prior.scope)));
+    if (!saved.handoff || saved.handoff.attempt >= scope.handoff.attempt) return false;
+    const expected = { ...saved, generation: scope.generation, handoff: { ...saved.handoff, attempt: scope.handoff.attempt } };
+    if (digest(expected) !== digest(scope)) return false;
+    return this.db.prepare(`UPDATE agy_assignments SET scope=?,status='queued',updated_at=?
+      WHERE id=? AND status='interrupted' AND stopping=0 AND launched=0 AND ref IS NULL AND input_digest IS NULL`)
+      .run(JSON.stringify(scope), Date.now(), id).changes === 1;
   }
 
   enqueue(id: string, scope: AgyScope) {
@@ -92,6 +112,24 @@ export class AgyAssignments {
   released() {
     return this.db.prepare(`SELECT a.id, a.status FROM agy_assignments a JOIN execution_steps e ON e.id=a.id
       WHERE e.kind='agy' AND e.state='uncertain' AND a.status IN ('completed','partial','failed','expired','cancelled')`).all();
+  }
+
+  replyId(id: string, ownerId: string) {
+    const row = this.db.prepare("SELECT message_id FROM agy_assignments WHERE id=? AND owner_hash=? AND status='completed'")
+      .get(id, digest(ownerId));
+    return typeof row?.message_id === "string" ? row.message_id : undefined;
+  }
+
+  handoffReceipt(id: string, scope: AgyScope) {
+    const handoff = scope.handoff;
+    check(handoff && scope.generation === handoff.attempt);
+    const row = this.db.prepare(`SELECT a.status, a.message_id, a.input_digest, a.ref IS NOT NULL AS pending, s.started
+      FROM agy_assignments a JOIN execution_handoffs h ON h.step=a.id JOIN execution_steps s ON s.id=a.id
+      WHERE a.id=? AND a.origin=? AND a.owner_hash=? AND h.root_id=? AND h.assignment_id=? AND h.attempt=?
+        AND s.kind='agy' AND s.started IS NOT NULL AND s.state IN ('uncertain','completed')`)
+      .get(id, origin(scope), digest(scope.ownerId), handoff.rootId, handoff.assignmentId, handoff.attempt);
+    check(row && typeof row.input_digest === "string" && typeof row.started === "number");
+    return { status: row.status, messageId: row.message_id, digest: row.input_digest, pending: !!row.pending, started: row.started };
   }
 
   status(id: string, ownerId: string) {

@@ -333,6 +333,66 @@ function routineStep() {
   };
 }
 
+it("resumes only the identical unclaimed delegation on the next coordinator attempt", async () => {
+  const { actions } = wire();
+  primary = "online";
+  const step = routineStep();
+  const queued = dispatcher.run(step.task, step.grant);
+  expect(queue.state(task.id)).toBe("queued");
+  await restart();
+  expect((await queued).status).toBe("cancelled");
+  expect(queue.state(task.id)).toBe("cancelled");
+  expect((await dispatcher.run(step.task, step.grant)).code).toBe("duplicate_attempt");
+  const retry = { ...step.task, generation: 2, handoff: { ...step.task.handoff, attempt: 2 } };
+  const grant = { ...step.grant, generation: 2, handoff: { ...step.grant.handoff, attempt: 2 } };
+  for (const patch of [{ ownerId: "someone else" }, { grantId: "different" }]) {
+    expect((await dispatcher.run(retry, { ...grant, ...patch })).code).toBe("duplicate_attempt");
+  }
+  primary = "offline";
+  expect((await dispatcher.run(retry, grant)).status).toBe("completed");
+  expect(actions).toEqual(["create", "launch", "ack"]);
+  expect(admission.handoffDispatched("child", 2)).toBe(true);
+  await restart();
+  expect((await dispatcher.run(retry, grant)).code).toBe("duplicate_attempt");
+});
+
+it("recovers the exact dispatched handoff through its receipt without a second launch or reply", async () => {
+  const { actions, state } = wire();
+  const step = routineStep();
+  const signal = new AbortController().signal;
+  state.status = "running";
+  state.revision = 3;
+  state.queried = () => { throw new Error("disconnected"); };
+  expect((await dispatcher.run(step.task, step.grant)).status).toBe("uncertain");
+  await restart();
+  expect(admission.status().uncertain).toEqual([task.id]);
+  const before = actions.length;
+  for (const change of [
+    { ownerId: "other" }, { grantId: "other" }, { generation: 2, handoff: { ...step.grant.handoff, attempt: 2 } },
+    { handoff: { ...step.grant.handoff, rootId: "other" } },
+  ]) {
+    expect((await dispatcher.recoverHandoff(task.id, { ...step.grant, ...change }, signal)).status).toBe("uncertain");
+  }
+  expect(actions).toHaveLength(before);
+  let polls = 0;
+  state.queried = () => {
+    if (++polls === 2) {
+      state.status = "completed";
+      state.revision = 4;
+    }
+  };
+  expect(await dispatcher.recoverHandoff(task.id, step.grant, signal)).toMatchObject({ status: "completed", acknowledged: true });
+  expect(admission.status().uncertain).toEqual([]);
+  expect(actions.slice(before)).toEqual(["query", "query", "ack"]);
+  await restart();
+  expect((await dispatcher.recoverHandoff(task.id, step.grant, signal)).status).toBe("completed");
+  expect(actions.slice(before)).toEqual(["query", "query", "ack"]);
+  expect(actions.filter(op => op === "launch")).toHaveLength(1);
+  expect(store.messagesFor(scope.threadId)).toHaveLength(2);
+  store.patchMessage(scope.threadId, dispatcher.replyId(task.id, scope.ownerId)!, { text: "Another answer" });
+  expect((await dispatcher.recoverHandoff(task.id, step.grant, signal)).status).toBe("uncertain");
+});
+
 it("uses the original routine budget and attempt after a parent released its process", async () => {
   const { state, actions } = wire();
   const step = routineStep();

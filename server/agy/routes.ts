@@ -4,10 +4,12 @@ import { allowsTool, narrowsNativeTools } from "../../shared/tool-scope.ts";
 import { ATTACHMENTS_DIR } from "../attachments.ts";
 import type { ExecutionAdmission } from "../execution/admission.ts";
 import type { RequestAuth } from "../request-auth.ts";
+import type { Routine, RoutineRun } from "../routines.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { PASS, type RouteHandler } from "../routes/table.ts";
 import type { Message } from "../store.ts";
 import { sourceMessage, type ChatStore } from "./delivery.ts";
+import { createAgyDelegation, delegationAllowed, type DelegationHost } from "./delegation.ts";
 import { AgyDispatcher, type AgyScope } from "./dispatcher.ts";
 import { messageMaterial, messagePreview, messageTask, textInput } from "./inputs.ts";
 import { check, digest, type AgyTask } from "./wire.ts";
@@ -16,6 +18,7 @@ type Session = Extract<RequestAuth, { kind: "session" }>;
 interface RouteDeps {
   dataDir: string;
   admission: ExecutionAdmission;
+  delegation?: DelegationHost;
   store: ChatStore;
   owner(auth: RequestAuth): boolean;
   actorKey(auth: Session): string;
@@ -63,8 +66,9 @@ export function createAgyRoutes(deps: RouteDeps) {
     if (grantId !== grant(source, grantId.startsWith("files_"), scope.questionDigest)) return false;
     return phase === "deliver" || !deps.blocked(botId, threadId);
   };
-  const dispatcher = new AgyDispatcher(deps.dataDir, admission, {
+  const dispatcher: AgyDispatcher = new AgyDispatcher(deps.dataDir, admission, {
     store, authorized: (scope, phase) => {
+      if (scope.handoff) return delegationAllowed({ ...deps, grants: dispatcher.grants }, scope);
       const auth = actors.get(scope.grantId);
       return !!auth && allowed(auth, scope, phase);
     },
@@ -141,5 +145,11 @@ export function createAgyRoutes(deps: RouteDeps) {
     return json(res, 202, { id });
   };
 
-  return { route, close: () => dispatcher.close() };
+  const ownerSession = (auth: RequestAuth) => current(auth) ? auth.session.id : undefined;
+  return {
+    route, ownerSession, ...createAgyDelegation({ ...deps, grants: dispatcher.grants }, dispatcher),
+    recordRoutine: (auth: RequestAuth, routine: Routine, body: unknown) => dispatcher.grants.recordRoutine(ownerSession(auth), routine, body),
+    recordManual: (auth: RequestAuth, run: RoutineRun) => dispatcher.grants.recordManual(ownerSession(auth), run),
+    close: () => dispatcher.close(),
+  };
 }

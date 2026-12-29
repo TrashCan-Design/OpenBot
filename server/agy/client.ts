@@ -15,6 +15,7 @@ export interface AgyDelivery {
   outputs: Array<Part & { open(): AsyncIterable<Uint8Array> }>;
 }
 export interface AgyHooks {
+  threadId?: string;
   /** Revalidate the owner, bot, generation, authorized action, grants and source revisions. */
   allowed(): boolean;
   /** Durably link the exact attempt to its parent and destination before the first upload. */
@@ -109,9 +110,12 @@ export class AgyClient {
   /** Recover only the original receipt and its verified outputs, including after AGY is turned off. */
   async recover(ref: AgyRef, hooks: Pick<AgyHooks, "allowed" | "canDeliver" | "deliver"> & {
     delivered?(receipt: Receipt): boolean;
-  }, revision = 1): Promise<AgyOutcome> {
+  }, revision = 1, watch?: { signal: AbortSignal; deadline: number; observe(r: Receipt): void }): Promise<AgyOutcome> {
     try {
       const r = await this.query(ref, revision);
+      if (watch && (r.status === "running" || r.status === "stopping")) {
+        return await this.watch(ref, r, hooks, watch.deadline, watch.observe, watch.signal);
+      }
       if (!r.result && r.result_digest && (r.status === "completed" || r.status === "partial") && hooks.delivered) {
         if (!hooks.delivered(r)) return uncertain;
         return r.acknowledged ? summary(r) : { ...summary(r), contentExpired: true };
@@ -120,7 +124,8 @@ export class AgyClient {
     } catch { return uncertain; }
   }
 
-  private async watch(ref: AgyRef, initial: Receipt, hooks: AgyHooks, deadline: number, observe: (r: Receipt) => void, signal?: AbortSignal): Promise<AgyOutcome> {
+  private async watch(ref: AgyRef, initial: Receipt, hooks: Pick<AgyHooks, "allowed" | "canDeliver" | "deliver">,
+    deadline: number, observe: (r: Receipt) => void, signal?: AbortSignal): Promise<AgyOutcome> {
     let r = initial;
     let interval = 200;
     let stopping = 0;
@@ -148,7 +153,8 @@ export class AgyClient {
     try {
       validateIdentity(task);
       check(hooks.allowed());
-      permit = await this.admission.acquire({ id: task.id, kind: "agy", signal, routine: task.routine, handoff: task.handoff });
+      permit = await this.admission.acquire({ id: task.id, kind: "agy", signal, routine: task.routine, handoff: task.handoff,
+        ...(task.handoff && hooks.threadId ? { threadId: hooks.threadId } : {}) });
     } catch {
       return signal?.aborted ? { status: "cancelled" } : { status: "failed", code: "admission_denied" };
     }
