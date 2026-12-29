@@ -301,6 +301,7 @@ export interface TurnRunner {
   /** Run one turn of the assignee. Resolves when the engine settles. The
    * signal aborts the turn (a cancel or a stop). */
   run(a: Assignment, input: RunInput, signal: AbortSignal): Promise<RunResult>;
+  recoverAgy?(a: Assignment, signal: AbortSignal): Promise<RunResult>;
   /** The assignment is parked on the person; show what it needs. `restored`
    * is the restart's re-park: show it again only if it never got shown. */
   park(a: Assignment, question: string, restored?: boolean): void;

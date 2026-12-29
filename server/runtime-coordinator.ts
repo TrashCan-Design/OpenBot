@@ -177,9 +177,9 @@ export class RuntimeCoordinator implements Coordinator {
     return this.runtime.delegateAgy(id, threadId, request);
   }
 
-  pendingAgy(threadId: string): boolean {
+  pendingSerialWork(threadId: string): boolean {
     this.ready();
-    return this.runtime.pendingAgy(threadId);
+    return this.runtime.pendingSerialWork(threadId);
   }
 
   handoff(id: string, threadId: string): HandoffClaim | undefined {
@@ -522,6 +522,7 @@ export class RuntimeCoordinator implements Coordinator {
 
   private runner(): TurnRunner {
     const host = this.host;
+    const recover = host.recoverAgy?.bind(host);
     return {
       validate: (a, parent) => host.validate(view(a, parent), parent && this.project(parent)),
       canStart: a => {
@@ -530,6 +531,14 @@ export class RuntimeCoordinator implements Coordinator {
         return !first || first.rootId !== a.rootId || isTerminal(first);
       },
       run: (a, input, signal) => this.run(a, input, signal),
+      recoverAgy: recover && (async (a, signal) => {
+        const node = this.project(a);
+        if (!node.agy) throw new Error("Missing AGY receipt identity");
+        const result = await recover({ ...node, agy: { ...node.agy, recover: true } }, signal);
+        return result.ok && !signal.aborted && !result.cards && !result.cap
+          ? { kind: "completed", text: result.text }
+          : { kind: "failed", outcome: "interrupted", text: result.text };
+      }),
       park: (a, question, restored) => host.park(this.project(a), question, restored),
       report: (a, parent) => host.report(view(a, parent), parent && this.project(parent)),
       changed: rows => {

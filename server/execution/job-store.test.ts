@@ -58,6 +58,53 @@ it("keeps first launch time over a parked approval and records uncertainty witho
   store.close();
 });
 
+it.each(["interrupted", "uncertain"])("charges a recovered AGY answer from dispatch to its single verified reconciliation after %s", end => {
+  const path = database();
+  const store = new ExecutionStore(path);
+  const policy = { ...DEFAULT_EXECUTION_POLICY, agyEnabled: true };
+  store.queue("job", "agy", 100, 1_000, { id: "run", policy }, {
+    rootId: "root", assignmentId: "child", attempt: 2, readyAt: 100, policy, runId: "run", current: () => true,
+  });
+  expect(store.claim("job", 400)).toBe(true);
+  if (end === "uncertain") store.finish("job", "uncertain", 900);
+  store.close();
+  const next = new ExecutionStore(path);
+  next.recover(5_000);
+  expect(next.reconcile("job", 8_000, "completed")).toBe(true);
+  expect(next.activeMs("root")).toBe(7_600);
+  expect(next.reconcile("job", 10_000, "completed")).toBe(false);
+  expect(next.activeMs("retry", "run")).toBe(7_600);
+  next.close();
+});
+
+it.each(["cancelled", "expired", "parked restart", "queued restart", "completed"] as const)(
+  "retains the active time spent before parking when the step ends with %s", outcome => {
+    const path = database();
+    let store = new ExecutionStore(path);
+    const policy = DEFAULT_EXECUTION_POLICY;
+    store.queue("step", "turn", 100, 1_000, { id: "run", policy }, {
+      rootId: "root", assignmentId: "child", attempt: 1, runId: "run", readyAt: 100, current: () => true, policy,
+    });
+    expect(store.claim("step", 200)).toBe(true);
+    store.park("step", 99.8);
+    expect(() => store.park("step", 999)).toThrow(/claim no longer held/);
+    expect(store.activeMs("root")).toBe(100);
+    if (outcome !== "parked restart" && outcome !== "cancelled") store.resume("step", 60_000);
+    if (outcome === "completed") {
+      expect(store.claim("step", 59_000)).toBe(true);
+      store.finish("step", "completed", 60_000, 1_100);
+    } else if (outcome === "expired" || outcome === "cancelled") {
+      store.finish("step", outcome, 60_000);
+    }
+    store.close();
+    store = new ExecutionStore(path);
+    store.recover(120_000);
+    expect(store.state("step")).toBe(outcome.endsWith("restart") ? "cancelled" : outcome);
+    expect(store.activeMs("retry", "run")).toBe(outcome === "completed" ? 1_100 : 100);
+    store.close();
+  },
+);
+
 it("upgrades older claims and never guesses which computer ran a previously ambiguous turn", () => {
   const path = database();
   const db = new DatabaseSync(path);

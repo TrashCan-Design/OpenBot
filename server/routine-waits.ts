@@ -51,25 +51,43 @@ export function waitingFor(ask: RoutineRunAsk): string | undefined {
 export function settleAsk(run: RoutineRun, event: Resolved | undefined, now: number): string | null {
   const ask = run.asked;
   if (!ask || (event && ask.requestId && event.requestId && event.requestId !== ask.requestId)) return null;
-  run.waitedMs = (run.waitedMs ?? 0) + Math.max(0, now - ask.since);
+  const until = Math.min(now, executionWait.get(run)?.since ?? now);
+  run.waitedMs = (run.waitedMs ?? 0) + Math.max(0, until - ask.since);
   delete run.asked;
   return ask.approval && event?.source === "timeout" ? `Stopped: nobody answered the approval ${ask.subject}` : null;
 }
 
-const executionWait = new WeakMap<RoutineRun, number>();
+const executionWait = new WeakMap<RoutineRun, { since: number; queue: boolean; delegation: boolean }>();
+
+function accountWait(run: RoutineRun, kind: "queue" | "delegation", pending: boolean, now: number) {
+  const active = executionWait.get(run);
+  if (pending) {
+    if (active?.[kind]) return;
+    const since = kind === "delegation" ? Math.min(now, run.waitingSince ?? now) : now;
+    const wait = active ?? { since, queue: false, delegation: false };
+    wait.since = Math.min(since, wait.since);
+    wait[kind] = true;
+    executionWait.set(run, wait);
+    return;
+  }
+  if (!active?.[kind]) return;
+  active[kind] = false;
+  if (active.queue || active.delegation) return;
+  executionWait.delete(run);
+  const until = Math.min(now, run.asked?.since ?? now);
+  run.waitedMs = (run.waitedMs ?? 0) + Math.max(0, until - active.since);
+}
+
+export function accountDelegationWait(run: RoutineRun, pending: boolean, now: number) {
+  accountWait(run, "delegation", pending, now);
+}
 
 export function accountExecutionWait(run: RoutineRun, event: RuntimeEvent, now: number) {
   if ((event.type !== "turn.wait_started" && event.type !== "turn.wait_ended") || event.resource !== "execution") return;
-  if (event.type === "turn.wait_started") {
-    if (!executionWait.has(run)) executionWait.set(run, now);
-    return;
-  }
-  const start = executionWait.get(run);
-  if (start === undefined) return;
-  executionWait.delete(run);
-  run.waitedMs = (run.waitedMs ?? 0) + Math.max(0, now - start);
+  accountWait(run, "queue", event.type === "turn.wait_started", now);
 }
 
 export function activeMs(run: RoutineRun, now: number): number {
-  return (executionWait.get(run) ?? now) - (run.startedAt ?? now) - (run.waitedMs ?? 0) - (run.asked ? Math.max(0, now - run.asked.since) : 0);
+  const until = Math.min(now, executionWait.get(run)?.since ?? now, run.asked?.since ?? now);
+  return Math.max(0, until - (run.startedAt ?? now) - (run.waitedMs ?? 0));
 }

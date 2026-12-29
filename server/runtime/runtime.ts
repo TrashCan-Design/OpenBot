@@ -61,6 +61,8 @@ export class Runtime {
   private closing = false;
   private ticking = false;
   private readonly turns = new Map<string, LiveTurn>();
+  private readonly pendingAgyReceipts = new Set<string>();
+  private readonly executionWaits = new Set<string>();
   private readonly rootActivity = new Map<string, number>();
   private readonly admissionNoted = new Set<string>();
   private readonly reportDue = new Set<string>();
@@ -95,6 +97,12 @@ export class Runtime {
         }
         if (this.serialHandoffs && n.status === "running" &&
             (!n.execution || n.agy?.requestedOn === n.executions || this.serialHandoffs.dispatched(n.id, n.executions))) {
+          if (n.execution && n.agy && n.agy.requestedOn < n.executions && this.runner.recoverAgy) {
+            this.pendingAgyReceipts.add(n.id);
+            this.store.update(n, { kind: "restart_reconciled", at: now, detail: "checking the existing AGY receipt" });
+            this.touch(n);
+            continue;
+          }
           this.cancelTree(this.store.get(n.rootId) ?? n, "The server restarted during an active step. Check its effects before continuing.", "failed", "interrupted");
           continue;
         }
@@ -194,8 +202,9 @@ export class Runtime {
     return this.store.prune(before);
   }
 
-  pendingAgy(threadId: string): boolean {
-    const matches = (n?: Assignment) => !!n?.agy?.runId && !n.parentId && n.assignee.destination.threadId === threadId;
+  pendingSerialWork(threadId: string): boolean {
+    const matches = (n?: Assignment) => !!n?.execution?.runId && !n.parentId && n.assignee.destination.threadId === threadId &&
+      (!!n.agy || n.status === "queued" || n.status === "waiting" || n.status === "resume");
     return this.store.all({ roots: true, nonTerminal: true }).some(matches) ||
       [...this.reportDue].some(id => matches(this.store.get(id)));
   }
@@ -304,19 +313,36 @@ export class Runtime {
         this.cancelTree(n, "the person did not answer", "failed", "expired");
       } else if (n.status === "running") {
         const turn = this.turns.get(n.id);
+        const waiting = n.execution && this.serialHandoffs?.waiting?.(n.assignee.destination.threadId);
+        if (waiting || this.executionWaits.delete(n.id)) {
+          if (waiting) this.executionWaits.add(n.id);
+          if (turn) turn.activeAt = mono;
+          this.rootActivity.set(n.rootId, now);
+        }
         if (turn && mono - turn.activeAt > this.limits.turnStallMs && !this.awaitingAdmission(n, now)) {
           this.cancelTree(n, `no activity for ${duration(this.limits.turnStallMs)}`, "failed", "stalled");
         }
       }
     }
     // Access is rechecked every tick, not only at dispatch, so no result crosses a boundary that closed under it.
+    const unverified = this.pendingAgyReceipts.size ? new Set<string>() : undefined;
     for (const snapshot of [...live].sort((a, b) => b.depth - a.depth)) {
       const n = this.store.get(snapshot.id);
       if (!n || isTerminal(n)) continue;
       const parent = n.parentId ? this.store.get(n.parentId) : undefined;
       const problem = this.safe("validate", () => this.runner.validate(n, parent));
-      if (this.lastThrew || !problem) continue;
-      this.cancelTree(n, problem, "failed", "refused");
+      if (this.lastThrew) unverified?.add(n.rootId);
+      else if (problem) this.cancelTree(n, problem, "failed", "refused");
+    }
+    const recover = this.runner.recoverAgy;
+    if (unverified && recover) {
+      for (const id of this.pendingAgyReceipts) {
+        const n = this.store.get(id);
+        if (!n || unverified.has(n.rootId)) continue;
+        this.pendingAgyReceipts.delete(id);
+        const carried = new Set(this.store.children(n.id).map(child => child.id));
+        this.trackTurn(n, false, carried, signal => recover.call(this.runner, n, signal));
+      }
     }
     for (const rootId of new Set(live.map(n => n.rootId))) {
       const root = this.store.get(rootId);
@@ -473,13 +499,18 @@ export class Runtime {
     }
     this.admissionNoted.delete(n.id);
     this.touch(n, root);
+    this.trackTurn(n, interruption, carried, signal => this.runner.run(n, input, signal));
+    return true;
+  }
+
+  private trackTurn(n: Assignment, interruption: boolean, carried: Set<string>, run: (signal: AbortSignal) => Promise<RunResult>) {
     const controller = new AbortController();
-    const live: LiveTurn = { controller, rootId: root.id, activeAt: this.clock.monotonic(), interruption, carried };
+    const live: LiveTurn = { controller, rootId: n.rootId, activeAt: this.clock.monotonic(), interruption, carried };
     this.turns.set(n.id, live);
-    this.rootActivity.set(root.id, now);
+    this.rootActivity.set(n.rootId, this.clock.now());
     let turn: Promise<RunResult>;
     try {
-      turn = Promise.resolve(this.runner.run(n, input, controller.signal));
+      turn = Promise.resolve(run(controller.signal));
     } catch (error) {
       turn = Promise.reject(error instanceof Error ? error : new Error(String(error)));
     }
@@ -490,7 +521,6 @@ export class Runtime {
         this.turnEnded(n.id, live, { kind: "failed", outcome: "provider_error", text: clip(String(error), 1000) });
       },
     ).finally(() => { if (this.turns.get(n.id) === live) this.turns.delete(n.id); });
-    return true;
   }
 
   /** Only the live handle's result settles the node: an ended, cancelled or stalled turn has no handle. */
@@ -509,6 +539,7 @@ export class Runtime {
   /** `live`: the handle of the dispatched turn ending; a host turn begun with begin() has none. A question this turn
    * carried for its requester to decide, and left unanswered, goes on with its default. */
   private finishTurn(n: Assignment, result: RunResult, live?: LiveTurn): void {
+    this.executionWaits.delete(n.id);
     const carried = n.carrying ?? [];
     this.settleTurn(n, result, live);
     this.decideCarried(carried);
@@ -727,6 +758,8 @@ export class Runtime {
     });
     this.turns.get(n.id)?.controller.abort();
     this.turns.delete(n.id);
+    this.pendingAgyReceipts.delete(n.id);
+    this.executionWaits.delete(n.id);
     this.admissionNoted.delete(n.id);
     if (root?.id === n.id) this.rootActivity.delete(n.id);
     this.touch(n, ...root && root.id !== n.id ? [root] : []);

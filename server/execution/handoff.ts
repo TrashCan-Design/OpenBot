@@ -17,6 +17,7 @@ export interface HandoffClaim extends HandoffBudget {
 export interface SerialHandoffs {
   budget(threadId: string): HandoffBudget;
   dispatched(assignmentId: string, attempt: number): boolean;
+  waiting?(threadId: string): boolean;
 }
 
 export const agyHandoffSchema = z.object({

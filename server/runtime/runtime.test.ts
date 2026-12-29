@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { DEFAULT_EXECUTION_POLICY } from "../../shared/execution-policy.ts";
 
 import { checkInvariants } from "./invariants.ts";
 import { Runtime, type BeginRequest } from "./runtime.ts";
@@ -280,6 +281,48 @@ describe("Runtime: one tree, one lane", () => {
     expect(w.store.get(lead.id)).toMatchObject({ status: "completed", executions: 2 });
     expect(w.store.get(lead.id)?.answer).toBeUndefined();
     invariants(w);
+  });
+
+  it.each(["resume", "revoked"])("excludes an admitted teammate's approval wait from turn and root stalls until %s", conclusion => {
+    const store = openRuntimeStore(":memory:");
+    const runner = fakeRunner(() => "hold");
+    const clock = fakeClock();
+    const waiting = new Set(["a-work"]);
+    const runtime = new Runtime(store, runner, {
+      clock, limits: { turnStallMs: 1_000, stallMs: 10_000 },
+      serialHandoffs: {
+        budget: () => ({ policy: DEFAULT_EXECUTION_POLICY, readyAt: clock.now() }),
+        dispatched: () => true,
+        waiting: id => waiting.has(id),
+      },
+    });
+    runtime.open();
+    const root = runtime.begin(beginReq());
+    const child = ok(runtime.enqueue(toBot("a", root.id)));
+    runtime.end(root.id, { ok: true, text: "" });
+    runtime.tick();
+    clock.advance(60_000);
+    runtime.tick();
+    expect(store.get(root.id)?.status).toBe("waiting");
+    expect(store.get(child.id)?.status).toBe("running");
+    const signal = runner.runs[0]!.signal;
+    expect(signal.aborted).toBe(false);
+    if (conclusion === "revoked") {
+      runner.validateAnswer = "Access revoked";
+      runtime.tick();
+      expect(store.get(child.id)).toMatchObject({ status: "failed", outcome: "refused" });
+    } else {
+      waiting.clear();
+      clock.advance(60_000);
+      runtime.tick();
+      expect(store.get(child.id)?.status).toBe("running");
+      clock.advance(1_001);
+      runtime.tick();
+      expect(store.get(child.id)).toMatchObject({ status: "failed", outcome: "stalled" });
+    }
+    expect(signal.aborted).toBe(true);
+    runtime.close();
+    store.close();
   });
 
   it("stalls a turn with no activity on the monotonic clock, and a tree with no progress, but never a parked tree", async () => {

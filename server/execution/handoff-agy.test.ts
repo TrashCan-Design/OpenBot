@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { DEFAULT_EXECUTION_POLICY } from "../../shared/execution-policy.ts";
-import { createCoordinator, type HandoffView, type HostTurnResult } from "../coordinator.ts";
+import { createCoordinator, type CoordinatorHost, type HandoffView, type HostTurnResult } from "../coordinator.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { ExecutionAdmission } from "./admission.ts";
 import { ExecutionStore } from "./job-store.ts";
@@ -28,7 +28,7 @@ function temporaryHome() {
   return dir;
 }
 
-function fixture(dataDir = temporaryHome(), enabled = true) {
+function fixture(dataDir = temporaryHome(), enabled = true, recoverAgy?: CoordinatorHost["recoverAgy"]) {
   const db = new ExecutionStore(join(dataDir, "runtime.db"));
   const admission = new ExecutionAdmission(db, () => "offline");
   if (admission.status().revision === 1) admission.update(1, {
@@ -36,7 +36,7 @@ function fixture(dataDir = temporaryHome(), enabled = true) {
   });
   const reports: HandoffView[] = [];
   const calls: Array<{ node: HandoffView; text: string; signal: AbortSignal; finish(result: HostTurnResult): void }> = [];
-  let problem: string | undefined;
+  let revoked: string | undefined;
   let deferReport = false;
   const logs: string[] = [];
   let now = Date.now();
@@ -47,8 +47,9 @@ function fixture(dataDir = temporaryHome(), enabled = true) {
       dispatched: (id, attempt) => admission.handoffDispatched(id, attempt),
     },
     host: {
+      recoverAgy,
       busy: () => false,
-      validate: () => problem,
+      validate: node => revoked === node.id ? "Access revoked" : undefined,
       levelOf: () => ({ level: "ask" }),
       names: node => ({ assignee: node.botId, requester: "Owner" }),
       chiefOf: () => false,
@@ -80,7 +81,7 @@ function fixture(dataDir = temporaryHome(), enabled = true) {
   cleanups.push(close);
   return { coordinator, dataDir, start, calls, reports, claim, close, logs,
     defer: () => { deferReport = true; },
-    revoke: () => { problem = "Access revoked"; }, expire: () => { now += 61_000; } };
+    revoke: () => { revoked = "parent"; }, expire: () => { now += 61_000; } };
 }
 
 it("releases A and B before AGY and resumes only A with B's answer and the remaining budget across restart", async () => {
@@ -153,6 +154,36 @@ it("requires an active dispatched assignment, matching run and thread, access an
   other.finish("completed");
 });
 
+it("keeps a routine waiting on its own resume when every teammate already reported before restart", async () => {
+  const f = fixture();
+  const parent = await f.claim(f.start());
+  expect(f.coordinator.pendingSerialWork(owner.threadId)).toBe(false);
+  f.coordinator.enqueue(owner, "parent", undefined, teammate, "Read the report");
+  parent.finish("completed", 60_000);
+  f.coordinator.endTurn("parent", done);
+  f.coordinator.tick();
+  const work = f.calls[0]!;
+  (await f.claim(work.node)).finish("completed", 120_000);
+  work.finish({ ok: true, text: "Reviewed it." });
+  await nextTurn();
+  expect(f.coordinator.outstandingFor(owner.threadId)).toEqual([]);
+  f.close();
+  const next = fixture(f.dataDir);
+  expect(next.coordinator.pendingSerialWork(owner.threadId)).toBe(true);
+  expect(next.coordinator.pendingSerialWork(teammate.threadId)).toBe(false);
+  next.coordinator.tick();
+  const resumed = next.calls[0]!;
+  expect(resumed.node).toMatchObject({ id: "parent", executions: 2 });
+  expect(resumed.text).toContain("Reviewed it.");
+  const permit = await next.claim(resumed.node);
+  expect(permit.allowanceMs).toBe(120_000);
+  expect(next.coordinator.pendingSerialWork(owner.threadId)).toBe(false);
+  permit.finish("completed", 20_000);
+  resumed.finish(done);
+  await nextTurn();
+  expect(next.coordinator.active()).toEqual([]);
+});
+
 it("keeps another owner's identical teammate brief separate from a grant covering the first request", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout"] });
   const { coordinator, claim, start, calls } = fixture();
@@ -209,8 +240,8 @@ it("restores an undispatched AGY handoff once and ignores late completion of its
   const before = await delegatedRoot();
   before.close();
   const after = fixture(before.dataDir);
-  expect(after.coordinator.pendingAgy(owner.threadId)).toBe(true);
-  expect(after.coordinator.pendingAgy(teammate.threadId)).toBe(false);
+  expect(after.coordinator.pendingSerialWork(owner.threadId)).toBe(true);
+  expect(after.coordinator.pendingSerialWork(teammate.threadId)).toBe(false);
   after.coordinator.tick();
   const delegated = after.calls[0]!;
   expect(delegated.node).toMatchObject({ id: "parent", executions: 3, agy: request });
@@ -222,7 +253,7 @@ it("restores an undispatched AGY handoff once and ignores late completion of its
   await nextTurn();
   expect(after.coordinator.node("parent")).toMatchObject({ status: "completed", result: "Final answer." });
   expect(after.reports).toHaveLength(1);
-  expect(after.coordinator.pendingAgy(owner.threadId)).toBe(false);
+  expect(after.coordinator.pendingSerialWork(owner.threadId)).toBe(false);
   after.close();
   const replay = fixture(before.dataDir);
   replay.coordinator.tick();
@@ -238,15 +269,15 @@ it("restores a terminal AGY answer awaiting a routine report without repeating A
   delegated.finish({ ok: true, text: "Checked" });
   await nextTurn();
   expect(f.logs.join(" ")).toContain("Routine manager still starting");
-  expect(f.coordinator.pendingAgy(owner.threadId)).toBe(true);
+  expect(f.coordinator.pendingSerialWork(owner.threadId)).toBe(true);
   f.close();
   const next = fixture(f.dataDir);
-  expect(next.coordinator.pendingAgy(owner.threadId)).toBe(true);
+  expect(next.coordinator.pendingSerialWork(owner.threadId)).toBe(true);
   next.coordinator.tick();
   next.coordinator.tick();
   expect(next.reports).toEqual([expect.objectContaining({ id: "parent", status: "completed", result: "Checked" })]);
   expect(next.calls).toEqual([]);
-  expect(next.coordinator.pendingAgy(owner.threadId)).toBe(false);
+  expect(next.coordinator.pendingSerialWork(owner.threadId)).toBe(false);
 });
 
 it("does not replay a dispatched AGY step even if the server exits just after its receipt", async () => {
@@ -257,6 +288,125 @@ it("does not replay a dispatched AGY step even if the server exits just after it
   after.coordinator.tick();
   expect(after.coordinator.node("parent")).toMatchObject({ status: "failed", outcome: "interrupted" });
   expect(after.calls).toEqual([]);
+});
+
+it.each([true, false])("checks the original dispatched AGY receipt without a new attempt, verified: %s", async ok => {
+  const f = await delegatedRoot();
+  (await f.claim(f.calls[0]!.node)).finish("completed", 10_000);
+  f.close();
+  const recover = vi.fn(async (_node: HandoffView, _signal: AbortSignal) => ({
+    ok, text: ok ? "Recovered answer" : "No verified answer",
+  }));
+  const next = fixture(f.dataDir, true, recover);
+  expect(next.coordinator.pendingSerialWork(owner.threadId)).toBe(true);
+  next.expire();
+  next.coordinator.tick();
+  next.coordinator.tick();
+  expect(recover).toHaveBeenCalledTimes(1);
+  expect(recover.mock.calls[0]![0]).toMatchObject({ id: "parent", executions: 2, agy: { ...request, recover: true } });
+  expect(next.coordinator.handoff("parent", owner.threadId)?.current()).toBe(true);
+  await nextTurn();
+  next.coordinator.tick();
+  expect(next.calls).toHaveLength(0);
+  expect(next.reports).toEqual([expect.objectContaining({
+    id: "parent", executions: 2, status: ok ? "completed" : "failed", result: ok ? "Recovered answer" : "No verified answer",
+  })]);
+  expect(next.coordinator.pendingSerialWork(owner.threadId)).toBe(false);
+  next.close();
+  const replay = fixture(f.dataDir, true, recover);
+  replay.coordinator.tick();
+  expect(recover).toHaveBeenCalledTimes(1);
+  expect(replay.calls).toEqual([]);
+  expect(replay.reports).toEqual([]);
+});
+
+it("refuses receipt recovery when access changed during the restart", async () => {
+  const f = await delegatedRoot();
+  (await f.claim(f.calls[0]!.node)).finish("completed");
+  f.close();
+  const recover = vi.fn(async () => done);
+  const next = fixture(f.dataDir, true, recover);
+  next.revoke();
+  next.coordinator.tick();
+  expect(next.coordinator.node("parent")).toMatchObject({ status: "failed", outcome: "refused" });
+  expect(recover).not.toHaveBeenCalled();
+  expect(next.calls).toHaveLength(0);
+});
+
+it("never mistakes a dispatched provider for the AGY job it requested before a crash", async () => {
+  const f = fixture();
+  const parent = await f.claim(f.start());
+  expect(f.coordinator.delegateAgy("parent", owner.threadId, request)).toBe(true);
+  parent.finish("completed");
+  f.close();
+  const recover = vi.fn(async () => done);
+  const next = fixture(f.dataDir, true, recover);
+  next.coordinator.tick();
+  expect(next.coordinator.node("parent")).toMatchObject({ status: "failed", outcome: "interrupted" });
+  expect(recover).not.toHaveBeenCalled();
+  expect(next.calls).toHaveLength(0);
+});
+
+it("aborts receipt recovery on Stop and ignores the late answer", async () => {
+  const f = await delegatedRoot();
+  (await f.claim(f.calls[0]!.node)).finish("completed");
+  f.close();
+  let answer!: (result: HostTurnResult) => void;
+  const recover = vi.fn((_node: HandoffView, _signal: AbortSignal) => new Promise<HostTurnResult>(resolve => { answer = resolve; }));
+  const next = fixture(f.dataDir, true, recover);
+  next.coordinator.tick();
+  const signal = recover.mock.calls[0]![1];
+  expect(signal.aborted).toBe(false);
+  next.coordinator.stopAwaitingDirect(owner.threadId);
+  expect(signal.aborted).toBe(true);
+  answer({ ok: true, text: "Too late" });
+  await nextTurn();
+  next.coordinator.tick();
+  expect(next.coordinator.node("parent")).toMatchObject({ status: "cancelled", outcome: "stopped" });
+  expect(next.reports).toHaveLength(1);
+  expect(next.calls).toEqual([]);
+});
+
+it.each([true, false])("rechecks access to the original parent before accepting its teammate's AGY receipt, revoked: %s", async revoked => {
+  const f = fixture();
+  const parent = await f.claim(f.start());
+  const { node } = f.coordinator.enqueue(owner, "parent", undefined, teammate, "Review the report");
+  parent.finish("completed", 60_000);
+  f.coordinator.endTurn("parent", done);
+  f.coordinator.tick();
+  const work = f.calls[0]!;
+  const permit = await f.claim(work.node);
+  expect(f.coordinator.delegateAgy(node.id, teammate.threadId, request)).toBe(true);
+  permit.finish("completed", 30_000);
+  work.finish(done);
+  await nextTurn();
+  f.coordinator.tick();
+  (await f.claim(f.calls[1]!.node)).finish("completed", 120_000);
+  f.close();
+  const recover = vi.fn(async (_node: HandoffView, _signal: AbortSignal) => ({ ok: true, text: "Already delivered" }));
+  const next = fixture(f.dataDir, true, recover);
+  if (revoked) next.revoke();
+  next.coordinator.tick();
+  await nextTurn();
+  next.coordinator.tick();
+  if (revoked) {
+    expect(recover).not.toHaveBeenCalled();
+    expect(next.coordinator.node("parent")).toMatchObject({ status: "failed", outcome: "refused" });
+    expect(next.calls).toEqual([]);
+  } else {
+    expect(recover).toHaveBeenCalledTimes(1);
+    expect(recover.mock.calls[0]![0]).toMatchObject({ id: node.id, agy: { ...request, recover: true }, executions: 2 });
+    expect(next.calls).toHaveLength(1);
+    const resumed = next.calls[0]!;
+    expect(resumed.node.id).toBe("parent");
+    expect(resumed.text).toContain("Already delivered");
+    const final = await next.claim(resumed.node);
+    expect(final.allowanceMs).toBe(90_000);
+    final.finish("completed", 15_000);
+    resumed.finish(done);
+    await nextTurn();
+    expect(next.coordinator.active()).toEqual([]);
+  }
 });
 
 it("stops a running delegation and rejects a late success", async () => {

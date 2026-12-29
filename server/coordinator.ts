@@ -33,7 +33,7 @@ export type HandoffStatus = "source" | "queued" | "running" | "waiting" | "resum
 
 export interface HandoffView {
   id: string;
-  agy?: AgyHandoff;
+  agy?: AgyHandoff & { recover?: true };
   rootId: string;
   parentId?: string;
   groupId?: string;
@@ -137,6 +137,7 @@ export interface CoordinatorHost {
   busy(node: HandoffView): boolean;
   /** For a root this is the person's own conversation continuing: person-visible, never internal. */
   run(node: HandoffView, resumed: boolean, signal: AbortSignal, composed: ComposedTurn): Promise<HostTurnResult>;
+  recoverAgy?(node: HandoffView, signal: AbortSignal): Promise<HostTurnResult>;
   report(child: HandoffView, parent?: HandoffView): void;
   changed(groupIds: ReadonlySet<string>, directThreadIds: ReadonlySet<string>): void;
   names(node: HandoffView, parent?: HandoffView): EnvelopeNames;
@@ -159,7 +160,7 @@ export interface CoordinatorHost {
 export interface Coordinator {
   node(id: string): HandoffView | undefined;
   delegateAgy(id: string, threadId: string, request: AgyHandoff): boolean;
-  pendingAgy(threadId: string): boolean;
+  pendingSerialWork(threadId: string): boolean;
   handoff(id: string, threadId: string): HandoffClaim | undefined;
   /** The conversation the running assignment `id` may answer with a one-way notice: its requester, when it was handed
    * with reply none outside rooms. */

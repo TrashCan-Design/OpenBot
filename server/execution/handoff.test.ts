@@ -71,6 +71,36 @@ it("denies a queued step if its authority changes before the server permit becom
   admission.close();
 });
 
+it("charges a routine retry for its previous root and teammates once without charging the next occurrence", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "handoff-retry-"));
+  const db = join(dir, "runtime.db");
+  let admission = new ExecutionAdmission(new ExecutionStore(db));
+  const handoff = (runId: string, rootId: string, assignmentId = rootId): HandoffClaim => ({
+    ...admission.handoffBudget({ id: runId, timeoutMinutes: 5 }),
+    rootId, assignmentId, attempt: 1, current: () => true,
+  });
+  try {
+    const first = await admission.acquire({ kind: "turn", handoff: handoff("run", "first") });
+    first.finish("completed", 40_000);
+    const teammate = await admission.acquire({ kind: "turn", handoff: handoff("run", "first", "teammate") });
+    expect(teammate.allowanceMs).toBe(260_000);
+    teammate.finish("failed", 90_000);
+    admission.close();
+    admission = new ExecutionAdmission(new ExecutionStore(db));
+    const retry = await admission.acquire({ kind: "turn", handoff: handoff("run", "retry") });
+    expect(retry.allowanceMs).toBe(170_000);
+    retry.finish("completed", 170_000);
+    await expect(admission.acquire({ kind: "turn", handoff: handoff("run", "retry", "late") }))
+      .rejects.toThrow(/shared execution time/);
+    const next = await admission.acquire({ kind: "turn", handoff: handoff("next", "new") });
+    expect(next.allowanceMs).toBe(300_000);
+    next.finish("completed");
+  } finally {
+    admission.close();
+    await removeTempDir(dir);
+  }
+});
+
 it("issues only the remaining time to a laptop after the server handed off a step", async () => {
   vi.useFakeTimers();
   let online = false;

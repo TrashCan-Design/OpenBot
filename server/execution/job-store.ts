@@ -67,8 +67,12 @@ export class ExecutionStore {
     `).get(assignmentId, attempt);
   }
 
-  activeMs(rootId: string): number {
-    return Number(this.db.prepare("SELECT COALESCE(SUM(active_ms), 0) AS spent FROM execution_handoffs WHERE root_id=?").get(rootId)!.spent);
+  activeMs(rootId: string, runId?: string): number {
+    const spent = runId === undefined
+      ? this.db.prepare("SELECT SUM(active_ms) AS ms FROM execution_handoffs WHERE root_id=?").get(rootId)
+      : this.db.prepare(`SELECT SUM(active_ms) AS ms FROM execution_handoffs
+          WHERE root_id=? OR step IN (SELECT step FROM execution_routines WHERE run_id=?)`).get(rootId, runId);
+    return Number(spent?.ms ?? 0);
   }
 
   dispatched(runId: string) {
@@ -91,11 +95,22 @@ export class ExecutionStore {
       .run(JSON.stringify(policy), revision).changes === 1;
   }
 
+  private transaction<T>(write: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = write();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   queue(id: string, kind: ExecutionKind, ready: number, expires: number, run?: { id: string; policy: ExecutionPolicy }, handoff?: HandoffClaim) {
     const insert = () => this.db.prepare("INSERT INTO execution_steps(id,kind,state,ready,expires) VALUES(?,?,'queued',?,?)").run(id, kind, ready, expires);
     if (!run && !handoff) return void insert();
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    this.transaction(() => {
       const restored = kind === "agy" && handoff && this.db.prepare(`UPDATE execution_steps SET state='queued', ended=NULL
         WHERE id=? AND kind='agy' AND state='cancelled' AND started IS NULL AND ready=? AND expires=?
         AND EXISTS (SELECT 1 FROM execution_handoffs h LEFT JOIN execution_routines r ON r.step=h.step
@@ -109,17 +124,18 @@ export class ExecutionStore {
         if (handoff) this.db.prepare("INSERT INTO execution_handoffs(step, root_id, assignment_id, attempt) VALUES(?,?,?,?)")
           .run(id, handoff.rootId, handoff.assignmentId, handoff.attempt);
       }
-      this.db.exec("COMMIT");
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+    });
   }
 
-  park(id: string) {
-    if (!this.db.prepare("UPDATE execution_steps SET state='parked' WHERE id=? AND state='running'").run(id).changes) {
-      throw new Error("Execution claim no longer held");
-    }
+  park(id: string, activeMs?: number) {
+    this.transaction(() => {
+      if (!this.db.prepare("UPDATE execution_steps SET state='parked' WHERE id=? AND state='running'").run(id).changes) {
+        throw new Error("Execution claim no longer held");
+      }
+      if (activeMs !== undefined) {
+        this.db.prepare("UPDATE execution_handoffs SET active_ms=? WHERE step=?").run(Math.max(0, Math.ceil(activeMs)), id);
+      }
+    });
   }
 
   resume(id: string, expires: number) {
@@ -144,18 +160,13 @@ export class ExecutionStore {
   }
 
   finish(id: string, state: Exclude<ExecutionState, "laptop" | "running" | "queued" | "parked">, now: number, activeMs?: number) {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    this.transaction(() => {
       if (!this.db.prepare("UPDATE execution_steps SET state=?, ended=? WHERE id=? AND state IN ('running','laptop','queued','parked')")
         .run(state, now, id).changes) throw new Error("Execution claim no longer held");
-      this.db.prepare(`UPDATE execution_handoffs SET active_ms=COALESCE(?,
+      this.db.prepare(`UPDATE execution_handoffs SET active_ms=COALESCE(?, active_ms,
         (SELECT MAX(0, ended - started) FROM execution_steps WHERE id=step), 0) WHERE step=?`)
         .run(activeMs === undefined ? null : Math.max(0, Math.ceil(activeMs)), id);
-      this.db.exec("COMMIT");
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+    });
   }
 
   uncertain(): string[] {
@@ -170,7 +181,16 @@ export class ExecutionStore {
   }
 
   reconcile(id: string, now: number, state: "completed" | "failed" | "cancelled" | "expired" = "failed") {
-    return this.db.prepare("UPDATE execution_steps SET state=?, ended=? WHERE id=? AND state='uncertain'").run(state, now, id).changes === 1;
+    return this.transaction(() => {
+      const receipt = this.db.prepare("UPDATE execution_steps SET state=?, ended=? WHERE id=? AND state='uncertain' RETURNING kind, started")
+        .get(state, now, id);
+      if (receipt?.kind === "agy" && receipt.started !== null) {
+        // The AGY receipt protocol does not attest how long an interrupted job ran.
+        this.db.prepare("UPDATE execution_handoffs SET active_ms=MAX(COALESCE(active_ms, 0), ?) WHERE step=?")
+          .run(now - Number(receipt.started), id);
+      }
+      return !!receipt;
+    });
   }
 
   state(id: string): ExecutionState | undefined {
