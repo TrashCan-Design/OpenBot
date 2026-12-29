@@ -119,8 +119,14 @@ function db(): DatabaseSync {
 export const conversationDocuments = createConversationDocuments(db);
 
 let transactionDepth = 0;
-function transaction<T>(fn: (database: DatabaseSync) => T): T {
+function transaction<T>(fn: (database: DatabaseSync) => T, durable = false): T {
   const database = db();
+  if (durable) {
+    if (transactionDepth) throw new Error("Durable receipt requires its own commit");
+    database.exec("PRAGMA synchronous = FULL");
+    try { return transaction(fn); }
+    finally { database.exec("PRAGMA synchronous = NORMAL"); }
+  }
   if (transactionDepth > 0) {
     const savepoint = `command_${transactionDepth}`;
     database.exec(`SAVEPOINT ${savepoint}`);
@@ -191,7 +197,7 @@ export function withCommandReceipt(
       .prepare("INSERT INTO command_receipts(kind, key, at, result) VALUES (?, ?, ?, ?)")
       .run(kind, key, at, result);
     return { result, replayed: false };
-  });
+  }, kind === "agy.reply");
 }
 
 const NOTIFICATION_LOG_LIMIT = 500;
@@ -614,7 +620,7 @@ export function deleteThreads(threadIds: readonly string[], beforeCommit?: () =>
       connection.prepare("DELETE FROM notification_log WHERE thread_id = ?"),
     ];
     const redact = connection.prepare(`UPDATE command_receipts SET result = 'null'
-      WHERE kind IN ('digest.append', 'digest.files', 'hook.ingest') AND key >= ? AND key < ?`);
+      WHERE kind IN ('digest.append', 'digest.files', 'hook.ingest', 'agy.reply') AND key >= ? AND key < ?`);
     for (const id of threadIds) redact.run(id + ":", id + ";");
     conversationDocuments.deleteNotes(threadIds);
     for (const id of threadIds) for (const statement of statements) statement.run(id);

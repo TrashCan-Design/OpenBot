@@ -1,0 +1,592 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { DEFAULT_EXECUTION_POLICY, type PrimaryState } from "../../shared/execution-policy.ts";
+import { __resetAttachmentAccountingForTests, saveFile } from "../attachments.ts";
+import { DATA_DIR } from "../config.ts";
+import { ExecutionAdmission } from "../execution/admission.ts";
+import { ExecutionStore } from "../execution/job-store.ts";
+import { closeMessageDb, deleteThreads, readThread } from "../message-db.ts";
+import type { RequestAuth } from "../request-auth.ts";
+import type { RouteContext } from "../routes/table.ts";
+import { Store } from "../store.ts";
+import { AgyAssignments } from "./assignments.ts";
+import type { AgyRef, AgyTask } from "./client.ts";
+import { AgyDispatcher, type AgyAuthority, type AgyScope } from "./dispatcher.ts";
+import { createAgyRoutes } from "./routes.ts";
+import { AgyTransport } from "./transport.ts";
+import { digest, prepare, type AgyResult } from "./wire.ts";
+
+const task: AgyTask = { id: "approved", generation: 1, instructions: "Synthetic instructions" };
+const effect = { kind: "message" as const, targetId: "recipient", accountId: "bot-account", precondition: "revision" };
+const runtime = join(DATA_DIR, "runtime.db");
+const answer: AgyResult = { text: "A short summary.", outputs: [] };
+const file = Buffer.from("Synthetic output\n");
+const output = { id: "answer", path: "work/reply.txt", size: file.length, sha256: createHash("sha256").update(file).digest("hex") };
+const owner: RequestAuth = { kind: "session", via: "bearer", scopes: ["admin", "client"],
+  session: { id: "device", tokenHash: "", label: "", scopes: ["admin", "client"], createdAt: 1, lastSeenAt: 1, expiresAt: 1e14 } };
+let store: Store;
+let primary: PrimaryState;
+let queue: ExecutionStore;
+let admission: ExecutionAdmission;
+let dispatcher: AgyDispatcher;
+let authority: AgyAuthority;
+let scope: AgyScope;
+let routes: ReturnType<typeof createAgyRoutes> | undefined;
+const selection = () => ({ instanceId: "fake", model: "fixture" });
+
+function row(sql: string) {
+  const db = new DatabaseSync(runtime);
+  try { return db.prepare(sql).get()!; } finally { db.close(); }
+}
+
+function start() {
+  queue = new ExecutionStore(runtime);
+  admission = new ExecutionAdmission(queue, () => primary);
+  if (admission.status().revision === 1) admission.update(1, { ...DEFAULT_EXECUTION_POLICY, agyEnabled: true });
+  dispatcher = new AgyDispatcher(DATA_DIR, admission, authority);
+}
+
+async function restart() {
+  await dispatcher.close();
+  admission.close();
+  closeMessageDb();
+  authority.store = store = new Store(selection);
+  start();
+}
+
+beforeEach(() => {
+  vi.stubEnv("OPENBOT_AGY_URL", "http://100.64.42.100:8798");
+  closeMessageDb();
+  rmSync(DATA_DIR, { recursive: true, force: true });
+  mkdirSync(DATA_DIR, { recursive: true });
+  __resetAttachmentAccountingForTests();
+  store = new Store(selection);
+  const bot = store.createBot({ name: "Fixture" }, { seedMessages: false });
+  const request = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "Synthetic user message" });
+  scope = { botId: bot.id, threadId: bot.threadId, ownerId: "owner", grantId: "grant", generation: 1, requestId: request.id };
+  authority = { store, authorized: () => true };
+  primary = "offline";
+  start();
+});
+
+afterEach(async () => {
+  await routes?.close();
+  routes = undefined;
+  await dispatcher.close();
+  admission.close();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+function wire() {
+  const actions: string[] = [];
+  const states: string[] = [];
+  const uploads: Buffer[] = [];
+  let ref: AgyRef;
+  const state = {
+    result: answer, status: "completed", revision: 3, ack: true, acknowledged: false, expired: false,
+    created: () => {}, launched: () => {}, queried: () => {}, delivered: () => {},
+  };
+  const receipt = (status: string, revision: number, extra = {}) => ({
+    version: 1, job_id: ref.id, generation: ref.generation, digest: ref.digest, status, revision, acknowledged: false, ...extra,
+  });
+  const current = () => {
+    if (state.status === "staged") return receipt("staged", 1, { challenge: "c".repeat(64) });
+    if (state.acknowledged || state.expired) {
+      return receipt(state.status, state.revision + 1, { acknowledged: state.acknowledged, result_digest: digest(state.result) });
+    }
+    if (["completed", "partial"].includes(state.status)) {
+      return receipt(state.status, state.revision, { result: state.result, result_digest: digest(state.result) });
+    }
+    return receipt(state.status, state.revision);
+  };
+  vi.spyOn(AgyTransport.prototype, "json").mockImplementation(async (path, body, guard) => {
+    guard?.();
+    const op = path.endsWith("/cancel") ? "cancel" : !body ? "query" : typeof body === "string" ? JSON.parse(body).op : "create";
+    actions.push(op);
+    const assignment = row("SELECT * FROM agy_assignments");
+    states.push(String(assignment.status));
+    ref = JSON.parse(String(assignment.ref));
+    if (op === "create") {
+      if (typeof body === "object") for await (const part of body.parts) uploads.push(Buffer.from(part));
+      state.created();
+      return receipt("staged", 1, { challenge: "c".repeat(64) });
+    }
+    if (op === "cancel") {
+      state.status = "cancelled";
+      return current();
+    }
+    if (op === "launch") state.launched();
+    if (op === "query") state.queried();
+    if (op === "ack") {
+      state.delivered();
+      if (!state.ack) throw new Error("ack lost");
+      state.acknowledged = true;
+    }
+    return current();
+  });
+  vi.spyOn(AgyTransport.prototype, "download").mockImplementation(async (_ref, dir, item, guard) => {
+    guard();
+    writeFileSync(join(dir, item.id), file);
+  });
+  return { actions, states, state, uploads };
+}
+
+it.each([false, true])("only frees interrupted preparations before upload intent, uploading=%s", async uploading => {
+  const { actions } = wire();
+  const permit = await admission.acquire({ id: task.id, kind: "agy" });
+  const jobs = new AgyAssignments(DATA_DIR);
+  const { ref } = prepare(task, permit.policy);
+  try {
+    jobs.enqueue(task.id, scope);
+    jobs.reserve(ref, scope);
+    if (uploading) jobs.upload(ref);
+  } finally { jobs.close(); }
+  permit.finish("uncertain");
+  await restart();
+  expect(queue.state(task.id)).toBe(uploading ? "uncertain" : "cancelled");
+  expect(dispatcher.pending()).toEqual(uploading ? [task.id] : []);
+  expect((await dispatcher.run(task, scope)).code).toBe("duplicate_attempt");
+  expect(actions).toEqual([]);
+});
+
+it("rejects stale terminal results after losing contact with a running worker and restarting", async () => {
+  const { state, actions } = wire();
+  state.status = "running";
+  state.revision = 5;
+  state.queried = () => { throw new Error("disconnected"); };
+  expect((await dispatcher.run(task, scope)).status).toBe("uncertain");
+  await restart();
+  state.queried = () => {};
+  state.status = "completed";
+  for (const revision of [3, 5]) {
+    state.revision = revision;
+    expect((await dispatcher.recover(task.id)).status).toBe("uncertain");
+  }
+  expect(store.messagesFor(scope.threadId)).toHaveLength(1);
+  expect(admission.status().uncertain).toEqual([task.id]);
+  state.revision = 6;
+  expect((await dispatcher.recover(task.id)).acknowledged).toBe(true);
+  expect(actions.filter(op => op === "launch")).toHaveLength(1);
+  expect(store.messagesFor(scope.threadId)).toHaveLength(2);
+});
+
+it("journals before create and launch, imports the exact chat message and files before acknowledging", async () => {
+  const { state, actions, states } = wire();
+  state.result = { ...answer, outputs: [output] };
+  let atAck = "";
+  state.delivered = () => { atAck = readThread(scope.threadId, "/nonexistent").messages.at(-1)!.text!; };
+  const result = await dispatcher.run({ ...task, remainingMs: 17_000, outputs: [output] }, scope);
+  expect(result).toMatchObject({ acknowledged: true, status: "completed" });
+  expect(actions).toEqual(["create", "launch", "ack"]);
+  expect(states).toEqual(["reserved", "running", "imported"]);
+  expect(atAck).toBe(answer.text);
+  expect(dispatcher.pending()).toEqual([]);
+  expect(row("SELECT scope,ref,status FROM agy_assignments")).toEqual({ scope: null, ref: null, status: "completed" });
+  const reply = store.messagesFor(scope.threadId)[1]!;
+  expect(reply).toMatchObject({ role: "bot", kind: "text", text: answer.text, replyToId: scope.requestId });
+  expect(reply.attachments?.[0]).toMatchObject({ name: "reply.txt", kind: "file" });
+  expect(readFileSync(reply.attachments![0]!.path)).toEqual(file);
+  expect(queue.state(task.id)).toBe("completed");
+  deleteThreads([scope.threadId]);
+  const db = new DatabaseSync(join(DATA_DIR, "messages.db"));
+  try { expect(db.prepare("SELECT result FROM command_receipts WHERE kind='agy.reply'").get()?.result).toBe("null"); }
+  finally { db.close(); }
+});
+
+it("recovers a lost ack after restart with the service disabled and without repeating the launch or reply", async () => {
+  const { state, actions } = wire();
+  state.ack = false;
+  state.result = { ...answer, outputs: [output] };
+  const result = await dispatcher.run({ ...task, outputs: [output], remainingMs: 2000 }, scope);
+  expect(result.acknowledged).toBe(false);
+  expect(JSON.parse(String(row("SELECT ref FROM agy_assignments").ref)).executionMs).toBe(2000);
+  expect(dispatcher.pending()).toEqual([task.id]);
+  expect(JSON.stringify(row("SELECT * FROM agy_assignments"))).not.toContain(task.instructions);
+  expect(JSON.stringify(row("SELECT * FROM agy_assignments"))).not.toContain(answer.text);
+  admission.update(2, { ...DEFAULT_EXECUTION_POLICY });
+  await restart();
+  state.ack = true;
+  const [a, b] = await Promise.all([dispatcher.recover(task.id), dispatcher.recover(task.id)]);
+  expect(a.acknowledged).toBe(true);
+  expect(a).toEqual(b);
+  expect(actions).toEqual(["create", "launch", "ack", "query", "ack"]);
+  expect(store.messagesFor(scope.threadId)).toHaveLength(2);
+  expect((await dispatcher.run(task, scope)).code).toBe("duplicate_attempt");
+  expect((await dispatcher.run({ ...task, id: "different" }, scope)).code).toBe("duplicate_attempt");
+});
+
+it.each(["expired", "acknowledged"] as const)("closes an imported reply when its content is %s, only on exact receipt evidence", async reason => {
+  const { state, actions } = wire();
+  state.status = "partial";
+  state.ack = false;
+  expect((await dispatcher.run(task, scope)).status).toBe("partial");
+  await restart();
+  state[reason] = true;
+  state.status = "completed";
+  expect((await dispatcher.recover(task.id)).status).toBe("uncertain");
+  state.status = "partial";
+  state.result = { text: "A competing answer", outputs: [] };
+  expect((await dispatcher.recover(task.id)).status).toBe("uncertain");
+  state.result = answer;
+  authority.authorized = () => false;
+  expect((await dispatcher.recover(task.id)).status).toBe("uncertain");
+  authority.authorized = () => true;
+  expect((await dispatcher.recover(task.id)).status).toBe("partial");
+  expect(dispatcher.pending()).toEqual([]);
+  expect(actions.filter(a => a !== "query")).toEqual(["create", "launch", "ack"]);
+  expect(store.messagesFor(scope.threadId)).toHaveLength(2);
+});
+
+it("keeps the hold when content expires before a reply was committed", async () => {
+  const { state, actions } = wire();
+  vi.spyOn(store, "appendMessage").mockImplementationOnce(() => { throw new Error("disk unavailable"); });
+  expect((await dispatcher.run(task, scope)).status).toBe("uncertain");
+  state.expired = true;
+  await restart();
+  expect((await dispatcher.recover(task.id)).status).toBe("uncertain");
+  expect(admission.status().uncertain).toEqual([task.id]);
+  expect(store.messagesFor(scope.threadId)).toHaveLength(1);
+  expect(actions).toEqual(["create", "launch", "query"]);
+});
+
+it("does not acknowledge a reply whose saved message was edited", async () => {
+  const { state, actions } = wire();
+  state.ack = false;
+  expect((await dispatcher.run(task, scope)).status).toBe("completed");
+  const reply = store.messagesFor(scope.threadId)[1]!;
+  store.patchMessage(scope.threadId, reply.id, { text: "Edited" });
+  state.ack = true;
+  expect((await dispatcher.recover(task.id)).status).toBe("uncertain");
+  state.expired = true;
+  expect((await dispatcher.recover(task.id)).status).toBe("uncertain");
+  expect(dispatcher.pending()).toEqual([task.id]);
+  expect(actions.filter(a => a === "ack")).toHaveLength(1);
+});
+
+it("holds the reservation across a failed import and only releases after safe recovery", async () => {
+  const { actions } = wire();
+  vi.spyOn(store, "appendMessage").mockImplementationOnce(() => { throw new Error("disk unavailable"); });
+  expect((await dispatcher.run(task, scope)).status).toBe("uncertain");
+  expect(admission.status().uncertain).toEqual([task.id]);
+  await restart();
+  const queued = admission.acquire({ kind: "turn", id: "second" });
+  expect(queue.state("second")).toBe("queued");
+  expect((await dispatcher.recover(task.id)).acknowledged).toBe(true);
+  const permit = await queued;
+  expect(queue.state(task.id)).toBe("completed");
+  permit.finish("completed");
+  expect(actions).toEqual(["create", "launch", "query", "ack"]);
+  expect(store.messagesFor(scope.threadId)).toHaveLength(2);
+});
+
+it("recovers a crash after message commit and before runtime delivery without adding another message", async () => {
+  const { actions } = wire();
+  const append = store.appendMessage.bind(store);
+  vi.spyOn(store, "appendMessage").mockImplementationOnce((...args) => { append(...args); throw new Error("crashed"); });
+  expect((await dispatcher.run(task, scope)).status).toBe("uncertain");
+  await restart();
+  expect((await dispatcher.recover(task.id)).acknowledged).toBe(true);
+  expect(store.messagesFor(scope.threadId)).toHaveLength(2);
+  expect(actions).toEqual(["create", "launch", "query", "ack"]);
+});
+
+it("never imports divergent results, stale revisions, or a result for a replaced branch", async () => {
+  const { state, actions } = wire();
+  state.ack = false;
+  expect((await dispatcher.run(task, scope)).status).toBe("completed");
+  state.ack = true;
+  state.result = { text: "A competing answer", outputs: [] };
+  expect((await dispatcher.recover(task.id)).status).toBe("uncertain");
+  state.result = answer;
+  state.revision = 2;
+  expect((await dispatcher.recover(task.id)).status).toBe("uncertain");
+  state.revision = 3;
+  store.branchMessage(scope.threadId, scope.requestId, "Another branch");
+  expect((await dispatcher.recover(task.id)).status).toBe("uncertain");
+  expect(actions.filter(a => a === "ack")).toHaveLength(1);
+  expect(store.messagesFor(scope.threadId)).toHaveLength(3);
+});
+
+it("pins the owner, generation, original request and lifetime before staging", async () => {
+  const { actions } = wire();
+  expect((await dispatcher.run(task, { ...scope, generation: 2 })).code).toBe("admission_denied");
+  expect((await dispatcher.run(task, { ...scope, requestId: "different" })).code).toBe("admission_denied");
+  expect((await dispatcher.run(task, { ...scope, effect })).code).toBe("admission_denied");
+  expect((await dispatcher.run({ ...task, remainingMs: 0 }, scope)).status).toBe("failed");
+  expect(actions).toEqual([]);
+});
+
+it("does not convert a skipped write into success and waits for independent proof of what happened", async () => {
+  const { state, actions } = wire();
+  state.status = "partial";
+  authority.verifyEffect = async () => "uncertain";
+  expect((await dispatcher.run(task, { ...scope, effect })).status).toBe("uncertain");
+  expect(admission.status().uncertain).toEqual([task.id]);
+  expect(store.messagesFor(scope.threadId)).toHaveLength(1);
+  authority.verifyEffect = async () => ({ state: "absent", receiptId: "check-1" });
+  expect((await dispatcher.recover(task.id)).status).toBe("partial");
+  expect(store.messagesFor(scope.threadId).at(-1)?.text).toContain("not completed");
+  expect(actions).toEqual(["create", "launch", "query", "ack"]);
+  expect(queue.state(task.id)).toBe("failed");
+  expect(row("SELECT effect_proof FROM agy_assignments").effect_proof).toContain("check-1");
+});
+
+it("quarantines failed and cancelled requests with unresolved effects", async () => {
+  const { state } = wire();
+  state.status = "failed";
+  authority.verifyEffect = async () => "uncertain";
+  expect((await dispatcher.run(task, { ...scope, effect })).status).toBe("uncertain");
+  expect(admission.status().uncertain).toEqual([task.id]);
+  authority.verifyEffect = async () => ({ state: "confirmed", receiptId: "checked" });
+  expect((await dispatcher.recover(task.id)).status).toBe("failed");
+  expect(admission.status().uncertain).toEqual([]);
+});
+
+it("blocks another launch after a laptop return or a withdrawn grant", async () => {
+  const { state, actions } = wire();
+  state.status = "staged";
+  state.created = () => { primary = "online"; };
+  expect((await dispatcher.run(task, scope)).status).toBe("cancelled");
+  expect(actions).toEqual(["create", "query", "cancel"]);
+  expect(dispatcher.pending()).toEqual([]);
+  expect(queue.state(task.id)).toBe("cancelled");
+});
+
+it("cancels queued work while Windows is online and keeps cancellation from crossing an owner boundary", async () => {
+  const { actions } = wire();
+  primary = "online";
+  const started = dispatcher.run(task, scope);
+  expect(dispatcher.status(task.id, scope.ownerId)).toMatchObject({ status: "queued", pending: true });
+  expect(dispatcher.status(task.id, "wrong")).toBeUndefined();
+  expect((await dispatcher.cancel(task.id)).status).toBe("cancelled");
+  expect((await started).status).toBe("cancelled");
+  expect(dispatcher.status(task.id, scope.ownerId)).toMatchObject({ status: "cancelled", pending: false });
+  expect(actions).toEqual([]);
+});
+
+it("does not import an output after authorization is revoked", async () => {
+  const { state, actions } = wire();
+  state.launched = () => { authority.authorized = () => false; };
+  expect((await dispatcher.run(task, scope)).status).toBe("uncertain");
+  expect(actions).toEqual(["create", "launch"]);
+  expect(store.messagesFor(scope.threadId)).toHaveLength(1);
+});
+
+function endpoint() {
+  const settings = { live: true, visible: true, blocked: false, level: "edit" };
+  routes = createAgyRoutes({
+    store, admission, dataDir: DATA_DIR,
+    owner: () => settings.live, actorKey: () => "actor", visibleFor: () => ({ bot: () => settings.visible, thread: () => settings.visible }),
+    blocked: () => settings.blocked, levelOf: () => settings.level,
+  });
+  const submit = { action: "summarize", botId: scope.botId, threadId: scope.threadId, requestId: scope.requestId,
+    confirmed: true, shareAttachments: false, revision: "0".repeat(64) };
+  const call = async (body?: object, path = "/api/agy", auth: RequestAuth = owner) => {
+    const json = vi.fn();
+    const setHeader = vi.fn();
+    await routes!.route({ path, method: body ? "POST" : "GET", auth, json, req: {}, res: { setHeader },
+      readBody: async () => body } as unknown as RouteContext);
+    expect(setHeader).toHaveBeenCalledWith("Cache-Control", "private, no-store");
+    return { status: json.mock.calls[0]?.[1], body: json.mock.calls[0]?.[2] };
+  };
+  const inspect = () => call({ action: "inspect", botId: scope.botId, threadId: scope.threadId, requestId: scope.requestId });
+  return { call, submit, inspect, settings };
+}
+
+it("requires an explicitly confirmed, paired owner with access to the exact source message", async () => {
+  const { actions } = wire();
+  const { call, submit, settings } = endpoint();
+  expect((await call(submit, undefined, { kind: "loopback", scopes: ["admin"] })).status).toBe(403);
+  expect((await call(submit, undefined, { ...owner, via: "ticket" })).status).toBe(403);
+  expect((await call(submit, undefined, { ...owner, scopes: ["client"] })).status).toBe(403);
+  for (const change of [{ revision: undefined }, { confirmed: false }, { action: "deploy" }, { path: "/etc" }, { instructions: "custom" }, { outputs: [] }]) {
+    expect((await call({ ...submit, ...change })).status).toBe(400);
+  }
+  settings.visible = false;
+  expect((await call(submit)).status).toBe(404);
+  settings.visible = true;
+  settings.level = "read";
+  expect((await call(submit)).status).toBe(404);
+  settings.level = "edit";
+  settings.blocked = true;
+  expect((await call(submit)).status).toBe(404);
+  settings.blocked = false;
+  const other = store.createBot();
+  expect((await call({ ...submit, botId: other.id })).status).toBe(404);
+  store.patchMessage(scope.threadId, scope.requestId, { sender: { name: "Another", id: "different" } });
+  expect((await call(submit)).status).toBe(404);
+  store.patchMessage(scope.threadId, scope.requestId, { sender: undefined, via: "api" });
+  expect((await call(submit)).status).toBe(404);
+  expect(actions).toHaveLength(0);
+});
+
+it("accepts one explicit owner summary, passes only source material and imports one ordinary reply", async () => {
+  const { actions, uploads, state } = wire();
+  const { call, submit, inspect } = endpoint();
+  state.ack = false;
+  store.appendMessage(scope.threadId, { role: "bot", kind: "text", text: "Separate conversation context" });
+  submit.revision = (await inspect()).body.revision;
+  const submitted = await call(submit);
+  expect(submitted.status).toBe(202);
+  const id = submitted.body.id;
+  expect((await call(submit)).status).toBe(409);
+  const path = "/api/agy/" + id;
+  const status = async () => (await call(undefined, path)).body;
+  await expect.poll(status).toEqual({ id, status: "completed", pending: true, stopping: false, recoverable: true });
+  const different = { ...owner, session: { ...owner.session, id: "other" } };
+  expect((await call({}, path + "/recover", different)).status).toBe(404);
+  expect((await call({}, path + "/cancel", different)).status).toBe(404);
+  expect((await call(undefined, path, different)).status).toBe(404);
+  const upload = Buffer.concat(uploads).toString();
+  expect(upload).toContain("Synthetic user message");
+  expect(upload).not.toContain("Separate conversation context");
+  expect(upload).not.toContain(scope.ownerId);
+  state.ack = true;
+  admission.update(2, { ...DEFAULT_EXECUTION_POLICY });
+  expect((await inspect()).body).toEqual(await status());
+  expect((await call({}, path + "/recover")).status).toBe(202);
+  await expect.poll(status).toEqual({ id, status: "completed", pending: false, stopping: false });
+  expect(actions).toEqual(["create", "launch", "ack", "query", "ack"]);
+  expect(store.messagesFor(scope.threadId)).toHaveLength(3);
+});
+
+it("recovers the queued job after a lost response and rechecks the owner's live session before upload", async () => {
+  const { actions } = wire();
+  const { call, inspect, submit, settings } = endpoint();
+  primary = "online";
+  const { revision } = (await inspect()).body;
+  const first = await call({ ...submit, revision });
+  expect((await inspect()).body).toEqual({ id: first.body.id, status: "queued", pending: true, stopping: false });
+  expect((await call({ ...submit, revision, shareAttachments: true })).status).toBe(409);
+  settings.live = false;
+  expect((await inspect()).status).toBe(403);
+  expect((await call({}, "/api/agy/" + first.body.id + "/cancel")).status).toBe(403);
+  primary = "offline";
+  admission.wake();
+  await expect.poll(() => row("SELECT status FROM agy_assignments").status).toBe("failed");
+  expect(actions).toEqual([]);
+});
+
+it("rejects an obsolete preview or a second submission after a new branch", async () => {
+  const { actions } = wire();
+  const { call, inspect, submit } = endpoint();
+  const { revision } = (await inspect()).body;
+  store.patchMessage(scope.threadId, scope.requestId, { text: "Edited" });
+  expect((await call({ ...submit, revision })).status).toBe(409);
+  store.branchMessage(scope.threadId, scope.requestId, "New branch");
+  expect((await inspect()).status).toBe(404);
+  expect(actions).toEqual([]);
+});
+
+it("lets the same owner withdraw a queued summary while Windows stays online", async () => {
+  const { actions } = wire();
+  const { call, submit, inspect } = endpoint();
+  primary = "online";
+  const { body } = await call({ ...submit, revision: (await inspect()).body.revision });
+  const path = "/api/agy/" + body.id;
+  expect((await call(undefined, path)).body.status).toBe("queued");
+  expect((await call({}, path + "/cancel")).status).toBe(202);
+  await expect.poll(async () => (await call(undefined, path)).body.status).toBe("cancelled");
+  expect(actions).toEqual([]);
+});
+
+it("never replays a revoked or replaced source after leaving the laptop queue", async () => {
+  const { actions } = wire();
+  const { call, submit, inspect } = endpoint();
+  primary = "unknown";
+  const { body } = await call({ ...submit, revision: (await inspect()).body.revision });
+  store.patchMessage(scope.threadId, scope.requestId, { text: "New version" });
+  primary = "offline";
+  admission.wake();
+  await expect.poll(async () => (await call(undefined, "/api/agy/" + body.id)).body.status).toBe("failed");
+  expect(actions).toEqual([]);
+});
+
+async function attach() {
+  const saved = await saveFile((async function* () { yield file; })(), "request.txt", "text/plain");
+  const attachment = { kind: "file" as const, path: saved.path, mime: saved.mime, name: saved.name };
+  store.patchMessage(scope.threadId, scope.requestId, { attachments: [attachment] });
+  return saved.path;
+}
+
+it.each([true, false])("reviews composer files and never uploads transport tags or local paths (share=%s)", async shareAttachments => {
+  const { actions, uploads } = wire();
+  const { inspect, call, submit } = endpoint();
+  const path = await attach();
+  const text = 'My note\n\n<attached-file path="' + path + '" name="request.txt" />';
+  store.patchMessage(scope.threadId, scope.requestId, { text, attachments: undefined });
+  const preview = (await inspect()).body;
+  expect(preview).toEqual({ status: "ready", revision: expect.stringMatching(/^[0-9a-f]{64}$/), text: "My note", files: ["request.txt"] });
+  expect(actions).toEqual([]);
+  expect((await call({ ...submit, revision: preview.revision, shareAttachments })).status).toBe(202);
+  await expect.poll(async () => (await inspect()).body.status).toBe("completed");
+  const upload = Buffer.concat(uploads).toString();
+  expect(upload.includes(file.toString())).toBe(shareAttachments);
+  expect(upload.includes("file_1/request.txt")).toBe(shareAttachments);
+  expect(upload).toContain("My note");
+  expect(upload).not.toContain("<attached-file");
+  expect(upload).not.toContain(DATA_DIR);
+});
+
+it("refuses a modified attachment between review and confirmation, repeated files, and external tags", async () => {
+  const { actions } = wire();
+  const { inspect, call, submit } = endpoint();
+  const path = await attach();
+  const { revision } = (await inspect()).body;
+  writeFileSync(path, "Different bytes");
+  expect((await call({ ...submit, revision, shareAttachments: true })).status).toBe(409);
+  store.patchMessage(scope.threadId, scope.requestId, { text: '<attached-file path="' + path + '" />' });
+  expect((await inspect()).status).toBe(409);
+  store.patchMessage(scope.threadId, scope.requestId, { text: '<attached-file path="/tmp/sample.txt" />', attachments: undefined });
+  expect((await inspect()).status).toBe(409);
+  expect((await call({ ...submit, shareAttachments: true })).status).toBe(409);
+  expect(actions).toEqual([]);
+});
+
+it.each([true, false])("shares only explicitly authorized stored attachments (enabled=%s)", async shareAttachments => {
+  const { uploads } = wire();
+  const { call, submit, inspect } = endpoint();
+  const filePath = await attach();
+  const { body } = await call({ ...submit, shareAttachments, revision: (await inspect()).body.revision });
+  await expect.poll(async () => (await call(undefined, "/api/agy/" + body.id)).body.status).toBe("completed");
+  const upload = Buffer.concat(uploads).toString();
+  expect(upload.includes(file.toString())).toBe(shareAttachments);
+  expect(upload.includes("file_1/request.txt")).toBe(shareAttachments);
+  expect(upload).not.toContain(filePath);
+  expect(upload).not.toContain(DATA_DIR);
+});
+
+it("does not send any bytes if a stored attachment changes while queued", async () => {
+  const { actions } = wire();
+  const { call, submit, inspect } = endpoint();
+  primary = "online";
+  const filePath = await attach();
+  const { body } = await call({ ...submit, shareAttachments: true, revision: (await inspect()).body.revision });
+  writeFileSync(filePath, "Modified content!");
+  primary = "offline";
+  admission.wake();
+  await expect.poll(async () => (await call(undefined, "/api/agy/" + body.id)).body.status).toBe("failed");
+  expect(actions).toEqual([]);
+});
+
+it("does not launch after a lost upload response when Second reports cancellation", async () => {
+  const { state, actions } = wire();
+  state.created = () => { throw new Error("staging response lost"); };
+  state.status = "cancelled";
+  expect((await dispatcher.run(task, scope)).status).toBe("cancelled");
+  expect(actions).toEqual(["create", "query"]);
+  expect(queue.state(task.id)).toBe("cancelled");
+});
+
+it("rechecks an accepted staging upload on the original permit without replaying its bytes", async () => {
+  const { state, actions } = wire();
+  state.created = () => { throw new Error("staging response lost"); };
+  state.status = "staged";
+  state.launched = () => { state.status = "completed"; };
+  expect((await dispatcher.run(task, scope)).status).toBe("completed");
+  expect(actions).toEqual(["create", "query", "launch", "ack"]);
+});

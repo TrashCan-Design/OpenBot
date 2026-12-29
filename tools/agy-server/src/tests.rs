@@ -360,6 +360,26 @@ async fn expired_content_keeps_the_receipt() {
 }
 
 #[tokio::test]
+async fn cancel_and_ack_enforce_retention_even_before_the_next_sweep() {
+    for cancel in [true, false] {
+        let f = Fixture::new(SUCCESS);
+        let mut record = f.run(task()).await;
+        record["updated_at_ms"] = json!(now() - DAY);
+        fs::write(f.record("job1").join("record.json"), record.to_string()).unwrap();
+        if cancel {
+            let reply = f.service.cancel("job1").await.unwrap();
+            assert!(reply.result.is_none());
+        } else {
+            f.send(ack(&record), 409).await;
+        }
+        let expired = f.get().await;
+        assert_eq!(expired["result_digest"], record["result_digest"]);
+        assert_eq!(expired["acknowledged"], false);
+        assert!(expired.get("result").is_none());
+    }
+}
+
+#[tokio::test]
 async fn restart_rotates_staged_grants_and_quarantines_unresolved_workers() {
     let mut f = Fixture::new(SUCCESS);
     let first = f.send(task(), 202).await;

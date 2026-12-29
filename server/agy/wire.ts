@@ -16,13 +16,15 @@ export interface AgyTask {
   instructions: string;
   inputs?: readonly Input[];
   outputs?: readonly Output[];
-  routine?: { timeoutMinutes?: number; execution?: RoutineExecution };
+  routine?: { id?: string; createdAt?: number; timeoutMinutes?: number; execution?: RoutineExecution };
+  remainingMs?: number;
 }
 export interface AgyRef {
   id: string;
   generation: number;
   digest: string;
   expires: number;
+  executionMs: number;
   inputs: readonly Omit<Input, "open">[];
   outputs: readonly Output[];
 }
@@ -93,8 +95,11 @@ export function validateRef(ref: AgyRef) {
   paths(ref.outputs, ids);
 }
 export function prepare(task: AgyTask, policy: ExecutionPolicy, queuedMs = 0) {
-  const remaining = Math.floor(policy.queueMinutes * 60_000 - queuedMs);
+  const elapsed = task.routine?.createdAt === undefined ? queuedMs : Math.max(queuedMs, Date.now() - task.routine.createdAt);
+  const remaining = Math.floor(policy.queueMinutes * 60_000 - elapsed);
   check(remaining > 0);
+  const executionMs = Math.min(policy.executionMinutes * 60_000, task.remainingMs ?? Infinity);
+  check(Number.isSafeInteger(executionMs) && executionMs > 0);
   check(typeof task.instructions === "string" && task.instructions.trim() && Buffer.byteLength(task.instructions) <= 65536);
   check((task.inputs?.length ?? 0) + (task.outputs?.length ?? 0) <= 512);
   const inputs = (task.inputs ?? []).map(input => {
@@ -108,11 +113,11 @@ export function prepare(task: AgyTask, policy: ExecutionPolicy, queuedMs = 0) {
   const body = {
     version: 1, job_id: task.id, generation: task.generation, instructions: task.instructions,
     expires_at_ms: Date.now() + Math.min(600_000, remaining),
-    timeout_ms: policy.executionMinutes * 60_000, retention_ms: policy.retentionMinutes * 60_000,
+    timeout_ms: executionMs, retention_ms: policy.retentionMinutes * 60_000,
     inputs: inputs.map(part), outputs,
   };
   const ref: AgyRef = Object.freeze({
-    id: task.id, generation: task.generation, digest: digest(body), expires: body.expires_at_ms,
+    id: task.id, generation: task.generation, digest: digest(body), expires: body.expires_at_ms, executionMs,
     inputs: Object.freeze(inputs), outputs: Object.freeze(outputs),
   });
   validateRef(ref);

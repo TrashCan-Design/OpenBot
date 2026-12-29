@@ -117,6 +117,35 @@ it("withdraws the staged job if the laptop comes back before launch", async () =
   expect(store.state(task.id)).toBe("cancelled");
 });
 
+it("reports a failed receipt commit even if staging already returned a terminal status", async () => {
+  vi.spyOn(AgyTransport.prototype, "json").mockImplementation(async (_path, _body, guard) => {
+    guard?.();
+    return record("expired", 2);
+  });
+  hooks.beforeRelease = async () => { throw new Error("storage unavailable"); };
+  expect((await new AgyClient(admission).run(task, hooks)).status).toBe("uncertain");
+  expect(store.state(task.id)).toBe("uncertain");
+});
+
+it("withdraws a rotated challenge after the create response was lost", async () => {
+  const actions: string[] = [];
+  vi.spyOn(AgyTransport.prototype, "json").mockImplementation(async (path, body, guard) => {
+    guard?.();
+    if (path === "/jobs") {
+      actions.push(JSON.parse(body as string).op);
+      throw new Error("response lost");
+    }
+    if (path.endsWith("/cancel")) {
+      actions.push("cancel");
+      return record("cancelled", 3);
+    }
+    actions.push("query");
+    return record("staged", 2, { challenge: "2".repeat(64) });
+  });
+  expect((await new AgyClient(admission).run(task, hooks)).status).toBe("cancelled");
+  expect(actions).toEqual(["create", "query", "query", "cancel"]);
+});
+
 it("uses one launch, recovers its lost reply and ACKs only after durable delivery", async () => {
   const actions: string[] = [];
   const send = vi.spyOn(AgyTransport.prototype, "json").mockImplementation(async (path, body, guard) => {
@@ -164,6 +193,30 @@ it("cancels an active job before releasing the reservation", async () => {
   });
   expect((await new AgyClient(admission).run(task, hooks, ctrl.signal)).status).toBe("cancelled");
   expect(admission.status().active).toBe(false);
+});
+
+it("retains verified cancellation when the immediate stop response is lost", async () => {
+  const ctrl = new AbortController();
+  const actions: string[] = [];
+  vi.spyOn(AgyTransport.prototype, "json").mockImplementation(async (path, body, guard) => {
+    guard?.();
+    if (path.endsWith("/cancel")) {
+      actions.push("cancel");
+      throw new Error("response lost");
+    }
+    if (!body) {
+      actions.push("query");
+      return record("cancelled", 4);
+    }
+    const { op } = JSON.parse(body as string);
+    actions.push(op);
+    if (op === "create") return staged();
+    ctrl.abort();
+    return record("running", 2);
+  });
+  expect((await new AgyClient(admission).run(task, hooks, ctrl.signal)).status).toBe("cancelled");
+  expect(store.state(task.id)).toBe("cancelled");
+  expect(actions).toEqual(["create", "launch", "cancel", "query"]);
 });
 
 it("preserves an unverified result for recovery with the worker disabled", async () => {

@@ -1,19 +1,50 @@
-# Main's private AGY transport
+# Main's private AGY dispatcher
 
-This module is a server-side dispatch primitive. It has no public endpoint or provider registration. Instantiate `AgyClient` only on the opted-in Linux coordinator, after provisioning and obtaining an `ExecutionAdmission` with primary laptop presence. Set `OPENBOT_AGY_URL` to a literal HTTP Tailscale IP and port such as `http://100.64.0.2:8798` and `OPENBOT_AGY_TOKEN_FILE` to an absolute, service-owned private file. Use the TUN interface `tailscale0` on both hosts. Configure systemd private temporary storage with room for the largest authorized file set. Avoid memory-backed temp space on a 1 GiB host.
+Only the primary-aware Linux coordinator registers the routes. Configure `OPENBOT_AGY_URL` with Second's literal HTTP Tailscale IP and port, such as `http://100.64.0.2:8798`. Set `OPENBOT_AGY_TOKEN_FILE` to an absolute, private, service-owned file. Use the TUN interface `tailscale0` on both hosts and private disk-backed temporary storage with room for the largest authorized file set. Keep AGY off in Settings until Second's process containment, account, tool restrictions and outbound controls have been verified on the actual machine.
 
-## Caller contract
+## Owner requests
 
-- Call `run(task, hooks, signal)` as a standalone step after the caller's CLI and child processes have yielded or stopped. The client acquires its own slot. Give each attempt a unique stable ID and positive generation. Set `routine` for approved routine-specific limits.
-- Supply trusted read-only streams from the server's attachment resolver. Each input has an opaque ID, safe relative path, byte size, SHA-256, media type, source revision, access of `read` and `open()`. Only the relative path, ID, size, digest and content cross to Second. Outputs require an explicit ID and path. Never create input streams from untrusted path strings.
-- The caller implements `allowed()` using current user, task, account, source, generation, action and target permissions. The execution permit alone cannot grant those permissions. Mark revoked assignments invalid immediately.
-- `reserve(ref)` must persist the receipt reference with the original request, authorization scope, action evidence, budget, generation and delivery destination before any upload. Keep this record internal. Recover only from the stored reference.
-- `deliver(result)` receives verified attachments. Consume them during the callback. Import idempotently by job ID and result digest, preserve partial status and verify external effects independently. Return `"confirmed"` only after durable import and verification. Return `"uncertain"` on ambiguity. The latter retains the execution barrier for reconciliation.
-- `status(ref)`, `cancel(ref)` and `recover(ref, hooks)` work even when new launches are disabled. They cannot launch a new job. Cancellation may initially return stopping. Recover after loss of a receipt or acknowledgement. Acknowledge only the exact revision. Resolve the local execution barrier separately after independently verifying cleanup and external actions. Never infer safe replay from a cancelled, failed or missing result.
+In a direct chat, open **Message actions** on your own saved message and select **AGY summary**. Review the text and select **Include these attachments** only if you intend to send all listed files. Click **Send to AGY**. The same menu shows the task when you return. **Stop** requests cancellation. If the result is uncertain, **Check result** queries the existing attempt. A successful summary is an ordinary reply in that chat.
+
+The owner session needs the `agySummary` capability in the server configuration. For a preview, send `POST /api/agy` with `action` set to `inspect` and the three conversation IDs below. If a job already exists for this session, the response contains its status. Otherwise the preview contains the text, attachment display names and a revision. This request never queues work. After owner confirmation, include that revision with the following fields. A changed preview requires fresh review.
+
+```json
+{
+  "action": "summarize",
+  "confirmed": true,
+  "botId": "bfe1f277-3842-443b-9411-e9c320aac6d7",
+  "threadId": "7458fb35-9366-41c5-80da-d84889218214",
+  "requestId": "bea0f46b-5166-4f18-b23f-c24e46818626",
+  "shareAttachments": false,
+  "revision": "4f33be75daee668a7d61af5a471f0b2767596293c05f21198d77cb4d64d25f1c"
+}
+```
+
+The server reads one existing user line on the current branch. It removes internal citation metadata and attachment tags. File sharing defaults to off in the app. Only the stored uploads associated with the message can be included. External paths and duplicate files are refused. No HTTP field accepts a task prompt, command, filesystem path, arbitrary endpoint, tool grant or external action. The fixed summary instruction goes to Second with source material in read-only files. A prompt cannot enforce isolation. The CLI can reach its authenticated home and network, so enforce a restrictive tool and network policy on Second before live use.
+
+The response is HTTP 202 with an opaque `id`. Acceptance can mean queued. While Windows is online or its state is uncertain, the request waits for Second. The same paired session can use the following routes.
+
+| Method and path | Result |
+| --- | --- |
+| `GET /api/agy/<id>` | Local status, optional diagnostic code and whether cancellation or recovery is pending. A pending attempt with `recoverable: true` needs reconciliation. |
+| `POST /api/agy/<id>/cancel` | Request cancellation. Poll status until cleanup is known. A lost response cannot authorize a retry. |
+| `POST /api/agy/<id>/recover` | Query the original receipt, finish a pending delivery or confirm acknowledgment. No create or launch request is sent. |
+
+A repeated submission for the same source message receives HTTP 409. Check the original status. Recovery and cancellation remain available when new AGY jobs are disabled. Restart cancels unstarted local queue entries. A pending remote attempt can require explicit recovery by the initiating session. Verify cleanup and external effects independently before clearing an unresolved execution hold.
+
+## Trusted callers
+
+Use `AgyDispatcher.run(task, scope, signal)` after the parent CLI and tools have yielded or stopped. Bind a stable job ID, generation, originating user message, owner, bot, thread and authorization reference to each grant. The dispatcher acquires a shared execution permit. Supply remaining active time in `remainingMs` when handing off an existing job. A routine must include its original run ID, queue timestamp and applicable limits.
+
+- Resolve authorized inputs using the server's attachment containment checks. Provide a read-only stream, opaque ID, safe relative name, size, media type, SHA-256 and source revision for each. Only declared outputs in supported chat attachment formats may be returned.
+- Implement `authorized(scope, phase)` using the current session, action, target, task generation and file grants. The execution permit cannot grant those permissions. For an external effect supply its authorized target and precondition and an independent read-only `verifyEffect` implementation. Return a compact confirmation or absence receipt, or return `"uncertain"`. An ambiguous result keeps the execution hold. The summary route accepts no effects.
+- Main records the attempt in `runtime.db` before upload and the launch intent before sending the challenge. The dispatcher verifies returned bytes, writes replay-safe attachment IDs and commits the ordinary reply and its receipt together in `messages.db`. It then records the message ID and acknowledges only the matching result revision and digest. Keep task content, credentials, host paths and raw CLI output out of grant IDs and proof identifiers.
+- Restart cancels local preparations that never reached the upload step. Main records the upload intent immediately before the first request and saves each new running or stopping revision. A restart of Second invalidates an unused launch challenge.
+- On restart call `pending()` and use `recover(id)` with current authority. This can cancel a stale staged job. It cannot start one. When an acknowledgment is lost and Second has deleted the content, recovery checks the original status, digest and revision against the durable reply and its receipt on the current branch. Missing or conflicting evidence keeps the request unresolved. Never infer permission to repeat an operation from cancellation, expiration or missing content.
 
 ## Offline tests
 
-Run `pnpm exec vitest run server/agy/client.test.ts` for Main. With the development dependencies, Linux user namespaces and Bubblewrap available, run the following command from the repository root to exercise the actual multipart exchange, sandboxed fake CLI, download, digest checks and acknowledgement. It uses an isolated Unix socket, an ephemeral credential and a temporary SQLite store.
+Run `pnpm exec vitest run --maxWorkers 1 server/agy/ server/message-db.test.ts server/commands.test.ts` with the isolated test homes. With the development dependencies, Linux user namespaces and Bubblewrap available, run the following command from the repository root to exercise the actual multipart exchange, sandboxed fake CLI, download, digest checks and acknowledgment. It uses an isolated Unix socket, an ephemeral credential and a temporary SQLite store.
 
 ```sh
 AGY_TEST_SANDBOX=1 cargo test --manifest-path tools/agy-server/Cargo.toml --locked main_transport -- --ignored

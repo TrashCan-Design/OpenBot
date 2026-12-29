@@ -301,6 +301,7 @@ impl Service {
         let dir = self.path(id)?;
         let mut slot = self.slot.lock().await;
         let mut r = Self::read(&dir)?;
+        Self::expire(&dir, &mut slot, &mut r)?;
         match r.status {
             Status::Staged => {
                 r.advance(Status::Cancelled, None);
@@ -325,8 +326,9 @@ impl Service {
             return Err(INVALID);
         }
         let dir = self.path(&op.job_id)?;
-        let _slot = self.slot.lock().await;
+        let mut slot = self.slot.lock().await;
         let mut r = Self::read(&dir)?;
+        Self::expire(&dir, &mut slot, &mut r)?;
         if r.result_digest.as_ref() != Some(&op.result_digest)
             || op.revision != r.revision - u64::from(r.acknowledged)
         {

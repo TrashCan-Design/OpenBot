@@ -19,6 +19,11 @@ export interface AgyHooks {
   allowed(): boolean;
   /** Durably link the exact attempt to its parent and destination before the first upload. */
   reserve(ref: AgyRef): Promise<void>;
+  uploading?(ref: AgyRef): void;
+  launching?(ref: AgyRef, revision: number): void;
+  observed?(ref: AgyRef, revision: number): void;
+  beforeRelease?(outcome: AgyOutcome): Promise<AgyOutcome>;
+  canDeliver?(): boolean;
   /** Import once by job and result digest. Confirm only after durable import and independent verification of requested effects. */
   deliver(result: AgyDelivery): Promise<"confirmed" | "uncertain">;
 }
@@ -27,10 +32,12 @@ export interface AgyOutcome {
   code?: string;
   revision?: number;
   acknowledged?: boolean;
+  contentExpired?: boolean;
+  resultDigest?: string;
 }
 const uncertain: AgyOutcome = Object.freeze({ status: "uncertain", code: "reconciliation_required" });
-function summary({ status, revision, code, acknowledged }: Receipt): AgyOutcome {
-  return { status, revision, code, acknowledged };
+function summary({ status, revision, code, acknowledged, result_digest }: Receipt): AgyOutcome {
+  return { status, revision, code, acknowledged, ...(result_digest ? { resultDigest: result_digest } : {}) };
 }
 
 export class AgyClient {
@@ -62,19 +69,20 @@ export class AgyClient {
     return receipt(ref, await this.transport.json("/jobs/" + ref.id + "/cancel", ""), revision);
   }
 
-  async cancel(ref: AgyRef): Promise<AgyOutcome> {
+  async cancel(ref: AgyRef, revision = 1): Promise<AgyOutcome> {
     try {
-      const current = await this.query(ref);
-      return summary(await this.stop(ref, current.revision));
+      const current = await this.query(ref, revision);
+      if (current.status !== "staged" && current.status !== "running") return summary(current);
+      return summary(await this.stop(ref, current.revision + 1));
     } catch { return uncertain; }
   }
 
-  private async deliver(ref: AgyRef, r: Receipt, hooks: Pick<AgyHooks, "allowed" | "deliver">): Promise<AgyOutcome> {
+  private async deliver(ref: AgyRef, r: Receipt, hooks: Pick<AgyHooks, "allowed" | "canDeliver" | "deliver">): Promise<AgyOutcome> {
     if (r.status !== "completed" && r.status !== "partial") return summary(r);
     if (r.acknowledged) return summary(r);
     const { result, result_digest: resultDigest } = r;
     if (!result || !resultDigest) return { ...uncertain, code: "result_unavailable" };
-    const guard = () => check(hooks.allowed());
+    const guard = () => check(hooks.canDeliver?.() ?? hooks.allowed());
     guard();
     const imported = await privateFiles(result.outputs, async dir => {
       for (const item of result.outputs) await this.transport.download(ref, dir, item, guard);
@@ -89,8 +97,9 @@ export class AgyClient {
     if (imported !== "confirmed") return uncertain;
     const ack = JSON.stringify({ version: 1, op: "ack", job_id: ref.id, revision: r.revision, result_digest: resultDigest });
     try {
-      const accepted = receipt(ref, await this.transport.json("/jobs", ack), r.revision + 1);
-      check(accepted.acknowledged && accepted.status === r.status && accepted.result_digest === resultDigest);
+      const accepted = receipt(ref, await this.transport.json("/jobs", ack, guard), r.revision + 1);
+      check(accepted.acknowledged && accepted.revision === r.revision + 1 &&
+        accepted.status === r.status && accepted.result_digest === resultDigest);
       return summary(accepted);
     } catch {
       return summary(r);
@@ -98,25 +107,36 @@ export class AgyClient {
   }
 
   /** Recover only the original receipt and its verified outputs, including after AGY is turned off. */
-  async recover(ref: AgyRef, hooks: Pick<AgyHooks, "allowed" | "deliver">): Promise<AgyOutcome> {
-    try { return await this.deliver(ref, await this.query(ref), hooks); }
-    catch { return uncertain; }
+  async recover(ref: AgyRef, hooks: Pick<AgyHooks, "allowed" | "canDeliver" | "deliver"> & {
+    delivered?(receipt: Receipt): boolean;
+  }, revision = 1): Promise<AgyOutcome> {
+    try {
+      const r = await this.query(ref, revision);
+      if (!r.result && r.result_digest && (r.status === "completed" || r.status === "partial") && hooks.delivered) {
+        if (!hooks.delivered(r)) return uncertain;
+        return r.acknowledged ? summary(r) : { ...summary(r), contentExpired: true };
+      }
+      return await this.deliver(ref, r, hooks);
+    } catch { return uncertain; }
   }
 
-  private async watch(ref: AgyRef, initial: Receipt, hooks: AgyHooks, deadline: number, signal?: AbortSignal): Promise<AgyOutcome> {
+  private async watch(ref: AgyRef, initial: Receipt, hooks: AgyHooks, deadline: number, observe: (r: Receipt) => void, signal?: AbortSignal): Promise<AgyOutcome> {
     let r = initial;
     let interval = 200;
     let stopping = 0;
     while (r.status === "running" || r.status === "stopping" || r.status === "staged") {
+      observe(r);
       if (!stopping && (r.status === "staged" || r.status === "stopping" || signal?.aborted || !hooks.allowed() || performance.now() >= deadline)) {
         stopping = performance.now() + 30_000;
-        r = await this.stop(ref, r.revision);
+        if (r.status !== "stopping") r = await this.stop(ref, r.revision + 1);
         continue;
       }
       if (stopping && performance.now() >= stopping) return uncertain;
       await delay(interval + Math.floor(Math.random() * 100), undefined, { signal: stopping ? undefined : signal }).catch(() => {});
       if (!stopping && signal?.aborted) continue;
-      r = await this.poll(ref, r.revision);
+      const next = await this.poll(ref, r.revision);
+      check(next.status === r.status || next.revision > r.revision);
+      r = next;
       interval = Math.min(3000, Math.ceil(interval * 1.5));
     }
     return this.deliver(ref, r, hooks);
@@ -130,11 +150,12 @@ export class AgyClient {
       check(hooks.allowed());
       permit = await this.admission.acquire({ id: task.id, kind: "agy", signal, routine: task.routine });
     } catch {
-      return { status: signal?.aborted ? "cancelled" : "failed", code: "admission_denied" };
+      return signal?.aborted ? { status: "cancelled" } : { status: "failed", code: "admission_denied" };
     }
     let outcome: AgyOutcome = { status: "failed", code: "staging_failed" };
     let staged: AgyRef | undefined;
     let launched = false;
+    let revision = 1;
     try {
       const guard = () => check(permit.current() && this.admission.status().primary === "offline" && hooks.allowed());
       guard();
@@ -152,41 +173,64 @@ export class AgyClient {
           await stage(dir, input, sources[i](), guard, stageSignal);
         }
         const body = form(ref, manifest, dir, guard);
-        return receipt(ref, await network.json("/jobs", body, guard, stageSignal));
-      });
-      if (ready.status !== "staged") {
-        outcome = uncertain;
-        return outcome;
-      }
-      staged = ref;
-      const expires = Math.min(ref.expires, Date.now() + 15_000);
-      check(expires > Date.now());
-      const launch = JSON.stringify({
-        version: 1, op: "launch", job_id: ref.id, generation: ref.generation,
-        digest: ref.digest, challenge: ready.challenge, expires_at_ms: expires,
-      });
-      const deadline = performance.now() + permit.policy.executionMinutes * 60_000;
-      let first: Receipt;
-      try {
-        const raw = await network.json("/jobs", launch, () => {
+        let raw: unknown;
+        try {
+          raw = await network.json("/jobs", body, () => {
+            guard();
+            stageSignal.throwIfAborted();
+            hooks.uploading?.(ref);
+            staged = ref;
+          }, stageSignal);
+        } catch (error) {
+          if (!staged || stageSignal.aborted) throw error;
           guard();
-          check(expires > Date.now());
-          launched = true;
+          return this.query(ref);
+        }
+        return receipt(ref, raw);
+      });
+      revision = ready.revision;
+      if (ready.status !== "staged") {
+        outcome = ready.status === "cancelled" || ready.status === "expired" ? summary(ready) : uncertain;
+      } else {
+        check(revision === 1);
+        const expires = Math.min(ref.expires, Date.now() + 15_000);
+        check(expires > Date.now());
+        const launch = JSON.stringify({
+          version: 1, op: "launch", job_id: ref.id, generation: ref.generation,
+          digest: ref.digest, challenge: ready.challenge, expires_at_ms: expires,
+        });
+        const deadline = performance.now() + ref.executionMs;
+        let first: Receipt;
+        try {
+          const raw = await network.json("/jobs", launch, () => {
+            guard();
+            check(expires > Date.now());
+            hooks.launching?.(ref, revision);
+            launched = true;
+          }, signal);
+          first = receipt(ref, raw, revision + 1);
+        } catch {
+          if (!launched) throw new Error("Launch withdrawn");
+          first = await this.poll(ref, revision);
+          check(first.status === "staged" || first.revision > revision);
+        }
+        outcome = await this.watch(ref, first, hooks, deadline, r => {
+          if (r.revision > revision) {
+            revision = r.revision;
+            hooks.observed?.(ref, revision);
+          }
         }, signal);
-        first = receipt(ref, raw, ready.revision);
-      } catch {
-        if (!launched) throw new Error("Launch withdrawn");
-        first = await this.poll(ref, ready.revision);
       }
-      outcome = await this.watch(ref, first, hooks, deadline, signal);
     } catch {
-      if (launched) {
-        if (signal?.aborted && staged) await this.cancel(staged);
-        outcome = uncertain;
-      }
-      else if (staged) outcome = await this.cancel(staged);
+      if (staged && (!launched || signal?.aborted)) {
+        const stopped = await this.cancel(staged, revision);
+        outcome = stopped.status === "completed" || stopped.status === "partial" ? uncertain : stopped;
+      } else if (launched) outcome = uncertain;
       else if (signal?.aborted) outcome = { status: "cancelled" };
     } finally {
+      try {
+        if (hooks.beforeRelease) outcome = await hooks.beforeRelease(outcome);
+      } catch { outcome = uncertain; }
       const state = outcome.status;
       permit.finish(state === "completed" || state === "cancelled" || state === "failed" || state === "expired" ? state
         : state === "partial" ? "failed" : "uncertain");
