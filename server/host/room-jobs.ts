@@ -65,7 +65,7 @@ export function createRoomJobs({ store, coordinator, cfg, operations, speakerOf,
   }
 
   function describeRoomJobs(room: GroupRecord, roomThreadId: string, receipts: PeerDeliveryReceipt[],
-    options: { senderId: string; returns: string; lanes: boolean; awaited: boolean }): string {
+    options: { senderId: string; returns: string; lanes: boolean; awaited: boolean; serial?: boolean }): string {
     const nameOf = (botId: string) => botId === options.senderId ? "your own turn" : peerName(store.bot(botId)?.name ?? "") || "a teammate";
     const line = roomLineOf(room).filter(entry => entry.threadId === roomThreadId);
     for (const [index, receipt] of receipts.entries()) {
@@ -74,11 +74,11 @@ export function createRoomJobs({ store, coordinator, cfg, operations, speakerOf,
       receipts[index] = peerDeliveryReceipt({ ...receipt, detail: `${queuedJobDetail(entry, nameOf)}; ${options.returns}`,
         queue: { position: entry.position, of: entry.of, ...(entry.waitingForBotId ? { waitingFor: nameOf(entry.waitingForBotId) } : {}) } });
     }
-    const parallel = options.lanes && options.awaited
-      ? "These run in parallel, each in a thread of its own beside this room; each posts its result card here when it finishes, and you resume once with all of them."
+    const lanes = options.lanes && options.awaited
+      ? `These run ${options.serial ? "one at a time" : "in parallel"}, each in a thread of its own beside this room; each posts its result card here when it finishes, and you resume once with all of them.`
       : undefined;
     const sequential = sequentialRoomNotice(line, new Set(receipts.flatMap(receipt => receipt.requestId ? [receipt.requestId] : [])), nameOf);
-    return [parallel, sequential].filter(Boolean).join(" ");
+    return [lanes, sequential].filter(Boolean).join(" ");
   }
 
   return { roomLineOf, advanceRound, useLanes, openLane, describeRoomJobs };

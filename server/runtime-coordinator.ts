@@ -10,6 +10,7 @@ import { personOnly, requesterDecides, withDefault } from "./runtime/questions.t
 import { answersSender, childrenSince, clip, isTerminal, path } from "./runtime/tree.ts";
 import type { Answerer, Assignment, EndResult, Origin, Owner, Reply, Requester, RunInput, RunResult, StatusView, TurnRunner } from "./runtime/types.ts";
 import { sameRequest } from "./same-request.ts";
+import type { HandoffClaim } from "./execution/handoff.ts";
 
 const NOT_RUNNING = "The originating room task is no longer running";
 const WRONG_SPEAKER = "The handoff belongs to a different room speaker";
@@ -130,6 +131,7 @@ export class RuntimeCoordinator implements Coordinator {
     this.log = options.log ?? ((line) => console.error("coordinator:", line));
     this.store = openRuntimeStore(options.dataDir === ":memory:" ? ":memory:" : join(options.dataDir, "runtime.db"));
     this.runtime = new Runtime(this.store, this.runner(), {
+      serialHandoffs: options.serialHandoffs,
       clock: { now: () => this.now(), monotonic: () => performance.now() },
       limits: { depth: 4, requests: REQUESTS_PER_ROOT, executions: EXECUTIONS_PER_ROOT, turnStallMs: TURN_STALL_MS, ...options.runtimeLimits },
       ...(options.log ? { log: options.log } : {}),
@@ -164,6 +166,20 @@ export class RuntimeCoordinator implements Coordinator {
     this.ready();
     const a = this.store.get(id);
     return a && this.project(a);
+  }
+
+  handoff(id: string, threadId: string): HandoffClaim | undefined {
+    this.ready();
+    const a = this.store.get(id);
+    if (!a?.execution) return;
+    if (a.status !== "running" || a.assignee.destination.threadId !== threadId) throw new Error("The assignment is no longer active in this conversation");
+    const current = () => {
+      const live = this.store.get(id);
+      if (!live || live.status !== "running" || live.executions !== a.executions || live.assignee.destination.threadId !== threadId) return false;
+      const parent = live.parentId ? this.store.get(live.parentId) : undefined;
+      return (!live.parentId || !!parent) && !this.host.validate(view(live, parent), parent && this.project(parent));
+    };
+    return { ...a.execution, rootId: a.rootId, assignmentId: id, attempt: a.executions, current };
   }
 
   answersTo(id: string): { botId: string; threadId: string } | undefined {
@@ -492,7 +508,11 @@ export class RuntimeCoordinator implements Coordinator {
     const host = this.host;
     return {
       validate: (a, parent) => host.validate(view(a, parent), parent && this.project(parent)),
-      canStart: a => !host.busy(this.project(a)),
+      canStart: a => {
+        if (host.busy(this.project(a))) return false;
+        const first = a.execution && a.status === "queued" && (!a.executions || a.restart === "rerun") ? this.answeredElsewhere(a) : undefined;
+        return !first || first.rootId !== a.rootId || isTerminal(first);
+      },
       run: (a, input, signal) => this.run(a, input, signal),
       park: (a, question, restored) => host.park(this.project(a), question, restored),
       report: (a, parent) => host.report(view(a, parent), parent && this.project(parent)),

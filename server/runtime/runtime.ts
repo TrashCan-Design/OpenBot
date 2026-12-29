@@ -1,5 +1,6 @@
 // The store is the only state: tick() is the only place work is admitted or dispatched, and no timer lives here.
 import { randomUUID } from "node:crypto";
+import type { SerialHandoffs } from "../execution/handoff.ts";
 
 import { composeEnvelope } from "./envelope.ts";
 import { assignmentLevel } from "./level.ts";
@@ -10,6 +11,7 @@ import { DEFAULT_LIMITS, type Answerer, type Assignment, type Assignee, type Clo
   type Reply, type Requester, type RunInput, type RunResult, type StatusView, type TurnRunner } from "./types.ts";
 
 export interface RuntimeOptions {
+  serialHandoffs?: SerialHandoffs;
   /** Default: Date.now and performance.now. */
   clock?: Clock;
   /** Merged over DEFAULT_LIMITS. */
@@ -49,6 +51,7 @@ type TerminalStatus = "completed" | "failed" | "cancelled";
 export class Runtime {
   readonly limits: Limits;
   private readonly store: RuntimeStore;
+  private readonly serialHandoffs?: SerialHandoffs;
   private readonly runner: TurnRunner;
   private readonly clock: Clock;
   private readonly level: typeof assignmentLevel;
@@ -66,6 +69,7 @@ export class Runtime {
 
   constructor(store: RuntimeStore, runner: TurnRunner, options: RuntimeOptions = {}) {
     this.store = store;
+    this.serialHandoffs = options.serialHandoffs;
     this.runner = runner;
     this.clock = options.clock ?? defaultClock;
     this.limits = { ...DEFAULT_LIMITS, ...options.limits };
@@ -85,6 +89,19 @@ export class Runtime {
       for (const snapshot of live) {
         const n = this.store.get(snapshot.id);
         if (!n || isTerminal(n)) continue;
+        if (n.execution && !this.serialHandoffs) {
+          this.cancelTree(n, "The original execution policy is unavailable. Review the saved work before continuing.", "failed", "interrupted");
+          continue;
+        }
+        if (this.serialHandoffs && n.status === "running" && (!n.execution || this.serialHandoffs.dispatched(n.id, n.executions))) {
+          this.cancelTree(this.store.get(n.rootId) ?? n, "The server restarted during an active step. Check its effects before continuing.", "failed", "interrupted");
+          continue;
+        }
+        if (this.serialHandoffs && !n.execution) {
+          const root = this.store.get(n.rootId) ?? n;
+          n.execution = { ...this.serialHandoffs.budget(root.assignee.destination.threadId), readyAt: n.lastActivityAt };
+          this.store.update(n);
+        }
         if (n.status === "needs_input") {
           this.store.update(n, { kind: "restart_reconciled", at: now, detail: "needs_input: parked again" });
           this.touch(n);
@@ -102,7 +119,11 @@ export class Runtime {
         } else if (outward.length > 0) {
           this.store.update(n, { kind: "restart_reconciled", at: now, detail: "failed: outward action done" });
           this.settle(n, "failed", "interrupted", outwardDetail(outward));
-        } else if (n.restart === "rerun") {
+        } else if (n.execution && (n.continuation || n.answer !== undefined)) {
+          n.status = "queued";
+          this.store.update(n, { kind: "restart_reconciled", at: now, detail: "queued: restored pending continuation" });
+          this.touch(n);
+        } else if (n.restart === "rerun" && !n.execution) {
           this.store.update(n, { kind: "restart_reconciled", at: now, detail: "failed: cut twice" });
           this.settle(n, "failed", "interrupted", CUT_TWICE);
         } else {
@@ -132,6 +153,7 @@ export class Runtime {
       mode: "work", reply: req.reply ?? "resume", brief: clip(req.brief, BRIEF_MAX), status: "running",
       level: req.level, levelSource: "own", executions: 1, restarts: 0, createdAt: now, startedAt: now, lastActivityAt: now,
       result: "", rework: false, budgets: { since: now, requests: 0, executions: 1, wakes: 0 }, version: 1,
+      ...(this.serialHandoffs ? { execution: this.serialHandoffs.budget(req.assignee.destination.threadId) } : {}),
       ...(req.goalRunId ? { goalRunId: req.goalRunId } : {}),
     };
     this.store.transaction(() => {
@@ -213,6 +235,7 @@ export class Runtime {
       origin: root ? root.origin : req.origin, requester: req.requester, assignee: target, mode,
       reply: req.reply ?? (mode === "notify" ? "none" : "resume"), brief, ...(req.doneWhen ? { doneWhen: req.doneWhen } : {}),
       status: "queued", level, levelSource: source, executions: 0, restarts: 0, createdAt: now, lastActivityAt: now, result: "",
+      ...(root?.execution ? { execution: { ...root.execution, readyAt: now } } : {}),
       rework: Boolean(req.rework), ...(req.approved !== undefined ? { approved: req.approved } : {}),
       ...(req.batchKey !== undefined ? { batchKey: req.batchKey } : {}), version: 1,
     };
@@ -248,13 +271,13 @@ export class Runtime {
     for (const snapshot of [...live].sort((a, b) => b.depth - a.depth)) {
       const n = this.store.get(snapshot.id);
       if (!n || isTerminal(n)) continue;
-      if (n.status === "queued" && !n.continuation && now - this.since(n.lastActivityAt) > this.limits.queueMs) {
+      if (this.queueExpired(n, now)) {
         this.cancelTree(n, n.executions > 0 ? "not resumed" : "never started", "failed", "expired");
       } else if (n.status === "needs_input" && this.inputExpires(n) && now - this.since(n.lastActivityAt) > this.limits.inputWaitMs) {
         this.cancelTree(n, "the person did not answer", "failed", "expired");
       } else if (n.status === "running") {
         const turn = this.turns.get(n.id);
-        if (turn && mono - turn.activeAt > this.limits.turnStallMs) {
+        if (turn && mono - turn.activeAt > this.limits.turnStallMs && !this.awaitingAdmission(n, now)) {
           this.cancelTree(n, `no activity for ${duration(this.limits.turnStallMs)}`, "failed", "stalled");
         }
       }
@@ -274,6 +297,7 @@ export class Runtime {
       const anchor = Math.max(this.since(root.lastActivityAt), this.rootActivity.get(rootId) ?? 0);
       if (now - anchor <= this.limits.stallMs) continue;
       const tree = this.store.all({ rootId });
+      if (root.execution && tree.some(n => n.status === "queued" || n.status === "resume" || this.awaitingAdmission(n, now))) continue;
       if (tree.some(n => n.status === "needs_input" || (n.status === "queued" && n.continuation !== undefined))) continue;
       this.store.update(root, { kind: "stalled", at: now, detail: `no progress for ${duration(now - anchor)}` });
       this.cancelTree(root, `no progress for ${duration(this.limits.stallMs)}`, "failed", "stalled");
@@ -293,6 +317,11 @@ export class Runtime {
         this.settle(n, "completed", "done");
       } else {
         n.status = "resume";
+        if (n.execution) n.execution.readyAt = Math.max(n.lastActivityAt, ...awaited(this.store.children(n.id)).map(c => c.lastActivityAt));
+        if (this.queueExpired(n, now)) {
+          this.cancelTree(n, "not resumed", "failed", "expired");
+          continue;
+        }
         this.store.update(n, { kind: "resume_due", at: now, detail: due === "settled" ? "resume" : "resume: a teammate asks" });
         this.touch(n);
       }
@@ -300,9 +329,21 @@ export class Runtime {
     this.dispatchDue();
   }
 
+  private queueExpired(n: Assignment, now: number): boolean {
+    return n.execution
+      ? (n.status === "queued" || n.status === "resume") && now - n.execution.readyAt >= n.execution.policy.queueMinutes * 60_000
+      : n.status === "queued" && !n.continuation && now - this.since(n.lastActivityAt) > this.limits.queueMs;
+  }
+
+  private awaitingAdmission(n: Assignment, now: number): boolean {
+    return n.status === "running" && !!n.execution && now - n.execution.readyAt < n.execution.policy.queueMinutes * 60_000 &&
+      !this.serialHandoffs?.dispatched(n.id, n.executions);
+  }
+
   private dispatchDue(): void {
     const live = this.store.all({ nonTerminal: true });
     const busyThreads = new Set(live.filter(n => n.status === "running").map(n => n.assignee.destination.threadId));
+    const busyRoots = new Set(live.filter(n => n.execution && n.status === "running").map(n => n.rootId));
     for (const snapshot of live) {
       if (snapshot.status !== "queued" && snapshot.status !== "resume") continue;
       const n = this.store.get(snapshot.id);
@@ -315,7 +356,7 @@ export class Runtime {
       }
       const thread = n.assignee.destination.threadId;
       // Same-conversation turns never overlap; same-room speakers take turns.
-      if (busyThreads.has(thread)) continue;
+      if (busyThreads.has(thread) || busyRoots.has(n.rootId)) continue;
       const parent = n.parentId ? this.store.get(n.parentId) : undefined;
       const group = n.assignee.destination.groupId;
       if (parent?.status === "running" && group !== undefined && parent.assignee.destination.groupId === group) continue;
@@ -339,7 +380,10 @@ export class Runtime {
         }
         continue;
       }
-      if (this.dispatch(n, parent, resumed)) busyThreads.add(thread);
+      if (this.dispatch(n, parent, resumed)) {
+        busyThreads.add(thread);
+        if (n.execution) busyRoots.add(n.rootId);
+      }
     }
   }
 
@@ -384,7 +428,8 @@ export class Runtime {
       return false;
     }
     n.status = "running"; n.startedAt = now; n.executions += 1; n.lastActivityAt = now;
-    delete n.continuation; delete n.cards;
+    if (!n.execution) delete n.continuation;
+    delete n.cards;
     if (carrying.length) n.carrying = carrying; else delete n.carrying;
     if (root.id !== n.id) root.lastActivityAt = now;
     if (root.budgets) root.budgets.executions += 1;
@@ -445,7 +490,7 @@ export class Runtime {
   private settleTurn(n: Assignment, result: RunResult, live?: LiveTurn): void {
     const now = this.clock.now();
     if (!live?.interruption) delete n.restart;
-    delete n.answer; delete n.answeredBy; delete n.carrying;
+    delete n.answer; delete n.answeredBy; delete n.carrying; delete n.continuation;
     // Access is rechecked as the turn ends: a reply that lands after the route closed is never retained.
     const parentRow = n.parentId ? this.store.get(n.parentId) : undefined;
     const problem = this.safe("validate", () => this.runner.validate(n, parentRow));
@@ -453,7 +498,6 @@ export class Runtime {
     if (result.evidence) n.evidence = result.evidence;
     const root = n.parentId ? this.store.get(n.rootId) : n;
     if (result.kind === "continue") {
-      // The count comes from events because dispatch deletes n.continuation.
       n.result = clip(result.text, RESULT_MAX);
       n.guard = nextGuard(n.guard, result.evidence);
       const stop = loopStop(n.guard, result.text);
@@ -463,6 +507,7 @@ export class Runtime {
         return;
       }
       n.status = "queued"; n.lastActivityAt = now;
+      if (n.execution) n.execution.readyAt = now;
       n.continuation = { note: result.note, ...(result.handoffPath ? { handoffPath: result.handoffPath } : {}), count: continuations(this.store, n.id) + 1 };
       if (root && root.id !== n.id) root.lastActivityAt = now;
       this.store.transaction(() => {
@@ -524,6 +569,7 @@ export class Runtime {
     if (!n || n.status !== "needs_input") return false;
     const now = this.clock.now();
     n.answer = clip(text, BRIEF_MAX); delete n.question; delete n.decide; n.status = "queued"; n.lastActivityAt = now;
+    if (n.execution) n.execution.readyAt = now;
     if (by) n.answeredBy = by; else delete n.answeredBy;
     const root = n.parentId ? this.store.get(n.rootId) : undefined;
     this.store.transaction(() => {
@@ -541,8 +587,6 @@ export class Runtime {
     this.withBatch(() => outcome === "failed" ? this.cancelTree(n, reason, "failed", "interrupted") : this.cancelTree(n, reason, "cancelled", "stopped"));
   }
 
-  /** The person stopped the requester's conversation: work that never started is dropped, a teammate
-   * mid-turn still reports, and nothing resumes the stopped conversation. */
   stopRequester(owner: Owner, reason = "Stopped by user"): Assignment[] {
     const left: Assignment[] = [];
     this.withBatch(() => {
@@ -550,6 +594,10 @@ export class Runtime {
         if (!ownsConversation(snapshot, owner)) continue;
         const n = this.store.get(snapshot.id);
         if (!n || isTerminal(n)) continue;
+        if (n.execution) {
+          this.cancelTree(n, reason, "cancelled", "stopped");
+          continue;
+        }
         for (const child of this.store.children(n.id)) {
           if (isTerminal(child)) continue;
           if (child.status === "queued" && (child.executions === 0 || child.restart === "rerun")) {

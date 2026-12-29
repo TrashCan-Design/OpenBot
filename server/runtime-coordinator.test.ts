@@ -10,6 +10,7 @@ import { needsInputQuestion, RuntimeCoordinator, view } from "./runtime-coordina
 import { ENVELOPE_MARK } from "./runtime/envelope.ts";
 import type { Assignment, Level, Limits } from "./runtime/types.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
+import { DEFAULT_EXECUTION_POLICY } from "../shared/execution-policy.ts";
 
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -97,6 +98,135 @@ const send = (w: World, source: RoomAddress, generation: string, parentId: strin
 
 const ended = (w: World, generation: string, ok = true) =>
   w.coordinator.endTurn(generation, { ok, text: ok ? "" : "The originating turn ended before its teammates returned." });
+
+describe("serial handoffs", () => {
+  function serial(dataDir = ":memory:", now = () => 1_000, dispatched = (_id: string, _attempt: number) => false): World {
+    const host = fakeHost(() => "hold");
+    const logs: string[] = [];
+    const coordinator = new RuntimeCoordinator({
+      dataDir, host, now, log: line => logs.push(line),
+      serialHandoffs: { dispatched, budget: () => ({ policy: { ...DEFAULT_EXECUTION_POLICY, queueMinutes: 2 }, readyAt: now() }) },
+    });
+    return { host, coordinator, logs };
+  }
+
+  it("keeps children queued through their parent's turn and lets independent requests run", async () => {
+    const w = serial();
+    const a = send(w, chief, "parent", undefined, builder, "Implement").node;
+    const b = send(w, chief, "parent", undefined, tester, "Verify").node;
+    expect(send(w, chief, "parent", undefined, tester, "Verify")).toMatchObject({ duplicate: true, node: { id: b.id } });
+    w.coordinator.tick();
+    expect(w.host.runs).toHaveLength(0);
+    ended(w, "parent");
+    const other = send(w, inRoom("lead"), "other", undefined, inRoom("editor"), "Check spelling").node;
+    ended(w, "other");
+    w.coordinator.tick();
+    w.coordinator.tick();
+    expect(w.host.runs.map(r => r.node.id)).toEqual([a.id, other.id]);
+    expect(w.coordinator.node(b.id)?.status).toBe("queued");
+    expect(() => send(w, builder, "builder", a.id, chief, "Cycle")).toThrow(/ancestor/);
+    const live = w.coordinator.handoff(a.id, builder.threadId)!;
+    expect(live.current()).toBe(true);
+    expect(() => w.coordinator.handoff(a.id, tester.threadId)).toThrow(/no longer active/);
+    await w.host.release(a.id, { ok: true, text: "Done" });
+    expect(live.current()).toBe(false);
+    w.coordinator.tick();
+    expect(w.coordinator.node(b.id)?.status).toBe("running");
+    expect(w.coordinator.stopAwaitingDirect(chief.threadId)).toEqual([]);
+    expect(w.host.runs.at(-1)?.signal.aborted).toBe(true);
+    w.coordinator.tick();
+    expect(w.coordinator.node("parent")?.status).toBe("cancelled");
+    w.coordinator.close();
+  });
+
+  it("resumes a nested workflow on disk, rechecking access before returning earlier reports", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "serial-handoffs-"));
+    try {
+      const w = serial(dir);
+      const a = send(w, chief, "parent", undefined, builder, "Check the change").node;
+      ended(w, "parent");
+      w.coordinator.tick();
+      const b = send(w, builder, "step", a.id, tester, "Check tests").node;
+      w.coordinator.tick();
+      expect(w.coordinator.node(b.id)?.status).toBe("queued");
+      await w.host.release(a.id, { ok: true, text: "Asked for tests" });
+      w.coordinator.close();
+      const middle = serial(dir);
+      middle.coordinator.tick();
+      expect(middle.host.runs.map(r => r.node.id)).toEqual([b.id]);
+      await middle.host.release(b.id, { ok: true, text: "private details" });
+      middle.coordinator.close();
+      const after = serial(dir);
+      after.host.validate = node => node.botId === tester.botId ? "Peer access revoked" : undefined;
+      after.coordinator.tick();
+      expect(after.host.runs[0]).toMatchObject({ resumed: true, node: { id: a.id }, text: expect.stringContaining("Peer access revoked") });
+      expect(after.host.runs[0]!.text).not.toContain("private details");
+      await after.host.release(a.id, { ok: true, text: "No accessible test results" });
+      after.coordinator.tick();
+      expect(after.host.runs[1]).toMatchObject({ resumed: true, node: { id: "parent" }, text: expect.stringContaining("No accessible test results") });
+      await after.host.release("parent", { ok: true, text: "Finished" });
+      after.coordinator.tick();
+      expect(after.host.runs).toHaveLength(2);
+      expect(after.coordinator.active()).toEqual([]);
+      after.coordinator.close();
+    } finally { await removeTempDir(dir); }
+  });
+
+  it("restores only undispatched work and never resets its wait deadline across restarts", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "serial-wait-"));
+    try {
+      const w = serial(dir);
+      const a = send(w, chief, "parent", undefined, builder, "Wait on Main").node;
+      ended(w, "parent");
+      w.coordinator.tick();
+      w.coordinator.close();
+      const retry = serial(dir, () => 81_000);
+      retry.coordinator.tick();
+      expect(retry.coordinator.handoff(a.id, builder.threadId)).toMatchObject({ readyAt: 1_000, attempt: 2 });
+      retry.coordinator.close();
+      const expired = serial(dir, () => 121_000);
+      expired.coordinator.tick();
+      expect(expired.coordinator.node(a.id)).toMatchObject({ status: "failed", outcome: "expired" });
+      expect(expired.host.runs.map(r => r.node.id)).toEqual(["parent"]);
+      expired.coordinator.close();
+    } finally { await removeTempDir(dir); }
+  });
+
+  it("keeps the continuation when a restart interrupts admission after a completed step", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "serial-continue-"));
+    try {
+      const w = serial(dir);
+      begun(w, chief, "parent");
+      w.coordinator.endTurn("parent", { ok: false, text: "Phase one finished", cap: { note: "Start phase two", handoffPath: "/work/progress" } });
+      w.coordinator.tick();
+      expect(w.host.runs[0]?.composed.turn).toBe("continued");
+      w.coordinator.close();
+      const after = serial(dir, () => 2_000, (_id, attempt) => attempt === 1);
+      after.coordinator.tick();
+      expect(after.host.runs[0]?.composed).toMatchObject({ turn: "continued", text: expect.stringContaining("/work/progress") });
+      await after.host.release("parent", { ok: true, text: "Phase two finished" });
+      expect(after.coordinator.node("parent")?.continuation).toBeUndefined();
+      after.coordinator.close();
+    } finally { await removeTempDir(dir); }
+  });
+
+  it("stops the entire request after a crash in an accepted step without replaying it or a sibling", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "serial-crash-"));
+    try {
+      const w = serial(dir);
+      const a = send(w, chief, "parent", undefined, builder, "Publish").node;
+      send(w, chief, "parent", undefined, tester, "Review");
+      ended(w, "parent");
+      w.coordinator.tick();
+      w.coordinator.close();
+      const after = serial(dir, () => 2_000, (id, attempt) => id === a.id && attempt === 1);
+      after.coordinator.tick();
+      expect(after.coordinator.all().map(n => n.outcome)).toEqual(["interrupted", "interrupted", "interrupted"]);
+      expect(after.host.runs).toHaveLength(0);
+      after.coordinator.close();
+    } finally { await removeTempDir(dir); }
+  });
+});
 
 const base: Assignment = {
   id: "as_1", rootId: "gen-1", parentId: "gen-1", depth: 1,

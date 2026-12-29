@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { chmodSync, closeSync, openSync } from "node:fs";
 import { DEFAULT_EXECUTION_POLICY, type ExecutionPolicy } from "../../shared/execution-policy.ts";
 import { parseExecutionPolicy } from "./policy.ts";
+import type { HandoffClaim } from "./handoff.ts";
 
 export type ExecutionState = "laptop" | "parked" | "queued" | "running" | "completed" | "failed" | "expired" | "cancelled" | "uncertain";
 export type ExecutionKind = "turn" | "helper" | "agy";
@@ -28,6 +29,11 @@ export class ExecutionStore {
         step TEXT PRIMARY KEY, run_id TEXT NOT NULL, policy TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS execution_run_idx ON execution_routines(run_id);
+      CREATE TABLE IF NOT EXISTS execution_handoffs (
+        step TEXT PRIMARY KEY, root_id TEXT NOT NULL, assignment_id TEXT NOT NULL, attempt INTEGER NOT NULL, active_ms INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS execution_handoff_idx ON execution_handoffs(assignment_id, attempt);
+      CREATE INDEX IF NOT EXISTS execution_root_idx ON execution_handoffs(root_id);
       CREATE UNIQUE INDEX IF NOT EXISTS execution_single_step ON execution_steps((1)) WHERE state='running';
     `);
     db.prepare("INSERT OR IGNORE INTO execution_settings VALUES(1,1,?)").run(JSON.stringify(DEFAULT_EXECUTION_POLICY));
@@ -38,8 +44,25 @@ export class ExecutionStore {
     // A crash loses in-memory continuations. Never replay an accepted external effect on a restart.
     this.db.prepare("UPDATE execution_steps SET state='uncertain' WHERE state IN ('running','laptop')").run();
     this.db.prepare("UPDATE execution_steps SET state='cancelled', ended=? WHERE state IN ('queued','parked')").run(now);
-    this.db.prepare("DELETE FROM execution_steps WHERE ended IS NOT NULL AND ended<? AND state!='uncertain'").run(now - 30 * 86400_000);
+    const assignments = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='assignments'").get();
+    const preserve = assignments ? `AND NOT EXISTS (
+      SELECT 1 FROM execution_handoffs h JOIN assignments a ON a.root_id=h.root_id
+      WHERE h.step=execution_steps.id AND a.finished_at IS NULL
+    )` : "";
+    this.db.prepare(`DELETE FROM execution_steps WHERE ended IS NOT NULL AND ended<? AND state!='uncertain' ${preserve}`).run(now - 30 * 86400_000);
     this.db.exec("DELETE FROM execution_routines WHERE NOT EXISTS (SELECT 1 FROM execution_steps WHERE id=step)");
+    this.db.exec("DELETE FROM execution_handoffs WHERE NOT EXISTS (SELECT 1 FROM execution_steps WHERE id=step)");
+  }
+
+  handoffDispatched(assignmentId: string, attempt: number) {
+    return !!this.db.prepare(`
+      SELECT 1 FROM execution_handoffs h JOIN execution_steps s ON s.id=h.step
+      WHERE h.assignment_id=? AND h.attempt=? AND s.started IS NOT NULL LIMIT 1
+    `).get(assignmentId, attempt);
+  }
+
+  activeMs(rootId: string): number {
+    return Number(this.db.prepare("SELECT COALESCE(SUM(active_ms), 0) AS spent FROM execution_handoffs WHERE root_id=?").get(rootId)!.spent);
   }
 
   dispatched(runId: string) {
@@ -62,13 +85,15 @@ export class ExecutionStore {
       .run(JSON.stringify(policy), revision).changes === 1;
   }
 
-  queue(id: string, kind: ExecutionKind, ready: number, expires: number, run?: { id: string; policy: ExecutionPolicy }) {
+  queue(id: string, kind: ExecutionKind, ready: number, expires: number, run?: { id: string; policy: ExecutionPolicy }, handoff?: HandoffClaim) {
     const insert = () => this.db.prepare("INSERT INTO execution_steps(id,kind,state,ready,expires) VALUES(?,?,'queued',?,?)").run(id, kind, ready, expires);
-    if (!run) return void insert();
+    if (!run && !handoff) return void insert();
     this.db.exec("BEGIN IMMEDIATE");
     try {
       insert();
-      this.db.prepare("INSERT INTO execution_routines VALUES(?,?,?)").run(id, run.id, JSON.stringify(run.policy));
+      if (run) this.db.prepare("INSERT INTO execution_routines VALUES(?,?,?)").run(id, run.id, JSON.stringify(run.policy));
+      if (handoff) this.db.prepare("INSERT INTO execution_handoffs(step, root_id, assignment_id, attempt) VALUES(?,?,?,?)")
+        .run(id, handoff.rootId, handoff.assignmentId, handoff.attempt);
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -102,9 +127,19 @@ export class ExecutionStore {
       )`).run(now, id, now).changes === 1;
   }
 
-  finish(id: string, state: Exclude<ExecutionState, "laptop" | "running" | "queued" | "parked">, now: number) {
-    if (!this.db.prepare("UPDATE execution_steps SET state=?, ended=? WHERE id=? AND state IN ('running','laptop','queued','parked')")
-      .run(state, now, id).changes) throw new Error("Execution claim no longer held");
+  finish(id: string, state: Exclude<ExecutionState, "laptop" | "running" | "queued" | "parked">, now: number, activeMs?: number) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!this.db.prepare("UPDATE execution_steps SET state=?, ended=? WHERE id=? AND state IN ('running','laptop','queued','parked')")
+        .run(state, now, id).changes) throw new Error("Execution claim no longer held");
+      this.db.prepare(`UPDATE execution_handoffs SET active_ms=COALESCE(?,
+        (SELECT MAX(0, ended - started) FROM execution_steps WHERE id=step), 0) WHERE step=?`)
+        .run(activeMs === undefined ? null : Math.max(0, Math.ceil(activeMs)), id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   uncertain(): string[] {

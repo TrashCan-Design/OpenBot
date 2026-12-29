@@ -4,6 +4,7 @@ import type { LegacyThreadResolver } from "./runtime/import-legacy.ts";
 import type { Answerer, Assignment, EnvelopeNames, Level, Limits, Mode, Origin, Outcome, Owner, Reply, Requester, StatusView, TurnEvidence } from "./runtime/types.ts";
 import type { ModelSelection } from "../shared/wire.ts";
 import type { NewThreadLevel } from "./task-record.ts";
+import type { HandoffClaim, SerialHandoffs } from "./execution/handoff.ts";
 
 /** One coordinate_bots call, as the internal route hands it to the server. */
 export type CoordinateBotsCall = {
@@ -156,6 +157,7 @@ export interface CoordinatorHost {
 
 export interface Coordinator {
   node(id: string): HandoffView | undefined;
+  handoff(id: string, threadId: string): HandoffClaim | undefined;
   /** The conversation the running assignment `id` may answer with a one-way notice: its requester, when it was handed
    * with reply none outside rooms. */
   answersTo(id: string): { botId: string; threadId: string } | undefined;
@@ -206,6 +208,7 @@ export interface Coordinator {
 export interface CoordinatorOptions {
   dataDir: string;
   host: CoordinatorHost;
+  serialHandoffs?: SerialHandoffs;
   now?: () => number;
   runtimeLimits?: Partial<Limits>;
   log?: (line: string) => void;

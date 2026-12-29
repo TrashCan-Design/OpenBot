@@ -20,20 +20,22 @@ export class ApprovalDeadlines {
   private readonly warn: () => void;
   private readonly stop: () => void;
   private readonly runTimer: () => void;
+  private readonly allowance: number;
   private remaining: number;
   private runningSince?: number;
   private runLimit?: NodeJS.Timeout;
   private closed = false;
   private parked = false;
 
-  constructor(threadId: string, policy: ExecutionPolicy, warn: () => void, stop: (reason: "approval" | "limit") => void) {
+  constructor(threadId: string, policy: ExecutionPolicy, warn: () => void, stop: (reason: "approval" | "limit") => void,
+    allowance = policy.executionMinutes * 60_000) {
     this.threadId = threadId;
     this.holdMs = policy.approvalMinutes * 60_000;
     this.graceMs = policy.graceMinutes * 60_000;
     this.warn = warn;
     this.stop = () => stop("approval");
     this.runTimer = () => stop("limit");
-    this.remaining = policy.executionMinutes * 60_000;
+    this.remaining = this.allowance = allowance;
     // The native timer is the last resort if the harness fails to close a card.
     fallbackByThread.set(threadId, this.holdMs + this.graceMs + 5_000);
     this.resume();
@@ -51,14 +53,18 @@ export class ApprovalDeadlines {
     this.runLimit.unref?.();
   }
 
-  open(id: string) {
-    if (this.closed || this.pending.has(id)) return;
+  private pause() {
     if (this.runningSince !== undefined) {
       this.remaining = Math.max(0, this.remaining - (performance.now() - this.runningSince));
       clearTimeout(this.runLimit);
       this.runningSince = undefined;
       this.runLimit = undefined;
     }
+  }
+
+  open(id: string) {
+    if (this.closed || this.pending.has(id)) return;
+    this.pause();
     const duration = this.holdMs + this.graceMs;
     const deadline = Date.now() + duration;
     const warn = setTimeout(() => { if (this.pending.has(id)) this.warn(); }, this.holdMs);
@@ -82,11 +88,13 @@ export class ApprovalDeadlines {
     this.resume();
   }
 
-  close() {
-    if (this.closed) return;
-    this.closed = true;
-    fallbackByThread.delete(this.threadId);
-    clearTimeout(this.runLimit);
-    for (const id of this.pending.keys()) this.resolve(id);
+  close(): number {
+    if (!this.closed) {
+      this.closed = true;
+      fallbackByThread.delete(this.threadId);
+      this.pause();
+      for (const id of this.pending.keys()) this.resolve(id);
+    }
+    return this.allowance - this.remaining;
   }
 }
