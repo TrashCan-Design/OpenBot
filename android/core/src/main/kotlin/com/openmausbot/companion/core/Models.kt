@@ -257,10 +257,21 @@ data class Message(
     val turnTerminal: Boolean? = null,
     /**
      * "api" for a user line that arrived through the computer's HTTP API,
-     * "call" for a request the person spoke on a Live call. Last on purpose:
-     * tests build messages positionally.
+     * "call" for a request the person spoke on a Live call.
      */
     val via: String? = null,
+    val queued: Boolean? = null,
+    val requestPending: Boolean? = null,
+    val requestCancelled: Boolean? = null,
+    val aside: Boolean? = null,
+    val webhookPost: Boolean? = null,
+    val relayed: Boolean? = null,
+    val setupRequest: Boolean? = null,
+    val automation: JsonObject? = null,
+    val peerAsk: JsonObject? = null,
+    val relay: JsonObject? = null,
+    val fromApp: JsonObject? = null,
+    val reaction: String? = null,
 ) {
     @Serializable(with = MessageKindSerializer::class)
     enum class Kind { TEXT, OPTIONS, ACTIVITY, SCREEN, DIGEST, COMPACTION, ROUTINE_RUN, UNKNOWN }
@@ -953,6 +964,7 @@ data class ConfigStatus(
     /** Live-call settings; absent on a harness older than Live calls. */
     val live: LiveSettings? = null,
     val serverExecution: Boolean = false,
+    val agySummary: Boolean = false,
 ) {
     /**
      * "This engine can speak", not "a key is on file" — under the built-in
@@ -1334,7 +1346,7 @@ data class RoutineRunAvailability(
 }
 
 @Serializable
-data class APIErrorBody(val error: String)
+data class APIErrorBody(val error: String, val code: JsonElement? = null)
 
 data class ScreenFrame(val png: String, val mime: String) {
     val data: ByteArray?

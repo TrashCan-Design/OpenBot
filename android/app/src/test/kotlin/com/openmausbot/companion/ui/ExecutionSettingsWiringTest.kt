@@ -90,6 +90,30 @@ class ExecutionSettingsWiringTest {
     private val linked = """{"revision":"$revision","environmentId":"test-server","canInitialize":false,"linked":true,"devices":[$here,$old]}"""
 
     @Test
+    fun ownerCanReviewStepPlacementDeadlineAndRecoveryEvidenceWithoutReleasing() {
+        MockWebServer().use { server ->
+            mount(server, status.dropLast(1) + ""","steps":[
+                {"id":"step-1","kind":"agy","executor":"second","state":"uncertain","started":1000},
+                {"id":"step-2","kind":"turn","executor":"laptop","state":"approval","deadline":3000},
+                {"id":"step-3","kind":"helper","executor":"main","state":"offlineRequired","deadline":5000}
+            ]}""")
+            tap("Task details")
+            awaitText("AGY task · Second server")
+            awaitText("Stop unconfirmed")
+            awaitText("Bot turn · Primary laptop")
+            awaitText("Waiting for approval")
+            awaitText("Waiting for the primary laptop to go offline")
+            compose.onNodeWithText("Started ·", substring = true).assertExists()
+            assertEquals(2, compose.onAllNodesWithText("Deadline ·", substring = true).fetchSemanticsNodes().size)
+            tap("Task details")
+            tap("Settings")
+            awaitText("Stop unconfirmed")
+            compose.onNodeWithText("Release this slot").performScrollTo().assertIsNotEnabled()
+            assertEquals(4, server.requestCount)
+        }
+    }
+
+    @Test
     fun laptopDisplaysBusyReasonAndNumberOfConcurrentTasks() {
         MockWebServer().use { server ->
             mount(server, status.dropLast(1) + ""","laptop":{"state":"busy","active":3}}""")

@@ -100,6 +100,7 @@ import com.openmausbot.companion.core.voiceNotes
 import com.openmausbot.companion.core.DisplayedMessageAttachment
 import com.openmausbot.companion.core.DownloadedFile
 import com.openmausbot.companion.core.Message
+import com.openmausbot.companion.core.canAskAgy
 import com.openmausbot.companion.core.OptionCard
 import com.openmausbot.companion.core.ThreadRef
 import com.openmausbot.companion.core.ToolActivity
@@ -148,8 +149,10 @@ fun MessageRow(
     openAttachment: ((DisplayedMessageAttachment, Message, DownloadedFile?) -> Unit)? = null,
     /** Where an "Opened thread" chip goes; null leaves the chip a receipt. */
     openThread: ((ThreadRef) -> Unit)? = null,
+    openAgy: ((Message) -> Unit)? = null,
 ) {
-    val session = LocalCompanion.current.session
+    val environment = LocalCompanion.current
+    val session = environment.session
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
     val state by session.state.collectAsState()
@@ -322,6 +325,29 @@ fun MessageRow(
                     onClick = {
                         menuOpen = false
                         selectingText = text
+                    },
+                )
+                if (!mine && message.kind == Message.Kind.TEXT) {
+                    val author = message.from?.name ?: chat.name
+                    val heading = stringResource(R.string.mobile_reply_from, author)
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.mobile_share_reply_markdown)) },
+                        onClick = {
+                            menuOpen = false
+                            SharePayload.reply(message, author, heading)?.let { reply ->
+                                environment.shareTranscript(reply, ShareFormat.MARKDOWN)?.let { session.actionError = it }
+                            }
+                        },
+                    )
+                }
+            }
+            if (openAgy != null && bot != null && !isPendingEdit && message.canAskAgy) {
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.mobile_agy_title)) },
+                    onClick = {
+                        menuOpen = false
+                        openAgy(message)
                     },
                 )
             }

@@ -22,11 +22,75 @@ Save applies the revision you saw. If someone else saved first, cancel your
 draft and refresh. Only release an interrupted task after you verify that
 its original process and any remote operation have stopped.
 
+When the server reports individual steps, **Task details** shows each step’s
+ID, kind, executor, status and available timestamps in the phone’s time zone.
+The list includes up to 32 queued steps. A queued step shows its expected
+destination and expiry. Approval deadlines apply to the pending decision.
+Review the executor and start time again before releasing an interrupted
+step in Settings. Older servers may supply only IDs for interrupted work.
+
 In a routine, open **Advanced**. An empty field uses the server default.
 You can override active time, queue wait, approval wait, additional grace
 and AGY result retention. The laptop disconnect delay is workspace-wide.
 Old servers keep the existing timeout picker. Ordinary Companion pairing
 and client-only sessions do not unlock owner controls.
+
+### Ask AGY
+
+On a paired personal server with AGY configured, press and hold your saved
+message in a direct chat. Choose **Ask AGY** to review the text and filenames.
+This preview does not queue work. Leave the optional question empty for a
+summary. Servers supporting summaries only omit the question field. To share
+files, select **Include all listed attachments**. A message containing only
+files requires that selection. Tap **Send to AGY** to confirm.
+
+AGY can start on the second server when the primary laptop is offline.
+The reply appears in the original chat. Reopen **Ask AGY** on the same
+message from the same paired session to check progress or stop a pending
+task. **Check result** retrieves the original outcome when delivery needs
+review. If a request was interrupted, choose **Refresh** to inspect the
+saved message again. Review any changed content before confirming. Closing
+the dialog does not stop a submitted task.
+
+On servers with bot delegation enabled, an owner can also start a new
+direct request or routine prompt with `@AGY ` to let the bot ask AGY for
+an answer about the request. The separate `@AGY+files ` prefix authorizes
+sharing the request’s uploaded files too. Use these prefixes only when
+you intend to grant that permission. They do not open the review dialog.
+
+To export one answer in a direct chat or room, press and hold the bot’s
+reply and choose **Share reply as Markdown**. Pick a destination in the
+Android share sheet. The file includes the reply’s text, author and local
+time. Other messages and attachment files stay out of the export.
+
+### Room plans, notes and side questions
+
+On a paired personal server, use **+ → Room plan** in a room or **+ → Private
+notes** in a direct thread. Both editors require an administrator session.
+Opening the menu alone leaves note content on the server. A newer saved
+version blocks a conflicting save. Copy your edits before reopening to read
+the latest version. The editor keeps unsaved changes in memory only.
+
+The plan belongs to the room. To consider a bot’s suggestion, wait until the
+room is idle and select **Review a bot reply as a proposal**. Choose a reply
+from a current member, review the changes, then choose **Approve and save**.
+**Draft a request** appends the saved plan and a request for revisions to the
+current draft in an open thread. Review the draft before sending.
+
+Notes belong to one thread. The editor indicates when your linked devices
+share a note. Use **Show earlier notes from this device** to inspect the old
+device note. **Copy to linked devices** is available only when the linked
+note has no saved revision. To ask about a saved note, choose **Share with
+bot once**, check the displayed model and note, enter your question and
+choose **Send note and question**. The answer stays in the temporary dialog.
+
+Use **+ → Ask a side question** for a separate conversation with a supported
+model. This action sends only the questions you enter. Use **Insert into
+draft** to append the latest answer without sending it, or **Save as new
+chat** to make a separate thread. **Stop and close** cancels a pending
+question. A temporary conversation ends after 20 answers or one hour of
+inactivity. Closing, disconnecting, changing models or switching accounts
+discards the local view. Check the thread list after an unconfirmed save.
 
 ### Linked devices
 
@@ -81,11 +145,12 @@ native features available for testing from the remaining integration checks.
 | --- | --- | --- |
 | Owner settings | Capability check, server identity, laptop status, revision conflict, pause, AGY switch, all limits, refresh and confirmed release. See `ExecutionClientTest` and `ExecutionSettingsWiringTest`. | Verify real server pairing, reconnect, and owner revocation during a request. |
 | Owner devices | Code approval, device expiry, removal and selective schedule transfer. See `OwnerDevicesTest` and `ExecutionSettingsWiringTest`. | Exercise replacement pairing, lost responses and revocation with real devices. |
-| Tasks and routines | Creation, edits, run receipts, stop and approvals, sparse limits, explicit reset and draft restoration. See `RoutineClientTest`, `RoutineRunCardTest`, `ExecutionSettingsTest` and `ApprovalCardTest`. | Per-job executor, handoff reason, progress and recovery details. Verify AGY messages and attachments with the real service. |
-| Room collaboration | Existing group chats and thread navigation. See `SessionTaskCrudTest` and `TaskRulesTest`. | Plan revisions, manual acceptance, one-time sharing and room thread close/reopen. |
-| Private content | No cross-device note or temporary side-question editor yet. | Linked notes, conflicts, explicit sharing, draft insertion, expiry and account-switch isolation. |
+| AGY in direct chat | Inspect a saved message, confirm a summary or question, include attachments, view status, stop or check an uncertain result. See `AgyTest` and `AgyWiringTest`. | Verify a real paired phone receiving replies and attachments from Second. |
+| Tasks and routines | Creation, edits, run receipts, stop and approvals, sparse limits, explicit reset, draft restoration, executor, queue holds, deadlines and interrupted step details. See `RoutineClientTest`, `RoutineRunCardTest`, `ExecutionSettingsWiringTest` and `ApprovalCardTest`. | Associate step IDs with routine and chat activity. Verify messages and attachments with the real service. |
+| Room collaboration | Group chats, thread navigation, room plan revisions, manual approval and insertion into an unsent draft. See `ConversationDialogsTest`, `SessionTaskCrudTest` and `TaskRulesTest`. | Room thread close and reopen, including history on a phone. |
+| Private content | Linked notes, revision checks, confirmed device note import, explicit one-shot sharing, temporary side questions, draft insertion and new chat saves. See `ConversationAccessTest` and `ConversationDialogsTest`. | Quoted context in side questions. Verify real account switching, background expiry and offline revocation on a phone. |
 | Scheduled room messages | Create, review members and responders, reconfirm, cancel, return canceled text to the composer, and view or transfer linked sends. See `RoomSchedulesTest`, `RoomScheduleWiringTest` and `OwnerDevicesTest`. | Verify time pickers, sleep, reconnection and delivery on a phone paired to the host. |
-| Navigation | Thread switching, history, pins, Inbox, drafts, commands and queued send cancellation. See `ThreadNavigationTest`, `AttentionInboxTest`, `ChatDraftHolderTest` and `SlashCommandTest`. | Queue reordering, individual reply export, completed room threads and delegation status. |
+| Navigation | Thread switching, history, pins, Inbox, drafts, commands, single-reply Markdown export and queued send cancellation. See `ThreadNavigationTest`, `AttentionInboxTest`, `ChatDraftHolderTest`, `ReplyExportTest` and `SlashCommandTest`. | Queue reordering, completed room threads and delegation status. |
 | Files and data | Uploads, downloads, attachment display, tables and model choice. See `FileDownloadClientTest`, `TableReadingOrderTest` and `BotModelClientTest`. | Shared-file search and exact edits, saved Data charts, skills, Library review, usage and recovery controls. |
 | Computer access | Viewer, control leases and browser input. See `ViewerHandleTest` and `BrowserControlWiringTest`. | Verify takeover and target changes during a laptop handoff. Windows worker installation and host provisioning stay on Windows. |
 | Alerts | Standard approval, question, completion and routine failure channels, notification navigation and stream recovery. See `NotificationTapCoordinatorTest` and `SessionStreamRecoveryTest`. | Verify login expiry, delayed approval warning, duplicate suppression and private lock-screen content on a device. |

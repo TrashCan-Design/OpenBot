@@ -127,6 +127,7 @@ import com.openmausbot.companion.core.ChatTarget
 import com.openmausbot.companion.core.LocalMessageLink
 import com.openmausbot.companion.core.PendingMessageAttachment
 import com.openmausbot.companion.core.QueuedSend
+import com.openmausbot.companion.core.Session
 import com.openmausbot.companion.core.CompanionState
 import com.openmausbot.companion.core.Dictation
 import com.openmausbot.companion.core.DisplayedMessageAttachment
@@ -613,6 +614,7 @@ private fun LoadedChat(
     LaunchedEffect(showingProfile) { if (showingProfile) dictation.stop() }
 
     val connection by session.connection.collectAsState()
+    val openAgy = rememberAgyAction(session, connection, chat, rawTranscript) { dictation.stop() }
     LaunchedEffect(chatId, threadId, connection?.id) {
         environment.chatPreferences.rememberThread(chat, connection?.id)
     }
@@ -701,6 +703,24 @@ private fun LoadedChat(
     }
 
     val bot = (chat as? Chat.BotChat)?.bot
+    val connectionStatus by session.status.collectAsState()
+    val access = if (connectionStatus == Session.Status.Live) connection?.let { session.conversationAccess(it.id, chat) } else null
+    var panel by remember(connection, chat.target, bot?.modelSelection, connectionStatus, access != null) {
+        mutableStateOf<ChatActionId?>(null)
+    }
+    if (access != null && panel != null) {
+        val insert: ((String) -> Unit)? = if (dictationLocked || sendingMessage || preparingAttachments ||
+            pendingApproval || composerQuestion != null || hudOpen || composer.scheduleId != null
+        ) null else { addition ->
+            composer.onTypedChange(if (composer.text.isEmpty()) addition else composer.text + "\n\n" + addition)
+            publishFrom(composer)
+        }
+        if (panel == ChatActionId.DOCUMENT && access.canEditDocument) {
+            ConversationDocumentDialog(access, chat, rawTranscript, insert) { panel = null }
+        } else if (panel == ChatActionId.SIDE && bot != null && access.canAsk) {
+            SideQuestionDialog(access, bot.modelSelection.model, null, insert) { panel = null }
+        }
+    }
     // The computer is bot-only; a non-DM room exposes task navigation when the
     // paired desktop supplied a task list. Both answers are constants.
     val commands = SlashCommands.forChat(chat)
@@ -748,6 +768,11 @@ private fun LoadedChat(
                 if (bot != null) onOpenComputer(bot.id, bot.threadId)
             }
             ChatActionId.SETTINGS -> if (bot != null) showingProfile = true
+            ChatActionId.DOCUMENT, ChatActionId.SIDE -> {
+                dictation.stop()
+                focusManager.clearFocus()
+                panel = action
+            }
             ChatActionId.SHARE_MARKDOWN -> share(scope, environment, threadId, ShareFormat.MARKDOWN)
             ChatActionId.SHARE_JSON -> share(scope, environment, threadId, ShareFormat.JSON)
             ChatActionId.INTERRUPT -> if (bot != null) scope.launch { session.interrupt(bot) }
@@ -980,6 +1005,7 @@ private fun LoadedChat(
                                     openLink = ::openLink,
                                     openAttachment = ::openAttachment,
                                     openThread = ::openThread,
+                                    openAgy = openAgy,
                                 )
                                 is TranscriptRow.ActivityRun -> ActivityRunChip(message.items, ::openThread)
                                 is TranscriptRow.AssistantTurn -> AssistantTurnChip(
@@ -1193,8 +1219,9 @@ private fun LoadedChat(
         PlusSheet(
             open = showingPlus,
             chat = chat,
-            actions = remember(chat, pendingApproval, canAddAttachment) {
-                ChatActions.sheet(chat, hasPendingApproval = pendingApproval, canAddAttachment = canAddAttachment)
+            actions = remember(chat, pendingApproval, canAddAttachment, access?.canEditDocument, access?.canAsk) {
+                ChatActions.sheet(chat, hasPendingApproval = pendingApproval, canAddAttachment = canAddAttachment,
+                    documents = access?.canEditDocument == true, sideQuestions = access?.canAsk == true)
             },
             onDismiss = { showingPlus = false },
             onAction = {
@@ -1549,6 +1576,7 @@ private fun BoxScope.PlusSheet(
             modifier = Modifier
                 .chromeSheet()
                 .clip(RoundedCornerShape(PLUS_SHEET_RADIUS))
+                .verticalScroll(rememberScrollState())
                 .padding(vertical = 10.dp),
         ) {
             actions.forEach { action ->
@@ -1584,7 +1612,7 @@ private fun BoxScope.PlusSheet(
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = localizedChatActionTitle(action.id),
+                            text = localizedChatActionTitle(action.id, chat),
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Medium,
                             color = tint.copy(alpha = alpha),
@@ -1602,7 +1630,9 @@ private fun BoxScope.PlusSheet(
 }
 
 @Composable
-private fun localizedChatActionTitle(id: ChatActionId): String = when (id) {
+private fun localizedChatActionTitle(id: ChatActionId, chat: Chat): String = when (id) {
+    ChatActionId.DOCUMENT -> stringResource(if (chat is Chat.BotChat) R.string.mobile_notes_title else R.string.mobile_room_plan)
+    ChatActionId.SIDE -> stringResource(R.string.mobile_side_title)
     ChatActionId.PHOTOS -> stringResource(R.string.mobile_photo_library_26def20d)
     ChatActionId.FILES -> stringResource(R.string.mobile_choose_file_54a2a841)
     ChatActionId.NEW_TASK -> stringResource(R.string.mobile_new_thread_02057e28)
@@ -1616,6 +1646,8 @@ private fun localizedChatActionTitle(id: ChatActionId): String = when (id) {
 
 @Composable
 private fun localizedChatActionSubtitle(id: ChatActionId, chat: Chat): String = when (id) {
+    ChatActionId.DOCUMENT -> stringResource(if (chat is Chat.BotChat) R.string.mobile_notes_subtitle else R.string.mobile_plan_subtitle)
+    ChatActionId.SIDE -> stringResource(R.string.mobile_side_subtitle)
     ChatActionId.PHOTOS -> stringResource(R.string.mobile_action_add_photo)
     ChatActionId.FILES -> stringResource(R.string.mobile_action_add_document)
     ChatActionId.NEW_TASK -> when (chat) {
@@ -1742,6 +1774,10 @@ private fun ComposerStatusLine(text: String) {
 private fun ChatActionIcon(id: ChatActionId, tint: Color) {
     val modifier = Modifier.size(22.dp)
     when (id) {
+        ChatActionId.DOCUMENT ->
+            Icon(Icons.AutoMirrored.Filled.List, null, tint = tint, modifier = modifier)
+        ChatActionId.SIDE ->
+            Icon(painterResource(R.drawable.ic_chat_bubbles), null, tint = tint, modifier = modifier)
         ChatActionId.PHOTOS ->
             Icon(painterResource(R.drawable.ic_photo), null, tint = tint, modifier = modifier)
         ChatActionId.FILES ->

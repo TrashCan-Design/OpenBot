@@ -564,7 +564,7 @@ data class PairingInvite(val connection: Connection, val credential: String) {
 }
 
 sealed class APIError(message: String, cause: Throwable? = null) : IOException(message, cause) {
-    class Status(val code: Int, val serverMessage: String? = null) :
+    class Status(val code: Int, val serverMessage: String? = null, val serverCode: String? = null) :
         APIError(serverMessage ?: defaultMessage(code))
 
     class Transport(val detail: String, cause: Throwable? = null) : APIError(detail, cause)

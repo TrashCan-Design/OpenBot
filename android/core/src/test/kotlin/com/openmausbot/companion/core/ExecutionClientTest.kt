@@ -115,6 +115,30 @@ class ExecutionClientTest {
     }
 
     @Test
+    fun optionalStepDetailsStaySeparateFromPermissionToRelease() = runBlocking {
+        enqueue(status)
+        assertTrue(client.executionStatus().steps.isEmpty())
+        take("GET", "/api/execution")
+        val step = """{"id":"other","kind":"turn","executor":"laptop","state":"approval","started":1,"deadline":2}"""
+        val interrupted = """{"id":"example-id","kind":"agy","executor":"second","state":"uncertain"}"""
+        fun data(detail: String) = status.dropLast(1) + ""","steps":[$detail]}"""
+        enqueue(data("$step,$interrupted"))
+        val result = client.executionStatus()
+        take("GET", "/api/execution")
+        assertEquals(ExecutionStep("other", "turn", "laptop", "approval", 1L, 2L), result.steps.first())
+        assertEquals(ExecutionStep("example-id", "agy", "second", "uncertain"), result.steps.last())
+        assertFailsWith<IllegalArgumentException> { ExecutionControl(client, result) { true }.reconcile("other", true) }
+        for (invalid in listOf(
+            "$step,$step", interrupted.replace("example-id", "unknown-id"),
+            step.replace("other", "../other"), step.replace("deadline\":2", "deadline\":-1"),
+        )) {
+            enqueue(data(invalid))
+            assertFailsWith<APIError.Transport> { client.executionStatus() }
+            take("GET", "/api/execution")
+        }
+    }
+
+    @Test
     fun recoveryRequiresAnExplicitConfirmationForAnUncertainStep() = runBlocking {
         val control = ExecutionControl(client, CompanionJson.decodeFromString<ExecutionStatus>(status)) { true }
         assertFailsWith<IllegalArgumentException> { control.reconcile("another-id", true) }

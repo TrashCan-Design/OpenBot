@@ -65,6 +65,19 @@ data class RoutineExecution(
 data class LaptopStatus(val state: String, val active: Int)
 
 @Serializable
+data class ExecutionStep(
+    val id: String,
+    val kind: String,
+    val executor: String,
+    val state: String,
+    val started: Long? = null,
+    val deadline: Long? = null,
+) {
+    internal val valid: Boolean get() = ExecutionStatus.stepId.matches(id) &&
+        listOfNotNull(started, deadline).all { it in 0..8_640_000_000_000_000L }
+}
+
+@Serializable
 data class ExecutionStatus(
     val revision: Long,
     val policy: ExecutionPolicy,
@@ -73,10 +86,12 @@ data class ExecutionStatus(
     val active: Boolean,
     val uncertain: List<String>,
     val laptop: LaptopStatus? = null,
+    val steps: List<ExecutionStep> = emptyList(),
 ) {
     internal fun checked(): ExecutionStatus {
         if (revision < 1 || queued < 0 || !policy.valid || uncertain.any { !stepId.matches(it) } ||
-            (laptop != null && laptop.active < 0)
+            (laptop != null && laptop.active < 0) || steps.distinctBy { it.id }.size != steps.size ||
+            steps.any { !it.valid || (it.state == "uncertain") != (it.id in uncertain) }
         ) {
             throw APIError.Transport("Invalid server execution status.")
         }

@@ -28,9 +28,14 @@ import com.openmausbot.companion.core.APIError
 import com.openmausbot.companion.core.ExecutionControl
 import com.openmausbot.companion.core.ExecutionLimit
 import com.openmausbot.companion.core.ExecutionPolicy
+import com.openmausbot.companion.core.ExecutionStep
 import com.openmausbot.companion.core.RoutineExecution
 import com.openmausbot.companion.core.RoutineInput
 import com.openmausbot.companion.core.Session
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import kotlinx.coroutines.launch
 
 internal data class RoutineLimitsDraft(
@@ -142,6 +147,7 @@ private fun ExecutionPanel(control: ExecutionControl, onChanged: (ExecutionContr
     val scope = rememberCoroutineScope()
     val status = control.status
     var expanded by remember { mutableStateOf(false) }
+    var details by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf(false) }
     var error by remember(control) { mutableStateOf<Int?>(null) }
     var verified by remember(control) { mutableStateOf<String?>(null) }
@@ -214,6 +220,15 @@ private fun ExecutionPanel(control: ExecutionControl, onChanged: (ExecutionContr
             Text(stringResource(if (expanded) R.string.mobile_hide_34d8b60f else R.string.mobile_settings_c7f73bb5))
         }
     }
+    if (status.steps.isNotEmpty()) {
+        TextButton(onClick = { details = !details }) {
+            Text(stringResource(R.string.mobile_step_details))
+        }
+        if (details) {
+            status.steps.forEach { StepDetails(it) }
+            if (status.queued > 32) Text(stringResource(R.string.mobile_step_queue_limit))
+        }
+    }
     if (!expanded) return
     SwitchRow(stringResource(R.string.mobile_execution_pause), flags.paused, enabled) {
         flags = flags.copy(paused = it)
@@ -244,7 +259,9 @@ private fun ExecutionPanel(control: ExecutionControl, onChanged: (ExecutionContr
     }
     for (id in status.uncertain) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(id, style = MaterialTheme.typography.bodySmall)
+            val interrupted = status.steps.firstOrNull { it.id == id }
+            if (interrupted == null) Text(id, style = MaterialTheme.typography.bodySmall)
+            else StepDetails(interrupted)
             SwitchRow(stringResource(R.string.mobile_execution_confirm), verified == id, enabled && !dirty) {
                 verified = if (it) id else null
             }
@@ -255,5 +272,40 @@ private fun ExecutionPanel(control: ExecutionControl, onChanged: (ExecutionContr
                 },
             ) { Text(stringResource(R.string.mobile_execution_release)) }
         }
+    }
+}
+
+@Composable
+private fun StepDetails(step: ExecutionStep) {
+    val kind = when (step.kind) {
+        "turn" -> R.string.mobile_step_turn
+        "helper" -> R.string.mobile_step_helper
+        "agy" -> R.string.mobile_step_agy
+        else -> R.string.mobile_step_unknown
+    }
+    val executor = when (step.executor) {
+        "main" -> R.string.mobile_step_main
+        "second" -> R.string.mobile_step_second
+        "laptop" -> R.string.mobile_step_laptop
+        else -> R.string.mobile_step_unknown
+    }
+    val state = when (step.state) {
+        "queued" -> R.string.mobile_step_queued
+        "paused" -> R.string.mobile_step_paused
+        "blocked" -> R.string.mobile_step_reconcile
+        "offlineRequired" -> R.string.mobile_step_offline
+        "approval" -> R.string.mobile_step_approval
+        "running" -> R.string.mobile_step_running
+        "uncertain" -> R.string.mobile_step_uncertain
+        else -> R.string.mobile_step_unknown
+    }
+    val formatter = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.LONG)
+        .withZone(ZoneId.systemDefault())
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("${stringResource(kind)} · ${stringResource(executor)}", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(state))
+        step.started?.let { Text(stringResource(R.string.mobile_step_started, formatter.format(Instant.ofEpochMilli(it)))) }
+        step.deadline?.let { Text(stringResource(R.string.mobile_step_deadline, formatter.format(Instant.ofEpochMilli(it)))) }
+        Text(step.id, style = MaterialTheme.typography.bodySmall)
     }
 }

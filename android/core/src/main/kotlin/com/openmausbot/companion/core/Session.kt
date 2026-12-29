@@ -974,6 +974,12 @@ class Session(
         streamJob = null
         endpointRefreshJob?.cancel()
         endpointRefreshJob = null
+        _status.update { status ->
+            when (status) {
+                Status.Live, Status.Connecting -> Status.Offline("Disconnected.")
+                else -> status
+            }
+        }
     }
 
     /** [generation] is the one this stream was launched under; what it starts in the background checks it before writing. */
@@ -2187,6 +2193,31 @@ class Session(
             if (error is CancellationException) throw error
             _actionError.value = error.message
             false
+        }
+    }
+
+    fun conversationAccess(connectionId: String, chat: Chat): ConversationAccess? {
+        val activeClient = client ?: return null
+        val target = chat.target
+        val model = (chat as? Chat.BotChat)?.bot?.modelSelection
+        fun current(): Boolean {
+            val snapshot = _state.value.chat(target) ?: return false
+            return _status.value == Status.Live && client === activeClient && _connection.value?.id == connectionId &&
+                ConversationAccess.valid(snapshot) && (snapshot as? Chat.BotChat)?.bot?.modelSelection == model
+        }
+        if (!activeClient.connection.pairedWithServer || !current()) return null
+        return ConversationAccess(activeClient, scope, target, model, ::current)
+    }
+
+    suspend fun agyChat(connectionId: String, target: ChatTarget.Bot): AgyChat? {
+        val activeClient = client ?: return null
+        return AgyChat.open(activeClient, target) { requestId ->
+            val snapshot = _state.value
+            val bot = snapshot.botForThread(target.threadId)
+            _status.value == Status.Live && client === activeClient && _connection.value?.id == connectionId &&
+                bot != null && bot.id == target.botId && bot.allowsAgyChat &&
+                (requestId == null || (snapshot.pendingEdits[target.threadId]?.placeholderId != requestId &&
+                    snapshot.visibleTranscript(target.threadId).any { it.id == requestId && it.canAskAgy }))
         }
     }
 

@@ -202,7 +202,9 @@ class RoomScheduleWiringTest {
         tap("Review and reconfirm")
         await("Room members have changed. Review the current list before confirming.")
         tap("Confirm schedule")
-        compose.waitUntil(15_000) { mutations.isNotEmpty() }
+        compose.waitUntil(15_000) {
+            mutations.isNotEmpty() && compose.onAllNodesWithText("Confirm schedule").fetchSemanticsNodes().isEmpty()
+        }
         val payload = mutations.single()
         assertEquals("confirm", payload.getValue("action").jsonPrimitive.content)
         assertTrue(payload.getValue("at").jsonPrimitive.content.toLong() > System.currentTimeMillis())
@@ -232,7 +234,9 @@ class RoomScheduleWiringTest {
         await("Dismiss this record? A message that already went out cannot be recalled.")
         assertTrue(mutations.isEmpty())
         compose.onNodeWithText("OK").performClick()
-        compose.waitUntil(15_000) { mutations.isNotEmpty() }
+        compose.waitUntil(15_000) {
+            mutations.isNotEmpty() && compose.onAllNodesWithText("Dismiss").fetchSemanticsNodes().isEmpty()
+        }
         assertEquals("cancel", mutations.single().getValue("action").jsonPrimitive.content)
         assertEquals("@Bea other", draft.text)
     }

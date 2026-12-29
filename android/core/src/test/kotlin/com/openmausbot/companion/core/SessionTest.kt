@@ -2145,6 +2145,7 @@ class SessionTest {
 
         session.disconnect()
         runCurrent()
+        assertIs<Session.Status.Offline>(session.status.value)
         // Unblock any cancelled waiter without committing through a successful hydrate.
         hydrateRelease.cancel()
         assertNull(session.state.value.cursor)
@@ -2509,8 +2510,10 @@ class SessionTest {
         assertEquals(Session.Status.Live, session.status.value)
 
         session.disconnect()
+        assertIs<Session.Status.Offline>(session.status.value)
         advanceTimeBy(60_000)
         advanceUntilIdle()
+        assertIs<Session.Status.Offline>(session.status.value)
         assertEquals(1, opens)
     }
 

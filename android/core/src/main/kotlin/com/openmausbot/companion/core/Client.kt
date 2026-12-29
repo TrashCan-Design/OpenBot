@@ -434,6 +434,48 @@ class CompanionClient(
 
     suspend fun config(): ConfigStatus = send(makeRequest("GET", "/api/config"))
 
+    private val singleAttemptClient by lazy { actionClient.newBuilder().retryOnConnectionFailure(false).build() }
+
+    internal suspend fun agy(body: JsonObject): AgyResponse =
+        send(makeRequest("POST", "/api/agy", body = body), singleAttemptClient)
+
+    internal suspend fun agyJob(id: String, action: AgyAction? = null): AgyResponse {
+        require(agyKey.matches(id))
+        val path = "/api/agy/$id"
+        val request = if (action == null) makeRequest("GET", path)
+            else makeRequest("POST", "$path/${action.path}", body = buildJsonObject {})
+        return send(request, singleAttemptClient)
+    }
+
+    internal suspend fun conversationDocument(target: ChatTarget, body: JsonObject?, device: Boolean): DocumentResponse {
+        val path = when (target) {
+            is ChatTarget.Room -> "/api/groups/${segment(target.roomId)}/plan"
+            is ChatTarget.Bot -> "/api/bots/${segment(target.botId)}/tasks/${segment(target.threadId)}/private-notes"
+        }
+        val suffix = if (!device) "" else if (body == null) "/device" else "/import"
+        val method = if (body == null || device) "POST" else "PUT"
+        return send(makeRequest(method, path + suffix, body = body), singleAttemptClient)
+    }
+
+    private fun sidePath(target: ChatTarget.Bot) =
+        "/api/bots/${segment(target.botId)}/tasks/${segment(target.threadId)}/side-question"
+
+    private val sideClient by lazy {
+        singleAttemptClient.newBuilder()
+            .callTimeout(125, TimeUnit.SECONDS)
+            .readTimeout(125, TimeUnit.SECONDS)
+            .build()
+    }
+
+    internal suspend fun sideService(target: ChatTarget.Bot): SideService =
+        send(makeRequest("GET", sidePath(target)))
+
+    internal suspend fun sideRequest(target: ChatTarget.Bot, body: JsonObject): SideResponse =
+        send(makeRequest("POST", sidePath(target), body = body), sideClient)
+
+    internal suspend fun deleteSide(target: ChatTarget.Bot, id: String) =
+        sendUnit(makeRequest("DELETE", sidePath(target), listOf("sideId" to id)))
+
     internal suspend fun executionStatus(): ExecutionStatus =
         send<ExecutionStatus>(makeRequest("GET", "/api/execution")).checked()
 
@@ -1265,10 +1307,10 @@ class CompanionClient(
 
     private fun check(response: RawResponse) {
         if (response.code in 200..299) return
-        val message = runCatching {
-            CompanionJson.decodeFromString<APIErrorBody>(response.data.toString(Charsets.UTF_8)).error
+        val body = runCatching {
+            CompanionJson.decodeFromString<APIErrorBody>(response.data.toString(Charsets.UTF_8))
         }.getOrNull()
-        throw APIError.Status(response.code, message)
+        throw APIError.Status(response.code, body?.error, (body?.code as? JsonPrimitive)?.content)
     }
 
     private data class RawResponse(val code: Int, val headers: Headers, val data: ByteArray)
