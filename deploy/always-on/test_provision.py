@@ -105,6 +105,40 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(list(binary.parent.iterdir()), [binary])
         self.assertTrue(os.access(binary, os.X_OK))
 
+    def test_withdrawn_stage_restores_only_after_pair_verification(self):
+        fingerprint = release.stage(self.pin, "second", self.root)
+        release.withdraw(self.pin, self.root, fingerprint)
+        destination = self.root / self.pin["version"]
+        with patch.dict(self.files, {release.SERVER: b"changed"}), self.assertRaises(release.Stop):
+            release.stage(self.pin, "second", self.root)
+        self.assertFalse(destination.exists())
+        self.assertEqual(release.stage(self.pin, "second", self.root), fingerprint)
+        self.assertEqual(release.tree_hash(destination), fingerprint)
+        release.withdraw(self.pin, self.root, fingerprint)
+        (next(self.root.iterdir()) / "agy-server").write_bytes(b"changed")
+        with self.assertRaisesRegex(release.Stop, "Withdrawn release changed"):
+            release.stage(self.pin, "second", self.root)
+        self.assertFalse(destination.exists())
+
+    def test_withdraw_refuses_changed_permissions_and_destination_conflicts(self):
+        fingerprint = release.stage(self.pin, "main", self.root)
+        source = self.root / self.pin["version"]
+        source.chmod(0o777)
+        with self.assertRaisesRegex(release.Stop, "Unsafe release directory"):
+            release.withdraw(self.pin, self.root, fingerprint)
+        source.chmod(0o755)
+        destination = self.root / (".withdrawn-" + self.pin["version"])
+        destination.symlink_to(self.root / "missing")
+        with self.assertRaises(release.Stop):
+            release.withdraw(self.pin, self.root, fingerprint)
+        self.assertTrue(destination.is_symlink())
+        destination.unlink()
+        destination.mkdir()
+        with self.assertRaises(release.Stop):
+            release.withdraw(self.pin, self.root, fingerprint)
+        self.assertTrue(destination.is_dir())
+        self.assertEqual(release.tree_hash(source), fingerprint)
+
     def test_wrong_binary_blocks_main_before_staging(self):
         self.files[release.RUNNER] = bytes(64)
         with self.assertRaises(release.Stop):
@@ -175,29 +209,34 @@ class HostTest(unittest.TestCase):
                    "environmentId": "expected", "pin": PIN}
         with patch.object(setup, "installer_lock", return_value=nullcontext()), \
              patch.object(setup, "provision", return_value={"environmentId": "changed"}) as provision, \
+             patch.object(setup, "read_journal", return_value={}), \
              patch.object(setup, "private_pairing", return_value=None) as pairing:
-            for changed in ({}, {"role": "second"}, {"target": TARGET}, {"action": "login"}):
+            for changed in ({}, {"role": "second"}, {"target": TARGET}, {"action": "login"}, {"action": "unstage"}):
                 with self.assertRaises(release.Stop):
                     setup.desktop(dict(request, **changed))
             pairing.assert_not_called()
             provision.return_value = {"environmentId": "expected"}
             self.assertEqual(setup.desktop(request), {"environmentId": "expected", "pairing": None})
-            pairing.assert_called_once_with(None)
+            pairing.assert_called_once_with({}, None)
 
     def test_pairing_code_is_private_until_acknowledged_and_expires(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(setup, "PAIR", Path(tmp) / "pair.json"), \
-             patch.object(setup, "file_ok") as file_ok, patch.object(setup.time, "time", return_value=1000):
+             patch.object(setup, "file_ok") as file_ok, patch.object(setup.time, "time", return_value=1000), \
+             patch.object(setup, "save") as save:
             value = {"code": "ABCD-EFGH-JKLM", "expiresAt": 1500000}
-            self.assertIsNone(setup.private_pairing())
+            receipt = {}
+            self.assertIsNone(setup.private_pairing(receipt))
             setup.PAIR.write_text(json.dumps(dict(value, credential="not for desktop")))
-            self.assertEqual(setup.private_pairing(), value)
+            self.assertEqual(setup.private_pairing(receipt), value)
             file_ok.assert_called_once_with(setup.PAIR)
             with self.assertRaises(release.Stop):
-                setup.private_pairing("WXYZ-WXYZ-WXYZ")
+                setup.private_pairing(receipt, "WXYZ-WXYZ-WXYZ")
             with patch.object(setup.time, "time", return_value=1500):
-                self.assertEqual(setup.private_pairing(), {"expired": True})
+                self.assertEqual(setup.private_pairing(receipt), {"expired": True})
             self.assertTrue(setup.PAIR.exists())
-            self.assertIsNone(setup.private_pairing(value["code"]))
+            save.assert_not_called()
+            self.assertIsNone(setup.private_pairing(receipt, value["code"]))
+            save.assert_called_once_with({"pairing_acknowledged": True})
             self.assertFalse(setup.PAIR.exists())
 
     def test_rejects_ambiguous_or_missing_hosts(self):
@@ -324,20 +363,32 @@ class HostTest(unittest.TestCase):
             with self.assertRaises(release.Stop):
                 setup.protected_secret(path, account, io.BytesIO(b"y" * 43))
 
-    def test_main_activation_repeat_preserves_grants_and_reuses_service(self):
+    def main_fixture(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         root = Path(tmp)
         for key, value in {"RELEASES": root, "UNITS": root, "PAIR": root / "pairing.json",
+                           "OWNER": root / "owner", "DROP": root / "bootstrap.conf", "HANDOFF": root,
                            "ROOT": root, "JOURNAL": root / "receipt.json"}.items():
             self.enterContext(patch.object(setup, key, value))
         self.enterContext(patch.object(setup, "readiness", return_value="4d0e1276-3e99-4c66-befb-c71eceb47424"))
-        for method in ("apply_swap", "protected_secret", "bootstrap", "handoff", "file_ok"):
+        for method in ("apply_swap", "protected_secret", "directory"):
             self.enterContext(patch.object(setup, method))
+        for method in ("bootstrap", "handoff"):
+            self.enterContext(patch.object(setup, method, wraps=getattr(setup, method)))
+        self.invocation = "a" * 32
+        self.code = {"code": "ABCD-EFGH-JKLM", "expiresAt": 1500000}
+        self.enterContext(patch.object(setup.time, "time", return_value=1000))
+        self.enterContext(patch.object(setup, "request", return_value=dict(self.code, credential="private")))
         self.enterContext(patch.object(setup, "create_account", return_value=(object(), root)))
-        self.enterContext(patch.object(setup, "write_once", side_effect=lambda path, data: path.write_text(data)))
+        write_once, file_ok = setup.write_once, setup.file_ok
+        self.enterContext(patch.object(setup, "write_once", side_effect=lambda path, data, mode=0o644:
+                                      write_once(path, data, os.geteuid(), os.getegid(), mode)))
+        self.enterContext(patch.object(setup, "file_ok", side_effect=lambda path, owner=0, mode=0o600:
+                                      file_ok(path, os.geteuid(), mode)))
         self.enterContext(patch("sys.stdin", SimpleNamespace(buffer=io.BytesIO())))
         release_dir = root / PIN["version"]
         release_dir.mkdir()
+        release_dir.chmod(0o755)
         (release_dir / "fixture").write_bytes(b"fixture")
         (release_dir / "fixture").chmod(0o644)
         receipt = setup.validate_receipt(None, TARGET, PIN, "stage")
@@ -346,16 +397,25 @@ class HostTest(unittest.TestCase):
         plan = {"add_disk_mib": 0, "configure_zram": False}
         endpoint = TARGET["dns"] + ":443"
         serve = {"TCP": {"443": {"HTTPS": True}}, "Web": {endpoint: {"Handlers": {"/": {"Proxy": host.PROXY}}}}}
-        runner = self.enterContext(patch.object(setup, "run", side_effect=lambda *args:
-                                   json.dumps(serve) if args[0] == "tailscale" else "enabled"))
+        def run(*args):
+            if args[0] == "tailscale":
+                return json.dumps(serve)
+            if "InvocationID" in args:
+                return self.invocation
+            return "enabled"
+        self.enterContext(patch.object(setup, "run", side_effect=run))
+        return info, receipt, plan
+
+    def test_main_activation_repeat_preserves_grants_and_reuses_service(self):
+        info, receipt, plan = self.main_fixture()
         setup.activate(info, receipt, PIN, plan, False)
         self.assertEqual(receipt["phase"], "ready")
         self.assertEqual(receipt["environment"], setup.readiness.return_value)
-        config = (root / "openbot.service").read_text()
-        runner.reset_mock()
+        config = (setup.UNITS / "openbot.service").read_text()
+        setup.run.reset_mock()
         setup.activate(info, receipt, PIN, plan, False)
-        runner.assert_called_once_with("systemctl", "is-enabled", "openbot.service")
-        self.assertEqual((root / "openbot.service").read_text(), config)
+        setup.run.assert_called_once_with("systemctl", "is-enabled", "openbot.service")
+        self.assertEqual((setup.UNITS / "openbot.service").read_text(), config)
         setup.protected_secret.assert_called_once()
         setup.apply_swap.assert_called_once()
         setup.bootstrap.assert_called_once()
@@ -364,6 +424,105 @@ class HostTest(unittest.TestCase):
         setup.readiness.return_value = "0d9090ad-ee96-4cba-a56c-51a4c8155fc2"
         with self.assertRaises(release.Stop):
             setup.activate(info, receipt, PIN, plan, True)
+
+    def test_lost_pairing_response_stops_without_reissuing_owner_access(self):
+        info, receipt, plan = self.main_fixture()
+        setup.request.side_effect = OSError("lost response")
+        with self.assertRaises(OSError):
+            setup.activate(info, receipt, PIN, plan, False)
+        self.assertFalse(setup.OWNER.exists() or setup.DROP.exists() or setup.PAIR.exists())
+        saved = setup.read_journal()
+        self.assertEqual(saved["environment"], setup.readiness.return_value)
+        self.assertEqual(saved["pairing_invocation"], self.invocation)
+        self.assertNotIn(setup.request.call_args.args[2], setup.JOURNAL.read_text())
+        with self.assertRaisesRegex(release.Stop, "outcome unknown"):
+            setup.activate(info, saved, PIN, plan, False)
+        setup.request.assert_called_once()
+        setup.bootstrap.assert_called_once()
+
+    def test_changed_bootstrap_configuration_is_preserved_for_review(self):
+        info, receipt, plan = self.main_fixture()
+        def change_dropin(*args):
+            setup.DROP.write_text("changed")
+            return self.code
+        setup.request.side_effect = change_dropin
+        with self.assertRaisesRegex(release.Stop, "Bootstrap settings changed"):
+            setup.activate(info, receipt, PIN, plan, False)
+        with self.assertRaisesRegex(release.Stop, "Bootstrap settings changed"):
+            setup.activate(info, setup.read_journal(), PIN, plan, False)
+        self.assertEqual(setup.DROP.read_text(), "changed")
+        setup.request.assert_called_once()
+
+    def test_resume_after_pairing_recovers_one_code_for_the_same_environment(self):
+        info, receipt, plan = self.main_fixture()
+        with patch.object(setup, "enable_service", side_effect=OSError("interrupted")), self.assertRaises(OSError):
+            setup.activate(info, receipt, PIN, plan, False)
+        saved = setup.read_journal()
+        self.assertNotIn(self.code["code"], setup.JOURNAL.read_text())
+        self.assertNotIn("private", setup.PAIR.read_text())
+        environment = saved["environment"]
+        setup.readiness.return_value = "changed"
+        with self.assertRaisesRegex(release.Stop, "environment changed"):
+            setup.activate(info, saved, PIN, plan, False)
+        setup.readiness.return_value = environment
+        setup.activate(info, setup.read_journal(), PIN, plan, False)
+        ready = setup.read_journal()
+        self.assertEqual(ready["phase"], "ready")
+        self.assertEqual(setup.private_pairing(ready), self.code)
+        setup.request.assert_called_once()
+        setup.apply_swap.assert_called_once()
+        setup.private_pairing(ready, self.code["code"])
+        self.assertIsNone(setup.private_pairing(setup.read_journal()))
+
+    def test_service_restart_or_lost_runtime_file_expires_undelivered_code(self):
+        info, receipt, plan = self.main_fixture()
+        setup.activate(info, receipt, PIN, plan, False)
+        self.invocation = "d" * 32
+        self.assertEqual(setup.private_pairing(receipt), {"expired": True})
+        setup.PAIR.unlink()
+        self.assertEqual(setup.private_pairing(receipt), {"expired": True})
+        setup.activate(info, setup.read_journal(), PIN, plan, False)
+        setup.request.assert_called_once()
+
+    def test_interrupted_preparation_and_startup_require_original_release(self):
+        info, receipt, plan = self.main_fixture()
+        setup.apply_swap.side_effect = OSError("interrupted")
+        with self.assertRaises(OSError):
+            setup.activate(info, receipt, PIN, plan, False)
+        preparing = setup.read_journal()
+        self.assertEqual(preparing["preparing"], PIN["version"])
+        for phase in (preparing, dict(preparing, phase="starting", active=PIN["version"])):
+            self.assertEqual(setup.validate_receipt(phase, TARGET, PIN, "activate"), phase)
+            with self.assertRaisesRegex(release.Stop, "original release"):
+                setup.validate_receipt(phase, TARGET, dict(PIN, version="0.1.162"), "stage")
+
+    def test_withdraw_only_intact_newer_stage_after_verifying_active_service(self):
+        info, receipt, plan = self.main_fixture()
+        setup.activate(info, receipt, PIN, plan, False)
+        upgrade = dict(PIN, version="0.1.162")
+        root = setup.RELEASES
+        source = root / upgrade["version"]
+        source.mkdir()
+        source.chmod(0o755)
+        (source / "file").write_bytes(b"fixture")
+        (source / "file").chmod(0o644)
+        receipt["releases"][upgrade["version"]] = {"pin": upgrade, "tree": release.tree_hash(source)}
+        setup.save(receipt)
+        with self.assertRaises(release.Stop):
+            setup.unstage(info, receipt, PIN, plan)
+        with patch.object(setup, "readiness", return_value="changed"), self.assertRaises(release.Stop):
+            setup.unstage(info, receipt, upgrade, plan)
+        (source / "file").write_bytes(b"changed")
+        with self.assertRaisesRegex(release.Stop, "Staged release changed"):
+            setup.unstage(info, receipt, upgrade, plan)
+        (source / "file").write_bytes(b"fixture")
+        with patch.object(setup, "save", side_effect=OSError("interrupted")), self.assertRaises(OSError):
+            setup.unstage(info, receipt, upgrade, plan)
+        self.assertFalse(source.exists())
+        self.assertEqual(setup.unstage(info, setup.read_journal(), upgrade, plan)["status"], "unstaged")
+        self.assertTrue(setup.read_journal()["releases"][upgrade["version"]]["withdrawn"])
+        self.assertEqual((root / PIN["version"] / "fixture").read_bytes(), b"fixture")
+        setup.apply_swap.assert_called_once()
 
     def test_journal_is_private_and_resumable(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(setup, "ROOT", Path(tmp)), \

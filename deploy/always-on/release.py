@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tarfile
 import tempfile
 import urllib.parse
@@ -172,14 +173,37 @@ def unpack(archive, output, version):
 
 
 def tree_hash(root):
+    meta = root.lstat()
+    check(stat.S_ISDIR(meta.st_mode) and meta.st_uid == os.geteuid() and stat.S_IMODE(meta.st_mode) == 0o755,
+          "Unsafe release directory")
     output = hashlib.sha256()
     for path in sorted(root.rglob("*")):
-        stat = path.lstat()
-        check(not path.is_symlink() and stat.st_uid == os.geteuid() and not stat.st_mode & 0o7022 and
-              (path.is_dir() or (path.is_file() and stat.st_nlink == 1)), "Unsafe staged release")
-        output.update(json.dumps([str(path.relative_to(root)), stat.st_mode,
+        meta = path.lstat()
+        check(not path.is_symlink() and meta.st_uid == os.geteuid() and not meta.st_mode & 0o7022 and
+              (path.is_dir() or (path.is_file() and meta.st_nlink == 1)), "Unsafe staged release")
+        output.update(json.dumps([str(path.relative_to(root)), meta.st_mode,
                                   None if path.is_dir() else digest(path)]).encode())
     return output.hexdigest()
+
+
+def flush_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def withdraw(pin, releases, expected):
+    validate_pin(pin)
+    source = releases / pin["version"]
+    withdrawn = releases / (".withdrawn-" + pin["version"])
+    check(not source.is_symlink() and not withdrawn.is_symlink() and source.exists() != withdrawn.exists(),
+          "Unexpected staged release paths")
+    check(tree_hash(source if source.exists() else withdrawn) == expected, "Staged release changed")
+    if source.exists():
+        source.rename(withdrawn)
+    flush_directory(releases)
 
 
 def stage(pin, role, releases):
@@ -208,9 +232,15 @@ def stage(pin, role, releases):
             (staged / "agy-server").chmod(0o755)
         fingerprint = tree_hash(staged)
         destination = releases / version
+        withdrawn = releases / (".withdrawn-" + version)
+        check(not destination.is_symlink() and not withdrawn.is_symlink(), "Unexpected release link")
         if destination.exists():
-            check(destination.is_dir() and not destination.is_symlink() and
+            check(not withdrawn.exists() and
                   tree_hash(destination) == fingerprint, "Version directory conflicts with pinned release")
+        elif withdrawn.exists():
+            check(tree_hash(withdrawn) == fingerprint, "Withdrawn release changed")
+            withdrawn.rename(destination)
         else:
             staged.rename(destination)
+        flush_directory(releases)
         return fingerprint

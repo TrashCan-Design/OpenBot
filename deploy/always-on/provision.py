@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 from host import PROXY, SERVICES, enroll_worker, inventory, probe, run, serve_state, unit
-from release import Stop, check, latest, stage, tree_hash, validate_pin
+from release import Stop, check, flush_directory, latest, stage, tree_hash, validate_pin, withdraw
 from resources import ROOT, apply_swap, plan_swap
 
 RELEASES = Path("/opt/openbotdeploy")
@@ -24,6 +24,7 @@ PAIR = HANDOFF / "pairing.json"
 OWNER = HANDOFF / "owner"
 DROP = Path("/run/systemd/system/openbot.service.d/openbot-bootstrap.conf")
 UNITS = Path("/etc/systemd/system")
+BOOTSTRAP = f"[Service]\nEnvironment=OPENBOT_CLI_OWNER_STDIN=1\nStandardInput=file:{OWNER}\n"
 
 
 def file_ok(path, owner=0, mode=0o600):
@@ -61,11 +62,12 @@ def save(receipt):
         tmp.flush()
         os.fsync(tmp.fileno())
     os.replace(tmp.name, JOURNAL)
-    fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    flush_directory(ROOT)
+
+
+def read_journal():
+    file_ok(JOURNAL)
+    return json.loads(JOURNAL.read_bytes())
 
 
 def protected_secret(path, account, source):
@@ -93,10 +95,17 @@ def validate_receipt(receipt, target, pin, action):
     for item in receipt["releases"].values():
         if item["pin"]["version"] == pin["version"]:
             check(item["pin"] == pin, "Reused release version has a different pin")
+    if receipt.get("phase") == "preparing":
+        preparing = receipt.get("preparing")
+        if preparing is None and len(receipt["releases"]) == 1:
+            preparing = next(iter(receipt["releases"]))
+        check(preparing == pin["version"], "Resume preparation with its original release")
     if receipt["active"]:
         current = receipt["releases"][receipt["active"]]["pin"]
         check(version_key(pin) >= version_key(current), "Downgrade refused")
-        check(action in ("inspect", "stage") or current == pin,
+        check(receipt.get("phase") != "starting" or current == pin,
+              "Resume startup with its original release")
+        check(action in ("inspect", "stage", "unstage") or current == pin,
               "Upgrade is staged only, reconcile active jobs and migration safety before switching")
     return receipt
 
@@ -214,56 +223,105 @@ def bootstrap():
     file_ok(OWNER)
     check(not DROP.parent.is_symlink(), "Unexpected systemd bootstrap directory")
     DROP.parent.mkdir(mode=0o755, exist_ok=True)
-    write_once(DROP, f"[Service]\nEnvironment=OPENBOT_CLI_OWNER_STDIN=1\nStandardInput=file:{OWNER}\n")
+    write_once(DROP, BOOTSTRAP)
 
 
-def handoff():
-    if not PAIR.exists():
+def invocation():
+    value = run("systemctl", "show", "--value", "-p", "InvocationID", SERVICES["main"])
+    check(re.fullmatch("[a-f0-9]{32}", value) and value != "0" * 32, "Check the Main service invocation")
+    return value
+
+
+def clear_bootstrap():
+    if DROP.exists() or DROP.is_symlink():
+        check(not DROP.parent.is_symlink(), "Unexpected systemd bootstrap directory")
+        file_ok(DROP, mode=0o644)
+        check(DROP.read_text() == BOOTSTRAP, "Bootstrap settings changed")
+        DROP.unlink()
+    if OWNER.exists() or OWNER.is_symlink():
         file_ok(OWNER)
-        value = request(http.client.HTTPConnection("127.0.0.1", 8799, timeout=5),
-                        "/api/auth/pairing", OWNER.read_text().strip())
-        write_once(PAIR, json.dumps({"code": value["code"], "expiresAt": value["expiresAt"]}), mode=0o600)
-    OWNER.unlink(missing_ok=True)
-    DROP.unlink(missing_ok=True)
+        OWNER.unlink()
     run("systemctl", "daemon-reload")
 
 
-def private_pairing(acknowledged=None):
+def handoff(receipt, environment):
+    check("pairing_invocation" not in receipt and not PAIR.exists() and not PAIR.is_symlink(),
+          "Initial pairing already attempted")
+    file_ok(OWNER)
+    owner = OWNER.read_text().strip()
+    check(re.fullmatch("[A-Za-z0-9_-]{43}", owner), "Check the private bootstrap credential")
+    receipt.update(environment=environment, pairing_invocation=invocation())
+    save(receipt)
+    try:
+        value = request(http.client.HTTPConnection("127.0.0.1", 8799, timeout=5),
+                        "/api/auth/pairing", owner)
+        write_once(PAIR, json.dumps({"code": value["code"], "expiresAt": value["expiresAt"],
+                                     "invocation": receipt["pairing_invocation"]}), mode=0o600)
+        private_pairing(receipt)
+    finally:
+        clear_bootstrap()
+
+
+def private_pairing(receipt, acknowledged=None):
+    pending = receipt.get("pairing_invocation")
     if not PAIR.exists() and not PAIR.is_symlink():
+        if pending and not receipt.get("pairing_acknowledged"):
+            return {"expired": True}
         return None
     file_ok(PAIR)
     check(PAIR.stat().st_size <= 1024, "Unexpected pairing data")
     value = json.loads(PAIR.read_bytes())
     code, expires = value["code"], value["expiresAt"]
-    check(re.fullmatch(r"[2-9A-HJ-NP-Z]{4}(?:-[2-9A-HJ-NP-Z]{4}){2}", code) and
+    check(value.get("invocation") == pending and re.fullmatch(r"[2-9A-HJ-NP-Z]{4}(?:-[2-9A-HJ-NP-Z]{4}){2}", code) and
           type(expires) is int, "Check the private pairing handoff")
     if acknowledged is not None:
         check(secrets.compare_digest(acknowledged, code), "Pairing code changed")
+        receipt["pairing_acknowledged"] = True
+        save(receipt)
+    if receipt.get("pairing_acknowledged"):
         PAIR.unlink()
         return None
-    if expires <= time.time() * 1000:
+    if expires <= time.time() * 1000 or (pending and pending != invocation()):
         return {"expired": True}
     return {"code": code, "expiresAt": expires}
+
+
+def enable_service(receipt, name):
+    run("systemctl", "enable", name)
+    receipt["phase"] = "ready"
+    save(receipt)
 
 
 def activate(info, receipt, pin, plan, verify_only):
     target, role, version = info["target"], info["target"]["role"], pin["version"]
     release = RELEASES / version
     selected = receipt["releases"].get(version)
-    check(selected and selected["pin"] == pin and not release.is_symlink() and
+    check(selected and not selected.get("withdrawn") and selected["pin"] == pin and not release.is_symlink() and
           tree_hash(release) == selected["tree"], "Stage an intact verified release first")
     name = SERVICES[role]
     definition = unit(target, info["bins"], release)
-    if verify_only or receipt.get("phase") == "ready":
-        check(receipt.get("phase") == "ready" and receipt["active"] == version, "Installation incomplete")
+    resume_pairing = (not verify_only and role == "main" and receipt.get("phase") == "starting" and
+                      "pairing_invocation" in receipt)
+    if verify_only or receipt.get("phase") == "ready" or resume_pairing:
+        check((receipt.get("phase") == "ready" or resume_pairing) and receipt["active"] == version,
+              "Installation incomplete")
         file_ok(UNITS / name, mode=0o644)
         check((UNITS / name).read_text() == definition and info["serve"] != "create" and
               not any(plan.values()), "Review changed service configuration, Serve or swap")
-        check(run("systemctl", "is-enabled", name) == "enabled", "Service is not enabled")
+        if resume_pairing:
+            clear_bootstrap()
+            check(PAIR.exists(), "Initial pairing outcome unknown, review access privately")
+        else:
+            check(run("systemctl", "is-enabled", name) == "enabled", "Service is not enabled")
         environment = readiness(target, pin)
         check(receipt.get("environment") == environment, "Main environment changed")
+        if resume_pairing:
+            private_pairing(receipt)
+            enable_service(receipt, name)
         return environment
     receipt["phase"] = receipt.get("phase", "preparing")
+    if receipt["phase"] == "preparing":
+        receipt["preparing"] = version
     save(receipt)
     account, base = create_account(role)
     protected_secret(base / "peer", account, sys.stdin.buffer)
@@ -272,12 +330,13 @@ def activate(info, receipt, pin, plan, verify_only):
             check(run("runuser", "-u", account.pw_name, "--", str(release / "agy-server"), flag) == expected,
                   "AGY version or protocol mismatch")
     apply_swap(run, plan, write_once)
+    receipt.pop("preparing", None)
     receipt.update(active=version, phase="starting")
     save(receipt)
     write_once(UNITS / name, definition)
     if role == "main":
-        if not PAIR.exists():
-            bootstrap()
+        check(not PAIR.exists() and not PAIR.is_symlink(), "Unclaimed pairing data needs review")
+        bootstrap()
         if info["serve"] == "create":
             check(serve_state(json.loads(run("tailscale", "serve", "status", "--json")), target["dns"]) == "create",
                   "Serve configuration changed")
@@ -297,12 +356,22 @@ def activate(info, receipt, pin, plan, verify_only):
                 raise Stop("Service readiness timed out, inspect privately before resuming")
             time.sleep(1)
     if role == "main":
-        receipt["environment"] = environment
-        handoff()
-    run("systemctl", "enable", name)
-    receipt["phase"] = "ready"
-    save(receipt)
+        handoff(receipt, environment)
+    enable_service(receipt, name)
     return environment
+
+
+def unstage(info, receipt, pin, plan):
+    check(receipt.get("phase") == "ready" and receipt["active"], "Complete the original installation first")
+    current = receipt["releases"][receipt["active"]]["pin"]
+    selected = receipt["releases"].get(pin["version"])
+    check(selected and selected["pin"] == pin and version_key(pin) > version_key(current),
+          "Only a staged newer release can be withdrawn")
+    activate(info, receipt, current, plan, True)
+    withdraw(pin, RELEASES, selected["tree"])
+    selected["withdrawn"] = True
+    save(receipt)
+    return {"status": "unstaged", "pin": pin, "active": receipt["active"], "target": info["target"]}
 
 
 def provision(options, pin, expected=None):
@@ -315,10 +384,11 @@ def provision(options, pin, expected=None):
         meta = ROOT.lstat()
         check(stat.S_ISDIR(meta.st_mode) and meta.st_uid == 0 and stat.S_IMODE(meta.st_mode) == 0o700,
               "Installer receipt directory ownership changed")
-    existing = None
-    if JOURNAL.exists():
-        file_ok(JOURNAL)
-        existing = json.loads(JOURNAL.read_bytes())
+    if RELEASES.exists() or RELEASES.is_symlink():
+        meta = RELEASES.lstat()
+        check(stat.S_ISDIR(meta.st_mode) and meta.st_uid == 0 and stat.S_IMODE(meta.st_mode) == 0o755,
+              "Installer release directory ownership changed")
+    existing = read_journal() if JOURNAL.exists() or JOURNAL.is_symlink() else None
     if existing is None:
         check(not ROOT.exists() or not any(ROOT.iterdir()), "Unclaimed installer state needs review")
         check(not RELEASES.exists() or not any(RELEASES.iterdir()), "Unclaimed release directory needs review")
@@ -326,6 +396,8 @@ def provision(options, pin, expected=None):
     service_preflight(options.role, receipt)
     if options.action == "inspect":
         return {"inventory": info, "swap_plan": plan, "active": receipt["active"]}
+    if options.action == "unstage":
+        return unstage(info, receipt, pin, plan)
     if options.action == "stage":
         directory(ROOT)
         directory(RELEASES, 0o755)
@@ -362,7 +434,7 @@ def desktop(request):
         if action in ("pair", "acknowledge"):
             check(role == "main" and receipt["environmentId"] == request["environmentId"],
                   "Unexpected pairing destination")
-            receipt["pairing"] = private_pairing(request["code"] if action == "acknowledge" else None)
+            receipt["pairing"] = private_pairing(read_journal(), request["code"] if action == "acknowledge" else None)
         return receipt
 
 
@@ -379,7 +451,7 @@ def installer_lock():
 
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("action", choices=["resolve", "inspect", "stage", "activate", "verify"])
+    parser.add_argument("action", choices=["resolve", "inspect", "stage", "unstage", "activate", "verify"])
     parser.add_argument("--role", choices=["main", "second"])
     parser.add_argument("--peer-ip")
     parser.add_argument("--primary-device-id")
