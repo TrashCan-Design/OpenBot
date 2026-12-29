@@ -1,6 +1,7 @@
 import { createPublicKey, randomUUID, verify, type KeyObject } from "node:crypto";
 import { z } from "zod";
-import { workerModel, workerResult, type WorkerModel, type WorkerResult } from "../../shared/execution-worker.ts";
+import type { LaptopDesktop } from "./laptop-desktop.ts";
+import { desktopStep, desktopTarget, workerModel, workerResult, type WorkerModel, type WorkerResult } from "../../shared/execution-worker.ts";
 import type { ExecutionAdmission } from "./admission.ts";
 import type { PrimaryPresence } from "./placement.ts";
 import { PASS, type RouteHandler } from "../routes/table.ts";
@@ -12,8 +13,11 @@ const ref = { id: uuid, attempt: uuid };
 const command = z.discriminatedUnion("op", [
   z.object({ ...identity, op: z.literal("probe"), challenge: uuid }).strict(),
   z.object({ ...identity, op: z.literal("poll"), models: z.array(workerModel).max(32),
+    desktops: z.array(desktopTarget).max(32).optional(),
     state: z.enum(["locked", "busy", "unavailable", "ready"]).optional(),
     running: z.array(z.object(ref).strict()).max(8) }).strict(),
+  z.object({ ...identity, op: z.literal("start"), ...ref }).strict(),
+  z.object({ ...identity, op: z.literal("step"), ...ref, step: desktopStep }).strict(),
   z.object({ ...identity, op: z.literal("accept"), ...ref }).strict(),
   z.object({ ...identity, op: z.literal("finish"), ...ref, result: workerResult }).strict(),
 ]);
@@ -26,6 +30,8 @@ interface Claim {
   deadline: number;
   lastSeen: number;
   stopping: boolean;
+  launched?: boolean;
+  desktop?: LaptopDesktop;
   resolve: (result: WorkerResult) => void;
 }
 
@@ -36,7 +42,7 @@ export class WorkerRegistry {
   private readonly presence: PrimaryPresence;
   private readonly seen = new Map<string, number>();
   private readonly active = new Map<string, Claim>();
-  private offer?: { session: string; id: string; attempt: string; expires: number; revision: number; models: WorkerModel[] };
+  private offer?: { session: string; id: string; attempt: string; expires: number; revision: number; models: WorkerModel[]; desktops?: string[] };
   private closed = false;
   constructor(key: string, deviceId: string, admission: ExecutionAdmission, presence: PrimaryPresence) {
     this.key = createPublicKey({ key: Buffer.from(key, "base64url"), format: "der", type: "spki" });
@@ -51,8 +57,12 @@ export class WorkerRegistry {
     for (const [nonce, expires] of this.seen) if (expires < now) this.seen.delete(nonce);
     if (!this.presence.reachable(now) || (this.offer && now > this.offer.expires)) this.offer = undefined;
     for (const [id, claim] of this.active) {
-      if (now >= claim.deadline) claim.stopping = true;
-      if (now > Math.min(claim.lastSeen, claim.deadline) + MAX_GAP || now < claim.lastSeen || this.closed) {
+      if ((!claim.launched && now >= claim.deadline) ||
+          (claim.desktop && (!claim.desktop.current() || !this.presence.reachable(now)))) {
+        claim.stopping = true;
+        claim.desktop?.cancel();
+      }
+      if (now > claim.lastSeen + MAX_GAP || now < claim.lastSeen || this.closed) {
         this.active.delete(id);
         claim.resolve({ status: "uncertain" });
       }
@@ -84,11 +94,24 @@ export class WorkerRegistry {
       return { challenge: cmd.challenge, ready: this.presence.reachable(now) && status.primary === "online" &&
         !status.active && !status.uncertain.length && !status.queued };
     }
+    if (cmd.op === "start" || cmd.op === "step") {
+      const claim = this.active.get(cmd.id);
+      if (claim?.session !== session || claim.attempt !== cmd.attempt || !claim.desktop) return;
+      if (cmd.op === "step" && cmd.step.action === "complete") return { decision: claim.desktop.step(cmd.step) };
+      const status = this.admission.status();
+      if (claim.stopping || status.policy.paused || status.primary !== "online" || status.uncertain.length || !this.presence.reachable(now)) return;
+      if (cmd.op === "step") return { decision: claim.desktop.step(cmd.step) };
+      const input = claim.desktop.launch();
+      if (!input) return;
+      if (input === "waiting") return { waiting: true };
+      claim.launched = true;
+      return { id: cmd.id, attempt: cmd.attempt, deadline: claim.deadline, startBy: now + 10_000, input };
+    }
     if (cmd.op === "finish") {
       const claim = this.active.get(cmd.id);
       if (claim?.session !== session || claim.attempt !== cmd.attempt) return;
       this.active.delete(cmd.id);
-      claim.resolve(claim.stopping && cmd.result.status === "completed"
+      claim.resolve((claim.stopping || claim.desktop && !claim.desktop.canFinish()) && cmd.result.status === "completed"
         ? { status: "cancelled", usage: cmd.result.usage } : cmd.result);
       return { ok: true };
     }
@@ -104,10 +127,10 @@ export class WorkerRegistry {
       const state = this.active.size >= 8 ? "busy" : cmd.state ?? (cmd.models.length ? "ready" : "unavailable");
       this.admission.laptopStatus(state);
       if (state !== "ready" || !this.presence.reachable(now)) return { keep };
-      const offered = this.admission.offerLaptop(cmd.models);
+      const offered = this.admission.offerLaptop(cmd.models, cmd.desktops);
       if (!offered) return { keep };
       const attempt = randomUUID();
-      this.offer = { session, id: offered.id, attempt, expires: now + 10_000, revision: this.admission.status().revision, models: cmd.models };
+      this.offer = { session, id: offered.id, attempt, expires: now + 10_000, revision: this.admission.status().revision, models: cmd.models, desktops: cmd.desktops };
       return { keep, offer: { ...offered, attempt } };
     }
     const offer = this.offer;
@@ -118,13 +141,22 @@ export class WorkerRegistry {
     const promise = new Promise<WorkerResult>(done => { resolve = done; });
     const claim: Claim = { session, attempt: cmd.attempt, deadline: now, lastSeen: now, stopping: false, resolve };
     const accepted = this.admission.claimLaptop(cmd.id, offer.models, {
-      result: promise,
-      cancel() { claim.stopping = true; claim.deadline = Math.min(claim.deadline, Date.now()); },
-    });
+      result: promise.then(result => {
+        try { if (!claim.desktop?.close()) return result; }
+        catch { claim.desktop?.cancel(); }
+        return { status: "uncertain" as const, usage: result.usage };
+      }),
+      cancel() {
+        claim.stopping = true;
+        claim.desktop?.cancel();
+      },
+    }, offer.desktops);
     if (!accepted) return;
     claim.deadline = accepted.deadline;
     this.active.set(cmd.id, claim);
-    return { ...accepted, id: cmd.id, attempt: cmd.attempt, startBy: now + 10_000 };
+    claim.desktop = accepted.desktop;
+    if (claim.desktop) return { id: cmd.id, attempt: cmd.attempt, waiting: true };
+    return { input: accepted.input, deadline: accepted.deadline, id: cmd.id, attempt: cmd.attempt, startBy: now + 10_000 };
   }
 
   route(environmentId: string, owner: (auth: RequestAuth) => boolean): RouteHandler {

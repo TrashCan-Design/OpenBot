@@ -7449,5 +7449,12 @@
   "agy.disabled": "Turn on AGY and resume server tasks in Settings.",
   "agy.question": "Question about this message (optional)",
   "agy.questionHint": "Leave blank for a summary. AGY can draft text but cannot send it for you.",
-  "agy.invalidQuestion": "Remove secrets and special formatting from the question."
+  "agy.invalidQuestion": "Remove secrets and special formatting from the question.",
+  "execution.step.turn": "Conversation",
+  "execution.step.helper": "Background task",
+  "execution.step.laptop": "Primary laptop",
+  "execution.step.offlineRequired": "Waiting for the primary laptop to go offline",
+  "execution.step.blocked": "Waiting for stop confirmation",
+  "execution.step.uncertain": "Stop unconfirmed",
+  "execution.step.started": "Started {time}"
 }

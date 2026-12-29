@@ -31,6 +31,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  vi.useRealTimers();
   container.remove();
   vi.unstubAllGlobals();
 });
@@ -47,6 +48,30 @@ const fill = async (element: HTMLInputElement, value: string) => {
 };
 
 describe("server execution settings", () => {
+  it("updates visible work until it settles without replacing a draft or a checked recovery", async () => {
+    vi.useFakeTimers();
+    const tick = async () => { await act(async () => vi.advanceTimersByTimeAsync(10_000)); };
+    await show();
+    expect(fixture.api).toHaveBeenCalledTimes(1);
+    await click(container.querySelector<HTMLInputElement>('input[type="checkbox"]')!);
+    await tick();
+    expect(fixture.api).toHaveBeenCalledTimes(1);
+    await click(container.querySelector<HTMLInputElement>('input[type="checkbox"]')!);
+    await fill(field("Notify after"), "22");
+    await tick();
+    expect(fixture.api).toHaveBeenCalledTimes(1);
+    expect(field("Notify after").value).toBe("22");
+    await click(button("Cancel"));
+    fixture.api.mockResolvedValueOnce({ ...status, active: true, queued: 0, uncertain: [] });
+    await tick();
+    expect(container.textContent).toContain("Running 1 · Queued 0");
+    fixture.api.mockResolvedValueOnce({ ...status, queued: 0, uncertain: [] });
+    await tick();
+    expect(container.textContent).toContain("Running 0 · Queued 0");
+    await tick();
+    expect(fixture.api).toHaveBeenCalledTimes(3);
+  });
+
   it("shows a locked laptop and counts concurrent Windows tasks on refresh", async () => {
     fixture.api.mockResolvedValueOnce({ ...status, primary: "online", laptop: { state: "locked", active: 0 } });
     await show();
@@ -54,6 +79,24 @@ describe("server execution settings", () => {
     fixture.api.mockResolvedValueOnce({ ...status, primary: "online", active: true, laptop: { state: "ready", active: 2 } });
     await click(button("Refresh"));
     expect(container.textContent).toContain("Running 2 · Queued 2");
+  });
+
+  it("shows the executor, pending approval, offline dependency and original start time for a recovery", async () => {
+    fixture.api.mockResolvedValueOnce({ ...status, steps: [
+      { id: "desk", executor: "laptop", kind: "turn", state: "approval", deadline: 1_800_000_000_000 },
+      { id: "agy", executor: "second", kind: "agy", state: "offlineRequired", deadline: 1_800_000_100_000 },
+      { id, executor: "main", kind: "helper", state: "uncertain", started: 1_790_000_000_000 },
+    ] });
+    await show();
+    expect(container.textContent).toContain("Conversation · Primary laptop · Pending approval");
+    expect(container.textContent).toContain("AGY · Second · Waiting for the primary laptop to go offline");
+    expect(container.textContent).toContain("Background task · Main · Stop unconfirmed");
+    expect(container.textContent).toContain("Started ");
+    expect(container.textContent).toContain("Expires ");
+    expect(button("Release this slot").disabled).toBe(true);
+    await click(button("Refresh"));
+    expect(container.textContent).not.toContain("Stop unconfirmed");
+    expect(container.textContent).not.toContain("Background task");
   });
 
   it("keeps unconfigured installations entirely inactive", async () => {

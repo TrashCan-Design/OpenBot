@@ -5166,7 +5166,7 @@
   "routines.runsOn.currentSetup": "Thiết lập hiện tại của bot",
   "routines.runsOn.currentSetupHint": "Giữ nguyên mô hình và máy tính đã cấu hình, bao gồm VPS tự lưu trữ.",
   "computer.confirm.replaceSharedVps": "Thay màn hình dùng chung trên VPS của bạn bằng phiên bản cần thiết cho bản cập nhật {app} này? Thao tác này ảnh hưởng đến mọi bot đang sử dụng nó. Các tệp chỉ được lưu bên trong màn hình sẽ bị xóa.",
-  "computer.phase.sharedVpsIncompatible": "Màn hình dùng chung trên VPS của bạn cần được cập nhật",
+  "computer.phase.sharedVpsIncompatible": "Màn hình dùng chung của bạn cần được cập nhật",
   "composer.queued.moveUp": "Di chuyển lên",
   "composer.queued.moveDown": "Di chuyển xuống",
   "composer.queued.steerHeld": "Tin nhắn vẫn ở trong hàng đợi.",
@@ -5256,5 +5256,12 @@
   "agy.disabled": "Hãy bật AGY và tiếp tục các tác vụ máy chủ trong Cài đặt.",
   "agy.question": "Câu hỏi về tin nhắn này (không bắt buộc)",
   "agy.questionHint": "Để trống nếu bạn muốn nhận bản tóm tắt. AGY có thể soạn văn bản nhưng không thể gửi thay bạn.",
-  "agy.invalidQuestion": "Hãy xóa thông tin bí mật và định dạng đặc biệt khỏi câu hỏi."
+  "agy.invalidQuestion": "Hãy xóa thông tin bí mật và định dạng đặc biệt khỏi câu hỏi.",
+  "execution.step.turn": "Cuộc trò chuyện",
+  "execution.step.helper": "Tác vụ nền",
+  "execution.step.laptop": "Máy tính xách tay chính",
+  "execution.step.offlineRequired": "Đang chờ máy tính xách tay chính ngoại tuyến",
+  "execution.step.blocked": "Đang chờ xác nhận đã dừng",
+  "execution.step.uncertain": "Chưa xác nhận đã dừng",
+  "execution.step.started": "Bắt đầu lúc {time}"
 }

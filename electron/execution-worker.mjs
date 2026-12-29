@@ -1,10 +1,11 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { serverRequests } from "./own-home-main.mjs";
 
 const channel = "openbot:primary-worker";
-const sameModel = (a, b) => a.instanceId === b.instanceId && a.driverKind === b.driverKind && a.model === b.model;
+export const sameModel = (a, b) => a.instanceId === b.instanceId && a.driverKind === b.driverKind && a.model === b.model;
 const uuid = value => typeof value === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(value);
 
 export function workerIdentity(dir, storage) {
@@ -31,6 +32,8 @@ export function workerSettings(dir, storage) {
       const origin = new URL(config.origin);
       if (origin.origin !== config.origin || origin.protocol !== "https:" || !uuid(config.environmentId) ||
           typeof config.deviceId !== "string" || !config.deviceId || !Array.isArray(config.models) ||
+          (config.desktops !== undefined && (!Array.isArray(config.desktops) || config.desktops.length > 32 ||
+            config.desktops.some(id => typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id)))) ||
           config.models.length > 32 || !Number.isInteger(config.concurrency) || config.concurrency < 1 ||
           config.concurrency > 8 || typeof config.enabled !== "boolean" || (config.enabled && !config.models.length)) {
         throw new Error("Invalid laptop settings");
@@ -46,7 +49,7 @@ export function workerSettings(dir, storage) {
   };
 }
 
-export function localRequest(proc, message, signal) {
+export function localRequest(proc, message, signal, onStep) {
   return new Promise(resolve => {
     function done(result) {
       signal.removeEventListener("abort", abort);
@@ -60,7 +63,14 @@ export function localRequest(proc, message, signal) {
       exit();
     }
     function receive(reply) {
-      if (reply?.type === channel && reply.id === message.id) done(reply.result);
+      if (reply?.type !== channel || reply.id !== message.id) return;
+      if (reply.step && uuid(reply.request)) {
+        if (onStep) void onStep(reply.step).then(decision => {
+          if (!signal.aborted) proc.postMessage({ type: channel, action: "decision", id: message.id, request: reply.request, decision });
+        }).catch(abort);
+        return;
+      }
+      done(reply.result);
     }
     if (signal.aborted) return exit();
     proc.on("message", receive);
@@ -104,19 +114,27 @@ export function createExecutionWorker({ config, key, home, server, idle, fetch, 
     if (!match()) throw new Error("Laptop workspace changed");
     return result;
   };
-  async function launch(proc, offer) {
+  async function launch(proc, offer, desktops) {
     const { id, attempt } = offer;
     const ref = { id, attempt };
     if (!available() || !uuid(id) || !uuid(attempt) || !config.models.some(model => sameModel(model, offer))) return;
+    if (offer.kind === "desktop" && !desktops.includes(offer.target)) return;
     const who = await serverRequests(config, (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(4000) })).who();
     if (!who.own || who.environmentId !== config.environmentId || !available() || proc !== server()) return;
     let history;
     try { history = journal.read(); }
     catch (error) { if (error?.code !== "ENOENT") throw error; history = []; }
     if (!Array.isArray(history) || history.some(entry => entry.id === id)) return;
-    const task = await post({ op: "accept", ...ref });
+    let task = await post({ op: "accept", ...ref });
+    if (offer.kind === "desktop") {
+      for (let i = 0; task.waiting && i < 20 && available() && proc === server(); i++) {
+        if (i) await delay(150);
+        task = await post({ op: "start", ...ref });
+      }
+    }
     if (!available() || proc !== server() || task.id !== id || task.attempt !== attempt || task.startBy < now() ||
-        !sameModel(task.input, offer) || task.input.kind !== offer.kind) {
+        !task.input || !sameModel(task.input, offer) || task.input.kind !== offer.kind ||
+        (offer.kind === "desktop" && task.input.target !== offer.target)) {
       await post({ op: "finish", ...ref, result: { status: "cancelled" } });
       return;
     }
@@ -127,20 +145,43 @@ export function createExecutionWorker({ config, key, home, server, idle, fetch, 
       return;
     }
     const controller = new AbortController();
+    const desktop = offer.kind === "desktop";
+    let cleanup;
     const call = {
       ref, lastSeen: now(),
+      keep() {
+        if (call.stopping) return;
+        if (desktop) {
+          if (!available() || proc !== server() || now() - call.lastSeen >= 15_000 || now() < call.lastSeen) return call.stop();
+          try { proc.postMessage({ type: channel, action: "keep", id: attempt }); } catch { return call.stop(); }
+        }
+        call.lastSeen = now();
+      },
       stop() {
         if (call.stopping) return;
         call.stopping = true;
+        cleanup = setTimeout(() => controller.abort(), 5000);
+        cleanup.unref();
         try { proc.postMessage({ type: channel, action: "stop", id: attempt }); } catch { controller.abort(); }
       },
     };
     active.set(attempt, call);
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(Math.max(1, Math.min(241 * 60_000, task.deadline - now() + 5000)))]);
-    void localRequest(proc, { action: "run", id: attempt, assignment: task }, signal)
+    const signal = desktop ? controller.signal :
+      AbortSignal.any([controller.signal, AbortSignal.timeout(Math.max(1, Math.min(241 * 60_000, task.deadline - now() + 5000)))]);
+    const authorize = async step => {
+      const current = () => available() && !call.stopping && proc === server() && now() >= call.lastSeen && now() - call.lastSeen < 15_000;
+      if (offer.kind !== "desktop" || (step.action !== "complete" && !current())) return "stopped";
+      const reply = await post({ ...ref, op: "step", step });
+      if (reply.decision === "allow" && !current()) {
+        await post({ ...ref, op: "step", step: { action: "complete", operation: step.operation, ok: false } });
+        return "stopped";
+      }
+      return reply.decision;
+    };
+    void localRequest(proc, { action: "run", id: attempt, assignment: task }, signal, authorize)
       .then(result => post({ op: "finish", ...ref, result }))
       .catch(() => {})
-      .finally(() => active.delete(attempt));
+      .finally(() => { clearTimeout(cleanup); active.delete(attempt); });
   }
   async function tick() {
     for (const call of active.values()) if (!match() || now() - call.lastSeen > 15_000) call.stop();
@@ -156,13 +197,14 @@ export function createExecutionWorker({ config, key, home, server, idle, fetch, 
       const activity = idle();
       const state = activity === "locked" ? "locked" : activity === "active" || active.size >= config.concurrency
         ? "busy" : models.length ? "ready" : "unavailable";
-      const response = await post({ op: "poll", models, running, state });
+      const desktops = config.desktops?.filter(id => check?.desktops?.some(candidate => candidate.target === id)) ?? [];
+      const response = await post({ op: "poll", models, running, state, ...(desktops.length ? { desktops } : {}) });
       if (!match() || !Array.isArray(response.keep)) return stop();
       for (const [attempt, call] of active) {
-        if (response.keep.includes(attempt)) call.lastSeen = now();
+        if (response.keep.includes(attempt)) call.keep();
         else call.stop();
       }
-      if (proc && response.offer && models.some(model => sameModel(model, response.offer))) await launch(proc, response.offer);
+      if (proc && response.offer && models.some(model => sameModel(model, response.offer))) await launch(proc, response.offer, desktops);
     } catch {
       if (!match()) stop();
     } finally { polling = false; }

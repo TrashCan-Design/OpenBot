@@ -6,8 +6,10 @@ import type { RoutineExecution } from "../../shared/execution-policy.ts";
 import type { ExecutionAdmission, ExecutionPermit } from "./admission.ts";
 import { routeTextCalls } from "./text.ts";
 import { ApprovalDeadlines } from "./approval-deadline.ts";
+import type { HandoffClaim } from "./handoff.ts";
 
 export interface ExecutionHooks {
+  handoff?(threadId: string): HandoffClaim | undefined;
   routine(threadId: string): { id?: string; createdAt?: number; timeoutMinutes?: number; execution?: RoutineExecution } | undefined;
   notify(threadId: string, botId: string | undefined, message: string): void;
 }
@@ -25,7 +27,7 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
   const adapter = instance.adapter;
   const pending = new Map<string, AbortController>();
   const running = new Map<string, Active>();
-  const remote = new Map<string, { id: string; cancel(): void }>();
+  const remote = new Map<string, { id: string; cancel(): void; desktop?: ExecutionPermit["desktop"] }>();
   const listeners = new Set<RuntimeEventListener>();
   const emit = (threadId: string, fields: Partial<RuntimeEvent>) => {
     const event = { provider: instance.driverKind, threadId, createdAt: new Date().toISOString(), eventId: newEventId(), ...fields } as RuntimeEvent;
@@ -34,9 +36,9 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
   const finish = (threadId: string, active: Active, state: "completed" | "failed" | "cancelled" | "uncertain") => {
     if (running.get(threadId) !== active) return;
     running.delete(threadId);
-    active.deadlines.close();
+    const activeMs = active.deadlines.close();
     clearTimeout(active.cleanup);
-    active.permit.finish(state);
+    active.permit.finish(state, activeMs);
   };
   const observe = (event: RuntimeEvent) => {
     const active = running.get(event.threadId);
@@ -93,6 +95,10 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
       const controller = new AbortController();
       pending.set(threadId, controller);
       let waitingAt: number | undefined;
+      const waiting = (position: number) => {
+        waitingAt = Date.now();
+        emit(threadId, { type: "turn.wait_started", resource: "execution", position });
+      };
       const endWait = (acquired: boolean) => {
         if (waitingAt === undefined) return;
         emit(threadId, { type: "turn.wait_ended", resource: "execution", outcome: acquired ? "acquired" : "stopped", waitedMs: Date.now() - waitingAt });
@@ -111,20 +117,37 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
         permit = input.preparation?.take() ?? await admission.acquire({
           laptop: laptopInput?.success ? laptopInput.data : undefined,
           kind: "turn", threadId, signal: controller.signal, routine: hooks.routine(threadId),
-          waiting: position => {
-            waitingAt = Date.now();
-            emit(threadId, { type: "turn.wait_started", resource: "execution", position });
-          },
+          handoff: hooks.handoff?.(threadId),
+          waiting,
         });
       } finally {
         pending.delete(threadId);
         endWait(!!permit);
       }
       if (permit.laptop) {
-        const { id: turnId, laptop } = permit;
+        const { id: turnId, laptop, desktop } = permit;
         let cancelled = false;
         const cancel = () => { cancelled = true; laptop.cancel(); };
-        remote.set(threadId, { id: turnId, cancel });
+        remote.set(threadId, { id: turnId, cancel, desktop });
+        if (desktop) {
+          const warning = () => {
+            const message = serverLine(conversationLanguage(threadId), "server.execution.approval", { minutes: permit.policy.graceMinutes });
+            emit(threadId, { type: "runtime.notice", message, turnId });
+            hooks.notify(threadId, botId, message);
+          };
+          const expire = (reason: "approval" | "limit") => {
+            emit(threadId, { type: "runtime.notice", turnId, message: serverLine(conversationLanguage(threadId),
+              reason === "approval" ? "server.execution.expired" : "server.execution.limit") });
+            cancel();
+          };
+          if (desktop.offer.instanceId !== instance.instanceId || !desktop.prepare(input, permit,
+            fields => emit(threadId, { ...fields, turnId }), warning, expire)) {
+            cancel();
+            permit.finish("cancelled");
+            remote.delete(threadId);
+            throw new TurnNotStartedError(newId(), "Desktop task changed before launch");
+          }
+        }
         if (!permit.current()) cancel();
         emit(threadId, { type: "turn.started", turnId });
         emit(threadId, { type: "session.started", sessionId: null, model: input.model, turnId });
@@ -136,8 +159,8 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
             if (ok) emit(threadId, { type: "item.completed", itemType: "assistant_text", text, turnId });
             else if (!cancelled) emit(threadId, { type: "runtime.error", message: serverLine(conversationLanguage(threadId),
               status === "uncertain" ? "server.execution.lost" : "server.execution.failed"), turnId });
+            permit.finish(status, desktop?.activeMs());
             emit(threadId, { type: "turn.completed", ok, turnId, cost: usage?.costUsd ?? null, usage: tokens });
-            permit.finish(status);
           } catch { permit.finish("uncertain"); }
         });
         return { turnId };
@@ -150,7 +173,7 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
       let resume: ReturnType<ExecutionPermit["park"]> | undefined;
       const warning = () => {
         if (blockedOnCard && !resume && !active.stopping) {
-          resume = active.permit.park();
+          resume = active.permit.park(active.deadlines.activeMs());
           active.deadlines.setParked(true);
         }
         const message = serverLine(conversationLanguage(threadId), "server.execution.approval", { minutes: permit.policy.graceMinutes });
@@ -160,7 +183,8 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
       const deadlines = new ApprovalDeadlines(threadId, permit.policy, warning, reason => {
         emit(threadId, { type: "runtime.notice", message: serverLine(conversationLanguage(threadId), reason === "approval" ? "server.execution.expired" : "server.execution.limit") });
         void interrupt(threadId).catch(() => finish(threadId, active, "uncertain"));
-      });
+      }, permit.allowanceMs);
+      permit.trackApprovals(() => deadlines.nextApproval());
       const active: Active = { permit, deadlines, stopping: false, early: [] };
       running.set(threadId, active);
       try {
@@ -180,7 +204,8 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
               resume = undefined;
               let acquired = false;
               try {
-                active.permit = await reacquire(signal);
+                active.permit = await reacquire(signal, waiting);
+                active.permit.trackApprovals(() => active.deadlines.nextApproval());
                 acquired = true;
                 active.deadlines.setParked(false);
               } finally {
@@ -207,6 +232,8 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
     hasSession: threadId => remote.has(threadId) || adapter.hasSession(threadId),
     interruptTurn: interrupt,
     respondToRequest(threadId, id, decision) {
+      const desktop = remote.get(threadId)?.desktop;
+      if (desktop) return Promise.resolve(desktop.answer(id, decision));
       const active = running.get(threadId);
       if (!active || active.stopping || !active.deadlines.accepts(id)) return Promise.resolve("unavailable");
       return adapter.respondToRequest(threadId, id, decision);

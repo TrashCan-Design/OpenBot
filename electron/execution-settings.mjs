@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { jsonFile } from "./desktop-prefs.mjs";
-import { localRequest, probeWorker, startExecutionWorker, workerIdentity, workerSettings } from "./execution-worker.mjs";
+import { localRequest, probeWorker, sameModel, startExecutionWorker, workerIdentity, workerSettings } from "./execution-worker.mjs";
 
 const sameTarget = (a, b) => a.origin === b.origin && a.deviceId === b.deviceId && a.environmentId === b.environmentId;
 
@@ -36,7 +36,7 @@ export function createLaptopControls({ app, storage, dialog, install, available,
       const { response } = await prompt.showMessageBox({
         type: "question", message: "Allow these models on this laptop?",
         detail: [target.origin, "", ...page.map(m => m.instanceId + " (" + m.driverKind + ") — " + m.model), "",
-          "After you move your workspace, this server can send text and conversation history to these models using your local accounts. Usage may incur charges. No files or tools are shared."].join("\n"),
+          "After you move your workspace, this server can send text and conversation history to these models using your local accounts. Usage may incur charges. This choice grants text access only."].join("\n"),
         buttons: ["Allow listed models", "Skip these models", "Cancel"], cancelId: 2, defaultId: 2,
       });
       if (response === 2 || closed) return;
@@ -50,8 +50,20 @@ export function createLaptopControls({ app, storage, dialog, install, available,
     });
     const concurrency = [1, 2, 4, 8][response];
     if (closed || !concurrency) return;
+    const desktops = [];
+    const desktopModels = models.filter(model => catalog.desktopModels?.some(candidate => sameModel(model, candidate)));
+    for (const desktop of desktopModels.length ? catalog.desktops ?? [] : []) {
+      const answer = await prompt.showMessageBox({
+        type: "question", message: "Allow this bot to use the shared VPS from this laptop?",
+        detail: [target.origin, desktop.label, ...desktopModels.map(model => model.instanceId + " — " + model.model), "",
+          "Approved models can see the shared desktop and act on it using this laptop’s saved SSH connection. Your bot’s tool limits and approval settings still apply. This does not share this laptop’s screen or terminal."].join("\n"),
+        buttons: ["Allow this bot", "Keep text only", "Cancel"], defaultId: 1, cancelId: 2,
+      });
+      if (answer.response === 2 || closed) return;
+      if (answer.response === 0) desktops.push(desktop.target);
+    }
     if (proc !== server() || !sameTarget(target, load()) || worker?.busy()) throw new Error("Laptop changed");
-    settings.save({ ...target, models, enabled: true, concurrency });
+    settings.save({ ...target, models, enabled: true, concurrency, desktops: desktops.length ? desktops : undefined });
     restart();
     if (!worker) throw new Error("Worker unavailable");
     await message("Laptop permissions saved", "Tasks can start when this server is your home, you are signed in and the laptop is idle. You can turn this off from the File menu.");
@@ -62,12 +74,12 @@ export function createLaptopControls({ app, storage, dialog, install, available,
     if (saved.enabled) {
       const { response } = await dialog.showMessageBox({
         type: "question", message: "Run tasks on this laptop",
-        detail: [saved.origin, ...saved.models.map(m => m.instanceId + " — " + m.model), "", "Turning this off stops the laptop worker. New tasks wait while the laptop is online."].join("\n"),
-        buttons: ["Change models", "Turn off", "Cancel"], cancelId: 2, defaultId: 2,
+        detail: [saved.origin, ...saved.models.map(m => m.instanceId + " — " + m.model), "Shared VPS permissions: " + (saved.desktops?.length ?? 0), "", "Turning this off stops the laptop worker. New tasks wait while the laptop is online."].join("\n"),
+        buttons: ["Change permissions", "Turn off", "Cancel"], cancelId: 2, defaultId: 2,
       });
       if (closed || response === 2) return;
       if (response === 1) {
-        settings.save({ ...saved, enabled: false, models: [] });
+        settings.save({ ...saved, enabled: false, models: [], desktops: undefined });
         restart();
         return;
       }

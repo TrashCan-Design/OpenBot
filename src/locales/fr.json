@@ -2727,7 +2727,7 @@
   "routines.runsOn.currentSetup": "Configuration actuelle du bot",
   "routines.runsOn.currentSetupHint": "Conserve son modèle et son ordinateur configuré, y compris un VPS auto-hébergé.",
   "computer.confirm.replaceSharedVps": "Remplacer le bureau partagé de votre VPS par la version requise pour cette mise à jour de {app} ? Cela affecte tous les bots qui l’utilisent. Les fichiers stockés uniquement dans le bureau seront supprimés.",
-  "computer.phase.sharedVpsIncompatible": "Le bureau partagé de votre VPS nécessite une mise à jour",
+  "computer.phase.sharedVpsIncompatible": "Votre bureau partagé nécessite une mise à jour",
   "composer.queued.moveUp": "Monter",
   "composer.queued.moveDown": "Descendre",
   "composer.queued.steerHeld": "Votre message reste dans la file.",
@@ -2817,5 +2817,12 @@
   "agy.disabled": "Activez AGY et reprenez les tâches du serveur dans les paramètres.",
   "agy.question": "Question sur ce message (facultatif)",
   "agy.questionHint": "Laissez ce champ vide pour obtenir un résumé. AGY peut rédiger un texte, mais ne peut pas l’envoyer à votre place.",
-  "agy.invalidQuestion": "Retirez les données confidentielles et la mise en forme spéciale de la question."
+  "agy.invalidQuestion": "Retirez les données confidentielles et la mise en forme spéciale de la question.",
+  "execution.step.turn": "Conversation",
+  "execution.step.helper": "Tâche en arrière-plan",
+  "execution.step.laptop": "Ordinateur portable principal",
+  "execution.step.offlineRequired": "En attente de la déconnexion du portable principal",
+  "execution.step.blocked": "En attente de confirmation de l’arrêt",
+  "execution.step.uncertain": "Arrêt non confirmé",
+  "execution.step.started": "Démarrage le {time}"
 }

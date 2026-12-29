@@ -298,14 +298,18 @@ function omitBlankDefaults(builtInBrowser: boolean, tool: string, args: unknown)
 
 /** Under `schemaProfile` the model reads each tool's schema fitted to its provider; calls are still checked against the full one. */
 export async function mountChatTools(integrations: SendTurnInput["integrations"], signal: AbortSignal, computerUse = false, toolScope?: ToolScope, callTimeoutMs: number = DEFAULT_CALL_MS,
-  schemaProfile?: ToolSchemaProfile, browserLookup = false, optimization?: SendTurnInput["optimization"], contextWindow?: number): Promise<ChatToolSession> {
+  schemaProfile?: ToolSchemaProfile, browserLookup = false, optimization?: SendTurnInput["optimization"], contextWindow?: number, workerComputer?: ChatTransport): Promise<ChatToolSession> {
   const parsed = parseToolScope(toolScope);
   if (!parsed.ok) throw new Error(parsed.error);
   const scope = parsed.scope;
-  const servers: Array<[string, Server]> = [];
+  const servers: Array<[string, Server | ChatTransport]> = [];
   const observers = new Map<string, AppObserver>();
   const searchable = new Set<string>();
   const eligible = (server: string) => scope === undefined || canUseMcpServer(scope, server);
+  if (workerComputer) {
+    if (integrations || !computerUse || !eligible("computer")) throw new Error("Incompatible desktop task");
+    servers.push(["computer", workerComputer]);
+  }
   if (computerUse && integrations?.localComputer && eligible("computer")) servers.push(["computer", integrations.localComputer]);
   if (computerUse && integrations?.browser && eligible("browser")) servers.push(["browser", integrations.browser]);
   // Security: a selection matches the name in the call, so with one the agents server is never bridged.
@@ -327,7 +331,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
   ], contextWindow);
   let beforeBytes = 2;
   let deferredServers = 0;
-  const besideBrowser = servers.some(([, descriptor]) => descriptor === integrations?.browser);
+  const besideBrowser = !!workerComputer || servers.some(([, descriptor]) => descriptor === integrations?.browser);
   for (const [name, server] of configuredServers) {
     const remote = remoteMcpSpec(server) !== undefined;
     const apps = appMountFor(name, { integrations });
@@ -363,12 +367,15 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
     // Concurrent starts, consumed in config order so names and collision suffixes stay stable.
     const mounts = await Promise.allSettled(servers.map(async ([name, descriptor], index) => {
       if (signal.aborted || closed) throw aborted();
-      const cacheKey = index < builtIns ? lazyCatalogKey(name, descriptor, scope) : undefined;
-      const start = () => new ChatMcpClient(descriptor, computerUse);
-      const client = cacheKey ? lazyTransport(cacheKey, start) : start();
+      const connect = (server: Server) => {
+        const cacheKey = index < builtIns ? lazyCatalogKey(name, server, scope) : undefined;
+        const start = () => new ChatMcpClient(server, computerUse);
+        return cacheKey ? lazyTransport(cacheKey, start) : start();
+      };
+      const client = "command" in descriptor ? connect(descriptor) : descriptor;
       clients.push(client);
       started.set(name, client);
-      const computer = descriptor === integrations?.localComputer;
+      const computer = descriptor === integrations?.localComputer || descriptor === workerComputer;
       const keeps = (tool: unknown) => !computer || !object(tool) || typeof tool.name !== "string" ||
         (listsComputerTool(tool.name, besideBrowser) && !(browserLookup && besideBrowser && !scope && DESKTOP_DISCOVERY.has(tool.name)));
       const include = (tool: unknown) => keeps(tool) && (scope === undefined || (object(tool) && typeof tool.name === "string"
@@ -377,7 +384,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
       if (!tools.length && scope === undefined && descriptor === integrations?.localComputer) throw new Error("The Local VM listed no tools");
       // Harness mounts are known by descriptor, never by a name a configured server could claim. A grant
       // hashes the descriptor (no credential kept); machine bridges mint a bearer per turn, so theirs last a turn.
-      const launch = createHash("sha256").update(JSON.stringify(descriptor)).digest("hex");
+      const launch = descriptor === workerComputer ? "worker" : createHash("sha256").update(JSON.stringify(descriptor)).digest("hex");
       return { name, client, launch, builtInBrowser: descriptor === integrations?.browser, agents: descriptor === agentsServer,
         hostComputer: descriptor === integrations?.localComputer && integrations?.localComputer?.scope === "local-computer", tools };
     }));
@@ -495,6 +502,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
         }
       }
     }
+    if (workerComputer && !registered.has(chatToolName("computer", "get_desktop_state"))) throw new Error("Shared desktop unavailable");
     if (signal.aborted || closed) throw aborted();
   } catch (error) { await close(); throw error; }
   if (optimization) optimization.delivery.toolMenu = {
@@ -520,7 +528,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
   const view = (name: string, args: Record<string, unknown>): ChatToolCallView => {
     const tool = registered.get(name);
     const runs = tool ? target(tool, args) : name;
-    if (runs === undefined || tool?.agents) return { title: name, input: args, ask: false };
+    if (runs === undefined || tool?.agents || (workerComputer && tool?.client === workerComputer)) return { title: name, input: args, ask: false };
     const grant = tool && !tool.hostComputer ? JSON.stringify([tool.server, tool.launch, runs]) : undefined, permissionTool = tool ? `mcp__${tool.server}__${runs}` : undefined;
     if (!tool?.searched || tool.name !== CALL_TOOL) return { title: name, permissionTool, input: args, ask: true, ...(grant ? { grant } : {}) };
     return { title: chatToolName(tool.server, runs), permissionTool, input: object(args.arguments) ? args.arguments : {}, ask: true, ...(grant ? { grant } : {}) };

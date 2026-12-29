@@ -21,7 +21,18 @@ export const DEFAULT_EXECUTION_POLICY: Readonly<ExecutionPolicy> = Object.freeze
 
 export type PrimaryState = "unconfigured" | "online" | "offline" | "unknown";
 export type LaptopState = "unenrolled" | "disconnected" | "locked" | "busy" | "unavailable" | "ready";
+/** Owner-only progress. Times are Unix milliseconds. Never include prompts, user paths or tool arguments. */
+export interface ExecutionStep {
+  id: string;
+  kind: "turn" | "helper" | "agy";
+  executor: "main" | "second" | "laptop" | "unknown";
+  state: "queued" | "paused" | "blocked" | "offlineRequired" | "approval" | "running" | "uncertain";
+  started?: number;
+  deadline?: number;
+}
+
 export interface ExecutionStatus {
+  steps?: ExecutionStep[];
   laptop?: { state: LaptopState; active: number };
   revision: number;
   policy: ExecutionPolicy;

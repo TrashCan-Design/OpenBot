@@ -6349,7 +6349,7 @@
   "routines.runsOn.currentSetup": "Configuração atual do bot",
   "routines.runsOn.currentSetupHint": "Mantém o modelo e o computador configurado, incluindo um VPS auto-hospedado.",
   "computer.confirm.replaceSharedVps": "Substituir a área de trabalho compartilhada do seu VPS pela versão necessária para esta atualização do {app}? Isso afeta todos os bots que a utilizam. Os arquivos armazenados apenas dentro da área de trabalho serão excluídos.",
-  "computer.phase.sharedVpsIncompatible": "A área de trabalho compartilhada do seu VPS precisa de uma atualização",
+  "computer.phase.sharedVpsIncompatible": "Sua área de trabalho compartilhada precisa de uma atualização",
   "composer.queued.moveUp": "Mover para cima",
   "composer.queued.moveDown": "Mover para baixo",
   "composer.queued.steerHeld": "Sua mensagem continuou na fila.",
@@ -6439,5 +6439,12 @@
   "agy.disabled": "Ative o AGY e retome as tarefas do servidor nas Configurações.",
   "agy.question": "Pergunta sobre esta mensagem (opcional)",
   "agy.questionHint": "Deixe em branco para obter um resumo. O AGY pode escrever um rascunho, mas não pode enviá-lo por você.",
-  "agy.invalidQuestion": "Remova as informações confidenciais e a formatação especial da pergunta."
+  "agy.invalidQuestion": "Remova as informações confidenciais e a formatação especial da pergunta.",
+  "execution.step.turn": "Conversa",
+  "execution.step.helper": "Tarefa em segundo plano",
+  "execution.step.laptop": "Notebook principal",
+  "execution.step.offlineRequired": "Aguardando o notebook principal ficar offline",
+  "execution.step.blocked": "Aguardando confirmação de parada",
+  "execution.step.uncertain": "Parada não confirmada",
+  "execution.step.started": "Início em {time}"
 }

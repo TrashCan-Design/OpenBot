@@ -37,6 +37,7 @@ export function createMainExecution(dataDir: string, embedded: boolean, hooks: E
   if (profile === "primary" && device) void poll(device);
   return {
     admission, worker,
+    budget: (threadId: string) => admission.handoffBudget(hooks.routine(threadId)),
     prepare: (setup: Parameters<typeof prepareTurn>[2]) => prepareTurn(admission, hooks, setup),
     routineDispatched: (id: string) => store.dispatched(id),
     wrap: (instance: ProviderInstance) => withExecution(instance, admission, hooks),

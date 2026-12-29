@@ -6569,7 +6569,7 @@
   "routines.runsOn.currentSetup": "Текущая настройка бота",
   "routines.runsOn.currentSetupHint": "Сохраняет свою модель и настроенный компьютер, включая собственный VPS.",
   "computer.confirm.replaceSharedVps": "Заменить общий рабочий стол на вашем VPS версией, необходимой для этого обновления {app}? Это затронет всех ботов, которые его используют. Файлы, хранящиеся только внутри рабочего стола, будут удалены.",
-  "computer.phase.sharedVpsIncompatible": "Общий рабочий стол на вашем VPS требует обновления",
+  "computer.phase.sharedVpsIncompatible": "Общий рабочий стол требует обновления",
   "composer.queued.moveUp": "Переместить вверх",
   "composer.queued.moveDown": "Переместить вниз",
   "composer.queued.steerHeld": "Сообщение осталось в очереди.",
@@ -6659,5 +6659,12 @@
   "agy.disabled": "Включите AGY и возобновите задачи сервера в настройках.",
   "agy.question": "Вопрос об этом сообщении (необязательно)",
   "agy.questionHint": "Оставьте поле пустым для краткого пересказа. AGY может составить текст, но не может отправить его за вас.",
-  "agy.invalidQuestion": "Удалите из вопроса конфиденциальные данные и специальное форматирование."
+  "agy.invalidQuestion": "Удалите из вопроса конфиденциальные данные и специальное форматирование.",
+  "execution.step.turn": "Разговор",
+  "execution.step.helper": "Фоновая задача",
+  "execution.step.laptop": "Основной ноутбук",
+  "execution.step.offlineRequired": "Ожидание отключения основного ноутбука от сети",
+  "execution.step.blocked": "Ожидание подтверждения остановки",
+  "execution.step.uncertain": "Остановка не подтверждена",
+  "execution.step.started": "Начало в {time}"
 }

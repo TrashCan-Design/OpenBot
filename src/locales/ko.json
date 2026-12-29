@@ -7088,7 +7088,7 @@
   "routines.runsOn.currentSetup": "봇의 현재 설정",
   "routines.runsOn.currentSetupHint": "자체 호스팅 VPS를 포함하여 현재 모델과 구성된 컴퓨터를 유지합니다.",
   "computer.confirm.replaceSharedVps": "VPS의 공유 데스크톱을 이번 {app} 업데이트에 필요한 버전으로 교체할까요? 이를 사용하는 모든 봇에 영향을 줍니다. 데스크톱 내부에만 저장된 파일은 삭제됩니다.",
-  "computer.phase.sharedVpsIncompatible": "VPS의 공유 데스크톱을 업데이트해야 합니다",
+  "computer.phase.sharedVpsIncompatible": "공유 데스크톱을 업데이트해야 합니다",
   "composer.queued.moveUp": "위로 이동",
   "composer.queued.moveDown": "아래로 이동",
   "composer.queued.steerHeld": "메시지가 대기열에 남아 있습니다.",
@@ -7178,5 +7178,12 @@
   "agy.disabled": "설정에서 AGY를 켜고 서버 작업을 재개하세요.",
   "agy.question": "이 메시지에 대한 질문(선택 사항)",
   "agy.questionHint": "요약을 원하면 비워 두세요. AGY는 초안을 작성할 수 있지만 대신 보낼 수는 없습니다.",
-  "agy.invalidQuestion": "질문에서 기밀 정보와 특수 서식을 삭제하세요."
+  "agy.invalidQuestion": "질문에서 기밀 정보와 특수 서식을 삭제하세요.",
+  "execution.step.turn": "대화",
+  "execution.step.helper": "백그라운드 작업",
+  "execution.step.laptop": "기본 노트북",
+  "execution.step.offlineRequired": "기본 노트북이 오프라인이 될 때까지 대기 중",
+  "execution.step.blocked": "중지 확인 대기 중",
+  "execution.step.uncertain": "중지 여부 미확인",
+  "execution.step.started": "{time}에 시작"
 }

@@ -3,7 +3,7 @@ import type { WorkerModel } from "../shared/execution-worker.ts";
 
 interface Home { origin: string; environmentId: string }
 interface WorkerOptions {
-  config: Home & { deviceId: string; models: WorkerModel[]; concurrency: number };
+  config: Home & { deviceId: string; models: WorkerModel[]; desktops?: string[]; concurrency: number };
   key: import("node:crypto").KeyObject;
   home(): Home | null;
   server(): (EventEmitter & { postMessage(message: object): void }) | null;
@@ -13,4 +13,5 @@ interface WorkerOptions {
   now?(): number;
 }
 
+export function sameModel(a: WorkerModel, b: WorkerModel): boolean;
 export function createExecutionWorker(options: WorkerOptions): { tick(): Promise<void>; busy(): boolean; close(): void };

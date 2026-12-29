@@ -5166,7 +5166,7 @@
   "routines.runsOn.currentSetup": "Botun mevcut kurulumu",
   "routines.runsOn.currentSetupHint": "Kendi barındırdığınız VPS dahil olmak üzere modelini ve yapılandırılmış bilgisayarını korur.",
   "computer.confirm.replaceSharedVps": "VPS’inizdeki paylaşılan masaüstü, bu {app} güncellemesinin gerektirdiği sürümle değiştirilsin mi? Bu, masaüstünü kullanan tüm botları etkiler. Yalnızca masaüstünün içinde saklanan dosyalar silinecek.",
-  "computer.phase.sharedVpsIncompatible": "VPS’inizdeki paylaşılan masaüstünün güncellenmesi gerekiyor",
+  "computer.phase.sharedVpsIncompatible": "Paylaşılan masaüstünüzün güncellenmesi gerekiyor",
   "composer.queued.moveUp": "Yukarı taşı",
   "composer.queued.moveDown": "Aşağı taşı",
   "composer.queued.steerHeld": "Mesajınız kuyrukta kaldı.",
@@ -5256,5 +5256,12 @@
   "agy.disabled": "Ayarlardan AGY’yi açın ve sunucu görevlerini devam ettirin.",
   "agy.question": "Bu mesajla ilgili soru (isteğe bağlı)",
   "agy.questionHint": "Özet için boş bırakın. AGY taslak hazırlayabilir ancak sizin adınıza gönderemez.",
-  "agy.invalidQuestion": "Sorudan gizli bilgileri ve özel biçimlendirmeyi kaldırın."
+  "agy.invalidQuestion": "Sorudan gizli bilgileri ve özel biçimlendirmeyi kaldırın.",
+  "execution.step.turn": "Sohbet",
+  "execution.step.helper": "Arka plan görevi",
+  "execution.step.laptop": "Birincil dizüstü bilgisayar",
+  "execution.step.offlineRequired": "Birincil dizüstü bilgisayarın çevrimdışı olması bekleniyor",
+  "execution.step.blocked": "Durdurma onayı bekleniyor",
+  "execution.step.uncertain": "Durdurma onaylanmadı",
+  "execution.step.started": "Başlangıç zamanı {time}"
 }

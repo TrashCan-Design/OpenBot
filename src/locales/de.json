@@ -2785,7 +2785,7 @@
   "routines.runsOn.currentSetup": "Aktuelle Einrichtung des Bots",
   "routines.runsOn.currentSetupHint": "Behält sein Modell und seinen konfigurierten Computer bei, einschließlich eines selbst gehosteten VPS.",
   "computer.confirm.replaceSharedVps": "Den gemeinsamen Desktop auf deinem VPS durch die für dieses {app}-Update benötigte Version ersetzen? Dies betrifft alle Bots, die ihn nutzen. Dateien, die nur im Desktop gespeichert sind, werden gelöscht.",
-  "computer.phase.sharedVpsIncompatible": "Der gemeinsame Desktop auf deinem VPS benötigt ein Update",
+  "computer.phase.sharedVpsIncompatible": "Dein gemeinsamer Desktop benötigt ein Update",
   "composer.queued.moveUp": "Nach oben",
   "composer.queued.moveDown": "Nach unten",
   "composer.queued.steerHeld": "Deine Nachricht bleibt in der Warteschlange.",
@@ -2875,5 +2875,12 @@
   "agy.disabled": "Aktiviere AGY in den Einstellungen und setze die Serveraufgaben fort.",
   "agy.question": "Frage zu dieser Nachricht (optional)",
   "agy.questionHint": "Für eine Zusammenfassung leer lassen. AGY kann Texte entwerfen, aber nicht für dich versenden.",
-  "agy.invalidQuestion": "Entferne vertrauliche Angaben und Sonderformatierungen aus der Frage."
+  "agy.invalidQuestion": "Entferne vertrauliche Angaben und Sonderformatierungen aus der Frage.",
+  "execution.step.turn": "Unterhaltung",
+  "execution.step.helper": "Hintergrundaufgabe",
+  "execution.step.laptop": "Hauptlaptop",
+  "execution.step.offlineRequired": "Wartet, bis der Hauptlaptop offline ist",
+  "execution.step.blocked": "Wartet auf Bestätigung des Stopps",
+  "execution.step.uncertain": "Stopp nicht bestätigt",
+  "execution.step.started": "Gestartet am {time}"
 }

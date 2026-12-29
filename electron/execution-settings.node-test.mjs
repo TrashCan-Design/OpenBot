@@ -11,7 +11,7 @@ import { workerSettings } from "./execution-worker.mjs";
 const target = { status: "service-verified", origin: "https://main.test", environmentId: randomUUID(), deviceId: "primary" };
 const models = [{ instanceId: "mine", driverKind: "openai-compat", model: "reader" }];
 
-function fixture(t, answers, allowed = true, fetch) {
+function fixture(t, answers, allowed = true, fetch, desktops, desktopModels = models) {
   const dir = mkdtempSync(join(tmpdir(), "openbot-enrollment-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const storage = { isEncryptionAvailable: () => true, encryptString: text => Buffer.from(text), decryptString: data => data.toString() };
@@ -20,7 +20,7 @@ function fixture(t, answers, allowed = true, fetch) {
   const proc = new EventEmitter();
   proc.postMessage = msg => {
     assert.equal(msg.action, "catalog");
-    proc.emit("message", { type: msg.type, id: msg.id, result: { models } });
+    proc.emit("message", { type: msg.type, id: msg.id, result: { models, desktops, desktopModels } });
   };
   const controls = createLaptopControls({
     app: { getPath: () => dir }, storage, server: () => proc, available: () => allowed, fetch,
@@ -88,4 +88,30 @@ test("a move needs a fresh signed round trip to the exact approved server", asyn
   await controls.menu.manage();
   assert.equal(await controls.ready(target), false);
   assert.equal(probes.length, 2);
+});
+
+test("shared VPS access requires a separate bot choice and is cleared on revocation", async t => {
+  const desktops = [{ label: "Research", target: "a".repeat(64) }, { label: "Editor", target: "b".repeat(64) }];
+  const { controls, settings } = fixture(t, [0, 1, 0, 1, 1], true, undefined, desktops);
+  await controls.menu.install();
+  assert.deepEqual(settings.load().desktops, [desktops[0].target]);
+  await controls.menu.manage();
+  assert.equal(settings.load().enabled, false);
+  assert.equal(settings.load().desktops, undefined);
+});
+
+test("cancelling desktop selection grants neither model nor VPS access", async t => {
+  const { controls, settings } = fixture(t, [0, 1, 2], true, undefined, [{ label: "Research", target: "a".repeat(64) }]);
+  await controls.menu.install();
+  assert.equal(settings.load().enabled, false);
+  assert.equal(settings.load().desktops, undefined);
+});
+
+test("a text-only model never prompts for desktop access on behalf of a different model", async t => {
+  const computers = [{ label: "Research", target: "a".repeat(64) }];
+  const { controls, settings, calls } = fixture(t, [0, 1, 0], true, undefined, computers, [{ ...models[0], model: "different" }]);
+  await controls.menu.install();
+  assert.equal(settings.load().enabled, true);
+  assert.equal(settings.load().desktops, undefined);
+  assert(!calls.some(message => message.includes("shared VPS")));
 });

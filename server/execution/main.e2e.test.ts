@@ -30,6 +30,9 @@ it.skipIf(process.platform !== "linux")("a paired owner controls the server queu
     expect((await request("PATCH", path, { execution: null })).body.routine.execution).toBeUndefined();
     expect((await request("POST", "/api/bots/" + id + "/messages", { text: "Hello from the queue", threadId })).status).toBe(202);
     await expect.poll(status, poll).toMatchObject({ queued: 1, active: false });
+    const { steps } = await status();
+    expect(steps).toEqual([{ id: expect.any(String), kind: "turn", state: "paused", executor: "main", deadline: expect.any(Number) }]);
+    expect(JSON.stringify(steps)).not.toContain(threadId);
     const transcript = async () => (await request("GET", "/api/threads/" + threadId + "/messages?limit=20")).body.messages;
     expect(JSON.stringify(await transcript())).not.toContain("hello from fake claude");
     expect((await update(2, false)).status).toBe(200);

@@ -3170,7 +3170,7 @@
   "routines.runsOn.currentSetup": "Поточні налаштування бота",
   "routines.runsOn.currentSetupHint": "Зберігає свою модель і налаштований комп’ютер, зокрема власний VPS.",
   "computer.confirm.replaceSharedVps": "Замінити спільний робочий стіл на вашому VPS версією, потрібною для цього оновлення {app}? Це вплине на всіх ботів, які його використовують. Файли, збережені лише всередині робочого столу, буде видалено.",
-  "computer.phase.sharedVpsIncompatible": "Спільний робочий стіл на вашому VPS потребує оновлення",
+  "computer.phase.sharedVpsIncompatible": "Спільний робочий стіл потребує оновлення",
   "composer.queued.moveUp": "Перемістити вгору",
   "composer.queued.moveDown": "Перемістити вниз",
   "composer.queued.steerHeld": "Повідомлення залишилося в черзі.",
@@ -3260,5 +3260,12 @@
   "agy.disabled": "Увімкніть AGY і відновіть завдання сервера в налаштуваннях.",
   "agy.question": "Запитання про це повідомлення (необов’язково)",
   "agy.questionHint": "Залиште поле порожнім, щоб отримати підсумок. AGY може написати чернетку, але не може надіслати її за вас.",
-  "agy.invalidQuestion": "Вилучіть із запитання конфіденційні дані та спеціальне форматування."
+  "agy.invalidQuestion": "Вилучіть із запитання конфіденційні дані та спеціальне форматування.",
+  "execution.step.turn": "Розмова",
+  "execution.step.helper": "Фонове завдання",
+  "execution.step.laptop": "Основний ноутбук",
+  "execution.step.offlineRequired": "Очікування відключення основного ноутбука від мережі",
+  "execution.step.blocked": "Очікування підтвердження зупинки",
+  "execution.step.uncertain": "Зупинку не підтверджено",
+  "execution.step.started": "Початок о {time}"
 }

@@ -74,6 +74,19 @@ export class ApprovalDeadlines {
     this.pending.set(id, { deadline, warn, stop });
   }
 
+  nextApproval(): number | undefined {
+    let first: number | undefined;
+    for (const { deadline } of this.pending.values()) {
+      if (first === undefined || deadline < first) first = deadline;
+    }
+    return first;
+  }
+
+  activeMs(): number {
+    const elapsed = this.runningSince === undefined ? 0 : performance.now() - this.runningSince;
+    return this.allowance - Math.max(0, this.remaining - elapsed);
+  }
+
   accepts(id: string): boolean {
     const pending = this.pending.get(id);
     return !this.closed && (!pending || Date.now() <= pending.deadline);
@@ -95,6 +108,6 @@ export class ApprovalDeadlines {
       this.pause();
       for (const id of this.pending.keys()) this.resolve(id);
     }
-    return this.allowance - this.remaining;
+    return this.activeMs();
   }
 }

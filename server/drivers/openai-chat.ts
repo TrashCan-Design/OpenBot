@@ -209,6 +209,10 @@ function refusedToolCallFailure(error: RejectedToolCallError, earlierSteps: bool
 }
 
 export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>): ProviderInstance {
+  return createRuntime(options);
+}
+
+function createRuntime<Config>(options: RuntimeOptions<Config>, workerComputer?: import("./mcp-lazy-catalog.ts").ChatTransport): ProviderInstance {
   const { input } = options;
   const listeners = new Set<RuntimeEventListener>();
   const active = new Map<string, {
@@ -291,7 +295,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       const send = options.timeoutMs > FETCH_LIMIT_MS ? fetchPastLimit : fetch;
       const response = await send(`${options.apiUrl}/chat/completions`, {
         method: "POST",
-        ...(isolated || messages.some(message => Array.isArray(message.content) && message.content.some(part => part.type === "image_url")) ? { redirect: "error" as const } : {}),
+        ...(isolated || workerComputer || messages.some(message => Array.isArray(message.content) && message.content.some(part => part.type === "image_url")) ? { redirect: "error" as const } : {}),
         headers: { authorization: `Bearer ${options.apiKey}`, "content-type": "application/json" },
         body: payload,
         signal: activeSignal,
@@ -496,7 +500,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
   const sendTurn = async (turn: SendTurnInput) => {
     if (!options.apiKey) throw new Error(options.missingKeyError);
     if (active.has(turn.threadId)) throw new Error("a turn is already running on this thread");
-    if (options.computerUse && (turn.images?.length || turn.integrations?.localComputer || turn.integrations?.browser)) assertImageTransport(options.apiUrl);
+    if (options.computerUse && (workerComputer || turn.images?.length || turn.integrations?.localComputer || turn.integrations?.browser)) assertImageTransport(options.apiUrl);
 
     const turnId = newId();
     const abort = new AbortController();
@@ -530,7 +534,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     };
     const preview = (value: unknown) => toolDetailPreview(JSON.parse(JSON.stringify(value, (_key, part) =>
       typeof part === "string" ? safeText(part) : part)));
-    const native = (dir: "out" | "in", msg: unknown) => appendNative(turn.threadId, {
+    const native = (dir: "out" | "in", msg: unknown) => !workerComputer && appendNative(turn.threadId, {
       dir, source: options.nativeLog.source,
       msg: JSON.parse(JSON.stringify(msg, (_key, part) => typeof part === "string" ? safeText(part) : part)),
     });
@@ -592,7 +596,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         const scope = parsed.scope;
         checkPlacement();
         tools = await mountChatTools(options.tools === false ? undefined : turn.integrations, abort.signal, options.computerUse, scope, turn.mcpCallTimeoutMs,
-          toolSchemaProfileFor({ url: options.apiUrl, model }), turn.browserLookup, turn.optimization, contextWindow);
+          toolSchemaProfileFor({ url: options.apiUrl, model }), turn.browserLookup, turn.optimization, contextWindow, workerComputer);
         for (const { server, reason } of tools.skipped) {
           emit({ ...base(turn.threadId, turnId), type: "runtime.notice", message: `MCP server "${server}" was skipped for this turn: ${safeText(reason)}` });
         }
@@ -883,7 +887,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         }
         if (!ok && !abort.signal.aborted) {
           const continuable = classifyContinuable(stopReason, failure);
-          if (continuable) {
+          if (continuable && !workerComputer) {
             const handoffPath = writeTurnHandoff({
               threadId: turn.threadId,
               turnId,
@@ -960,6 +964,9 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         return () => listeners.delete(listener);
       },
     },
+    ...(options.computerUse && options.tools !== false && !workerComputer ? {
+      workerDesktop: computer => createRuntime(options, computer),
+    } : {}),
     isolatedChat: async ({ text, transcript, system }, { signal, onUsage, model }) => {
       const messages: OpenAIChatMessage[] = [
         ...(system ? [{ role: "system" as const, content: system }] : []),

@@ -4,6 +4,7 @@ import type { ExecutionHooks } from "./provider.ts";
 
 interface Setup {
   instance: ProviderInstance;
+  desktop?: ExecutionPermit["desktop"];
   threadId: string;
   current(): boolean;
   publish(event: RuntimeEvent): void;
@@ -26,7 +27,8 @@ export class TurnPreparation {
     let since: number | undefined;
     try {
       this.permit = await admission.acquire({
-        kind: "turn", threadId, signal: controller.signal, routine: hooks.routine(threadId),
+        kind: "turn", threadId, desktop: setup.desktop, signal: controller.signal, routine: hooks.routine(threadId),
+        handoff: hooks.handoff?.(threadId),
         waiting: position => {
           since = Date.now();
           publish({ ...event(), type: "turn.wait_started", position });
@@ -45,6 +47,8 @@ export class TurnPreparation {
     }
   }
 
+  get onLaptop() { return !!this.permit?.desktop; }
+
   assertCurrent() {
     if (!this.permit?.current()) throw new Error("Task stopped before computer or model startup");
   }
@@ -56,7 +60,9 @@ export class TurnPreparation {
   }
 
   release() {
-    this.take()?.finish("cancelled");
+    const permit = this.take();
+    permit?.laptop?.cancel();
+    permit?.finish("cancelled");
   }
 }
 

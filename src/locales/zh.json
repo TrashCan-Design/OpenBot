@@ -3578,7 +3578,7 @@
   "routines.runsOn.currentSetup": "机器人的当前配置",
   "routines.runsOn.currentSetupHint": "保留其模型和已配置的电脑，包括自托管 VPS。",
   "computer.confirm.replaceSharedVps": "将 VPS 上的共享桌面替换为本次 {app} 更新所需的版本？这会影响所有使用该桌面的机器人。仅保存在桌面内部的文件将被删除。",
-  "computer.phase.sharedVpsIncompatible": "VPS 上的共享桌面需要更新",
+  "computer.phase.sharedVpsIncompatible": "共享桌面需要更新",
   "composer.queued.moveUp": "上移",
   "composer.queued.moveDown": "下移",
   "composer.queued.steerHeld": "消息仍在队列中。",
@@ -3668,5 +3668,12 @@
   "agy.disabled": "请在设置中启用 AGY 并恢复服务器任务。",
   "agy.question": "关于此消息的问题（可选）",
   "agy.questionHint": "留空即可获取摘要。AGY 可以起草文本，但无法代你发送。",
-  "agy.invalidQuestion": "请删除问题中的机密信息和特殊格式。"
+  "agy.invalidQuestion": "请删除问题中的机密信息和特殊格式。",
+  "execution.step.turn": "对话",
+  "execution.step.helper": "后台任务",
+  "execution.step.laptop": "主笔记本电脑",
+  "execution.step.offlineRequired": "正在等待主笔记本电脑离线",
+  "execution.step.blocked": "正在等待确认任务已停止",
+  "execution.step.uncertain": "尚未确认任务已停止",
+  "execution.step.started": "开始时间为 {time}"
 }

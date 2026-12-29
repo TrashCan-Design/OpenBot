@@ -105,6 +105,23 @@ it("keeps the queue deadline separate from service time and disables pending AGY
   queue.close();
 });
 
+it("keeps a person's assignment separate from a waiting routine on the destination thread", async () => {
+  const store = new ExecutionStore(":memory:");
+  const queue = new ExecutionAdmission(store);
+  const handoff = {
+    ...queue.handoffBudget(), rootId: "person", assignmentId: "person", attempt: 1, current: () => true,
+  };
+  const turn = await queue.acquire({
+    kind: "turn", handoff, routine: { id: "other", timeoutMinutes: 5, createdAt: Date.now() - 2 * 86400_000 },
+  });
+  expect(turn.allowanceMs).toBe(defaults.executionMinutes * 60_000);
+  turn.finish("completed", 31_000);
+  expect(store.activeMs("person")).toBe(31_000);
+  expect(store.dispatched("other")).toBe(false);
+  expect(store.activeMs("routine-retry", "other")).toBe(0);
+  queue.close();
+});
+
 it("preserves settings and quarantines an interrupted step across restarts", async () => {
   const dir = mkdtempSync(join(tmpdir(), "execution-"));
   try {

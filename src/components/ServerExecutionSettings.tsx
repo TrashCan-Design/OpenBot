@@ -1,6 +1,6 @@
-import { useRef, useState } from "react";
-import type { ExecutionPolicy, ExecutionStatus } from "../../shared/execution-policy";
-import { t } from "@/lib/i18n";
+import { useEffect, useRef, useState } from "react";
+import type { ExecutionPolicy, ExecutionStatus, ExecutionStep } from "../../shared/execution-policy";
+import { activeLocale, t } from "@/lib/i18n";
 import { api, useStore } from "@/state/store";
 import { LimitFields, useExecutionStatus, validLimits } from "./ExecutionLimits";
 import { OwnerDevices } from "./OwnerDevices";
@@ -14,6 +14,27 @@ export function ServerExecutionSettings() {
   return initial && <ExecutionCard initial={initial} />;
 }
 
+function StepDetails({ step }: { step: ExecutionStep }) {
+  const state = {
+    queued: "task.queued", paused: "automations.status.paused", blocked: "execution.step.blocked",
+    approval: "approval.pending", running: "inspector.run.running", uncertain: "execution.step.uncertain",
+    offlineRequired: "execution.step.offlineRequired",
+  } as const;
+  const executor = { main: "Main", second: "Second", laptop: t("execution.step.laptop"), unknown: "" };
+  const time = (at: number) => new Date(at).toLocaleString(activeLocale(), { dateStyle: "medium", timeStyle: "short" });
+  return (
+    <div className="min-w-0 text-[12px] leading-5">
+      <div className="font-medium text-ink">
+        {[step.kind === "agy" ? "AGY" : t(`execution.step.${step.kind}`), executor[step.executor], t(state[step.state])].filter(Boolean).join(" · ")}
+      </div>
+      <div className="text-ink-secondary">
+        {[step.started ? t("execution.step.started", { time: time(step.started) }) : "",
+          step.deadline ? t("ownerDevices.expires", { time: time(step.deadline) }) : ""].filter(Boolean).join(" · ")}
+      </div>
+    </div>
+  );
+}
+
 function ExecutionCard({ initial }: { initial: ExecutionStatus }) {
   const [status, setStatus] = useState<ExecutionStatus | null>(initial);
   const [draft, setDraft] = useState<ExecutionPolicy>();
@@ -22,9 +43,39 @@ function ExecutionCard({ initial }: { initial: ExecutionStatus }) {
   const [error, setError] = useState(false);
   const [saved, setSaved] = useState(false);
   const locked = useRef(false);
+  useEffect(() => {
+    if (!status || draft || verified || pending || error ||
+        !(status.active || status.queued || status.uncertain.length || status.steps?.length)) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let refreshing = false;
+    const refresh = async () => {
+      if (document.hidden || refreshing || locked.current) return;
+      refreshing = true;
+      try {
+        const next = await api<ExecutionStatus>("/api/execution", { signal });
+        if (!signal.aborted && !locked.current) setStatus(next);
+      } catch (cause) {
+        if (signal.aborted || locked.current) return;
+        if (cause && typeof cause === "object" && "status" in cause && (cause.status === 401 || cause.status === 403)) setStatus(null);
+        else setError(true);
+      } finally {
+        refreshing = false;
+      }
+    };
+    const timer = setInterval(refresh, 10_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      controller.abort();
+    };
+  }, [status, draft, verified, pending, error]);
   if (!status) return null;
   const policy = draft ?? status.policy;
   const laptop = status.laptop;
+  const steps = status.steps?.filter(step => step.state !== "uncertain");
+  const recovery = new Map(status.steps?.filter(step => step.state === "uncertain").map(step => [step.id, step]));
   const subtitle = laptop && laptop.state !== "ready" ? t(`execution.laptop.${laptop.state}`) : t(`execution.primary.${status.primary}`);
   const edit = (patch: Partial<ExecutionPolicy>) => {
     setSaved(false);
@@ -64,6 +115,16 @@ function ExecutionCard({ initial }: { initial: ExecutionStatus }) {
         <button type="button" disabled={pending || (!!draft && !error)} className={action + " bg-inset text-ink"}
           onClick={() => void request("refresh")}>{t("workspaces.refresh")}</button>
       </div>
+      {!!steps?.length && (
+        <ol className="mt-2 max-h-60 divide-y divide-hairline/50 overflow-y-auto">
+          {steps.map(step => (
+            <li key={step.id} className="flex items-baseline justify-between gap-3 py-2">
+              <StepDetails step={step} />
+              <code className="text-[11px] text-ink-secondary" title={step.id}>{step.id.slice(0, 8)}</code>
+            </li>
+          ))}
+        </ol>
+      )}
       {error && <p role="alert" className="mt-2 text-[12px] text-danger">{t("execution.error")}</p>}
       <fieldset disabled={pending || error} className="mt-3 flex min-w-0 flex-col gap-3">
         {(["paused", "agyEnabled"] as const).map(key => (
@@ -81,6 +142,7 @@ function ExecutionCard({ initial }: { initial: ExecutionStatus }) {
         </div>
         {status.uncertain.map(id => (
           <div key={id} className="space-y-2 rounded-lg border border-hairline/50 p-3 text-[12px] text-ink">
+            {recovery.has(id) && <StepDetails step={recovery.get(id)!} />}
             <code className="block break-all">{id}</code>
             <label className="flex items-center gap-2">
               <input type="checkbox" disabled={!!draft} checked={verified === id} className="accent-accent"

@@ -16,19 +16,19 @@ export function createExecutionRoutes(admission: ExecutionAdmission, owner: (aut
     if (auth.kind !== "session" || auth.via === "ticket" || auth.session.token || !owner(auth)) {
       return json(res, 403, { error: "A paired owner device is required" });
     }
-    if (settings && method === "GET") return json(res, 200, admission.status());
+    if (settings && method === "GET") return json(res, 200, admission.ownerStatus());
     if (settings && method === "PUT") {
       const body = update.safeParse(await readBody(req, 4096));
       const policy = body.success && parseExecutionPolicy(body.data.policy);
       if (!body.success || !policy) return json(res, 400, { error: "Invalid execution settings" });
       if (!owner(auth) || !admission.update(body.data.revision, policy)) return json(res, 409, { error: "Settings changed" });
-      return json(res, 200, admission.status());
+      return json(res, 200, admission.ownerStatus());
     }
     if (recovery && method === "POST") {
       const body = reconcile.safeParse(await readBody(req, 1024));
       if (!body.success) return json(res, 400, { error: "Confirm the original work has stopped" });
       if (!owner(auth) || !admission.reconcile(body.data.id)) return json(res, 409, { error: "No such pending recovery" });
-      return json(res, 200, admission.status());
+      return json(res, 200, admission.ownerStatus());
     }
     return json(res, 405, { error: "Method not allowed" });
   };

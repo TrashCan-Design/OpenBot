@@ -4,6 +4,7 @@ import { DEFAULT_EXECUTION_POLICY as defaults } from "../../shared/execution-pol
 import { ExecutionAdmission } from "./admission.ts";
 import { ExecutionStore } from "./job-store.ts";
 import { withExecution } from "./provider.ts";
+import { prepareTurn } from "./preparation.ts";
 import { permissionTimeout } from "./approval-deadline.ts";
 
 function setup(queue = new ExecutionAdmission(new ExecutionStore(":memory:")), driverKind = "test") {
@@ -119,10 +120,18 @@ it("prevents late approvals and blocks other work after unverified cleanup", asy
   a.queue.close();
 });
 
-it("only parks an explicitly blocked local tool loop and reclaims its permit before resuming", async () => {
+it.each([true, false])("pairs queue events when a parked tool loop resumes with preparation=%s", async prepared => {
   vi.useFakeTimers();
   const a = setup();
-  await a.start("one");
+  const waits: RuntimeEvent[] = [];
+  const record = (event: RuntimeEvent) => {
+    if (event.threadId === "one" && event.type.startsWith("turn.wait_")) waits.push(event);
+  };
+  a.instance.adapter.onEvent(record);
+  const preparation = prepared ? await prepareTurn(a.queue, { routine: () => undefined, notify: a.notify }, {
+    instance: a.instance, threadId: "one", current: () => true, publish: record,
+  }) : undefined;
+  await a.instance.adapter.sendTurn({ threadId: "one", text: "test", preparation });
   const wait = a.sendTurn.mock.calls[0]![0].waitForToolApproval!;
   let answer!: (allowed: boolean) => void;
   const approved = new Promise<boolean>(resolve => { answer = resolve; });
@@ -132,6 +141,9 @@ it("only parks an explicitly blocked local tool loop and reclaims its permit bef
     return approved;
   }, new AbortController().signal).then(resume);
   const next = a.start("two");
+  expect(a.queue.waiting("one")).toBe(true);
+  expect(a.queue.waiting("two")).toBe(true);
+  expect(a.queue.waiting("other")).toBe(false);
   await vi.advanceTimersByTimeAsync(899_999);
   expect(a.sendTurn).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(1);
@@ -139,14 +151,23 @@ it("only parks an explicitly blocked local tool loop and reclaims its permit bef
   expect(a.sendTurn).toHaveBeenCalledTimes(2);
   expect(a.queue.computerAllowed("one")).toBe(false);
   expect(a.queue.computerAllowed("two")).toBe(true);
+  expect(a.queue.waiting("two")).toBe(false);
+  expect(a.queue.waiting("one")).toBe(true);
+  expect(a.queue.ownerStatus().steps?.map(step => step.state)).toEqual(["running", "approval"]);
   a.fire("one", "request.resolved");
   answer(true);
   await vi.advanceTimersByTimeAsync(60_000);
   expect(resume).not.toHaveBeenCalled();
+  expect(a.queue.waiting("one")).toBe(true);
   expect(a.queue.status()).toMatchObject({ active: true, queued: 1 });
   a.fire("two", "turn.completed");
   await blocked;
   expect(resume).toHaveBeenCalledWith(true);
+  expect(waits).toMatchObject([
+    { type: "turn.wait_started", position: 1, resource: "execution" },
+    { type: "turn.wait_ended", outcome: "acquired", resource: "execution", waitedMs: 60_000 },
+  ]);
+  expect(a.queue.waiting("one")).toBe(false);
   expect(a.queue.computerAllowed("one")).toBe(true);
   expect(a.queue.computerAllowed("two")).toBe(false);
   expect(a.queue.status()).toMatchObject({ active: true, queued: 0 });

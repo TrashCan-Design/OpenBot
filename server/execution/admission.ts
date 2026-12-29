@@ -1,38 +1,52 @@
+import type { LaptopDesktop } from "./laptop-desktop.ts";
 import type { WorkerInput, WorkerModel, WorkerResult } from "../../shared/execution-worker.ts";
 import { randomUUID } from "node:crypto";
 import { UnverifiedStopError } from "../contracts.ts";
-import type { ExecutionPolicy, ExecutionStatus, LaptopState, PrimaryState, RoutineExecution } from "../../shared/execution-policy.ts";
+import type { ExecutionPolicy, ExecutionStatus, ExecutionStep, LaptopState, PrimaryState, RoutineExecution } from "../../shared/execution-policy.ts";
 import { effectivePolicy } from "./policy.ts";
 import type { ExecutionKind, ExecutionState, ExecutionStore } from "./job-store.ts";
+import type { HandoffBudget, HandoffClaim } from "./handoff.ts";
 
 type End = Exclude<ExecutionState, "laptop" | "running" | "queued" | "parked">;
 export interface ExecutionPermit {
   readonly id: string;
+  readonly desktop?: LaptopDesktop;
   readonly laptop?: { result: Promise<WorkerResult>; cancel(): void };
   readonly policy: Readonly<ExecutionPolicy>;
+  readonly allowanceMs: number;
+  trackApprovals(next: () => number | undefined): void;
   current(): boolean;
-  park(): (signal: AbortSignal) => Promise<ExecutionPermit>;
-  finish(outcome: End): void;
+  park(activeMs: number): (signal: AbortSignal, waiting: (position: number) => void) => Promise<ExecutionPermit>;
+  finish(outcome: End, activeMs?: number): void;
 }
 
 interface Claim {
   kind: ExecutionKind;
   threadId?: string;
   laptop?: WorkerInput;
+  desktop?: LaptopDesktop;
   id?: string;
   signal?: AbortSignal;
   routine?: { id?: string; createdAt?: number; timeoutMinutes?: number; execution?: RoutineExecution };
+  handoff?: HandoffClaim;
   waiting?(position: number): void;
 }
 
 interface Ticket {
+  started?: number;
+  approval?: () => number | undefined;
   request: Claim;
   id: string;
   policy: ExecutionPolicy;
+  allowanceMs: number;
   expires: number;
   resolve(permit: ExecutionPermit): void;
   reject(error: Error): void;
   clear(): void;
+}
+
+function currentAssignment(ticket: Ticket): boolean {
+  try { return ticket.request.handoff?.current() ?? true; } catch { return false; }
 }
 
 export class ExecutionAdmission {
@@ -60,6 +74,17 @@ export class ExecutionAdmission {
     this.lastPoll = Date.now();
   }
 
+  handoffBudget(run?: Claim["routine"]): HandoffBudget {
+    return {
+      policy: effectivePolicy(this.policy, run), readyAt: Math.min(run?.createdAt ?? Date.now(), Date.now()),
+      ...(run?.id ? { runId: run.id } : {}),
+    };
+  }
+
+  handoffDispatched(assignmentId: string, attempt: number) {
+    return this.store.handoffDispatched(assignmentId, attempt);
+  }
+
   status(): ExecutionStatus {
     const primary = this.presence(this.policy.disconnectMinutes);
     const since = Date.now() - this.lastPoll;
@@ -69,6 +94,46 @@ export class ExecutionAdmission {
       ...(primary === "online" ? { laptop: { state, active: this.laptops.size } } : {}),
       queued: this.queue.length, active: !!this.selected || this.laptops.size > 0, uncertain: this.store.uncertain(),
     };
+  }
+
+  waiting(threadId: string): boolean {
+    if (this.closed) return false;
+    const matches = ({ request }: Ticket) => request.threadId === threadId && !request.signal?.aborted;
+    if (this.queue.some(matches)) return true;
+    for (const ticket of this.parked) if (matches(ticket)) return true;
+    const approval = (ticket: Ticket) => matches(ticket) && ticket.approval?.() !== undefined;
+    if (this.selected && approval(this.selected)) return true;
+    for (const ticket of this.laptops) if (approval(ticket)) return true;
+    return false;
+  }
+
+  ownerStatus(): ExecutionStatus {
+    const status = this.status();
+    const steps: ExecutionStep[] = [];
+    const running = (ticket: Ticket) => {
+      const { id, request: { kind }, started } = ticket;
+      const deadline = ticket.approval?.();
+      steps.push({
+        id, kind, started, executor: this.laptops.has(ticket) ? "laptop" : kind === "agy" ? "second" : "main",
+        state: deadline === undefined ? "running" : "approval", deadline,
+      });
+    };
+    if (this.selected) running(this.selected);
+    for (const ticket of this.laptops) running(ticket);
+    for (const ticket of this.parked) running(ticket);
+    for (const ticket of this.queue.slice(0, 32)) {
+      const { kind, laptop, desktop } = ticket.request;
+      const offlineRequired = status.primary === "online" && !laptop && !desktop;
+      steps.push({
+        id: ticket.id, kind, deadline: ticket.expires,
+        executor: kind === "agy" ? "second" : status.primary === "unknown" ? "unknown" :
+          status.primary === "online" && !offlineRequired ? "laptop" : "main",
+        state: status.uncertain.length ? "blocked" : status.policy.paused ? "paused" :
+          offlineRequired ? "offlineRequired" : "queued",
+      });
+    }
+    for (const entry of this.store.unresolvedSteps()) steps.push({ ...entry, state: "uncertain" });
+    return { ...status, steps };
   }
 
   update(revision: number, policy: ExecutionPolicy) {
@@ -87,37 +152,44 @@ export class ExecutionAdmission {
     return true;
   }
 
-  offerLaptop(models: WorkerModel[]) {
+  offerLaptop(models: WorkerModel[], desktops: string[] = []) {
     if (this.closed || this.selected || this.policy.paused || this.store.uncertain().length ||
         this.presence(this.policy.disconnectMinutes) !== "online") return;
-    const ticket = this.queue.find(({ request: { laptop }, expires }) => laptop && Date.now() < expires &&
-      models.some(m => m.instanceId === laptop.instanceId && m.driverKind === laptop.driverKind && m.model === laptop.model));
-    if (ticket?.request.laptop) {
-      const { instanceId, driverKind, model, kind } = ticket.request.laptop;
-      return { id: ticket.id, instanceId, driverKind, model, kind };
+    for (const ticket of this.queue) {
+      const { desktop, laptop } = ticket.request;
+      const job = desktop?.offer ?? laptop;
+      if (!job || Date.now() >= ticket.expires || !currentAssignment(ticket) || (job.kind === "desktop" &&
+          (!desktop || !desktops.includes(job.target) || !desktop.current()))) continue;
+      const { instanceId, driverKind, model, kind } = job;
+      if (models.some(m => m.instanceId === instanceId && m.driverKind === driverKind && m.model === model)) {
+        return { id: ticket.id, instanceId, driverKind, model, kind, ...(desktop ? { target: desktop.offer.target } : {}) };
+      }
     }
   }
 
-  claimLaptop(id: string, models: WorkerModel[], call: NonNullable<ExecutionPermit["laptop"]>) {
-    if (this.offerLaptop(models)?.id !== id) return;
+  claimLaptop(id: string, models: WorkerModel[], call: NonNullable<ExecutionPermit["laptop"]>, desktops: string[] = []) {
+    if (this.offerLaptop(models, desktops)?.id !== id) return;
     const ticket = this.queue.find(t => t.id === id);
     const input = ticket?.request.laptop;
-    if (!ticket || !input || ticket.request.signal?.aborted || !this.store.claimLaptop(id, Date.now())) return;
+    const desktop = ticket?.request.desktop;
+    if (!ticket || (!input && !desktop) || ticket.request.signal?.aborted || !this.store.claimLaptop(id, Date.now())) return;
     this.queue.splice(this.queue.indexOf(ticket), 1);
     ticket.clear();
+    ticket.started = Date.now();
     this.laptops.add(ticket);
     ticket.resolve({
-      id, policy: ticket.policy, laptop: call,
-      current: () => this.laptops.has(ticket) && !ticket.request.signal?.aborted && !this.closed,
+      id, policy: ticket.policy, allowanceMs: ticket.allowanceMs, laptop: call, desktop,
+      trackApprovals: next => { ticket.approval = next; },
+      current: () => this.laptops.has(ticket) && !ticket.request.signal?.aborted && !this.closed && currentAssignment(ticket),
       park: () => { throw new Error("Laptop work cannot park on Main"); },
-      finish: outcome => {
+      finish: (outcome, activeMs) => {
         if (!this.laptops.has(ticket)) return;
-        this.store.finish(id, outcome, Date.now());
+        this.store.finish(id, outcome, Date.now(), activeMs);
         this.laptops.delete(ticket);
         queueMicrotask(() => this.wake());
       },
     });
-    return { input, deadline: Date.now() + ticket.policy.executionMinutes * 60_000 };
+    return { input, desktop, deadline: Date.now() + ticket.allowanceMs };
   }
 
   private eligible(kind: ExecutionKind) {
@@ -128,7 +200,7 @@ export class ExecutionAdmission {
 
   computerAllowed(threadId: string) {
     const request = this.selected?.request;
-    return request?.kind === "turn" && request.threadId === threadId && !request.signal?.aborted &&
+    return !!this.selected && request?.kind === "turn" && request.threadId === threadId && !request.signal?.aborted && currentAssignment(this.selected) &&
       this.eligible("turn") && !this.store.uncertain().length;
   }
 
@@ -150,21 +222,27 @@ export class ExecutionAdmission {
         this.remove(ticket, "expired", "The task expired before it could start");
         continue;
       }
+      if (!currentAssignment(ticket)) {
+        this.remove(ticket, "cancelled", "The assignment changed before it could start");
+        continue;
+      }
       if (!this.eligible(ticket.request.kind) || !this.store.claim(ticket.id, now)) return;
       this.queue.shift();
       ticket.clear();
+      ticket.started = now;
       this.selected = ticket;
       const waitLeft = ticket.expires - now;
       ticket.resolve({
-        id: ticket.id, policy: ticket.policy,
-        current: () => this.selected === ticket && !ticket.request.signal?.aborted && this.eligible(ticket.request.kind),
-        park: () => {
+        id: ticket.id, policy: ticket.policy, allowanceMs: ticket.allowanceMs,
+        trackApprovals: next => { ticket.approval = next; },
+        current: () => this.selected === ticket && !ticket.request.signal?.aborted && this.eligible(ticket.request.kind) && currentAssignment(ticket),
+        park: activeMs => {
           if (this.selected !== ticket || ticket.request.kind !== "turn") throw new Error("No active provider step");
-          this.store.park(ticket.id);
+          this.store.park(ticket.id, activeMs);
           this.parked.add(ticket);
           this.selected = undefined;
           queueMicrotask(() => this.wake());
-          return async signal => {
+          return async (signal, waiting) => {
             if (!this.parked.delete(ticket)) throw new Error("This approval is no longer active");
             if (signal.aborted || this.closed) {
               this.store.finish(ticket.id, "cancelled", Date.now());
@@ -172,16 +250,16 @@ export class ExecutionAdmission {
             }
             const expires = Date.now() + waitLeft;
             this.store.resume(ticket.id, expires);
-            return this.enqueue({ ...ticket.request, signal }, ticket.id, ticket.policy, expires);
+            return this.enqueue({ ...ticket.request, signal, waiting, laptop: undefined, desktop: undefined }, ticket.id, ticket.policy, expires, ticket.allowanceMs);
           };
         },
-        finish: outcome => {
+        finish: (outcome, activeMs) => {
           if (this.parked.delete(ticket)) {
-            this.store.finish(ticket.id, outcome, Date.now());
+            this.store.finish(ticket.id, outcome, Date.now(), activeMs);
             return;
           }
           if (this.selected !== ticket) return;
-          this.store.finish(ticket.id, outcome, Date.now());
+          this.store.finish(ticket.id, outcome, Date.now(), activeMs);
           this.selected = undefined;
           queueMicrotask(() => this.wake());
         },
@@ -194,26 +272,29 @@ export class ExecutionAdmission {
     if (this.closed || request.signal?.aborted) throw new Error("Task cancelled before launch");
     if (request.kind === "agy" && !this.policy.agyEnabled) throw new Error("AGY is disabled");
     const id = request.id ?? randomUUID();
-    const policy = effectivePolicy(this.policy, request.routine);
-    const created = request.routine?.createdAt;
+    const { handoff } = request;
+    const policy = handoff?.policy ?? effectivePolicy(this.policy, request.routine);
+    const created = handoff?.readyAt ?? request.routine?.createdAt;
     const ready = created && Number.isSafeInteger(created) ? Math.min(created, Date.now()) : Date.now();
     const expires = ready + policy.queueMinutes * 60_000;
-    const run = request.routine?.id;
-    this.store.queue(id, request.kind, ready, expires, run ? { id: run, policy } : undefined);
-    if (expires <= Date.now()) {
+    const run = handoff ? handoff.runId : request.routine?.id;
+    const allowanceMs = policy.executionMinutes * 60_000 - (handoff ? this.store.activeMs(handoff.rootId, handoff.runId) : 0);
+    this.store.queue(id, request.kind, ready, expires, run ? { id: run, policy } : undefined, handoff);
+    if (expires <= Date.now() || allowanceMs <= 0) {
       this.store.finish(id, "expired", Date.now());
+      if (allowanceMs <= 0) throw new Error("The shared execution time for this request has run out");
       throw new Error("The task expired before it could start");
     }
-    return this.enqueue(request, id, policy, expires);
+    return this.enqueue(request, id, policy, expires, allowanceMs);
   }
 
-  private enqueue(request: Claim, id: string, policy: ExecutionPolicy, expires: number) {
+  private enqueue(request: Claim, id: string, policy: ExecutionPolicy, expires: number, allowanceMs: number) {
     return new Promise<ExecutionPermit>((resolve, reject) => {
       const abort = () => this.remove(ticket, "cancelled", "Task cancelled before launch");
       const expiry = setTimeout(() => this.remove(ticket, "expired", "The task expired before it could start"), Math.max(0, expires - Date.now()));
       expiry.unref?.();
       const ticket: Ticket = {
-        id, request, policy, expires, resolve, reject,
+        id, request, policy, expires, allowanceMs, resolve, reject,
         clear: () => { clearTimeout(expiry); request.signal?.removeEventListener("abort", abort); },
       };
       this.queue.push(ticket);

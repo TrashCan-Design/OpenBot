@@ -5675,7 +5675,7 @@
   "routines.runsOn.currentSetup": "Configuración actual del bot",
   "routines.runsOn.currentSetupHint": "Conserva su modelo y el equipo configurado, incluido un VPS autoalojado.",
   "computer.confirm.replaceSharedVps": "¿Reemplazar el escritorio compartido de tu VPS por la versión que necesita esta actualización de {app}? Esto afecta a todos los bots que lo usan. Se eliminarán los archivos guardados solo dentro del escritorio.",
-  "computer.phase.sharedVpsIncompatible": "El escritorio compartido de tu VPS necesita una actualización",
+  "computer.phase.sharedVpsIncompatible": "Tu escritorio compartido necesita una actualización",
   "composer.queued.moveUp": "Subir",
   "composer.queued.moveDown": "Bajar",
   "composer.queued.steerHeld": "Tu mensaje sigue en la cola.",
@@ -5765,5 +5765,12 @@
   "agy.disabled": "Activa AGY y reanuda las tareas del servidor en Configuración.",
   "agy.question": "Pregunta sobre este mensaje (opcional)",
   "agy.questionHint": "Deja el campo en blanco para obtener un resumen. AGY puede redactar textos, pero no enviarlos por ti.",
-  "agy.invalidQuestion": "Quita los datos secretos y el formato especial de la pregunta."
+  "agy.invalidQuestion": "Quita los datos secretos y el formato especial de la pregunta.",
+  "execution.step.turn": "Conversación",
+  "execution.step.helper": "Tarea en segundo plano",
+  "execution.step.laptop": "Portátil principal",
+  "execution.step.offlineRequired": "En espera de que se desconecte el portátil principal",
+  "execution.step.blocked": "En espera de que se confirme la detención",
+  "execution.step.uncertain": "Detención sin confirmar",
+  "execution.step.started": "Inicio el {time}"
 }

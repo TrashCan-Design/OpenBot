@@ -629,8 +629,11 @@ import { createComputerPreviews } from "./computer-previews.ts";
 import { createAntigravityLeftoverRoutes } from "./routes/antigravity-leftovers.ts";
 import { createAntigravityAccountRoutes } from "./routes/antigravity-accounts.ts";
 import { createExecutionRoutes } from "./routes/execution.ts";
+import { LaptopDesktop } from "./execution/laptop-desktop.ts";
+import { createWorkerComputers } from "./execution/worker-vps.ts";
 import { createDesktopWorker } from "./execution/desktop-worker.ts";
 import { createAgyRoutes } from "./agy/routes.ts";
+import type { AgyOwner } from "./agy/grants.ts";
 import { createMainExecution } from "./execution/main.ts";
 import type { TurnPreparation } from "./execution/preparation.ts";
 import { createOwnerDevices } from "./routes/owner-devices.ts";
@@ -826,7 +829,14 @@ function customDomainStatus() {
   };
 }
 const mainExecution = createMainExecution(DATA_DIR, DESKTOP_MANAGED || CLOUD_HOME !== null || HOSTED_WORKSPACE, {
-  routine: threadId => activeRoutineRunForThread(threadId) ?? undefined,
+  routine: threadId => {
+    const request = directRequestOwners.get(threadId);
+    return request?.personLine && !request.automation ? undefined : activeRoutineRunForThread(threadId) ?? undefined;
+  },
+  handoff: threadId => {
+    const generation = activeInternalGenerationByThread.get(threadId);
+    return generation ? coordinator.handoff(directCoordinationSettlers.get(generation)?.nodeId ?? generation, threadId) : undefined;
+  },
   singleOwner: () => oneOwner({ managed: false, shared: sharedMembership(), admins: signInAllowList().admins }),
   notify: (threadId, botId, message) => {
     const bot = botId && store.bot(botId);
@@ -1558,8 +1568,15 @@ const browserCleanup: BrowserCleanupCoordinator = new BrowserCleanupCoordinator(
     return true;
   },
 });
+const workerComputers = createWorkerComputers({
+  config: cfg, bots: () => store.bots, session: bot => currentBrowserSession(bot.id, bot.browserProfile, "team"),
+  eligible: bot => usesSharedVpsDesktop(bot) && !computerPlaceRefusal("vps"),
+  busy: owner => computerLifecycleBusyBots.has(owner),
+  controls: () => ({ browserTurns, gateway: sharedVpsGateway, seat: sharedVpsSeat, resources: turnResources }),
+});
 const desktopWorker = DESKTOP_MANAGED && process.platform === "win32" && utilityParentPort ? createDesktopWorker({
   post: message => utilityParentPort.postMessage(message),
+  desktops: workerComputers.desktops, connect: workerComputers.connect,
   choices: () => [
     ...store.bots.map(bot => bot.modelSelection),
     ...registry.instances().map(instance => ({ instanceId: instance.instanceId, model: instance.models.default })),
@@ -1929,7 +1946,7 @@ function agentsIntegration(
 ) {
   const bot = store.bot(botId), speaking = botForThread(botId, threadId) ?? bot;
   // Only advertises the tools; the routes behind them refuse regardless.
-  const host = { skillAuthoring: skillAuthoringEnabled(cfg), sharedComputers: lendingEnabled(), cloudHome: Boolean(CLOUD_HOME), team: Boolean(CLOUD_TEAM), escalations: chiefEscalationsEnabled(cfg),
+  const host = { agy: agyConfigured, skillAuthoring: skillAuthoringEnabled(cfg), sharedComputers: lendingEnabled(), cloudHome: Boolean(CLOUD_HOME), team: Boolean(CLOUD_TEAM), escalations: chiefEscalationsEnabled(cfg),
     voiceNotes: tts.voiceReady(cfg, speaking?.voice) && speaking?.voiceNotes !== false, x: Boolean(researchCredential(cfg.treg?.key)), research: researchAvailability.available() };
   return { ...agentsProxyLaunch(), env: agentsServerEnv({ threadId, bot: bot ?? { id: botId }, room: Boolean(store.groupByThread(threadId)), teamComputer: Boolean(bot && inheritedTeamComputer(bot)), host },
     { generation, depth, skillAuthoring, roomHandoffId, ...(hostFiles && !CLOUD_HOME && !HOSTED_WORKSPACE ? { deliversSavedFiles: true } : {}) },
@@ -1995,7 +2012,7 @@ const directTurnDispatchClaims = new Map<string, DirectTurnDispatchClaim>();
 const directTurnGenerationByThread = new Map<string, string>();
 // Latest direct request per thread, kept past Stop until completion or failure cleanup; unknown continuations deliberately lose proof.
 const directRequestOwners = new Map<string, {
-  generation: string; messageId?: string; generations: Set<string>; turnId: string | null; stopped?: boolean;
+  generation: string; messageId?: string; generations: Set<string>; turnId: string | null; stopped?: boolean; agyOwner?: AgyOwner;
   completion?: TaskCompletion; completionScope?: string;
   automation?: RoutineRunTrigger;
   automationRunId?: string;
@@ -2132,7 +2149,7 @@ function directRootQueued(threadId: string): boolean {
 
 function directRootPending(threadId: string): boolean {
   return coordinator.active().some((n) => !n.parentId && !n.groupId && n.threadId === threadId &&
-    (n.status === "waiting" || n.status === "resume" || n.status === "queued"));
+    (n.agy || n.status === "waiting" || n.status === "resume" || n.status === "queued"));
 }
 
 function settleDirectFollowup(generation: string | undefined, outcome: DirectTurnOutcome = { ok: false, text: "The coordinated turn was interrupted" }): void {
@@ -3918,6 +3935,11 @@ const questionRouting = createQuestionRouting({ store, active: () => coordinator
   steer: async (threadId, text) => canSteerThread(threadId) && (await steerThread(threadId, text)) !== "refused" });
 const coordinator: Coordinator = createCoordinator({
   dataDir: DATA_DIR,
+  serialHandoffs: mainExecution && {
+    waiting: threadId => mainExecution.admission.waiting(threadId),
+    budget: mainExecution.budget,
+    dispatched: (id, attempt) => mainExecution.admission.handoffDispatched(id, attempt),
+  },
   now: Date.now,
   log: line => console.error("coordinator:", line),
   legacyThreads: {
@@ -3952,6 +3974,11 @@ const coordinator: Coordinator = createCoordinator({
     report: (child, parent) => {
       askCards.closed(child);
       if (!parent) {
+        if (child.agy?.runId) {
+          if (!routines) throw new Error("The routine manager is starting");
+          const run = routines.finishAgy(child.threadId, child.agy.runId, child.status, child.result);
+          if (run && routineSourceThread(run) !== child.threadId) automationReports.runSettled(run);
+        }
         parkedSeats.delete(child.id);
         const followupEnded = followupEndedRoots.has(child.id);
         const followupLine = followupEndedRoots.get(child.id);
@@ -4010,7 +4037,9 @@ const coordinator: Coordinator = createCoordinator({
           { botId: parent.botId, name: store.bot(parent.botId)?.name ?? childTask.openedBy.name, at: Date.now() });
       }
     },
+    recoverAgy: async (node, signal) => agy?.run(node, signal) ?? { ok: false, text: "AGY is unavailable" },
     run: async (node, resumed, signal, composed: ComposedTurn) => {
+      if (node.agy) return agy?.run(node, signal) ?? { ok: false, text: "AGY is unavailable" };
       const group = node.groupId ? store.group(node.groupId) : undefined;
       const bot = store.bot(node.botId)!; if (node.answeredBy) askCards.decided(node, (node.answeredBy.kind === "bot" ? store.bot(node.answeredBy.botId)?.name : undefined) ?? bot.name);
       if (!node.parentId && !group && !resumed) return runRootTurn(node, bot, signal, composed);
@@ -5012,6 +5041,7 @@ function stoppedTurnText(threadId: string, turnId: string | undefined, cause?: s
   });
 }
 const watchdog = new TurnWatchdog({
+  executionWaiting: threadId => mainExecution?.admission.waiting(threadId) ?? false,
   stallMs: TURN_STALL_MS, toolStallMs: TOOL_STALL_MS, parkedStallMs: COMPUTER_WAIT_MAX_MS + TURN_STALL_MS, engineExitStallMs: ENGINE_EXIT_STALL_MS, commandCpuMs: (turn, since) => engineCommandCpuMs(runningTurnInstance(botForThread(turn.botId, turn.threadId), turn.threadId)?.adapter, turn.threadId, since),
   checkMs: 60_000, engineGone: (turn) => {
     const owner = turnResourceOwners.get(turn.threadId);
@@ -6987,9 +7017,9 @@ function handoffOpener(capability: Pick<InternalCapability, "botId" | "threadId"
 
 /** Read before the runtime settles the run's turn (the fold runs ahead of settleDirectCoordination), so its children tell. */
 function runtimeWorkPending(threadId: string): boolean {
-  if (coordinator.outstandingFor(threadId).length > 0) return true;
+  if (coordinator.pendingSerialWork(threadId) || coordinator.outstandingFor(threadId).length > 0) return true;
   return coordinator.active().some(root => !root.parentId && !root.groupId && root.threadId === threadId
-    && (root.status === "waiting" || root.status === "resume"
+    && (root.agy || root.status === "waiting" || root.status === "resume"
       || ((root.status === "source" || root.status === "running")
         && coordinator.children(root.id).some(child => child.reply !== "none" && child.createdAt >= (root.startedAt ?? 0)))));
 }
@@ -7229,7 +7259,7 @@ function drainQueuedSendsNow() {
   );
 }
 
-async function startOrQueueDirectMessage(botId: string, threadId: string, text: string, replyTo?: ReplyTarget, sendId?: string, sender?: ResolvedSender, trigger?: UsageTrigger, via?: "call", callId?: string, dataContext?: DataContext, app?: { context?: string; fromApp?: Message["fromApp"]; pointed?: Message["pointed"] }) {
+async function startOrQueueDirectMessage(botId: string, threadId: string, text: string, replyTo?: ReplyTarget, sendId?: string, sender?: ResolvedSender, trigger?: UsageTrigger, via?: "call", callId?: string, dataContext?: DataContext, app?: { context?: string; fromApp?: Message["fromApp"]; pointed?: Message["pointed"] }, agyOwner?: AgyOwner) {
   const decision = admit("direct", {}, {
     atCapacity: botAtThreadCapacity(botId, threadId),
     threadBusy: threadBusy(botId, threadId),
@@ -7251,7 +7281,7 @@ async function startOrQueueDirectMessage(botId: string, threadId: string, text: 
     });
     return { ok: true as const, queued: true as const, queueId: queued.id, threadId, reason: decision.reason };
   }
-  const message = await startTurn(botId, text, { threadId, replyTo, sendId, sender, trigger, via, callId, dataContext, app, allowRoomTurnElsewhere: true });
+  const message = await startTurn(botId, text, { threadId, replyTo, sendId, sender, trigger, via, callId, dataContext, app, agyOwner, allowRoomTurnElsewhere: true });
   return { ok: true as const, threadId, message };
 }
 
@@ -7294,6 +7324,7 @@ async function acceptDirectSend(
     callId?: string;
     dataContext?: DataContext;
     personPresent: boolean;
+    agyOwner?: AgyOwner;
     app?: { context?: string; fromApp?: Message["fromApp"]; pointed?: Message["pointed"] };
   },
   guardedStart?: (currentAtStart: BotRecord) => Promise<DirectSendReceipt>,
@@ -7401,7 +7432,7 @@ async function acceptDirectSend(
           return { ok: true as const, steered: true as const, threadId, message };
         }
         if (!current.busy) {
-          return startOrQueueDirectMessage(botId, threadId, text, replyTo, sendId, sender, trigger, via, callId, dataContext, app);
+          return startOrQueueDirectMessage(botId, threadId, text, replyTo, sendId, sender, trigger, via, callId, dataContext, app, input.agyOwner);
         }
         const queued = queueSteeredMessage(current.id, threadId, text, {
           replyToId: replyTo?.id,
@@ -7417,7 +7448,7 @@ async function acceptDirectSend(
         if (personsOwn) personFirst.wait(threadId, {});
         return { ok: true as const, queued: true as const, queueId: queued.id, threadId };
       }
-      return startOrQueueDirectMessage(botId, threadId, text, replyTo, sendId, sender, trigger, via, callId, dataContext, app);
+      return startOrQueueDirectMessage(botId, threadId, text, replyTo, sendId, sender, trigger, via, callId, dataContext, app, input.agyOwner);
     },
   );
 }
@@ -7586,6 +7617,7 @@ async function startTurn(
   text: string,
   opts?: {
     commsDepth?: number;
+    agyOwner?: AgyOwner;
     userMessage?: Message;
     editedMessageId?: string;
     sender?: ResolvedSender;
@@ -7812,7 +7844,7 @@ async function startTurn(
   const requestOrigin = requestWorkOrigin({ trigger: opts?.automationSource, guest: guestConfined, handed: opts?.origin, continued,
     line: !continuation && requestMessageId === userMessage.id ? userMessage : undefined });
   const completion = requestOrigin.kind === "user" ? objectives : undefined;
-  directRequestOwners.set(threadId, { generation: dispatchClaimId, messageId: requestMessageId,
+  directRequestOwners.set(threadId, { generation: dispatchClaimId, messageId: requestMessageId, agyOwner: opts?.agyOwner,
     generations: requestGenerations, turnId: null, ...(opts?.automationSource ? { automation: opts.automationSource } : {}), automationRunId: waitTurnRunId(opts, previousRequest, requestMessageId), origin: requestOrigin, ...(personLine || (continued && previousRequest?.personLine) ? { personLine: true as const } : {}),
     ...(completion ? { completion, completionScope: completionScope(bot, threadId) } : {}),
     kind: directTurnKind({ ...opts, peerAsk: opts?.peerAsk ?? userMessage.peerAsk }) });
@@ -7872,8 +7904,22 @@ async function startTurn(
         return;
       }
       if (mainExecution && !textOnly) {
+        const vpsTarget = mainExecution.worker && plan.computer === "cloud" && opts?.runOn !== "cloud" &&
+          !inheritedTeamComputer(bot) && !computerSkipped && !guestConfined && !proactive.fence.confines(threadId) &&
+          !turnImages.length && !effort && !variant && !route.quickModel && instance.workerDesktop &&
+          canWorkOnCloud(cloudEngine(instance, model)) && workerComputers.target(bot);
+        const desktop = vpsTarget && model ? new LaptopDesktop({
+          model: { instanceId, driverKind: instance.driverKind, model }, botId: bot.id, ...vpsTarget,
+          owner: resourceOwner, seat: sharedVpsSeat, resources: turnResources,
+          current: () => {
+            const fresh = store.projectBotForTask(bot.id, threadId);
+            return !companyShutdown && !!fresh && !fresh.approvalGrant && registry.get(instanceId) === instance &&
+              activeInternalGenerationByThread.get(threadId) === dispatchClaimId && !proactive.fence.confines(threadId) &&
+              turnSurfacePlan(fresh, opts?.runOn, threadId).computer === "cloud" && workerComputers.target(fresh)?.target === vpsTarget.target;
+          },
+        }) : undefined;
         preparation = await mainExecution.prepare({
-          instance, threadId, publish: event => bus.publish(event),
+          instance, threadId, desktop, publish: event => bus.publish(event),
           current: () => directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId) && registry.get(instance.instanceId) === instance,
         });
       }
@@ -7884,6 +7930,7 @@ async function startTurn(
         }
         if (!readiness.ready) throw new Error(readiness.reason ?? "The cloud computer is not ready");
       }
+      const laptopDesktop = preparation?.onLaptop === true;
       const skipTranscript = new Set<string>([userMessage.id, ...(opts?.excludeMessageIds ?? [])]);
       const activeMessages = store.activePath(threadId);
       const coordinationChildren = opts?.coordination?.resumed
@@ -7995,12 +8042,12 @@ async function startTurn(
         ],
         skills,
       );
-      if (phoneOffered) integrations.phone = phoneIntegration(bot.id, threadId, dispatchClaimId);
-      if (!textOnly && bot.composio !== false && composio.configured(cfg) && instance.adapter.capabilities.composioMcp === true) {
+      if (!laptopDesktop && phoneOffered) integrations.phone = phoneIntegration(bot.id, threadId, dispatchClaimId);
+      if (!laptopDesktop && !textOnly && bot.composio !== false && composio.configured(cfg) && instance.adapter.capabilities.composioMcp === true) {
         Object.assign(integrations, await teamConnections.appsIntegrations(bot, threadId, dispatchClaimId, instance.adapter.capabilities.mcpToolsFoundByName ? "dotted" : "plain"));
       }
       // User MCP servers' tools are never pre-allowed: every call rides the normal permission flow.
-      if (!textOnly && instance.adapter.capabilities.customMcp === true && !proactive.fence.confines(threadId)) {
+      if (!laptopDesktop && !textOnly && instance.adapter.capabilities.customMcp === true && !proactive.fence.confines(threadId)) {
         const custom = await mcpServersHost.prepare(bot).then(() => teamConnections.turnMcp(bot, threadId, dispatchClaimId));
         attachCustomMcp(integrations, custom, cfg, { botId: bot.id, threadId });
         if (Object.keys(custom).length) Object.assign(integrations, chatAppsMcp.turnMounts(custom, bot.toolScope));
@@ -8247,7 +8294,11 @@ async function startTurn(
         }
 
           // Auto stays read-only on the VPS unless the person opted this bot into remote lifecycle actions.
-        if ((wants === "cloud" || (wants === undefined && managedPolicy.computerAllowed("vps"))) && cloudBackend === "vps" &&
+        if (laptopDesktop) {
+          if (wants !== "cloud" || cloudBackend !== "vps") throw new DirectTurnSetupCancelled("Shared computer access changed");
+          vpsThreadStarted(bot.id, threadId);
+          computerKind = "vps";
+        } else if ((wants === "cloud" || (wants === undefined && managedPolicy.computerAllowed("vps"))) && cloudBackend === "vps" &&
             canWorkOnCloud(cloudEngine(instance))) {
           vpsThreadStarted(bot.id, threadId);
           const mounted = await mountBotVps(bot, resourceOwner, {
@@ -8326,7 +8377,7 @@ async function startTurn(
       }
       // One reachability rule: a bot is never told about a peer that coordinate_bots would refuse.
       const sectionPeers = reachablePeers(store.bots, bot);
-      if (agentsMounted) {
+      if (agentsMounted && !laptopDesktop) {
         integrations.agents = agentsIntegration(bot.id, threadId, commsDepth, skillAuthoring, dispatchClaimId, opts?.coordination?.id, worksInWorkspace);
       }
       if (instance.adapter.capabilities.hooks === true && hooksEnabled()) {
@@ -8367,17 +8418,17 @@ async function startTurn(
           description: liveBot?.description ?? bot.description,
           text: providerText,
         });
-      if (liveBot && instance.adapter.capabilities.dataMcp === true && canUseMcpServer(toolScope, "data")) {
+      if (!laptopDesktop && liveBot && instance.adapter.capabilities.dataMcp === true && canUseMcpServer(toolScope, "data")) {
         const data = dataIntegration(bot.id, { threadId, generation: dispatchClaimId });
         if (data) integrations.data = data;
       }
-      if (liveBot && instance.adapter.capabilities.highlevelMcp === true) { const crm = highlevelIntegration(liveBot, { threadId, generation: dispatchClaimId }); if (crm) integrations.highlevel = crm; }
-      const phone = liveBot && instance.adapter.capabilities.deviceMcp === true ? phones.integration(liveBot, { threadId, generation: dispatchClaimId }) : null;
+      if (!laptopDesktop && liveBot && instance.adapter.capabilities.highlevelMcp === true) { const crm = highlevelIntegration(liveBot, { threadId, generation: dispatchClaimId }); if (crm) integrations.highlevel = crm; }
+      const phone = !laptopDesktop && liveBot && instance.adapter.capabilities.deviceMcp === true ? phones.integration(liveBot, { threadId, generation: dispatchClaimId }) : null;
       if (phone) integrations.device = phone;
       const mountedComputer = surfaceOfComputerKind(computerKind);
       if (
         liveBot &&
-        !textOnly && plan.browser &&
+        !laptopDesktop && !textOnly && plan.browser &&
         builtInBrowserEnabled(cfg) &&
         liveBot.browser !== false &&
         instance.adapter.capabilities.browserMcp === true
@@ -8426,7 +8477,7 @@ async function startTurn(
         throw new DirectTurnSetupCancelled("Coordination access changed before dispatch");
       }
       // The tool bridge is decided here: the folder the turn is launched in is known, and the prompt is not built yet.
-      applyAgentsBridge(threadId, integrations, cfg, bot, turnEngine(instance, providerConfigs(), registry.lastSnapshot(instance.instanceId), cwd));
+      if (!laptopDesktop) applyAgentsBridge(threadId, integrations, cfg, bot, turnEngine(instance, providerConfigs(), registry.lastSnapshot(instance.instanceId), cwd));
       const confined = proactive.fence.confines(threadId); if (confined) for (const key of Object.keys(integrations) as Array<keyof typeof integrations>) if (!READ_AND_DRAFT_TOOLS.has(key)) delete integrations[key];
       const prompt = buildSystemPrompt(persona, liveBot?.soul ?? bot.soul ?? "", [
         { id: "user-profile", label: "About the user", text: userProfileSystemPrompt(teamHost.profileFor(threadId, cfg.profile)) }, { id: "people", label: "People", text: teamMessages.prompt(bot.id, threadId, Boolean(integrations.agents)) },
@@ -8875,7 +8926,8 @@ routines = new RoutineManager({
   launchId: DESKTOP_MANAGED && /^[\w-]{1,100}$/.test(process.env.OMB_DESKTOP_LAUNCH_ID ?? "")
     ? process.env.OMB_DESKTOP_LAUNCH_ID : undefined,
   skipStartupRuns: Boolean(CLOUD_HOME) && wokeFromSleep(DATA_DIR), // a Cloud home waking from a sleep it was stopped for
-  hasPendingDelegations: runtimeWorkPending, handedOffWorkLive: (threadId) => coordinator.outstandingFor(threadId).length > 0,
+  sharedExecutionBudget: !!mainExecution,
+  hasPendingDelegations: runtimeWorkPending, handedOffWorkLive: (threadId) => coordinator.pendingSerialWork(threadId) || coordinator.outstandingFor(threadId).length > 0,
   routineTurn: (threadId) => directRequestOwners.get(threadId)?.automation !== undefined,
   botState: unattendedDispatchState, waitDeliveryPending: id => botWaits.hasPendingDelivery(id),
   goalState: (groupId, coordinatorBotId) => {
@@ -12184,6 +12236,7 @@ ROUTES.push(createSharedComputerRoutes({ enabled: lendingEnabled, computers: sha
   cloudHomeLender: CLOUD_HOME ? CLOUD_HOME_LENDER : null, principal: sessionLendingPrincipal, personKey, power: () => cloudPower, links: CLOUD_HOME ? deviceLinks : null, upgrades, asks: computerAsks?.asks ?? null, answerer: cardAnswererFor }));
 // `routines` is assigned at boot, so it is read per request.
 ROUTES.push(createBotMessageRoutes({
+  agyOwner: auth => agy?.ownerSession(auth),
   store, registry, handoffs, liveTurn: (threadId) => liveTurns.running(threadId), phoneSecretSubmissions, directTurnDispatchClaims, groupSpeakers,
   canReorder: (auth, botId, threadId) => {
     if (auth.kind === "session" && !sessions.isLive(auth.session.id)) return false;
@@ -12337,6 +12390,14 @@ if (mainExecution?.worker) ROUTES.push(mainExecution.worker.route(ENVIRONMENT_ID
 const agy = mainExecution && agyConfigured
   ? createAgyRoutes({
       dataDir: DATA_DIR, admission: mainExecution.admission, store, actorKey, levelOf,
+      delegation: {
+        coordinator, request: id => directRequestOwners.get(id), routine: activeRoutineRunForThread,
+        live: id => sessions.isLive(id), definition: id => routines?.listRoutines().find(r => r.id === id),
+        available: () => ownHome.takesMove() && !companyShutdown && !workspaceMaintenance.active &&
+          !moveFreeze.frozen() && spendState(cfg, DATA_DIR)?.exceeded !== true,
+        confined: id => proactive.fence.confines(id) || cloudGuestDriven(id),
+        assignmentId: generation => directCoordinationSettlers.get(generation)?.nodeId ?? generation,
+      },
       owner: auth => ownHome.owner(auth) && sessions.isLive(auth.session.id) && !companyShutdown && !workspaceMaintenance.active && !moveFreeze.frozen(),
       visibleFor: auth => visibleTo(viewerFor(auth)),
       blocked: (botId, threadId) => threadBusy(botId, threadId) || botAtThreadCapacity(botId, threadId) ||
@@ -13142,6 +13203,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
         return body;
       };
+      if (agy && await agy.internal({ method, path, res, json, turn: internalCapability, readBody: readInternalBody }) !== PASS) return;
       const requireActiveInternalCapability = () => {
         if (!internalCapabilityIsActive(internalCapability)) {
           throw Object.assign(new Error("the internal turn capability has expired"), { status: 401 });
@@ -13982,7 +14044,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               detail: notSent ?? (duplicate
                 ? `already sent: it is ${node.status === "queued" ? "queued" : "under way"} and ${returns}`
                 : lane
-                  ? `runs in its own thread "${lane.title}", in parallel with the other room jobs; its result posts in this room and ${returns}`
+                  ? `runs in its own thread "${lane.title}", ${mainExecution ? "after the current step ends" : "in parallel with the other room jobs"}; its result posts in this room and ${returns}`
                   : title
                     ? `${outsideRoomNote(addressedRoom, via)}sent to "${title}"; it runs after anything still running there`
                     : "handed to the coordinator; the teammate's turn has not started yet"),
@@ -14005,7 +14067,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
         const sent = refused.length < receipts.length;
         const lead = destination && sent ? roomJobs.describeRoomJobs(destination, roomThreadId!, receipts,
-          { senderId: internalSender.id, returns, lanes, awaited: reply !== "none" }) : "";
+          { senderId: internalSender.id, returns, lanes, awaited: reply !== "none", serial: !!mainExecution }) : "";
         if (EXTERNAL) coordinator.endTurn(generation, { ok: sent, text: sent ? "" : refused.join("; ") });
         const message = reply === "none"
           ? "Sent one way. Nothing comes back and nothing resumes you; continue your turn."
@@ -14036,7 +14098,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (internalCapability.delegatedThisTurn?.has(id)) {
           return json(res, 409, { error: `Assignment ${id} was handed out during this turn. Finish your response now so the teammate can work; its result returns to this conversation and resumes you. Do not check or wait for it until a later turn.` });
         }
-        const waitMs = Math.min(Math.max(Number(url.searchParams.get("wait_ms")) || 0, 0), 240_000);
+        const waitMs = mainExecution && !EXTERNAL ? 0 : Math.min(Math.max(Number(url.searchParams.get("wait_ms")) || 0, 0), 240_000);
         const deadline = Date.now() + waitMs;
         const settled = new Set(["completed", "failed", "cancelled"]);
         for (;;) {
@@ -14860,6 +14922,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (notYours) return json(res, 403, { error: notYours });
       const writer = auth.kind === "session" ? actorKey(auth) : CLOUD_NOBODY_KEY;
       const routine = withRoutineWriter(writer, () => routines!.create(body));
+      agy?.recordRoutine(auth, routine, body);
       if (cloudRoutineAuthors && cloudOwnerSession(auth)) cloudRoutineAuthors.record(routine.id, routine);
       cloudRoutineAuthors?.wrote(routine.id, writer);
       if (ownerOrAdmin(auth)) phones.routineAuthors?.record(routine.id, routine);
@@ -14871,6 +14934,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     let routineMatch = path.match(/^\/api\/routines\/([\w-]+)\/run$/);
     if (routineMatch && method === "POST") {
       const run = routines!.runNow(routineMatch[1]);
+      if (run) agy?.recordManual(auth, run);
       if (run && (CLOUD_HOME ? cloudOwnerSession(auth) : ownerOrAdmin(auth))) ownerStartedRoutineRuns.add(run.id);
       return run ? json(res, 201, { run }) : json(res, 404, { error: "no such routine" });
     }
@@ -14893,6 +14957,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         : auth.kind === "session" && !cloudOwnerSession(auth) ? actorKey(auth)
           : previous && !cloudOwnerPerson(previous) ? previous : CLOUD_NOBODY_KEY;
       const routine = withRoutineWriter(writer, () => routines!.update(routineMatch![1], body));
+      if (routine) agy?.recordRoutine(auth, routine, body);
       // Anyone else's edit, of any field, makes the routine no longer the owner's until the owner rewrites it; off a Cloud home the same for the desktop owner's phones.
       if (routine) phones.routineEdited(auth, routine, wasOwners || Boolean(body && typeof body === "object" && "prompt" in body));
       if (routine && cloudRoutineAuthors) {

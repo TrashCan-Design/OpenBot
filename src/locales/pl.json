@@ -6488,7 +6488,7 @@
   "routines.runsOn.currentSetup": "Bieżąca konfiguracja bota",
   "routines.runsOn.currentSetupHint": "Zachowuje swój model i skonfigurowany komputer, w tym samodzielnie hostowany VPS.",
   "computer.confirm.replaceSharedVps": "Zastąpić współdzielony pulpit na Twoim VPS wersją wymaganą przez tę aktualizację {app}? Wpłynie to na wszystkie korzystające z niego boty. Pliki zapisane wyłącznie wewnątrz pulpitu zostaną usunięte.",
-  "computer.phase.sharedVpsIncompatible": "Współdzielony pulpit na Twoim VPS wymaga aktualizacji",
+  "computer.phase.sharedVpsIncompatible": "Twój współdzielony pulpit wymaga aktualizacji",
   "composer.queued.moveUp": "Przenieś w górę",
   "composer.queued.moveDown": "Przenieś w dół",
   "composer.queued.steerHeld": "Wiadomość pozostała w kolejce.",
@@ -6578,5 +6578,12 @@
   "agy.disabled": "W ustawieniach włącz AGY i wznów zadania serwera.",
   "agy.question": "Pytanie dotyczące wiadomości (opcjonalne)",
   "agy.questionHint": "Pozostaw puste, aby uzyskać podsumowanie. AGY może przygotować tekst, ale nie może go wysłać w Twoim imieniu.",
-  "agy.invalidQuestion": "Usuń z pytania poufne dane i specjalne formatowanie."
+  "agy.invalidQuestion": "Usuń z pytania poufne dane i specjalne formatowanie.",
+  "execution.step.turn": "Rozmowa",
+  "execution.step.helper": "Zadanie w tle",
+  "execution.step.laptop": "Główny laptop",
+  "execution.step.offlineRequired": "Oczekiwanie na odłączenie głównego laptopa od sieci",
+  "execution.step.blocked": "Oczekiwanie na potwierdzenie zatrzymania",
+  "execution.step.uncertain": "Nie potwierdzono zatrzymania",
+  "execution.step.started": "Rozpoczęto {time}"
 }

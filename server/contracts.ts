@@ -567,6 +567,8 @@ export interface ProviderInstance {
   isolatedText?(prompt: string, options: TextGenerationOptions & { model: string }): Promise<string>;
   /** A tool-free CLI invocation restricted to an enrolled worker or the opted-in coordinator. */
   workerText?(prompt: string, options: TextGenerationOptions & { model: string }): Promise<string>;
+  /** A private runtime for a single enrolled laptop turn. The supplied computer transport authorizes each call with Main. */
+  workerDesktop?(computer: import("./drivers/mcp-lazy-catalog.ts").ChatTransport): ProviderInstance;
   /** One tool-free completion using the supplied context without opening a persistent session. */
   isolatedChat?(input: Pick<SendTurnInput, "system" | "transcript" | "text" | "effort">, options: TextGenerationOptions & { model: string }): Promise<string>;
   /** One-shot text for background steps only, on engines whose turns are whole agent processes; never for titles or compaction. */

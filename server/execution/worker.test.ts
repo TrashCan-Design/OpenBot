@@ -5,6 +5,13 @@ import { createExecutionWorker } from "../../electron/execution-worker.mjs";
 import type { ProviderInstance, RuntimeEvent, RuntimeEventListener, TextGenerationOptions } from "../contracts.ts";
 import { UnverifiedStopError } from "../contracts.ts";
 import { OpenAICompatDriver } from "../drivers/openai-compat.ts";
+import { ComputerControl } from "../computer-control.ts";
+import { SharedVpsGateway } from "../shared-vps-gateway.ts";
+import { SharedVpsSeat } from "../shared-vps-seat.ts";
+import { TurnResources } from "../turn-resources.ts";
+import { desktopKey, LaptopDesktop } from "./laptop-desktop.ts";
+import { bindWorkerVps } from "./worker-vps.ts";
+import { prepareTurn } from "./preparation.ts";
 import { ExecutionAdmission } from "./admission.ts";
 import { createDesktopWorker } from "./desktop-worker.ts";
 import { ExecutionStore } from "./job-store.ts";
@@ -50,13 +57,16 @@ function setup(driverKind = laptopModel.driverKind) {
   return { presence, queue, store, broker, send, local, localChat, ask, instance, events, close };
 }
 
-function connect(a: ReturnType<typeof setup>, provider: ProviderInstance, options: { environmentId?: string; rejectOnce?: boolean } = {}) {
+function connect(a: ReturnType<typeof setup>, provider: ProviderInstance, options: { environmentId?: string; rejectOnce?: boolean; dropReceipt?: number;
+  target?: string; open?: Parameters<typeof createDesktopWorker>[0]["connect"] } = {}) {
   let state = "idle", journal: unknown;
   const actions: object[] = [];
   const proc = Object.assign(new EventEmitter(), { postMessage: (msg: object) => { actions.push(msg); worker.receive(msg); } });
-  const worker = createDesktopWorker({ provider: () => provider, allowed: () => true, post: msg => proc.emit("message", msg) });
+  const worker = createDesktopWorker({
+    desktops: () => options.target ? [{ target: options.target, label: "VPS" }] : [],
+    connect: options.open, provider: () => provider, allowed: () => true, post: msg => proc.emit("message", msg) });
   const client = createExecutionWorker({
-    config, key: privateKey, home: () => config, server: () => proc, idle: () => state,
+    config: { ...config, desktops: options.target ? [options.target] : [] }, key: privateKey, home: () => config, server: () => proc, idle: () => state,
     journal: { read: () => { if (!journal) throw Object.assign(new Error(), { code: "ENOENT" }); return journal; }, write: data => { journal = data; } },
     fetch: async (url, init) => {
       if (String(url) === config.origin + "/api/auth/session") return Response.json({ kind: "session", own: true });
@@ -70,6 +80,9 @@ function connect(a: ReturnType<typeof setup>, provider: ProviderInstance, option
         return Response.json({}, { status: 403 });
       }
       const body = a.broker.handle(envelope, "owner", config.environmentId);
+      if (envelope.message.step?.action === "complete" && options.dropReceipt && --options.dropReceipt === 0) {
+        return Response.json({ decision: "stopped" });
+      }
       return Response.json(body ?? {}, { status: body ? 200 : 403 });
     },
   });
@@ -150,7 +163,7 @@ it("discards a late successful result after the worker limit while retaining usa
   if (!response || !("offer" in response) || !response.offer) throw new Error("no offer");
   const { id, attempt } = response.offer;
   const job = a.send({ op: "accept", id, attempt });
-  if (!job || !("deadline" in job)) throw new Error("no job");
+  if (!job || !("deadline" in job) || job.deadline === undefined) throw new Error("no job");
   for (let t = Date.now(); t < job.deadline; t += 20_000) {
     vi.setSystemTime(t);
     a.send({ ...poll, running: [{ id, attempt }] });
@@ -303,4 +316,273 @@ it("prevents offline reuse when the laptop disappears after claiming work", asyn
   }
   (await waiting).finish("completed");
   a.close();
+});
+
+function desktopTask(a: ReturnType<typeof setup>, approvalMode: "ask" | "full" = "full") {
+  const owner = { threadId: "work", generation: randomUUID() };
+  const alias = "private-vps";
+  const resources = new TurnResources(), seat = new SharedVpsSeat(resources, new ComputerControl());
+  const bot = { id: "operator", toolScope: { allow: ["mcp:computer:get_desktop_state", "mcp:computer:click"] } };
+  const target = desktopKey(bot, alias)!;
+  let current = true;
+  const desktop = new LaptopDesktop({ model: laptopModel, target, botId: bot.id, alias, owner, resources, seat, current: () => current });
+  const turn = prepareTurn(a.queue, { routine: () => undefined, notify: vi.fn() }, {
+    instance: a.instance, threadId: owner.threadId, desktop, current: () => current, publish: vi.fn(),
+  }).then(preparation => a.instance.adapter.sendTurn({
+    preparation, threadId: owner.threadId, botId: bot.id, model: laptopModel.model, text: "Use the shared computer",
+    approvalMode, toolScope: bot.toolScope,
+  }));
+  return { turn, seat, owner, bot, alias, target, revoke() { current = false; } };
+}
+
+it.each(["received", "lost"])("requires Main approval per tool and honors a %s desktop receipt", async receipt => {
+  const a = setup();
+  const confirmed = receipt === "received";
+  const terminal = vi.fn();
+  a.instance.adapter.onEvent(event => { if (event.type === "turn.completed") terminal(a.queue.status()); });
+  const task = desktopTask(a, "ask");
+  const calls: string[] = [], requests: any[] = [];
+  const resources = new TurnResources(), seat = new SharedVpsSeat(resources, new ComputerControl());
+  const gateway = new SharedVpsGateway(seat, () => ({
+    tools: async () => ["get_desktop_state", "click", "type_text"].map(name => ({
+      name, inputSchema: { type: "object", properties: name === "click" ? { x: { type: "integer" } } : {} },
+    })),
+    call: async (_method, params) => {
+      const { name } = params as { name: string };
+      calls.push(name);
+      return name === "get_desktop_state"
+        ? { content: [{ type: "image", mimeType: "image/jpeg", data: "/9j/2Q==" }] }
+        : { content: [{ type: "text", text: "Clicked" }] };
+    },
+    close: async () => {},
+  }));
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    requests.push(JSON.parse(String(init.body)));
+    const n = requests.length;
+    const message = n > 2 ? { content: "Done on the shared desktop." } : { content: null, tool_calls: [{
+      id: "call" + n, type: "function", function: { name: n === 1 ? "computer_get_desktop_state" : "computer_click",
+        arguments: n === 1 ? "{}" : '{"x":4}' },
+    }] };
+    return Response.json({ choices: [{ message, finish_reason: n > 2 ? "stop" : "tool_calls" }], usage: { prompt_tokens: 3, completion_tokens: 1 } });
+  });
+  const provider = await OpenAICompatDriver.create({
+    ...laptopModel, displayName: "Test", enabled: true,
+    config: OpenAICompatDriver.decodeConfig({ url: "https://model.test/v1", apiKeyEnv: "MINIMAX_API_KEY", model: laptopModel.model }),
+    environment: { MINIMAX_API_KEY: "local-secret" },
+  });
+  const { client, actions } = connect(a, provider, {
+    target: task.target,
+    dropReceipt: confirmed ? undefined : 2,
+    open: async (_, attempt, current) => bindWorkerVps({ alias: task.alias, container: "a".repeat(64), toolScope: task.bot.toolScope },
+      { threadId: attempt, generation: attempt }, current, gateway, seat, resources, vi.fn()),
+  });
+  try {
+    expect(a.queue.offerLaptop(config.models)).toBeUndefined();
+    expect(a.queue.offerLaptop(config.models, ["b".repeat(64)])).toBeUndefined();
+    await client.tick();
+    await task.turn;
+    for (let i = 0; i < 2; i++) {
+      const card = () => a.events.filter(event => event.type === "request.opened")[i];
+      await vi.waitFor(() => expect(card(), JSON.stringify(a.events)).toBeDefined(), { timeout: 8000 });
+      const opened = card()!;
+      expect(calls.length).toBe(i);
+      expect(opened.allowSession).toBe(false);
+      const { requestId } = opened;
+      if (!requestId) throw new Error("Missing desktop approval id");
+      const answer = () => a.instance.adapter.respondToRequest("work", requestId, { behavior: "allow" });
+      expect(await answer()).toBe("allowed-once");
+      expect(await answer()).toBe("unavailable");
+    }
+    await vi.waitFor(() => expect(a.events.at(-1)).toMatchObject({ type: "turn.completed", ok: confirmed }), { timeout: 8000 });
+    if (confirmed) {
+      expect(a.events.at(-1)).toMatchObject({ usage: { input: 9, output: 3 } });
+      expect(a.events.at(-2)).toMatchObject({ text: "Done on the shared desktop." });
+    } else {
+      expect(a.events.at(-2)).toMatchObject({ type: "runtime.error" });
+      expect(requests).toHaveLength(2);
+    }
+    expect(requests[0].tools.map((tool: any) => tool.function.name)).toEqual(["computer_get_desktop_state", "computer_click"]);
+    expect(calls).toEqual(["get_desktop_state", "click"]);
+    expect(JSON.stringify(actions)).not.toMatch(/private-vps|local-secret|sshAlias/);
+    expect(a.localChat).not.toHaveBeenCalled();
+    expect(task.seat.currentOwner(task.alias)).toBeNull();
+    expect(task.seat.unresolved(task.alias)).toEqual([]);
+    expect(terminal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ active: false, uncertain: confirmed ? [] : [expect.any(String)] }));
+  } finally {
+    client.close();
+    await provider.dispose();
+    await gateway.close();
+    a.close();
+  }
+}, 30_000);
+
+async function claimedDesktop(approvalMode: "ask" | "full" = "full", a = setup()) {
+  const task = desktopTask(a, approvalMode);
+  const response = a.send({ ...poll, desktops: [task.target] });
+  if (!response || !("offer" in response) || !response.offer) throw new Error("no desktop offer");
+  const { id, attempt } = response.offer;
+  const ref = { id, attempt };
+  expect(a.send({ ...ref, op: "accept" })).toMatchObject({ waiting: true });
+  await task.turn;
+  expect(a.send({ ...ref, op: "start" })).toMatchObject({ input: { kind: "desktop" } });
+  const step = (step: object, session?: string) => a.send({ ...ref, op: "step", step }, session);
+  const request = (name: string) => {
+    const operation = randomUUID();
+    expect(step({ action: "request", operation, name, args: {}, container: "a".repeat(64) })).toEqual({ decision: "wait" });
+    return operation;
+  };
+  const claim = (operation: string, session?: string) => step({ action: "claim", operation }, session);
+  const complete = (operation: string) => step({ action: "complete", operation, ok: true });
+  const observe = () => {
+    const operation = request("get_desktop_state");
+    expect(claim(operation)).toEqual({ decision: "allow" });
+    expect(complete(operation)).toEqual({ decision: "received" });
+  };
+  return { a, task, ref, request, claim, complete, observe };
+}
+
+it("requires fresh observations after a takeover, then quarantines an unconfirmed desktop change", async () => {
+  const { a, task, ref, request, claim, complete, observe } = await claimedDesktop();
+  const { seat, alias } = task;
+  expect(claim(request("click"))).toEqual({ decision: "observe" });
+  observe();
+  const pending = request("click");
+  const lease = randomUUID();
+  await seat.take(alias, lease);
+  expect(claim(pending, "other")).toBeUndefined();
+  expect(claim(pending)).toEqual({ decision: "wait" });
+  seat.release(alias, lease);
+  expect(claim(pending)).toEqual({ decision: "observe" });
+  observe();
+  const operation = request("click");
+  expect(claim(operation)).toEqual({ decision: "allow" });
+  expect(claim(operation)).toEqual({ decision: "stopped" });
+  expect(complete(randomUUID())).toEqual({ decision: "stopped" });
+  expect(seat.unresolved(alias)).toHaveLength(1);
+  a.send({ ...ref, op: "finish", result: { status: "completed", text: "not confirmed" } });
+  await vi.waitFor(() => expect(a.queue.status().uncertain).toEqual([ref.id]));
+  expect(seat.needsRecovery(alias)).toBe(true);
+  expect(a.queue.ownerStatus().steps).toEqual([{
+    id: ref.id, kind: "turn", state: "uncertain", executor: "laptop", started: expect.any(Number),
+  }]);
+  expect(a.events.at(-1)).toMatchObject({ type: "turn.completed", ok: false });
+  expect(a.events.some(event => "text" in event && event.text === "not confirmed")).toBe(false);
+  a.close();
+});
+
+it.each(["lost presence", "pending approval"])("refuses a success report while the desktop has %s", async reason => {
+  const { a, ref, request } = await claimedDesktop("ask");
+  request("get_desktop_state");
+  if (reason === "lost presence") {
+    a.presence.observe("unknown", Date.now());
+    expect(a.send({ ...poll, running: [ref] })).toMatchObject({ keep: [] });
+  }
+  expect(a.send({ ...ref, op: "finish", result: { status: "completed", text: "premature" } })).toEqual({ ok: true });
+  await vi.waitFor(() => expect(a.store.state(ref.id)).toBe("cancelled"));
+  expect(a.events.at(-1)).toMatchObject({ type: "turn.completed", ok: false });
+  expect(a.events.some(event => "text" in event && event.text === "premature")).toBe(false);
+  expect(a.queue.waiting("work")).toBe(false);
+  a.close();
+});
+
+it("binds approval to one action, refuses session grants and drops access on revocation", async () => {
+  const { a, task, request, claim, ref } = await claimedDesktop("ask");
+  const operation = request("get_desktop_state");
+  const requestId = a.events.find(event => event.type === "request.opened")?.requestId;
+  if (!requestId) throw new Error("Missing desktop approval id");
+  const answer = (always: boolean) => a.instance.adapter.respondToRequest("work", requestId, { behavior: "allow", always });
+  expect(await answer(true)).toBe("unavailable");
+  expect(claim(operation)).toEqual({ decision: "wait" });
+  expect(await answer(false)).toBe("allowed-once");
+  task.revoke();
+  expect(claim(operation)).toBeUndefined();
+  expect(a.send({ ...ref, op: "finish", result: { status: "completed", text: "late" } })).toEqual({ ok: true });
+  await vi.waitFor(() => expect(a.store.state(ref.id)).toBe("cancelled"));
+  expect(task.seat.currentOwner(task.alias)).toBeNull();
+  a.close();
+});
+
+it("holds a five-minute laptop turn through the full approval window and stops after its remaining active time", async () => {
+  vi.useFakeTimers();
+  const a = setup();
+  const status = a.queue.status();
+  a.queue.update(status.revision, { ...status.policy, executionMinutes: 5 });
+  const { ref, request, claim, complete } = await claimedDesktop("ask", a);
+  const heartbeat = async (seconds: number) => {
+    for (let i = 0; i < seconds; i += 10) {
+      await vi.advanceTimersByTimeAsync(10_000);
+      a.presence.observe("online", Date.now());
+      expect(a.send({ ...poll, running: [ref] })).toMatchObject({ keep: [ref.attempt] });
+    }
+  };
+  await heartbeat(240);
+  const operation = request("get_desktop_state");
+  const id = a.events.find(event => event.type === "request.opened")?.requestId;
+  if (!id) throw new Error("Missing desktop approval id");
+  expect(a.queue.ownerStatus().steps).toEqual([{
+    id: ref.id, kind: "turn", state: "approval", executor: "laptop", started: Date.now() - 240_000, deadline: Date.now() + 1200_000,
+  }]);
+  await heartbeat(1200);
+  expect(a.events.filter(event => event.type === "runtime.notice")).toHaveLength(1);
+  expect(await a.instance.adapter.respondToRequest("work", id, { behavior: "allow" })).toBe("allowed-once");
+  expect(claim(operation)).toEqual({ decision: "allow" });
+  expect(complete(operation)).toEqual({ decision: "received" });
+  await heartbeat(50);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(a.send({ ...poll, running: [ref] })).toMatchObject({ keep: [] });
+  expect(a.send({ ...ref, op: "finish", result: { status: "completed", text: "late" } })).toEqual({ ok: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(a.store.state(ref.id)).toBe("cancelled");
+  expect(a.events.at(-1)).toMatchObject({ type: "turn.completed", ok: false });
+  a.close();
+});
+
+it.each(["expired", "locked"])("stops the laptop desktop before provider dispatch when the session is %s", async mode => {
+  vi.useFakeTimers();
+  const a = setup();
+  const task = desktopTask(a);
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  const close = vi.fn();
+  const fetch = vi.fn(async (_url: string) => Response.json({ choices: [{ message: { content: "unexpected" } }] }));
+  vi.stubGlobal("fetch", fetch);
+  const provider = await OpenAICompatDriver.create({
+    ...laptopModel, displayName: "Test", enabled: true,
+    config: OpenAICompatDriver.decodeConfig({ url: "https://model.test/v1", apiKeyEnv: "MINIMAX_API_KEY", model: laptopModel.model }),
+    environment: { MINIMAX_API_KEY: "local-secret" },
+  });
+  const { client, idle } = connect(a, provider, {
+    target: task.target,
+    open: async () => {
+      await ready;
+      return { close, container: "a".repeat(64), rpc: async () => { throw new Error("Desktop no longer authorized"); }, uncertain: () => false };
+    },
+  });
+  try {
+    await client.tick();
+    await task.turn;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await client.tick();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(client.busy()).toBe(true);
+    if (mode === "locked") {
+      idle("locked");
+      await client.tick();
+    } else {
+      await vi.advanceTimersByTimeAsync(5_000);
+      await client.tick();
+    }
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(close).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(["https://model.test/v1/models"]);
+    expect(client.busy()).toBe(false);
+    expect(a.events.at(-1)).toMatchObject({ type: "turn.completed", ok: false });
+    expect(a.queue.status()).toMatchObject({ active: false, uncertain: [] });
+  } finally {
+    release();
+    client.close();
+    await provider.dispose();
+    a.close();
+  }
 });
