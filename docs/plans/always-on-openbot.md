@@ -1,8 +1,8 @@
 # Always-on OpenBot for one owner
 
-**Design and verification plan · 28 December 2026 · No deployment or code change**
+**0.1.161 · Implementation in progress · 29 December 2026 · Local testing only**
 
-Baseline [OpenBot release/0.1.160 at f899b317c](https://github.com/TrashCan-Design/OpenBot/commit/f899b317cd9ae69320ebb84fe3380afb09f11532). This document covers the two Ubuntu servers, two laptops, Android and the existing shared VPS. It supplements the [earlier integration plan](../../implementation_plan.md). A proposed file, setting or test below describes future work. The release version for it is still unassigned.
+Baseline [OpenBot release/0.1.160 at f899b317c](https://github.com/TrashCan-Design/OpenBot/commit/f899b317cd9ae69320ebb84fe3380afb09f11532). This document covers the two Ubuntu servers, two laptops, Android and the existing shared VPS. It supplements the [earlier integration plan](../../implementation_plan.md). Sections 1–13 describe the target behavior. See the [implementation checkpoint](#15-implementation-checkpoint-for-01161) for the current limits and the checks still needed before a move.
 
 [Owner decisions](#recorded-decisions-and-assumptions) · [Placement](#3-where-work-runs) · [Approval timing](#approval-and-cancellation-timeline) · [AGY](#5-agy-delegation-and-authorized-external-actions) · [Migration](#6-moving-the-windows-workspace-without-duplicate-execution) · [Android](#android-acceptance-matrix) · [Setup](#8-windows-setup-bot-and-server-provisioning) · [Memory](#9-one-gigabyte-qualification) · [Release](#10-one-release-two-additional-linux-artifacts) · [Files](#11-files-and-delivery-order) · [Protection](#12-what-stays-protected) · [Verification](#13-verification-and-rollback) · [Baseline results](#14-what-has-been-verified)
 
@@ -419,3 +419,46 @@ The checks below exercise the existing `f899b317c` release. The proposed routing
 **Reproduction notes.** The original checkout lacked the pnpm directory layout required by the routine-merge fixture. It passed in a clean source archive of the same commit with the locked pnpm dependencies. In the combined rerun 197 tests passed and the file-size test could not run because the archive had no Git index. That test passed again against the same files using the checkout's tracked file list. No changes to the working dependency tree were required.
 
 **Before rollout.** Test the real helper under Windows sleep, sign-out and reconnect. Measure both 1 GB VMs, real provider launches, Tailscale reachability and the existing VPS under a representative overnight load. Exercise the Android app on a device and verify release checksums, installation and rollback in a disposable environment. No live account, VM, device, VPS, release or production database was changed during planning.
+
+## 15. Implementation checkpoint for 0.1.161
+
+The existing Windows workspace remains authoritative. Use disposable workspaces for rehearsal. The local build has no published release pair, and both VM qualification and a real Windows handoff are outstanding.
+
+| Stage | Implemented locally | Remaining before live use |
+| --- | --- | --- |
+| A | Owner-only policy routes, versioned settings, per-routine overrides, read-only Data metadata on lightweight Linux | Verify older app compatibility and paired devices. |
+| B | One server reservation spans computer setup and provider launch. SQLite records claims, expiry, cancellation and interrupted work. An uncertain stop holds the queue for review. | Restore resumable continuations and multi-bot dependencies across restart. Queued and parked work without a continuation is cancelled on restart. Check all external sends and retry paths. |
+| C | Configurable active, wait and approval timers. An HTTP tool awaiting approval can yield and reacquire its slot. The driver checks placement before the next call. Codex checks before startup and prompt submission. | Verify process teardown and resource release on each real provider. Check laptop reconnection during a long command. Measure memory under load. |
+| D | [Rust service](../../tools/agy-server/README.md) and [Main dispatcher](../../server/agy/README.md) support receipts, attachment verification, cancellation, reconciliation and ordinary chat delivery. A paired owner can request a summary of a saved direct message with optional uploads. | Test the official CLI and host containment. General delegation by bots and routines, arbitrary actions and verification of external effects remain outstanding. |
+| E | A paired Main accepts signed Windows worker requests. Model approval, concurrent tool-free requests, live availability, lost-contact holds and replay checks are implemented. | Exercise Windows sleep, lock, revocation and network loss. Extend the worker to full provider turns, files, approvals, tools, local Data and shared VPS jobs. |
+| F | Linux package pair, checksums and ready manifest. [Windows setup](../../deploy/always-on/README.md) verifies saved SSH aliases, machine identities, pinned keys, matching artifacts, staging receipts and private owner pairing. | Prerequisite software, Tailscale and account logins need separate setup. Qualify first installation on disposable hosts, then upgrades and rollback. |
+| G | Linked owner devices, selective transfer of scheduled room messages and protected workspace moves. [Migration rehearsal](../verification/own-home.md) covers source freeze, desktop restart and laptop readiness before cutover. | Reauthenticate providers, verify omitted data and review paused automations. Complete a real multi-device migration and rollback rehearsal. |
+| H | Owner settings, laptop state, routine limits, linked devices, AGY summary controls and status in the web app. | Add detailed step progress, handoff reasons and recovery evidence. |
+| I | [Android companion](../../android/README.md) supports owner settings, routine limits, linked devices, selected transfers and scheduled room messages. | Exercise the phone on a real device and close the remaining feature gaps in section 7. |
+
+### Windows rehearsal
+
+1. Use a separate Windows profile and two disposable hosts that meet the [setup prerequisites](../../deploy/always-on/README.md). Open **File → Set up servers**. Selecting the second alias authorizes provisioning. Stop before this step when inspecting the menu alone.
+2. Pair to the private Main environment. Review the specific local models and choose one, two, four or eight simultaneous requests. **File → Run tasks on this laptop** changes or revokes these permissions. Setup alone grants no model access. Treat any approved provider usage as potentially billable.
+3. Test a fresh, text-only chat with an empty tool allowlist and no computer target. The worker can run eligible OpenAI-compatible calls and isolated Codex requests. The selected provider instance and model must be available to the worker. Only the approved request text and context go to the laptop. Native resume cursors, images, tool-bearing turns and unsupported model options cannot use this path. While the laptop is online, incompatible provider work waits and some background helpers defer. There is no automatic server takeover for a busy laptop.
+4. During an isolated move, a fresh challenge verifies that the enrolled worker can reach the chosen owner environment before switching. Review the omitted items, sign in again on Main and check each held schedule before enabling it. A matching filename filter cannot find every secret in arbitrary text or attachments.
+
+### Isolated verification modes
+
+- Plain Windows and an unconfigured Linux server retain their existing execution policy. A standalone Linux fixture can enable the one-step provider queue with `OPENBOT_MAX_CONCURRENT_TURNS=1`. This mode has no laptop routing.
+- A dedicated Linux fixture can additionally set `OPENBOT_ALWAYS_ON=1` and `OPENBOT_PRIMARY_DEVICE_ID` to exercise laptop presence checks. Set `OPENBOT_PRIMARY_WORKER_KEY` to the synthetic worker's public key to exercise the signed worker endpoint. Use a synthetic peer in tests. The initial disconnect interval is two minutes. An unavailable or unhealthy Tailscale status blocks new provider starts.
+- `OPENBOT_LIGHTWEIGHT=1` enables the lightweight Linux profile. `OPENBOT_ENGINE_MEMORY=1` separately enables memory admission. The proposed 320 MiB engine estimate and 192 MiB reserve remain trial settings.
+- An owner may allow AGY in Settings. A summary requires a second, explicit confirmation from the saved message menu. The server checks the current message revision and access before it starts. Keep AGY disabled on a real workspace until the remaining integration and qualification work is complete.
+- To exercise the paired API with temporary homes, fake engines and no external service credentials, run `pnpm exec vitest run --maxWorkers=1 server/execution/ server/agy/ electron/own-home-always-on.e2e.test.mjs` on Linux. Follow [the fixture guide](../verification/README.md) for a chat check. The AGY and provisioning guides above describe independent checks.
+
+### Local verification for 0.1.161
+
+These checks use synthetic identities, temporary homes and fake provider processes. Test groups overlap.
+
+| Check | Evidence | What still needs hardware |
+| --- | --- | --- |
+| Conversation and laptop placement | The [chat fixture](../verification/chat-turns.md) settled with the fake provider's answer. The [paired worker test](../../server/execution/laptop.e2e.test.ts) rejects missing sessions, duplicate acceptance and late duplicate replies. The [worker tests](../../server/execution/worker.test.ts) exercise lock, concurrent requests, time limits, lost contact and failed cleanup. | Observe an actual Windows worker over Tailscale during sleep, lock, resume and provider sign-out. |
+| Computer ownership | [Preparation](../../server/execution/preparation.test.ts) and [provider](../../server/execution/provider.test.ts) tests bind access to the active thread, including when another thread uses a parked approval's slot. | Verify human takeover and browser isolation on the shared VPS. |
+| Migration | [Restart tests](../verification/own-home.md) disconnect the laptop after freeze and again at switch. They check that the old scheduler stays frozen and transferred routines stay disabled. | Rehearse recovery and rollback with separate, disposable Windows and Linux workspaces. |
+| Provisioning and packaging | The Python and Electron fixtures verify alias selection, pinned hosts, failure recovery and enrollment. The packaged server starts without a dependency tree. The [AGY sandbox tests](../../server/agy/README.md#offline-tests) exchange and verify multipart content with a fake CLI. | Verify the actual Windows installer, both 1 GB hosts, the official AGY login, service isolation and peak memory. |
+| Android | [Companion checks](../../android/README.md) cover schedule confirmation, changes to room membership, cancellation, draft protection and uncertain delivery. | Test a real phone, including background notifications and reconnect. |
