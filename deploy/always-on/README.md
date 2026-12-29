@@ -17,6 +17,14 @@ The controller checks the two SSH host keys, machine identities, Tailscale addre
 
 Resume from the same Windows profile with the same SSH aliases and app build. Stop for private review if a host key, machine, role, worker key or Main environment changed, either receipt is missing or the initial pairing expired without an owner. No automatic credential reset, backup, workspace move or upgrade is part of this action.
 
+## Authorize the laptop separately
+
+Use **File → Run tasks on this laptop** to review model access and concurrency. Each approved model can use its local account and incur charges. After a move, the worker runs only while the original workspace is frozen and the verified Main is selected as home. A busy or locked laptop can delay a task. Turning off the worker clears both model and desktop permissions. Main still waits while that laptop is online.
+
+The optional shared VPS prompt lists the bot, saved SSH alias and compatible models. **Keep text only** leaves the desktop unavailable to that bot. An approved model can receive screenshots and use selected computer tools. Main enforces the bot's tool selection and current approval mode. A one-time approval covers a single operation. Windows uses its own saved connection. The worker protocol accepts no SSH credentials, host commands or new connection definitions.
+
+For a rehearsal, set up a disposable shared desktop before moving the workspace. The same bot, alias, browser profile and tool selection must match on both sides. Windows checks the managed container and image before connecting. The worker cannot provision or restart that computer. If the owner takes control, the bot needs a fresh observation after control returns. If a desktop change loses its acknowledgment, verify the outcome and cleanup before releasing the held step or repeating any action.
+
 ## Current boundaries
 
 - The scripts target Ubuntu 24.04 x86-64, systemd, cgroup v2 and Python 3.12. They require installer rights on the selected host. No cross-compilation or local Node build occurs.
