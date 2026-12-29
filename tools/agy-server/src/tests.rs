@@ -99,6 +99,16 @@ impl Fixture {
             .unwrap();
         self.get().await
     }
+    async fn wait_for_start(&self, id: &str) {
+        let marker = self.record(id).join("work/outputs/started");
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while !marker.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
     async fn run(&self, task: Value) -> Value {
         let created = self.send(task, 202).await;
         let running = self.send(launch(&created), 202).await;
@@ -360,6 +370,34 @@ async fn expired_content_keeps_the_receipt() {
 }
 
 #[tokio::test]
+async fn receipt_retirement_keeps_partial_deletes_outside_the_live_job_index() {
+    let mut f = Fixture::new(SUCCESS);
+    f.send(task(), 202).await;
+    f.service.cancel("job1").await.unwrap();
+    let mut record = f.get().await;
+    record["expires_at_ms"] = json!(now() - 8 * DAY);
+    record["updated_at_ms"] = json!(now() - 8 * DAY);
+    fs::write(f.record("job1").join("record.json"), record.to_string()).unwrap();
+
+    let uploads = f.service.config.state.join("uploads");
+    fs::remove_dir(&uploads).unwrap();
+    assert!(f.service.sweep().await.is_err());
+    assert_eq!(f.get().await, record);
+    fs::create_dir(&uploads).unwrap();
+    f.service.sweep().await.unwrap();
+    assert!(!f.record("job1").exists());
+
+    let leftover = uploads.join("staging-expired-job1");
+    fs::create_dir(&leftover).unwrap();
+    let mut another = task();
+    another["job_id"] = json!("job2");
+    f.send(another, 202).await;
+    f.reopen();
+    assert!(!leftover.exists());
+    assert_eq!(f.service.get("job2").await.unwrap().status, Status::Staged);
+}
+
+#[tokio::test]
 async fn cancel_and_ack_enforce_retention_even_before_the_next_sweep() {
     for cancel in [true, false] {
         let f = Fixture::new(SUCCESS);
@@ -427,13 +465,8 @@ async fn cancellation_prevents_replay_and_joins_the_worker_before_releasing_the_
     let grant = launch(&staged);
     let (a, b) = tokio::join!(f.send(grant.clone(), 202), f.send(grant, 202));
     assert_eq!(a, b);
-    tokio::time::timeout(Duration::from_secs(4), async {
-        while !f.record("job2").join("work/outputs/started").exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    assert_eq!(f.call(cancel()).await.0, 200);
+    f.wait_for_start("job2").await;
     let mut another = task();
     another["job_id"] = json!("job3");
     f.send(another.clone(), 429).await;
@@ -453,6 +486,48 @@ async fn cancellation_prevents_replay_and_joins_the_worker_before_releasing_the_
     f.service.drained().await;
     let terminal = f.service.get("job2").await.unwrap();
     assert_eq!(terminal.status, Status::Cancelled, "{:?}", terminal.code);
+    f.send(another, 202).await;
+}
+
+#[tokio::test]
+async fn cancellation_stops_the_matching_worker_even_when_its_receipt_is_unreadable() {
+    let mut f = Fixture::new("touch outputs/started\nexec sleep 30");
+    let mut job = task();
+    job["timeout_ms"] = json!(60_000);
+    let staged = f.send(job, 202).await;
+    f.send(launch(&staged), 202).await;
+    f.wait_for_start("job1").await;
+    let dir = f.record("job1");
+    let record = dir.join("record.json");
+    let saved = dir.join("saved.json");
+    fs::rename(&record, &saved).unwrap();
+    assert!(f.service.cancel("job1").await.is_err());
+    tokio::time::timeout(Duration::from_secs(5), f.service.drained())
+        .await
+        .unwrap();
+    fs::rename(saved, record).unwrap();
+    let mut another = task();
+    another["job_id"] = json!("job2");
+    f.send(another.clone(), 429).await;
+    f.reopen();
+    assert_eq!(f.get().await["code"], "worker_interrupted");
+    f.send(another, 429).await;
+}
+
+#[tokio::test]
+async fn shutdown_discards_staged_inputs_after_a_verified_worker_stop() {
+    let mut f = Fixture::new("touch outputs/started\nexec sleep 30");
+    let staged = f.upload(&with_input(), "abc", 202).await;
+    f.send(launch(&staged), 202).await;
+    f.wait_for_start("job1").await;
+    f.service.stop().await;
+    assert_eq!(f.finished().await["status"], "cancelled");
+    assert!(!f.record("job1").join("work").exists());
+    let mut another = task();
+    another["job_id"] = json!("job2");
+    f.send(another.clone(), 429).await;
+    f.reopen();
+    assert_eq!(f.get().await["status"], "cancelled");
     f.send(another, 202).await;
 }
 

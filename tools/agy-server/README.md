@@ -24,4 +24,8 @@ Send a bearer on every request over the private tailnet. Main owns the queue, au
 
 Limits are 256 KiB for the manifest, 64 KiB for instructions, 512 parts, 100 MiB per part and 256 MiB of files in each direction. The maximum execution time is four hours. Result retention defaults to 24 hours. A worker interrupted across a restart or a failure to prove cleanup blocks subsequent launches. After stopping the unit and independently verifying all descendants have stopped, the operator can run `agy-server --confirm-stopped JOB_ID` under the service account. The outcome stays uncertain. Reconcile effects on Main before resuming.
 
-Run `cargo test --locked` with synthetic fixtures. Set `AGY_TEST_SANDBOX=1` to additionally require actual Bubblewrap execution. Tests do not use a live account.
+Cancellation signals the matching worker even when the service cannot access its receipt. If the request returns a storage error, check that job again after restoring storage. A failed response leaves the outcome unconfirmed. The service blocks new launches if it cannot save the worker's final state.
+
+## Offline tests
+
+Run `cargo test --locked` with synthetic fixtures. Set `AGY_TEST_SANDBOX=1` to additionally require actual Bubblewrap execution. With Main's development dependencies installed, run `AGY_TEST_SANDBOX=1 cargo test --locked -- --include-ignored` to include the exchange with Main over a temporary Unix socket. Tests do not use a live account.

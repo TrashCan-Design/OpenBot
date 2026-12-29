@@ -15,6 +15,14 @@ struct Slot {
     closed: bool,
 }
 
+impl Slot {
+    fn signal_stop(&mut self) {
+        if let Some(stop) = self.cancel.take() {
+            let _ = stop.send(());
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Service {
     pub config: Arc<Config>,
@@ -73,7 +81,7 @@ impl Service {
             }
         }
         let mut slot = Slot::default();
-        Self::scan(&jobs, &mut slot, true)?;
+        Self::scan(&config.state, &mut slot, true)?;
         Ok(Self {
             config: Arc::new(config),
             slot: Arc::new(Mutex::new(slot)),
@@ -114,8 +122,9 @@ impl Service {
         Ok(())
     }
 
-    fn scan(jobs: &Path, slot: &mut Slot, startup: bool) -> io::Result<()> {
-        for entry in fs::read_dir(jobs)? {
+    fn scan(state: &Path, slot: &mut Slot, startup: bool) -> io::Result<()> {
+        let jobs = state.join("jobs");
+        for entry in fs::read_dir(&jobs)? {
             let entry = entry?;
             let dir = entry.path();
             if !entry.file_type()?.is_dir() {
@@ -165,7 +174,12 @@ impl Service {
                 }
                 files::discard(&dir)?;
                 if now() > r.updated_at_ms.max(r.expires_at_ms) + REPLAY_DAYS * DAY {
-                    fs::remove_dir_all(dir)?;
+                    let expired = state
+                        .join("uploads")
+                        .join(format!("staging-expired-{}", r.job_id));
+                    fs::rename(dir, &expired)?;
+                    fs::File::open(&jobs)?.sync_all()?;
+                    fs::remove_dir_all(expired)?;
                 }
             }
         }
@@ -174,7 +188,7 @@ impl Service {
 
     pub async fn sweep(&self) -> io::Result<()> {
         let mut slot = self.slot.lock().await;
-        Self::scan(&self.config.state.join("jobs"), &mut slot, false)
+        Self::scan(&self.config.state, &mut slot, false)
     }
 
     pub async fn get(&self, id: &str) -> Api<Record> {
@@ -279,7 +293,8 @@ impl Service {
 
     fn finish(&self, dir: &Path, slot: &mut Slot, outcome: runner::Outcome) -> io::Result<()> {
         let mut r = load(dir)?;
-        if outcome.code == Some("cleanup_unverified") {
+        let cleanup_verified = outcome.code != Some("cleanup_unverified");
+        if !cleanup_verified {
             slot.closed = true;
         }
         r.advance(outcome.status, outcome.code);
@@ -288,9 +303,10 @@ impl Service {
         save(dir, &r)?;
         slot.cancel = None;
         slot.current = None;
-        if !slot.closed {
-            files::clear(&dir.join("work"))?;
-            if r.result.is_none() {
+        if cleanup_verified {
+            if r.result.is_some() {
+                files::clear(&dir.join("work"))?;
+            } else {
                 files::discard(dir)?;
             }
         }
@@ -300,6 +316,9 @@ impl Service {
     pub async fn cancel(&self, id: &str) -> Api<Record> {
         let dir = self.path(id)?;
         let mut slot = self.slot.lock().await;
+        if slot.current.as_deref() == Some(id) {
+            slot.signal_stop();
+        }
         let mut r = Self::read(&dir)?;
         Self::expire(&dir, &mut slot, &mut r)?;
         match r.status {
@@ -312,9 +331,6 @@ impl Service {
             Status::Running => {
                 r.advance(Status::Stopping, None);
                 save(&dir, &r)?;
-                if let Some(stop) = slot.cancel.take() {
-                    let _ = stop.send(());
-                }
             }
             _ => (),
         }
@@ -367,9 +383,7 @@ impl Service {
     pub async fn stop(&self) {
         let mut slot = self.slot.lock().await;
         slot.closed = true;
-        if let Some(stop) = slot.cancel.take() {
-            let _ = stop.send(());
-        }
+        slot.signal_stop();
     }
     pub async fn drained(&self) {
         let _ = self.worker.acquire().await;
