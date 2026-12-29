@@ -31,6 +31,17 @@ function StepDetails({ step }: { step: ExecutionStep }) {
         {[step.started ? t("execution.step.started", { time: time(step.started) }) : "",
           step.deadline ? t("ownerDevices.expires", { time: time(step.deadline) }) : ""].filter(Boolean).join(" · ")}
       </div>
+      {!!step.desktopActions?.length && (
+        <ol className="mt-1 space-y-1 text-ink-secondary">
+          {step.desktopActions.map(({ operation, tool, authorizedAt, result }) => (
+            <li key={operation} className="break-words">
+              <code>VPS · {tool}</code> · {time(authorizedAt)} · <span className={result === "unverified" ? "font-medium text-ink" : undefined}>
+                {t(`toolDetail.${result}`)}
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
     </div>
   );
 }

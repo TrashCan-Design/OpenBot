@@ -46,6 +46,36 @@ it.each([
   final.close();
 });
 
+it("preserves bounded VPS receipts across restarts without changing an action's reported outcome", () => {
+  const path = database();
+  const store = new ExecutionStore(path);
+  store.queue("turn", "turn", 100, 1_000);
+  expect(store.authorizeDesktopAction("turn", "early", "click", 150)).toBe(false);
+  expect(store.claimLaptop("turn", 200)).toBe(true);
+  for (let index = 0; index < 6; index++) {
+    const op = String(index);
+    expect(store.authorizeDesktopAction("turn", op, "click", 201)).toBe(true);
+    expect(store.recordDesktopResult("wrong", op, true)).toBe(false);
+    expect(store.recordDesktopResult("turn", op, index !== 5)).toBe(true);
+    expect(store.recordDesktopResult("turn", op, true)).toBe(false);
+    expect(store.authorizeDesktopAction("turn", op, "scroll", 202)).toBe(false);
+  }
+  expect(store.authorizeDesktopAction("turn", "last", "scroll", 203)).toBe(true);
+  store.close();
+  const next = new ExecutionStore(path);
+  next.recover(500);
+  expect(next.recordDesktopResult("turn", "last", true)).toBe(false);
+  expect(next.recentDesktopActions("turn")).toEqual([
+    { operation: "last", tool: "scroll", authorizedAt: 203, result: "unverified" },
+    { operation: "5", tool: "click", authorizedAt: 201, result: "failed" },
+    ...["4", "3", "2"].map(operation => ({ operation, tool: "click", authorizedAt: 201, result: "completed" })),
+  ]);
+  expect(next.reconcile("turn", 1_600)).toBe(true);
+  next.recover(32 * 86400_000);
+  expect(next.recentDesktopActions("turn")).toEqual([]);
+  next.close();
+});
+
 it("keeps first launch time over a parked approval and records uncertainty without a restart", () => {
   const store = new ExecutionStore(":memory:");
   store.queue("turn", "turn", 100, 1_000);

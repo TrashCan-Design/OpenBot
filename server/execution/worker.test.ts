@@ -57,7 +57,7 @@ function setup(driverKind = laptopModel.driverKind) {
   return { presence, queue, store, broker, send, local, localChat, ask, instance, events, close };
 }
 
-function connect(a: ReturnType<typeof setup>, provider: ProviderInstance, options: { environmentId?: string; rejectOnce?: boolean; dropReceipt?: number;
+function connect(a: ReturnType<typeof setup>, provider: ProviderInstance, options: { environmentId?: string; rejectOnce?: boolean; dropReceipt?: number; loseResponse?: number;
   target?: string; open?: Parameters<typeof createDesktopWorker>[0]["connect"] } = {}) {
   let state = "idle", journal: unknown;
   const actions: object[] = [];
@@ -80,6 +80,9 @@ function connect(a: ReturnType<typeof setup>, provider: ProviderInstance, option
         return Response.json({}, { status: 403 });
       }
       const body = a.broker.handle(envelope, "owner", config.environmentId);
+      if (envelope.message.step?.action === "complete" && options.loseResponse && --options.loseResponse === 0) {
+        throw new TypeError("Connection lost after delivery");
+      }
       if (envelope.message.step?.action === "complete" && options.dropReceipt && --options.dropReceipt === 0) {
         return Response.json({ decision: "stopped" });
       }
@@ -288,6 +291,27 @@ it("holds the queue when either executor cannot prove a process stopped", async 
   main.close();
 });
 
+it("invalidates the active server claim when a signed heartbeat arrives between network observations", async () => {
+  vi.useFakeTimers();
+  const a = setup();
+  const offline = () => {
+    for (let i = 0; i <= 12; i++) {
+      vi.setSystemTime(Date.now() + 10_000);
+      a.presence.observe("offline", Date.now());
+    }
+  };
+  offline();
+  const server = await a.queue.acquire({ kind: "turn", threadId: "server" });
+  expect(server.current()).toBe(true);
+  expect(a.send(poll)).toEqual({ keep: [] });
+  offline();
+  expect(a.queue.status().primary).toBe("offline");
+  expect(server.current()).toBe(false);
+  expect(a.queue.computerAllowed("server")).toBe(false);
+  server.finish("cancelled");
+  a.close();
+});
+
 it("prevents offline reuse when the laptop disappears after claiming work", async () => {
   vi.useFakeTimers();
   const a = setup();
@@ -335,9 +359,9 @@ function desktopTask(a: ReturnType<typeof setup>, approvalMode: "ask" | "full" =
   return { turn, seat, owner, bot, alias, target, revoke() { current = false; } };
 }
 
-it.each(["received", "lost"])("requires Main approval per tool and honors a %s desktop receipt", async receipt => {
+it.each(["received", "retry", "lost"])("requires Main approval per tool and honors a %s desktop receipt", async receipt => {
   const a = setup();
-  const confirmed = receipt === "received";
+  const confirmed = receipt !== "lost";
   const terminal = vi.fn();
   a.instance.adapter.onEvent(event => { if (event.type === "turn.completed") terminal(a.queue.status()); });
   const task = desktopTask(a, "ask");
@@ -373,6 +397,7 @@ it.each(["received", "lost"])("requires Main approval per tool and honors a %s d
   const { client, actions } = connect(a, provider, {
     target: task.target,
     dropReceipt: confirmed ? undefined : 2,
+    loseResponse: receipt === "retry" ? 2 : undefined,
     open: async (_, attempt, current) => bindWorkerVps({ alias: task.alias, container: "a".repeat(64), toolScope: task.bot.toolScope },
       { threadId: attempt, generation: attempt }, current, gateway, seat, resources, vi.fn()),
   });
@@ -403,11 +428,19 @@ it.each(["received", "lost"])("requires Main approval per tool and honors a %s d
     }
     expect(requests[0].tools.map((tool: any) => tool.function.name)).toEqual(["computer_get_desktop_state", "computer_click"]);
     expect(calls).toEqual(["get_desktop_state", "click"]);
+    expect(a.events.filter(event => event.type === "item.completed" && event.itemType === "tool")).toHaveLength(2);
     expect(JSON.stringify(actions)).not.toMatch(/private-vps|local-secret|sshAlias/);
     expect(a.localChat).not.toHaveBeenCalled();
     expect(task.seat.currentOwner(task.alias)).toBeNull();
     expect(task.seat.unresolved(task.alias)).toEqual([]);
     expect(terminal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ active: false, uncertain: confirmed ? [] : [expect.any(String)] }));
+    if (!confirmed) {
+      const steps = a.queue.ownerStatus().steps;
+      expect(steps?.[0]?.desktopActions).toEqual([{
+        operation: expect.any(String), authorizedAt: expect.any(Number), tool: "click", result: "completed",
+      }]);
+      expect(JSON.stringify(steps)).not.toMatch(/private-vps|local-secret|args|container|shared computer/);
+    }
   } finally {
     client.close();
     await provider.dispose();
@@ -438,8 +471,39 @@ async function claimedDesktop(approvalMode: "ask" | "full" = "full", a = setup()
     expect(claim(operation)).toEqual({ decision: "allow" });
     expect(complete(operation)).toEqual({ decision: "received" });
   };
-  return { a, task, ref, request, claim, complete, observe };
+  return { a, task, ref, request, claim, complete, observe, step };
 }
+
+it("does not grant a desktop operation if Main cannot record its authorization", async () => {
+  const { a, task, ref, request, claim, observe } = await claimedDesktop();
+  observe();
+  vi.spyOn(a.store, "authorizeDesktopAction").mockReturnValueOnce(false);
+  const operation = request("click");
+  expect(claim(operation)).toEqual({ decision: "stopped" });
+  expect(task.seat.unresolved(task.alias)).toEqual([]);
+  expect(a.events.some(event => event.type === "item.started" && event.itemId === operation)).toBe(false);
+  a.send({ ...ref, op: "finish", result: { status: "completed", text: "wrong" } });
+  await vi.waitFor(() => expect(a.store.state(ref.id)).toBe("cancelled"));
+  a.close();
+});
+
+it("acknowledges a duplicate result only for the same attempt, session and outcome", async () => {
+  const { a, ref, request, claim, complete, observe, step } = await claimedDesktop();
+  observe();
+  const operation = request("click");
+  expect(claim(operation)).toEqual({ decision: "allow" });
+  expect(complete(operation)).toEqual({ decision: "received" });
+  expect(step({ action: "complete", operation, ok: false })).toEqual({ decision: "stopped" });
+  expect(step({ action: "complete", operation, ok: true }, "other")).toBeUndefined();
+  expect(a.send({ op: "step", ...ref, attempt: randomUUID(), step: { action: "complete", operation, ok: true } })).toBeUndefined();
+  expect(complete(operation)).toEqual({ decision: "received" });
+  expect(claim(operation)).toEqual({ decision: "stopped" });
+  expect(a.events.filter(event => event.type === "item.completed" && event.itemId === operation)).toHaveLength(1);
+  a.send({ ...ref, op: "finish", result: { status: "completed", text: "done" } });
+  await vi.waitFor(() => expect(a.store.state(ref.id)).toBe("completed"));
+  expect(complete(operation)).toBeUndefined();
+  a.close();
+});
 
 it("requires fresh observations after a takeover, then quarantines an unconfirmed desktop change", async () => {
   const { a, task, ref, request, claim, complete, observe } = await claimedDesktop();
@@ -464,6 +528,7 @@ it("requires fresh observations after a takeover, then quarantines an unconfirme
   expect(seat.needsRecovery(alias)).toBe(true);
   expect(a.queue.ownerStatus().steps).toEqual([{
     id: ref.id, kind: "turn", state: "uncertain", executor: "laptop", started: expect.any(Number),
+    desktopActions: [{ operation, authorizedAt: expect.any(Number), tool: "click", result: "unverified" }],
   }]);
   expect(a.events.at(-1)).toMatchObject({ type: "turn.completed", ok: false });
   expect(a.events.some(event => "text" in event && event.text === "not confirmed")).toBe(false);

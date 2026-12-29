@@ -21,6 +21,14 @@ export const DEFAULT_EXECUTION_POLICY: Readonly<ExecutionPolicy> = Object.freeze
 
 export type PrimaryState = "unconfigured" | "online" | "offline" | "unknown";
 export type LaptopState = "unenrolled" | "disconnected" | "locked" | "busy" | "unavailable" | "ready";
+/** A worker's report about an authorized VPS action. Missing results do not establish whether the action ran. */
+export interface DesktopAction {
+  operation: string;
+  tool: string;
+  authorizedAt: number;
+  result: "unverified" | "completed" | "failed";
+}
+
 /** Owner-only progress. Times are Unix milliseconds. Never include prompts, user paths or tool arguments. */
 export interface ExecutionStep {
   id: string;
@@ -29,6 +37,7 @@ export interface ExecutionStep {
   state: "queued" | "paused" | "blocked" | "offlineRequired" | "approval" | "running" | "uncertain";
   started?: number;
   deadline?: number;
+  desktopActions?: DesktopAction[];
 }
 
 export interface ExecutionStatus {

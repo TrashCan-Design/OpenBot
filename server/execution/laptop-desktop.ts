@@ -38,6 +38,7 @@ export class LaptopDesktop {
   private readonly target: Target;
   private readonly owner: string;
   private readonly used = new Set<string>();
+  private readonly received = new Map<string, boolean>();
   private readonly controller = new AbortController();
   private gate?: ReturnType<typeof createChatToolApproval>;
   private deadlines?: ApprovalDeadlines;
@@ -109,12 +110,19 @@ export class LaptopDesktop {
     const { seat, alias, resources, owner } = this.target;
     const { operation } = step;
     const action = this.action;
+    if (step.action === "complete" && this.received.has(operation)) {
+      return this.received.get(operation) === step.ok ? "received" : "stopped";
+    }
     if (step.action === "complete" && action?.epoch !== undefined && action.request.operation === operation) {
       const { name } = action.request;
       if (sharedObservationTool(name)) {
         if (step.ok) seat.note(alias, this.owner, action.epoch);
-      } else seat.finish(alias, this.owner, operation, step.ok ? name : undefined);
+      } else {
+        if (!this.permit?.desktopReceipts?.record(operation, step.ok)) return "stopped";
+        seat.finish(alias, this.owner, operation, step.ok ? name : undefined);
+      }
       this.action = undefined;
+      this.received.set(operation, step.ok);
       this.emit?.({ type: "item.completed", itemType: "tool", itemId: operation, ok: step.ok });
       return "received";
     }
@@ -160,6 +168,16 @@ export class LaptopDesktop {
         this.action = undefined;
         return result === "stale" ? "observe" : "stopped";
       }
+      let recorded = false;
+      try {
+        recorded = this.permit?.desktopReceipts?.authorize(operation, name) === true;
+      } finally {
+        if (!recorded) {
+          this.cancel();
+          seat.finish(alias, this.owner, operation);
+        }
+      }
+      if (!recorded) return "stopped";
     }
     action.epoch = seat.version(alias);
     this.emit?.({ type: "item.started", itemType: "tool", itemId: operation, title: "computer_" + name, input: toolDetailPreview(args) });

@@ -86,6 +86,26 @@ it("blocks online and unknown placement, cancels queued work and checks policy a
   queue.close();
 });
 
+it.each(["online", "unknown"] as const)("never revives an old server claim after a transient %s observation", async state => {
+  let primary: PrimaryState = "offline";
+  const queue = new ExecutionAdmission(new ExecutionStore(":memory:"), () => primary);
+  const first = await queue.acquire({ kind: "turn", threadId: "first" });
+  const second = queue.acquire({ kind: "turn", threadId: "second" });
+  expect(queue.computerAllowed("first")).toBe(true);
+  primary = state;
+  queue.wake();
+  primary = "offline";
+  queue.wake();
+  expect(first.current()).toBe(false);
+  expect(queue.computerAllowed("first")).toBe(false);
+  expect(queue.status()).toMatchObject({ active: true, queued: 1 });
+  first.finish("cancelled");
+  const next = await second;
+  expect(next.current()).toBe(true);
+  next.finish("completed");
+  queue.close();
+});
+
 it("keeps the queue deadline separate from service time and disables pending AGY work", async () => {
   vi.useFakeTimers();
   const queue = new ExecutionAdmission(new ExecutionStore(":memory:"));

@@ -88,6 +88,7 @@ export class WorkerRegistry {
         Math.abs(now - cmd.at) > 15_000 || this.seen.has(cmd.nonce)) return;
     this.seen.set(cmd.nonce, now + 31_000);
     this.presence.heartbeat(now);
+    this.admission.wake();
 
     if (cmd.op === "probe") {
       const status = this.admission.status();

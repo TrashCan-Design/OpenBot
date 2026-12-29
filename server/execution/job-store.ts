@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { chmodSync, closeSync, openSync } from "node:fs";
-import { DEFAULT_EXECUTION_POLICY, type ExecutionPolicy } from "../../shared/execution-policy.ts";
+import { DEFAULT_EXECUTION_POLICY, type DesktopAction, type ExecutionPolicy } from "../../shared/execution-policy.ts";
 import { parseExecutionPolicy } from "./policy.ts";
 import type { HandoffClaim } from "./handoff.ts";
 
@@ -35,6 +35,11 @@ export class ExecutionStore {
       );
       CREATE INDEX IF NOT EXISTS execution_handoff_idx ON execution_handoffs(assignment_id, attempt);
       CREATE INDEX IF NOT EXISTS execution_root_idx ON execution_handoffs(root_id);
+      CREATE TABLE IF NOT EXISTS execution_desktop_actions (
+        operation TEXT PRIMARY KEY, step TEXT NOT NULL, tool TEXT NOT NULL, authorized_at INTEGER NOT NULL,
+        result TEXT CHECK(result IN ('completed','failed'))
+      );
+      CREATE INDEX IF NOT EXISTS execution_desktop_step_idx ON execution_desktop_actions(step);
       CREATE UNIQUE INDEX IF NOT EXISTS execution_single_step ON execution_steps((1)) WHERE state='running';
     `);
     if (!db.prepare("SELECT 1 FROM pragma_table_info('execution_steps') WHERE name='executor'").get()) {
@@ -58,6 +63,7 @@ export class ExecutionStore {
     this.db.prepare(`DELETE FROM execution_steps WHERE ended IS NOT NULL AND ended<? AND state!='uncertain' ${preserve}`).run(now - 30 * 86400_000);
     this.db.exec("DELETE FROM execution_routines WHERE NOT EXISTS (SELECT 1 FROM execution_steps WHERE id=step)");
     this.db.exec("DELETE FROM execution_handoffs WHERE NOT EXISTS (SELECT 1 FROM execution_steps WHERE id=step)");
+    this.db.exec("DELETE FROM execution_desktop_actions WHERE NOT EXISTS (SELECT 1 FROM execution_steps WHERE id=step)");
   }
 
   handoffDispatched(assignmentId: string, attempt: number) {
@@ -167,6 +173,27 @@ export class ExecutionStore {
         (SELECT MAX(0, ended - started) FROM execution_steps WHERE id=step), 0) WHERE step=?`)
         .run(activeMs === undefined ? null : Math.max(0, Math.ceil(activeMs)), id);
     });
+  }
+
+  authorizeDesktopAction(id: string, operation: string, tool: string, now: number) {
+    return this.db.prepare(`INSERT OR IGNORE INTO execution_desktop_actions(operation,step,tool,authorized_at)
+      SELECT ?,id,?,? FROM execution_steps WHERE id=? AND kind='turn' AND state='laptop'`)
+      .run(operation, tool, now, id).changes === 1;
+  }
+
+  recordDesktopResult(id: string, operation: string, ok: boolean) {
+    return this.db.prepare(`UPDATE execution_desktop_actions SET result=?
+      WHERE step=? AND operation=? AND result IS NULL AND EXISTS (
+        SELECT 1 FROM execution_steps WHERE id=step AND state='laptop'
+      )`).run(ok ? "completed" : "failed", id, operation).changes === 1;
+  }
+
+  recentDesktopActions(id: string): DesktopAction[] {
+    return this.db.prepare(`SELECT operation, tool, authorized_at, COALESCE(result,'unverified') AS result
+      FROM execution_desktop_actions WHERE step=? ORDER BY rowid DESC LIMIT 5`).all(id).map(row => ({
+      operation: String(row.operation), tool: String(row.tool), authorizedAt: Number(row.authorized_at),
+      result: row.result as DesktopAction["result"],
+    }));
   }
 
   uncertain(): string[] {

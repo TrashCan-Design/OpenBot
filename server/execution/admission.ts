@@ -11,6 +11,10 @@ type End = Exclude<ExecutionState, "laptop" | "running" | "queued" | "parked">;
 export interface ExecutionPermit {
   readonly id: string;
   readonly desktop?: LaptopDesktop;
+  readonly desktopReceipts?: {
+    authorize(operation: string, tool: string): boolean;
+    record(operation: string, ok: boolean): boolean;
+  };
   readonly laptop?: { result: Promise<WorkerResult>; cancel(): void };
   readonly policy: Readonly<ExecutionPolicy>;
   readonly allowanceMs: number;
@@ -34,6 +38,7 @@ interface Claim {
 
 interface Ticket {
   started?: number;
+  displaced?: boolean;
   approval?: () => number | undefined;
   request: Claim;
   id: string;
@@ -133,6 +138,11 @@ export class ExecutionAdmission {
       });
     }
     for (const entry of this.store.unresolvedSteps()) steps.push({ ...entry, state: "uncertain" });
+    for (const step of steps) {
+      if (step.executor !== "laptop" || step.started === undefined || step.kind !== "turn") continue;
+      const actions = this.store.recentDesktopActions(step.id);
+      if (actions.length) step.desktopActions = actions;
+    }
     return { ...status, steps };
   }
 
@@ -179,6 +189,10 @@ export class ExecutionAdmission {
     this.laptops.add(ticket);
     ticket.resolve({
       id, policy: ticket.policy, allowanceMs: ticket.allowanceMs, laptop: call, desktop,
+      desktopReceipts: desktop && {
+        authorize: (operation, tool) => this.store.authorizeDesktopAction(id, operation, tool, Date.now()),
+        record: (operation, ok) => this.store.recordDesktopResult(id, operation, ok),
+      },
       trackApprovals: next => { ticket.approval = next; },
       current: () => this.laptops.has(ticket) && !ticket.request.signal?.aborted && !this.closed && currentAssignment(ticket),
       park: () => { throw new Error("Laptop work cannot park on Main"); },
@@ -192,16 +206,26 @@ export class ExecutionAdmission {
     return { input, desktop, deadline: Date.now() + ticket.allowanceMs };
   }
 
-  private eligible(kind: ExecutionKind) {
-    if (this.closed || this.policy.paused || (kind === "agy" && !this.policy.agyEnabled)) return false;
+  private serverPlacement() {
     const primary = this.presence(this.policy.disconnectMinutes);
-    return primary === "offline" || primary === "unconfigured";
+    const available = primary === "offline" || primary === "unconfigured";
+    if (this.selected && !available) this.selected.displaced = true;
+    return available;
+  }
+
+  private eligible(kind: ExecutionKind) {
+    return this.serverPlacement() && !this.closed && !this.policy.paused && (kind !== "agy" || this.policy.agyEnabled);
+  }
+
+  private current(ticket: Ticket) {
+    return this.selected === ticket && !ticket.displaced && !ticket.request.signal?.aborted &&
+      this.eligible(ticket.request.kind) && currentAssignment(ticket);
   }
 
   computerAllowed(threadId: string) {
     const request = this.selected?.request;
-    return !!this.selected && request?.kind === "turn" && request.threadId === threadId && !request.signal?.aborted && currentAssignment(this.selected) &&
-      this.eligible("turn") && !this.store.uncertain().length;
+    return !!this.selected && request?.kind === "turn" && request.threadId === threadId && this.current(this.selected) &&
+      !this.store.uncertain().length;
   }
 
   private remove(ticket: Ticket, reason: "expired" | "cancelled", message: string) {
@@ -214,7 +238,11 @@ export class ExecutionAdmission {
   }
 
   wake() {
-    if (this.selected || this.closed || this.laptops.size) return;
+    if (this.closed || this.laptops.size) return;
+    if (this.selected) {
+      this.serverPlacement();
+      return;
+    }
     while (this.queue.length) {
       const ticket = this.queue[0]!;
       const now = Date.now();
@@ -235,7 +263,7 @@ export class ExecutionAdmission {
       ticket.resolve({
         id: ticket.id, policy: ticket.policy, allowanceMs: ticket.allowanceMs,
         trackApprovals: next => { ticket.approval = next; },
-        current: () => this.selected === ticket && !ticket.request.signal?.aborted && this.eligible(ticket.request.kind) && currentAssignment(ticket),
+        current: () => this.current(ticket),
         park: activeMs => {
           if (this.selected !== ticket || ticket.request.kind !== "turn") throw new Error("No active provider step");
           this.store.park(ticket.id, activeMs);

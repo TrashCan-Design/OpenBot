@@ -80,11 +80,11 @@ export function localRequest(proc, message, signal, onStep) {
   });
 }
 
-async function sendSigned(config, key, fetch, data, at) {
+async function sendSigned(config, key, fetch, data, at, timeout = 6000) {
   const message = { ...data, version: 1, environmentId: config.environmentId, deviceId: config.deviceId, at, nonce: randomUUID() };
   const signature = sign(null, Buffer.from(JSON.stringify(message)), key).toString("base64url");
   const response = await serverRequests(config, fetch).request("POST", "/api/execution/worker", {
-    headers: { "content-type": "application/json" }, body: JSON.stringify({ message, signature }), signal: AbortSignal.timeout(6000),
+    headers: { "content-type": "application/json" }, body: JSON.stringify({ message, signature }), signal: AbortSignal.timeout(timeout),
   });
   if (!response.ok) throw new Error("Laptop session expired");
   return response.json();
@@ -108,9 +108,9 @@ export function createExecutionWorker({ config, key, home, server, idle, fetch, 
   };
   const available = () => match() && idle() === "idle";
   const stop = () => { for (const call of active.values()) call.stop(); };
-  const post = async (data) => {
+  const post = async (data, timeout) => {
     if (!match()) throw new Error("Laptop workspace changed");
-    const result = await sendSigned(config, key, fetch, data, now());
+    const result = await sendSigned(config, key, fetch, data, now(), timeout);
     if (!match()) throw new Error("Laptop workspace changed");
     return result;
   };
@@ -171,7 +171,10 @@ export function createExecutionWorker({ config, key, home, server, idle, fetch, 
     const authorize = async step => {
       const current = () => available() && !call.stopping && proc === server() && now() >= call.lastSeen && now() - call.lastSeen < 15_000;
       if (offer.kind !== "desktop" || (step.action !== "complete" && !current())) return "stopped";
-      const reply = await post({ ...ref, op: "step", step });
+      const message = { ...ref, op: "step", step };
+      const reply = step.action === "complete"
+        ? await post(message, 3000).catch(() => post(message, 3000))
+        : await post(message);
       if (reply.decision === "allow" && !current()) {
         await post({ ...ref, op: "step", step: { action: "complete", operation: step.operation, ok: false } });
         return "stopped";

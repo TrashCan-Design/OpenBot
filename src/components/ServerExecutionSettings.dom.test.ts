@@ -99,6 +99,20 @@ describe("server execution settings", () => {
     expect(container.textContent).not.toContain("Background task");
   });
 
+  it("shows recent VPS receipts next to the held task without assuming a missing result succeeded", async () => {
+    fixture.api.mockResolvedValueOnce({ ...status, steps: [
+      { id, executor: "laptop", kind: "turn", state: "uncertain", desktopActions: [
+        { operation: "two", tool: "click", authorizedAt: 1_800_000_001_000, result: "unverified" },
+        { operation: "one", tool: "type_text", authorizedAt: 1_800_000_000_000, result: "completed" },
+      ] },
+    ] });
+    await show();
+    const rows = [...container.querySelectorAll("li")].map(row => row.textContent);
+    expect(rows[0]).toMatch(/VPS · click.*No result/);
+    expect(rows[1]).toMatch(/VPS · type_text.*Completed/);
+    expect(button("Release this slot").disabled).toBe(true);
+  });
+
   it("keeps unconfigured installations entirely inactive", async () => {
     fixture.config.serverExecution = false;
     await show();
