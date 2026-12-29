@@ -8,15 +8,23 @@ const update = z.object({ revision: z.number().int().positive(), policy: z.unkno
 const reconcile = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/), confirmedStopped: z.literal(true) }).strict();
 
 export function createExecutionRoutes(admission: ExecutionAdmission, owner: (auth: RequestAuth) => boolean): RouteHandler {
-  return async ({ path, method, auth, req, res, readBody, json }) => {
+  return async ({ path, url, method, auth, req, res, readBody, json }) => {
     const settings = path === "/api/execution";
     const recovery = path === "/api/execution/reconcile";
-    if (!settings && !recovery) return PASS;
+    const history = path === "/api/execution/history";
+    if (!settings && !recovery && !history) return PASS;
     res.setHeader("Cache-Control", "private, no-store");
     if (auth.kind !== "session" || auth.via === "ticket" || auth.session.token || !owner(auth)) {
       return json(res, 403, { error: "A paired owner device is required" });
     }
-    if (settings && method === "GET") return json(res, 200, admission.ownerStatus());
+    if (history && method === "GET") {
+      const cursor = url.searchParams.get("before");
+      if (cursor !== null && (!/^[1-9][0-9]*$/.test(cursor) || !Number.isSafeInteger(Number(cursor)))) {
+        return json(res, 400, { error: "Invalid history cursor" });
+      }
+      return json(res, 200, admission.history(cursor === null ? undefined : Number(cursor)));
+    }
+    if (settings && method === "GET") return json(res, 200, admission.ownerStatus(url.searchParams.get("links") === "1"));
     if (settings && method === "PUT") {
       const body = update.safeParse(await readBody(req, 4096));
       const policy = body.success && parseExecutionPolicy(body.data.policy);

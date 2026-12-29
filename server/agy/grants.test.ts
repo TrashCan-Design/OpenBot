@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { saveFile } from "../attachments.ts";
 import { routineRunDefinition } from "../routine-run-definition.ts";
 import type { Routine, RoutineRun } from "../routines.ts";
-import { AgyGrants, reviewRequest } from "./grants.ts";
+import { AgyGrants, delegatedMaterial, reviewRequest } from "./grants.ts";
 
 const routine: Routine = {
   id: "review", name: "Review", prompt: "@AGY Review my draft.", target: "bot", botId: "writer", runOn: "maus",
@@ -95,4 +95,44 @@ it("rejects files replaced between owner review and the bot tool call, even at t
   writeFileSync(upload.path, "other");
   expect(reviewRequest("paired", body)).not.toEqual(grant);
   expect(grants.routineAllowed(withFile, run, live)).toBe(false);
+});
+
+it("grants only the named uploads and binds output names to the reviewed routine", async () => {
+  const uploads = await Promise.all(["draft", "private", "notes"].map(async id => {
+    const { path, name, bytes } = await saveFile((async function* () { yield Buffer.from(id); })(), id + ".txt", "text/plain");
+    return { id, path, name, size: bytes, kind: "file" as const, mime: "text/plain" };
+  }));
+  const prompt = "@AGY+files(notes.txt,draft.txt)+out(summary.md,counts.json) Review both.";
+  const { material, outputs } = delegatedMaterial(prompt, uploads);
+  expect(material.text).toBe("Review both.");
+  expect(material.files.map(file => file.name)).toEqual(["notes.txt", "draft.txt"]);
+  expect(outputs.map(out => out.path)).toEqual(["summary.md", "counts.json"]);
+  expect(delegatedMaterial("@AGY+out(safe.txt) Write a note.", uploads).material.files).toEqual([]);
+  expect(delegatedMaterial("@AGY+files Review.", uploads).material.files).toHaveLength(3);
+  expect(reviewRequest("paired", "@AGY+files Review.")).toBeUndefined();
+  for (const names of ["draft.txt,draft.txt", "absent.txt", "Draft.txt", "", "draft.txt,"]) {
+    expect(() => delegatedMaterial("@AGY+files(" + names + ") Review.", uploads)).toThrow();
+  }
+  expect(() => delegatedMaterial(prompt, uploads.map(file => file.id === "private" ? { ...file, name: "draft.txt" } : file))).toThrow();
+  const saved = { ...routine, prompt, attachments: uploads };
+  grants.recordRoutine("paired", saved, saved);
+  expect(grants.routineAllowed(saved, occurrence(false, saved), live)).toBe(true);
+  for (const revised of [prompt.replace("summary.md", "summary.txt"), prompt.replace("draft.txt", "private.txt")]) {
+    const changed = { ...saved, prompt: revised };
+    expect(grants.routineAllowed(changed, occurrence(false, changed), live)).toBe(false);
+  }
+  writeFileSync(uploads[1]!.path, "unrelated");
+  expect(grants.routineAllowed(saved, occurrence(false, saved), live)).toBe(true);
+  writeFileSync(uploads[0]!.path, "different");
+  expect(grants.routineAllowed(saved, occurrence(false, saved), live)).toBe(false);
+});
+
+it("refuses ambiguous or unsafe artifact declarations at owner review", () => {
+  for (const path of ["", "../note.txt", "x/note.txt", "a.txt,b.txt,", "nul.md", "com1.csv", "x.exe", ".env", "x.txt.cmd",
+    "a.md,A.md", "out.md,out.md", "a.txt, b.txt", "x.a.md", "x:y.json", "x\u0000y.json", "a".repeat(81) + ".txt",
+    Array.from({ length: 11 }, (_, n) => n + ".txt").join(",")]) {
+    expect(reviewRequest("paired", "@AGY+out(" + path + ") Write a note.")).toBeUndefined();
+  }
+  expect(reviewRequest("paired", "@AGY+out(note.md) ")).toBeUndefined();
+  expect(reviewRequest("paired", "@AGY+out(note.md) Write a note.")).toBeDefined();
 });

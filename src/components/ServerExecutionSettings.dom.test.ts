@@ -216,3 +216,21 @@ it("inherits the server limits and sends only deliberate changes or an explicit 
   await fill(field("Extra time"), "");
   expect(JSON.parse(output.textContent!)).toEqual({ execution: null });
 });
+
+it("loads owner history on demand and appends older dependencies", async () => {
+  await show();
+  const entry = { kind: "turn", ready: 123, started: 234, ended: 345, executor: "main", state: "completed" };
+  fixture.api.mockResolvedValueOnce({ entries: [{ ...entry, id: "newer", handoff: {
+    root: "initial", parent: "middle", assignment: "child", attempt: 2, activeMs: 55,
+  } }], before: 7 });
+  await click(button("History"));
+  expect(fixture.api).toHaveBeenLastCalledWith("/api/execution/history");
+  expect(container.textContent).toContain("initial → middle → child · #2 · 55 ms");
+  fixture.api.mockResolvedValueOnce({ entries: [{ ...entry, id: "older" }] });
+  await click(button("More"));
+  expect(fixture.api).toHaveBeenLastCalledWith("/api/execution/history?before=7");
+  expect(container.textContent).toContain("older");
+  expect(container.textContent).toContain("newer");
+  await click(button("History"));
+  expect(container.textContent).not.toContain("older");
+});

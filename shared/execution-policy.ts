@@ -31,6 +31,8 @@ export interface DesktopAction {
 
 /** Owner-only progress. Times are Unix milliseconds. Never include prompts, user paths or tool arguments. */
 export interface ExecutionStep {
+  threadId?: string;
+  runId?: string;
   id: string;
   kind: "turn" | "helper" | "agy";
   executor: "main" | "second" | "laptop" | "unknown";
@@ -38,6 +40,22 @@ export interface ExecutionStep {
   started?: number;
   deadline?: number;
   desktopActions?: DesktopAction[];
+}
+
+export interface ExecutionHistoryEntry {
+  id: string;
+  kind: ExecutionStep["kind"];
+  executor: ExecutionStep["executor"];
+  state: "queued" | "parked" | "running" | "uncertain" | "completed" | "failed" | "cancelled" | "expired";
+  ready: number;
+  started?: number;
+  ended?: number;
+  handoff?: { root: string; assignment: string; parent?: string; attempt: number; activeMs?: number };
+}
+
+export interface ExecutionHistory {
+  entries: ExecutionHistoryEntry[];
+  before?: number;
 }
 
 export interface ExecutionStatus {

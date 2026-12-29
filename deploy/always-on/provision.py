@@ -13,9 +13,9 @@ import tempfile
 import time
 from pathlib import Path
 
-from host import PROXY, SERVICES, enroll_worker, inventory, probe, run, serve_state, unit
+from host import PROXY, SERVICES, enroll_worker, inventory, probe, run, serve_state, trustworthy, unit
 from release import Stop, check, flush_directory, latest, stage, tree_hash, validate_pin, withdraw
-from resources import ROOT, apply_swap, plan_swap
+from resources import ROOT, apply_swap, plan_swap, swap_inventory
 
 MAINTENANCE = "[Service]\nRestart=no\n"
 SWITCH = ("check-switch", "upgrade", "rollback", "abort-switch")
@@ -27,6 +27,8 @@ OWNER = HANDOFF / "owner"
 DROP = Path("/run/systemd/system/openbot.service.d/openbot-bootstrap.conf")
 UNITS = Path("/etc/systemd/system")
 BOOTSTRAP = f"[Service]\nEnvironment=OPENBOT_CLI_OWNER_STDIN=1\nStandardInput=file:{OWNER}\n"
+ZRAM_PACKAGE = "systemd-zram-generator"
+ZRAM_ATTEMPT = Path("/var/lib/openbotdeploy-zram-attempt.json")
 
 
 def file_ok(path, owner=0, mode=0o600):
@@ -86,6 +88,32 @@ def protected_secret(path, account, source):
 
 def version_key(pin):
     return tuple(map(int, pin["version"].split(".")))
+
+
+def install_zram_generator(info, command=run, current_swap=swap_inventory):
+    state = info["swap"]
+    check(not state["zram_generator"] and not state["zram_bytes"] and not state["zram_conflict"],
+          "No eligible missing zram generator")
+    plan_swap(dict(state, zram_generator=True), info["disk_free"])
+    check(trustworthy(Path("/usr/bin/apt-get")), "Use the trusted Ubuntu package manager")
+    def version_of(plan):
+        installs = re.findall(r"^Inst (\S+) \(([^ )]{1,128})(?: |\))", plan, re.MULTILINE)
+        configure = re.findall(r"^Conf (\S+)\s", plan, re.MULTILINE)
+        check(len(re.findall(r"^Inst\s", plan, re.MULTILINE)) == 1 and
+              len(installs) == 1 and installs[0][0] == ZRAM_PACKAGE and
+              re.fullmatch(r"[0-9][A-Za-z0-9.+:~_-]{0,127}", installs[0][1]) and
+              all(name == ZRAM_PACKAGE for name in configure) and
+              not re.search(r"^(?:Remv|Purg)\s", plan, re.MULTILINE),
+              "Review the package plan privately before installation")
+        return installs[0][1]
+    args = ("--no-install-recommends", "--no-upgrade", "--no-remove", "install")
+    apt = "/usr/bin/apt-get"
+    planned = command(apt, "--simulate", *args, ZRAM_PACKAGE)
+    version = version_of(planned)
+    check(version_of(command(apt, "--simulate", *args, f"{ZRAM_PACKAGE}={version}")) == version,
+          "Package version changed before installation")
+    command(apt, "--yes", *args, f"{ZRAM_PACKAGE}={version}")
+    check(current_swap(command)["zram_generator"], "Package installation needs private review")
 
 
 def validate_receipt(receipt, target, pin, action):
@@ -575,7 +603,7 @@ def switch(options, info, receipt, pin, plan):
             receipt.update(phase="switching", pending=pending)
         if action == "abort-switch":
             receipt["phase"] = "restoring"
-        check(not retry or not pending.get("attempted") or options.confirm_restart,
+        check(not pending.get("attempted") or options.confirm_restart,
               "Review the interrupted start before explicitly confirming restart or recovery")
         pending.update(recovery=options.recovery, attempted=False, check="unit")
         save(receipt)
@@ -616,11 +644,14 @@ def switch(options, info, receipt, pin, plan):
 
 
 def provision(options, pin, expected=None):
+    check(not ZRAM_ATTEMPT.exists() and not ZRAM_ATTEMPT.is_symlink(),
+          "Review the interrupted prerequisite installation privately")
     info = inventory(options.role, options.peer_ip, options.primary_device_id)
     info["target"] = enroll_worker(info["target"], getattr(options, "primary_worker_key", None))
     if expected is not None:
         check(info["target"] == expected, "Host changed after inspection")
-    plan = plan_swap(info["swap"], info["disk_free"])
+    missing_zram = options.action == "inspect" and not info["swap"]["zram_bytes"] and not info["swap"]["zram_generator"]
+    plan = plan_swap(dict(info["swap"], zram_generator=True) if missing_zram else info["swap"], info["disk_free"])
     if ROOT.exists() or ROOT.is_symlink():
         meta = ROOT.lstat()
         check(stat.S_ISDIR(meta.st_mode) and meta.st_uid == 0 and stat.S_IMODE(meta.st_mode) == 0o700,
@@ -637,7 +668,8 @@ def provision(options, pin, expected=None):
     service_preflight(options.role, receipt)
     if options.action == "inspect":
         return {"inventory": info, "swap_plan": plan, "active": receipt["active"], "phase": receipt.get("phase"),
-                "pending": pending_status(info, receipt), "change": receipt.get("change")}
+                "pending": pending_status(info, receipt), "change": receipt.get("change"),
+                "missing": [ZRAM_PACKAGE] if missing_zram else []}
     if options.action in SWITCH:
         return switch(options, info, receipt, pin, plan)
     if options.action == "unstage":
@@ -666,13 +698,33 @@ def desktop(request):
         return probe(role)
     if action == "resolve":
         return latest()
-    check(action in ("inspect", "stage", "activate", "verify", "pair", "acknowledge"), "Invalid operation")
+    check(action in ("inspect", "install-zram", "stage", "activate", "verify", "pair", "acknowledge"), "Invalid operation")
     pin, target = request["pin"], request["target"]
     validate_pin(pin)
     options = argparse.Namespace(action=action, role=role, peer_ip=target["peer_ip"],
                                  primary_device_id=target.get("primary"), primary_worker_key=target.get("worker"))
     if action == "inspect":
         return provision(options, pin)
+    if action == "install-zram":
+        check(role != "main" or options.primary_worker_key, "Windows worker key required")
+        check(request.get("approved") is True, "Approve the exact prerequisite in the native setup dialog")
+        with installer_lock():
+            check(not ZRAM_ATTEMPT.exists() and not ZRAM_ATTEMPT.is_symlink(),
+                  "Review the interrupted prerequisite installation privately")
+            info = inventory(options.role, options.peer_ip, options.primary_device_id)
+            info["target"] = enroll_worker(info["target"], options.primary_worker_key)
+            check(info["target"] == target, "Host changed after inspection")
+            check(not ROOT.exists() and not ROOT.is_symlink() and not JOURNAL.exists() and
+                  not RELEASES.exists(), "Prerequisite installation is for a new host only")
+            service_preflight(role, {"active": None, "phase": None})
+            if not info["swap"]["zram_generator"]:
+                write_once(ZRAM_ATTEMPT, json.dumps({"target": target, "pin": pin}), mode=0o600)
+                flush_directory(ZRAM_ATTEMPT.parent)
+                install_zram_generator(info)
+                ZRAM_ATTEMPT.unlink()
+                flush_directory(ZRAM_ATTEMPT.parent)
+            return {"status": "prerequisite-ready", "role": role, "pin": pin, "target": target,
+                    "package": ZRAM_PACKAGE}
     check(role != "main" or options.primary_worker_key, "Windows worker key required")
     with installer_lock():
         receipt = provision(options, pin, target)

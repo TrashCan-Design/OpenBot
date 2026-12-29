@@ -80,7 +80,13 @@ export function createCloudSyncRoutes(options: {
         return;
       }
       if (method === "GET" && path === "/api/sync/trash") { json(res, 200, { entries: s.trash().entries.filter((entry) => shown(entry.folderId)) }); return; }
-      if (method === "POST" && path === "/api/sync/trash/restore") { json(res, 200, await s.restore((await readBody(req, 10_000))?.entryId)); return; }
+      if (method === "POST" && path === "/api/sync/trash/restore") {
+        const body = (await readBody(req, 10_000)) as { entryId?: unknown } | null;
+        const entry = typeof body?.entryId === "string" ? s.store.trashEntry(body.entryId) : null;
+        if (!entry || !shown(entry.entry.folderId)) { json(res, 404, { error: "no such deleted file" }); return; }
+        json(res, 200, await s.restore(body?.entryId));
+        return;
+      }
       if (method === "POST" && path === "/api/sync/folders") {
         const body = await readBody(req, 100_000);
         const folder = s.register(body);

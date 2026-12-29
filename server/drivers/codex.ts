@@ -632,6 +632,18 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       }
       const retryScale = Number(process.env.FAKE_CODEX_RETRY_SCALE ?? "1");
       let announced = false;
+      const invalidLaunchValue = (error: unknown) => error !== null && typeof error === "object" &&
+        "code" in error && error.code === "ERR_INVALID_ARG_VALUE";
+      const launchFailed = (error: unknown) => {
+        const running = active.get(threadId);
+        if (running?.turnId === turnId) active.delete(threadId);
+        else if (announced || running) return;
+        const message = invalidLaunchValue(error)
+          ? "Codex could not start: an argument or environment value cannot be passed to a process."
+          : redactSecretsInText(error instanceof Error ? error.message : String(error)).slice(0, 500);
+        emit({ ...base(threadId, turnId), type: "runtime.error", message });
+        emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "launch_error", cost: null });
+      };
       const waitForLaunchSlot = async (attempt: number) => {
         const waiting: Turn = { stop: async () => { stopRequested = true; stopSignal.abort(); return true; }, turnId, asks: new Map() };
         active.set(threadId, waiting);
@@ -910,7 +922,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           return settle(false, failedStop);
         }
         await interruptibleDelay(Math.max(1, Math.round(delayMs * retryScale)), stopSignal.signal).promise;
-        if (!stopRequested) void launchAttempt(attempt).catch((error: unknown) => { const running = active.get(threadId); if (running?.turnId === turnId) active.delete(threadId); else if (announced || running) return; const message = (error instanceof Error ? error.message : String(error)).slice(0, 500); emit({ ...base(threadId, turnId), type: "runtime.error", message }); emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "launch_error", cost: null }); });
+        if (!stopRequested) void launchAttempt(attempt).catch(launchFailed);
         else await settle(false, "interrupted");
       };
 
@@ -1098,7 +1110,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const mark = loginMark();
         if (!mark || (!missing && mark[1] === launchedLogin)) return false;
         loginRaceRetried = true;
-        void relaunch("auth", raw, "auth_required").catch(() => {});
+        void relaunch("auth", raw, "auth_required").catch(launchFailed);
         return true;
       };
       const turnError = (error: { message?: unknown; codexErrorInfo?: unknown }) => {
@@ -1349,7 +1361,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       });
       child.on("error", (e) => {
         if (abandoned) return;
-        emit({ ...base(threadId, turnId), type: "runtime.error", ...describeSpawnFailure(e, config.cli, turn.cwd ?? homedir()) });
+        emit({ ...base(threadId, turnId), type: "runtime.error", ...(invalidLaunchValue(e)
+          ? { message: "Codex could not start: an argument or environment value cannot be passed to a process.", setup: false }
+          : describeSpawnFailure(e, config.cli, turn.cwd ?? homedir())) });
         void settle(false, "spawn_error");
       });
       child.on("close", (code, signal) => {
@@ -1377,7 +1391,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }`;
         // Relaunch only when turn/start was never acknowledged: a replay could re-run tools the user saw.
         if (!stopRequested && codexTurnId === null && earlyNotifications.length === 0 && verdict.transient && attempt < RETRY_MAX_ATTEMPTS - 1) {
-          void relaunch(verdict.reason, exitMessage, "exit_before_result").catch(() => {});
+          void relaunch(verdict.reason, exitMessage, "exit_before_result").catch(launchFailed);
           return;
         }
         emit({ ...base(threadId, turnId), type: "runtime.error", message: exitMessage });
@@ -1610,7 +1624,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       }
     };
 
-    void launchAttempt(0).catch((error: unknown) => { const running = active.get(threadId); if (running?.turnId === turnId) active.delete(threadId); else if (announced || running) return; const message = (error instanceof Error ? error.message : String(error)).slice(0, 500); emit({ ...base(threadId, turnId), type: "runtime.error", message }); emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "launch_error", cost: null }); });
+    void launchAttempt(0).catch(launchFailed);
     return { turnId };
   };
 

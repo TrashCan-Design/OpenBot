@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { launchOwnHomeFixture } from "../../scripts/testing/own-home-fixture.ts";
 import { DEFAULT_EXECUTION_POLICY } from "../../shared/execution-policy.ts";
+import { composeMessage } from "../../src/lib/composer-attachments.ts";
 import { readHandoffs } from "../testing/handoff-rows.ts";
 import { hostTimeout } from "../testing/host-timeout.ts";
 
@@ -14,12 +15,19 @@ function fakeSecond(home: string) {
   const load = join(home, "fixture.mjs");
   const evidence = join(home, "exchange.jsonl");
   writeFileSync(load, `
-    import { appendFileSync } from "node:fs";
+    import { appendFileSync, writeFileSync } from "node:fs";
+    import { createHash } from "node:crypto";
+    import { join } from "node:path";
     import { DatabaseSync } from "node:sqlite";
     import { PrimaryPresence } from ${JSON.stringify(new URL("../execution/placement.ts", import.meta.url).href)};
     import { AgyTransport } from ${JSON.stringify(new URL("./transport.ts", import.meta.url).href)};
     import { digest } from ${JSON.stringify(new URL("./wire.ts", import.meta.url).href)};
     PrimaryPresence.prototype.state = () => "offline";
+    const artifact = Buffer.from("Reviewed wording.");
+    AgyTransport.prototype.download = async (_ref, dir, item, guard) => {
+      guard();
+      writeFileSync(join(dir, item.id), artifact);
+    };
     AgyTransport.prototype.json = async (path, body, guard) => {
       guard?.();
       const db = new DatabaseSync(process.env.OMB_DATA_DIR + "/runtime.db", { readOnly: true });
@@ -32,7 +40,9 @@ function fakeSecond(home: string) {
       if (op === "launch" && process.env.OPENBOT_TEST_CUT_AGY) process.exit(73);
       const common = { version: 1, job_id: ref.id, generation: ref.generation, digest: ref.digest };
       if (op === "create") return { ...common, status: "staged", revision: 1, challenge: "c".repeat(64), acknowledged: false };
-      const result = { text: "AGY checked the document", outputs: [] };
+      const result = { text: "AGY checked the document", outputs: ref.outputs.map(({id, path}) => ({
+        id, path, size: artifact.length, sha256: createHash("sha256").update(artifact).digest("hex")
+      })) };
       return { ...common, status: "completed", result_digest: digest(result),
         ...(op !== "ack" ? { result, revision: 3, acknowledged: false } : { revision: 4, acknowledged: true }) };
     };
@@ -121,18 +131,27 @@ it.skipIf(process.platform !== "linux")("hands off a marked routine only after i
     const path = join(dataDir, "attachments", "f5e1a8a4-68d7-4288-ba49-22cf0a46df7c.txt");
     mkdirSync(join(dataDir, "attachments"), { recursive: true });
     writeFileSync(path, "Owner-supplied draft");
-    const text = '@AGY+files Please check my wording.\n\n<attached-file path="' + path + '" name="draft.txt" />';
+    const excluded = join(dataDir, "attachments", "0df19282-281b-4046-9a09-ee6da12d4199.txt");
+    writeFileSync(excluded, "Do not include my notes");
+    const text = composeMessage("@AGY+files(draft.txt)+out(review.md) Please check my wording.", [
+      { id: "draft", kind: "file", path, name: "draft.txt", size: 20 },
+      { id: "notes", kind: "file", path: excluded, name: "notes.txt", size: 23 },
+    ]);
     const sent = await api("POST", "/api/bots/" + id + "/messages", { text, threadId });
     expect(sent.status).toBe(202);
     const messages = async () => (await api("GET", "/api/threads/" + threadId + "/messages?limit=30")).body.messages;
     await expect.poll(messages, poll).toEqual(expect.arrayContaining([
       expect.objectContaining({ role: "user", id: sent.body.message.id, requestPending: false }),
       expect.objectContaining({ role: "bot", text: "AGY checked the document", replyToId: sent.body.message.id,
-        turnSucceeded: true, turnTerminal: true }),
+        turnSucceeded: true, turnTerminal: true, attachments: [expect.objectContaining({ name: "review.md", kind: "file" })] }),
     ]));
+    const reply = (await messages()).find((m: { replyToId?: string }) => m.replyToId === sent.body.message.id && "attachments" in m);
+    expect(readFileSync(reply.attachments[0].path, "utf8")).toBe("Reviewed wording.");
     const directExchange = readFileSync(evidence, "utf8");
     expect(directExchange).toContain("Please check my wording.");
     expect(directExchange).toContain("Owner-supplied draft");
+    expect(directExchange).toContain("review.md");
+    expect(directExchange).not.toMatch(/Do not include my notes|notes\.txt/);
     expect(directExchange).not.toContain(dataDir);
     expect(directExchange).not.toContain("Contact the recipient");
     const forgedSend = await fetch(base + "/api/bots/" + forged.id + "/messages", {
@@ -168,7 +187,7 @@ it.skipIf(process.platform !== "linux")("recovers a dispatched routine after Mai
       name: "Review", modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
     })).body.bot.id;
     writeFileSync(plan, JSON.stringify({ [botId]: { steps: [{ tool: "delegate_agy", arguments: {} }], reply: "Handed over" } }));
-    const made = await api("POST", "/api/routines", { botId, name: "Review", prompt: "@AGY Check my draft.", enabled: false,
+    const made = await api("POST", "/api/routines", { botId, name: "Review", prompt: "@AGY+out(review.md) Check my draft.", enabled: false,
       schedule: { type: "daily", time: "10:00", weekdays: [1] }, timeoutMinutes: 12 });
     const { run } = (await api("POST", "/api/routines/" + made.body.routine.id + "/run")).body;
     const events = () => existsSync(evidence) ? readFileSync(evidence, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
@@ -180,6 +199,11 @@ it.skipIf(process.platform !== "linux")("recovers a dispatched routine after Mai
     await expect.poll(read, poll).toMatchObject({ status: "completed", output: "AGY checked the document", report: { state: "posted" } });
     expect(events().map(e => e.op)).toEqual(["create", "launch", "query", "ack"]);
     expect(new Set(events().map(e => e.id + "/" + e.attempt)).size).toBe(1);
+    const work = (await restored("GET", "/api/threads/" + (await read()).threadId + "/messages?limit=20")).body.messages;
+    const replies = work.filter((m: { turnId?: string }) => m.turnId === "agy-" + events()[0].id);
+    expect(replies).toHaveLength(1);
+    expect(replies[0].attachments).toEqual([expect.objectContaining({ name: "review.md" })]);
+    expect(readFileSync(replies[0].attachments[0].path, "utf8")).toBe("Reviewed wording.");
     const results = (await restored("GET", "/api/threads/" + (await read()).resultsThreadId + "/messages?limit=20")).body.messages;
     expect(results.filter((m: { automation?: { runId: string } }) => m.automation?.runId === run.id)).toHaveLength(1);
     expect((await restored("GET", "/api/execution")).body.uncertain).toEqual([]);

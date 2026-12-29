@@ -292,7 +292,9 @@ class Maintenance(unittest.TestCase):
         with self.assertRaises(Stop):
             self.change()
         self.ready.return_value = "environment"
-        self.change("abort-switch", OLD)
+        with self.assertRaises(Stop):
+            self.change("abort-switch", OLD)
+        self.change("abort-switch", OLD, confirm_restart=True)
         self.assertEqual(self.original, self.unit.read_bytes())
         self.assertEqual(provision.read_journal()["change"]["action"], "abort-switch")
 

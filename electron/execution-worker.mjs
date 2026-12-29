@@ -32,10 +32,16 @@ export function workerSettings(dir, storage) {
       const origin = new URL(config.origin);
       if (origin.origin !== config.origin || origin.protocol !== "https:" || !uuid(config.environmentId) ||
           typeof config.deviceId !== "string" || !config.deviceId || !Array.isArray(config.models) ||
+          (config.imageModels !== undefined && (!Array.isArray(config.imageModels) || config.imageModels.length > 32 ||
+            config.imageModels.some(item => !config.models.some(model => sameModel(model, item))))) ||
+          (config.previews !== undefined && (!Array.isArray(config.previews) || config.previews.length > 32 ||
+            config.previews.some(id => typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id)) ||
+            new Set(config.previews).size !== config.previews.length)) ||
           (config.desktops !== undefined && (!Array.isArray(config.desktops) || config.desktops.length > 32 ||
             config.desktops.some(id => typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id)))) ||
           config.models.length > 32 || !Number.isInteger(config.concurrency) || config.concurrency < 1 ||
-          config.concurrency > 8 || typeof config.enabled !== "boolean" || (config.enabled && !config.models.length)) {
+          config.concurrency > 8 || typeof config.enabled !== "boolean" ||
+          (config.enabled && !config.models.length && !config.previews?.length)) {
         throw new Error("Invalid laptop settings");
       }
       return config;
@@ -93,7 +99,9 @@ async function sendSigned(config, key, fetch, data, at, timeout = 6000) {
 export async function probeWorker({ config, key, fetch, proc }) {
   if (!config.enabled || !proc) return false;
   const catalog = await localRequest(proc, { action: "catalog", id: randomUUID() }, AbortSignal.timeout(5000));
-  if (!catalog?.models?.some(candidate => config.models.some(model => sameModel(model, candidate)))) return false;
+  const readyModels = catalog?.models?.some(candidate => config.models.some(model => sameModel(model, candidate)));
+  const readyPreviews = catalog?.previews?.some(item => config.previews?.includes(item.target));
+  if (!readyModels && !readyPreviews) return false;
   const nonce = randomUUID();
   const result = await sendSigned(config, key, fetch, { op: "probe", challenge: nonce }, Date.now());
   return result.ready === true && result.challenge === nonce;
@@ -114,10 +122,14 @@ export function createExecutionWorker({ config, key, home, server, idle, fetch, 
     if (!match()) throw new Error("Laptop workspace changed");
     return result;
   };
-  async function launch(proc, offer, desktops) {
+  async function launch(proc, offer, desktops, imageModels, previews) {
     const { id, attempt } = offer;
     const ref = { id, attempt };
-    if (!available() || !uuid(id) || !uuid(attempt) || !config.models.some(model => sameModel(model, offer))) return;
+    if (!available() || !uuid(id) || !uuid(attempt)) return;
+    if (offer.kind === "preview") {
+      if (!previews.some(item => item.target === offer.target && item.botId === offer.botId)) return;
+    } else if (!config.models.some(model => sameModel(model, offer))) return;
+    if (offer.images && (offer.kind !== "chat" || !imageModels.some(model => sameModel(model, offer)))) return;
     if (offer.kind === "desktop" && !desktops.includes(offer.target)) return;
     const who = await serverRequests(config, (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(4000) })).who();
     if (!who.own || who.environmentId !== config.environmentId || !available() || proc !== server()) return;
@@ -132,9 +144,14 @@ export function createExecutionWorker({ config, key, home, server, idle, fetch, 
         task = await post({ op: "start", ...ref });
       }
     }
-    if (!available() || proc !== server() || task.id !== id || task.attempt !== attempt || task.startBy < now() ||
-        !task.input || !sameModel(task.input, offer) || task.input.kind !== offer.kind ||
-        (offer.kind === "desktop" && task.input.target !== offer.target)) {
+    const inputMatches = offer.kind === "preview"
+      ? task?.input?.kind === "preview" && task.input.preview?.target === offer.target && task.input.preview?.botId === offer.botId
+      : task?.input?.kind === offer.kind && sameModel(task.input, offer) &&
+        !!task.input.images === !!offer.images && (offer.kind !== "desktop" || task.input.target === offer.target);
+    const validTimes = Number.isSafeInteger(task?.startBy) && Number.isSafeInteger(task?.deadline) &&
+      task.startBy > now() && task.deadline > now();
+    if (!available() || proc !== server() || task?.id !== id || task.attempt !== attempt ||
+        !validTimes || !inputMatches) {
       await post({ op: "finish", ...ref, result: { status: "cancelled" } });
       return;
     }
@@ -196,18 +213,25 @@ export function createExecutionWorker({ config, key, home, server, idle, fetch, 
         ? await localRequest(proc, { action: "check", id: randomUUID(), models: config.models }, AbortSignal.timeout(3000)) : null;
       const models = available() && Array.isArray(check?.models)
         ? check.models.filter(candidate => config.models.some(model => sameModel(model, candidate))) : [];
+      const previews = available() && Array.isArray(check?.previews)
+        ? check.previews.filter(item => config.previews?.includes(item.target)) : [];
       const running = [...active.values()].map(call => call.ref);
       const activity = idle();
       const state = activity === "locked" ? "locked" : activity === "active" || active.size >= config.concurrency
-        ? "busy" : models.length ? "ready" : "unavailable";
+        ? "busy" : models.length || previews.length ? "ready" : "unavailable";
+      const imageModels = models.filter(model => config.imageModels?.some(m => sameModel(m, model)) &&
+        check?.imageModels?.some(m => sameModel(m, model)));
       const desktops = config.desktops?.filter(id => check?.desktops?.some(candidate => candidate.target === id)) ?? [];
-      const response = await post({ op: "poll", models, running, state, ...(desktops.length ? { desktops } : {}) });
+      const response = await post({ op: "poll", models, running, state, ...(previews.length ? { previews } : {}),
+        ...(imageModels.length ? { imageModels } : {}), ...(desktops.length ? { desktops } : {}) });
       if (!match() || !Array.isArray(response.keep)) return stop();
       for (const [attempt, call] of active) {
         if (response.keep.includes(attempt)) call.keep();
         else call.stop();
       }
-      if (proc && response.offer && models.some(model => sameModel(model, response.offer))) await launch(proc, response.offer, desktops);
+      if (proc && response.offer && (response.offer.kind === "preview"
+        ? previews.some(item => item.target === response.offer.target && item.botId === response.offer.botId)
+        : models.some(model => sameModel(model, response.offer)))) await launch(proc, response.offer, desktops, imageModels, previews);
     } catch {
       if (!match()) stop();
     } finally { polling = false; }

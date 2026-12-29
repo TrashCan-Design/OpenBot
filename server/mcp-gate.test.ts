@@ -287,6 +287,19 @@ describe("mcp-gate", () => {
     expect((await call("get_food_cart")).result).toEqual({ content: [{ type: "text", text: "ok" }] });
   });
 
+  it("hides an invalid environment value when the upstream cannot start", async () => {
+    const secret = "private-prefix\0private-suffix";
+    start({}, { OMB_GATE_UPSTREAM: JSON.stringify({ command: process.execPath, args: ["-e", "process.exit(0)"], env: { DEMO_TOKEN: secret } }) });
+    let stderr = "";
+    gate!.stderr.setEncoding("utf8");
+    gate!.stderr.on("data", chunk => { stderr += chunk; });
+    const [code] = await once(gate!, "close");
+    expect(code).toBe(1);
+    expect(stderr).toContain("could not start the server");
+    expect(stderr).not.toContain("private-prefix");
+    expect(stderr).not.toContain("private-suffix");
+  });
+
   it("relays a result whole when it is a shape the trimmer cannot cut", async () => {
     start({ someOtherShape: "z".repeat(40_000) });
     const answer = await call("weird_tool");

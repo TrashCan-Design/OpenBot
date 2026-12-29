@@ -14,6 +14,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonObject
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 
 class ExecutionClientTest {
     private val server = MockWebServer()
@@ -67,7 +68,7 @@ class ExecutionClientTest {
         assertEquals(2, server.requestCount)
         enqueue("""{"error":"forbidden"}""", 403)
         assertNull(client.executionIfAvailable({ true }, ConfigStatus(serverExecution = true)))
-        take("GET", "/api/execution")
+        take("GET", "/api/execution?links=1")
         assertEquals(4, server.requestCount)
     }
 
@@ -77,7 +78,7 @@ class ExecutionClientTest {
         enqueue(status)
         val snapshot = assertNotNull(client.executionIfAvailable({ true }))
         take("GET", "/api/config")
-        take("GET", "/api/execution")
+        take("GET", "/api/execution?links=1")
         assertEquals(2, snapshot.queued)
         assertEquals("online", snapshot.primary)
         assertTrue(snapshot.active)
@@ -93,7 +94,7 @@ class ExecutionClientTest {
         enqueue(status.replace("\"revision\":7", "\"revision\":8"))
         val refreshed = control.refresh()
         assertEquals(8L, refreshed.status.revision)
-        take("GET", "/api/execution")
+        take("GET", "/api/execution?links=1")
         current = false
         assertEquals(403, assertFailsWith<APIError.Status> { refreshed.save(edited) }.code)
         assertEquals(8, server.requestCount)
@@ -103,11 +104,11 @@ class ExecutionClientTest {
     fun laptopStatusIsOptionalAndSupportsConcurrentWorkAndBlockedReasons() = runBlocking {
         enqueue(status)
         assertNull(client.executionStatus().laptop)
-        take("GET", "/api/execution")
+        take("GET", "/api/execution?links=1")
         for (name in listOf("ready", "busy", "locked", "unavailable", "disconnected", "unenrolled", "future")) {
             enqueue(status.dropLast(1) + ""","laptop":{"state":"$name","active":3}}""")
             assertEquals(LaptopStatus(name, 3), client.executionStatus().laptop)
-            take("GET", "/api/execution")
+            take("GET", "/api/execution?links=1")
         }
         enqueue(status.dropLast(1) + ""","laptop":{"state":"ready","active":-1}}""")
         assertFailsWith<APIError.Transport> { client.executionStatus() }
@@ -118,13 +119,13 @@ class ExecutionClientTest {
     fun optionalStepDetailsStaySeparateFromPermissionToRelease() = runBlocking {
         enqueue(status)
         assertTrue(client.executionStatus().steps.isEmpty())
-        take("GET", "/api/execution")
+        take("GET", "/api/execution?links=1")
         val step = """{"id":"other","kind":"turn","executor":"laptop","state":"approval","started":1,"deadline":2}"""
         val interrupted = """{"id":"example-id","kind":"agy","executor":"second","state":"uncertain"}"""
         fun data(detail: String) = status.dropLast(1) + ""","steps":[$detail]}"""
         enqueue(data("$step,$interrupted"))
         val result = client.executionStatus()
-        take("GET", "/api/execution")
+        take("GET", "/api/execution?links=1")
         assertEquals(ExecutionStep("other", "turn", "laptop", "approval", 1L, 2L), result.steps.first())
         assertEquals(ExecutionStep("example-id", "agy", "second", "uncertain"), result.steps.last())
         assertFailsWith<IllegalArgumentException> { ExecutionControl(client, result) { true }.reconcile("other", true) }
@@ -134,8 +135,42 @@ class ExecutionClientTest {
         )) {
             enqueue(data(invalid))
             assertFailsWith<APIError.Transport> { client.executionStatus() }
-            take("GET", "/api/execution")
+            take("GET", "/api/execution?links=1")
         }
+    }
+
+    @Test
+    fun ownerSeesBoundedDesktopRecoveryReceiptsWithoutActionArguments() = runBlocking {
+        val action = """{"operation":"desktop-1","tool":"click","authorizedAt":1000,"result":"unverified"}"""
+        val step = """{"id":"example-id","kind":"turn","executor":"laptop","state":"uncertain","started":1,"desktopActions":[$action]}"""
+        fun data(value: String) = status.dropLast(1) + ""","steps":[$value]}"""
+        enqueue(data(step))
+        val received = client.executionStatus()
+        assertEquals(DesktopAction("desktop-1", "click", 1000, "unverified"), received.steps.single().desktopActions.single())
+        take("GET", "/api/execution?links=1")
+        for (invalid in listOf(
+            step.replace("unverified", "unknown"),
+            step.replace("desktopActions\":[$action]", "desktopActions\":[${List(6) { action.replace("desktop-1", "desktop-$it") }.joinToString()}]"),
+            step.replace("\"click\"", "\"private/path\""),
+        )) {
+            enqueue(data(invalid))
+            assertFailsWith<APIError.Transport> { client.executionStatus() }
+            take("GET", "/api/execution?links=1")
+        }
+    }
+
+    @Test
+    fun lostReleaseResponseIsNotResentAndCanBeRechecked() = runBlocking {
+        val control = ExecutionControl(client, CompanionJson.decodeFromString<ExecutionStatus>(status)) { true }
+        server.enqueue(MockResponse().setBody(environment))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        assertFailsWith<APIError.Transport> { control.reconcile("example-id", true) }
+        take("POST", "/api/execution/reconcile")
+        enqueue(status.replace("""["example-id"]""", "[]"))
+        val refreshed = control.refresh()
+        assertTrue(refreshed.status.uncertain.isEmpty())
+        take("GET", "/api/execution?links=1")
+        assertEquals(4, server.requestCount)
     }
 
     @Test
@@ -169,7 +204,7 @@ class ExecutionClientTest {
         val replacement = ExecutionControl(client, snapshot) { ++calls == 1 }
         enqueue(status)
         assertEquals(403, assertFailsWith<APIError.Status> { replacement.refresh() }.code)
-        take("GET", "/api/execution")
+        take("GET", "/api/execution?links=1")
         assertEquals(3, server.requestCount)
     }
 

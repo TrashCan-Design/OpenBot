@@ -348,21 +348,22 @@ export function createComputerSharing({ file, fetch: fetchImpl, environments, cu
       .catch(error => { throw error.status === 401 || error.status === 403 ? Object.assign(error, { problem: "connect-first" }) : error; });
     if (auth.kind !== "session" || !uuid(auth.id) || !uuid(descriptor.environmentId)) throw Object.assign(new Error("Complete server pairing or sign-in first"), { problem: "connect-first" });
     if (descriptor.capabilities?.sharedComputers !== true) throw new Error("Update this server to enable computer sharing");
-    return { auth, info: { sessionId: auth.id, environmentId: descriptor.environmentId }, details: descriptor.capabilities?.lendingDetails === true, link: descriptor.capabilities?.deviceLink === true, chrome: descriptor.capabilities?.myChromeLink === true, timeouts: descriptor.capabilities?.commandTimeouts === true, long: descriptor.capabilities?.longCommands === true, edits: descriptor.capabilities?.fileEdits === true, fileText: descriptor.capabilities?.fileText === true, asks: descriptor.capabilities?.computerAsks === true };
+    return { auth, info: { sessionId: auth.id, environmentId: descriptor.environmentId }, details: descriptor.capabilities?.lendingDetails === true, link: descriptor.capabilities?.deviceLink === true, chrome: descriptor.capabilities?.myChromeLink === true, timeouts: descriptor.capabilities?.commandTimeouts === true, long: descriptor.capabilities?.longCommands === true, edits: descriptor.capabilities?.fileEdits === true, fileText: descriptor.capabilities?.fileText === true, atomicFileReplace: descriptor.capabilities?.atomicFileReplace === true, asks: descriptor.capabilities?.computerAsks === true };
   };
   const identity = async env => {
     await requireEnabled();
-    const { info, edits, fileText } = await describe(env);
+    const { info, edits, fileText, atomicFileReplace } = await describe(env);
     await requireEnabled();
     if (edits) supportsEdits.add(env.id); else supportsEdits.delete(env.id);
     if (fileText) supportsText.add(env.id); else supportsText.delete(env.id);
+    if (atomicFileReplace && process.platform === "win32") supportsAtomicReplace.add(env.id); else supportsAtomicReplace.delete(env.id);
     return info;
   };
   /** A server of the person's own their bots moved to: lent as their Clouds are, to its one owner's sign-in alone, at the
    * server the move chose (lending-target.mjs `own:<environment id>`). */
   const ownHomeId = env => { const current = cloud(env); return current?.origin === env.origin && current.accountId?.startsWith("own:") ? current.accountId.slice(4) : null; };
   const cloudIdentity = async env => {
-    const { auth, info, details, link, chrome: takesChrome, timeouts, long, edits, fileText } = await describe(env);
+    const { auth, info, details, link, chrome: takesChrome, timeouts, long, edits, fileText, atomicFileReplace } = await describe(env);
     const own = ownHomeId(env);
     if (own !== null && (auth.own !== true || info.environmentId !== own)) throw Object.assign(new Error("This server is not your bots' home any more"), { problem: "not-cloud" });
     if ((own === null && auth.cloudHome !== true) || !Array.isArray(auth.scopes) || !auth.scopes.includes("admin")) throw Object.assign(new Error("This server is not My Cloud"), { problem: "not-cloud" });
@@ -373,6 +374,7 @@ export function createComputerSharing({ file, fetch: fetchImpl, environments, cu
     if (long) supportsLong.add(env.id); else supportsLong.delete(env.id);
     if (edits) supportsEdits.add(env.id); else supportsEdits.delete(env.id);
     if (fileText) supportsText.add(env.id); else supportsText.delete(env.id);
+    if (atomicFileReplace && process.platform === "win32") supportsAtomicReplace.add(env.id); else supportsAtomicReplace.delete(env.id);
     return info;
   };
   const supportsDetails = new Set();
@@ -383,6 +385,7 @@ export function createComputerSharing({ file, fetch: fetchImpl, environments, cu
   const supportsLong = new Set();
   const supportsEdits = new Set();
   const supportsText = new Set();
+  const supportsAtomicReplace = new Set();
   /** My Cloud's browsers reach the web through this computer while lending runs; never while My Cloud sleeps, so a
    * sleeping Cloud is never dialled. */
   const keepLink = async (env, grant, signal) => {
@@ -455,6 +458,7 @@ export function createComputerSharing({ file, fetch: fetchImpl, environments, cu
             ...(supportsTimeouts.has(env.id) ? { commandTimeouts: true } : {}),
             ...(supportsLong.has(env.id) ? { longCommands: true } : {}),
             ...(supportsEdits.has(env.id) ? { fileEdits: true } : {}),
+            ...(supportsAtomicReplace.has(env.id) ? { atomicFileReplace: true } : {}),
           }, signal, grant.secret);
           if (signal.aborted) break;
           status.set(env.id, { connected: true });

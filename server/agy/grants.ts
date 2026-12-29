@@ -1,25 +1,50 @@
 import type { DatabaseSync } from "node:sqlite";
+import { holdsCredential } from "../../shared/redact.ts";
 import { mimeFor } from "../message-file.ts";
 import { routineRunDefinition } from "../routine-run-definition.ts";
 import type { Routine, RoutineRun } from "../routines.ts";
 import type { Message } from "../store.ts";
 import { messageMaterial, messagePreview } from "./inputs.ts";
-import { digest } from "./wire.ts";
+import { check, digest } from "./wire.ts";
 
-export const agyMarker = /^@AGY(\+files)?\s+/i;
+export const agyMarker = /^@AGY(\+files(?:\(([a-z0-9_.,-]+)\))?)?(?:\+out\(([a-z0-9_.,-]+)\))?\s+/i;
 export type AgyOwner = { session: string; revision: string };
 
 export function routineUploads(routine: Pick<Routine, "attachments">) {
   return routine.attachments?.map(({ path, kind, name }) => ({ path, kind, name, mime: mimeFor(path).split(";")[0]! }));
 }
 
-export function reviewedMaterial(text: string, attachments?: Message["attachments"]) {
+export function delegatedMaterial(text: string, attachments?: Message["attachments"]) {
   const marker = agyMarker.exec(text);
-  if (!marker) return;
-  if (!marker[1]) return digest(text);
+  check(marker);
+  const [, share, selection, names] = marker;
+  const material = messageMaterial({ text: text.slice(marker[0].length), attachments: share ? attachments : undefined });
+  check(material.text.trim() && !holdsCredential(material.text));
+  if (!share) material.files = [];
+  else check(material.files.length > 0);
+  if (selection) {
+    const selected = selection.split(",");
+    check(selected.length <= 50 && new Set(selected).size === selected.length);
+    material.files = selected.map(name => {
+      const matches = material.files.filter(file => file.name === name);
+      check(matches.length === 1);
+      return matches[0]!;
+    });
+  }
+  const paths = names?.split(",") ?? [];
+  check(paths.length <= 10 && new Set(paths.map(path => path.toLowerCase())).size === paths.length);
+  const outputs = paths.map((path, index) => {
+    check(/^[a-z0-9][a-z0-9_-]{0,79}\.(txt|md|json|csv)$/i.test(path) && !holdsCredential(path));
+    check(!/^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(path));
+    return { id: "artifact_" + (index + 1), path };
+  });
+  return { material, outputs, share: !!share };
+}
+
+export function reviewedMaterial(text: string, attachments?: Message["attachments"]) {
   try {
-    const material = messageMaterial({ text: text.slice(marker[0].length), attachments });
-    return digest([text, messagePreview({ id: "" }, material).revision]);
+    const { material, share } = delegatedMaterial(text, attachments);
+    return share ? digest([text, messagePreview({ id: "" }, material).revision]) : digest(text);
   } catch { return; }
 }
 

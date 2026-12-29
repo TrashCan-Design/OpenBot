@@ -3,7 +3,7 @@ import type { WorkerModel } from "../shared/execution-worker.ts";
 
 interface Home { origin: string; environmentId: string }
 interface WorkerOptions {
-  config: Home & { deviceId: string; models: WorkerModel[]; desktops?: string[]; concurrency: number };
+  config: Home & { deviceId: string; models: WorkerModel[]; imageModels?: WorkerModel[]; previews?: string[]; desktops?: string[]; concurrency: number };
   key: import("node:crypto").KeyObject;
   home(): Home | null;
   server(): (EventEmitter & { postMessage(message: object): void }) | null;

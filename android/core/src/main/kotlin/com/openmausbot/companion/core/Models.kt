@@ -2,6 +2,7 @@ package com.openmausbot.companion.core
 
 import java.net.URI
 import java.util.Base64
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -18,6 +19,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -335,6 +337,7 @@ data class ThreadOpener(
     val name: String,
     val delegationId: String? = null,
     val at: Double,
+    val kind: String? = null,
 )
 
 /**
@@ -363,6 +366,8 @@ data class BotTask(
     val busy: Boolean? = null,
     /** This thread's own turn is done and a dispatched teammate has not
      * settled yet (#1223): a wait, never work. Newer harnesses only. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @JsonNames("waitingForTeammates")
     val waitingOnTeammate: Boolean? = null,
     val unread: Boolean? = null,
     val approvalMode: String? = null,
@@ -389,6 +394,11 @@ data class BotTask(
     val snoozedUntil: Double? = null,
     val surface: String? = null,
     val closedAt: Double? = null,
+    val working: Boolean? = null,
+    val busyBotId: String? = null,
+    val inbox: Boolean? = null,
+    val openAsks: Int? = null,
+    val lastReadMessageId: String? = null,
 )
 
 /** The time the thread list sorts and stamps by. */
@@ -447,6 +457,8 @@ data class Bot(
     val busy: Boolean? = null,
     val activity: String? = null,
     /** A dispatched teammate has not settled; the bot waits, it does not work. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @JsonNames("waitingForTeammates")
     val waitingOnTeammate: Boolean? = null,
     val pinned: Boolean? = null,
     val hidden: Boolean? = null,
@@ -549,7 +561,34 @@ data class Room(
     val messages: List<Message>? = null,
     val hasMore: Boolean? = null,
     val holds: Map<String, JsonObject>? = null,
+    val queue: List<RoomQueueEntry>? = null,
+    val heldMessages: Map<String, List<RoomHeldMessage>>? = null,
+    val lastReadMessageId: String? = null,
+) {
+    val threadClosed: Boolean get() = tasks.orEmpty().any { it.threadId == threadId && it.closedAt != null }
+
+    val threadQueue: List<RoomQueueEntry> get() = queue.orEmpty().filter {
+        it.threadId == threadId && it.botId in memberIds && it.position in 1..it.of &&
+            it.state in setOf("queued", "running")
+    }.sortedBy { it.position }
+}
+
+@Serializable
+data class RoomHeldMessage(val threadId: String)
+
+@Serializable
+data class RoomQueueEntry(
+    val botId: String,
+    val threadId: String,
+    val state: String,
+    val position: Int,
+    val of: Int,
+    val waitingForBotId: String? = null,
+    val assignmentId: String? = null,
 )
+
+@Serializable
+internal class RoomTaskResponse(val task: BotTask)
 
 @Serializable(with = FleetSerializer::class)
 data class Fleet(

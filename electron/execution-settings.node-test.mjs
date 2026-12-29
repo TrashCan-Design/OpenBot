@@ -11,7 +11,7 @@ import { workerSettings } from "./execution-worker.mjs";
 const target = { status: "service-verified", origin: "https://main.test", environmentId: randomUUID(), deviceId: "primary" };
 const models = [{ instanceId: "mine", driverKind: "openai-compat", model: "reader" }];
 
-function fixture(t, answers, allowed = true, fetch, desktops, desktopModels = models) {
+function fixture(t, answers, allowed = true, fetch, desktops, desktopModels = models, imageModels, previews, catalogModels = models) {
   const dir = mkdtempSync(join(tmpdir(), "openbot-enrollment-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const storage = { isEncryptionAvailable: () => true, encryptString: text => Buffer.from(text), decryptString: data => data.toString() };
@@ -20,7 +20,7 @@ function fixture(t, answers, allowed = true, fetch, desktops, desktopModels = mo
   const proc = new EventEmitter();
   proc.postMessage = msg => {
     assert.equal(msg.action, "catalog");
-    proc.emit("message", { type: msg.type, id: msg.id, result: { models, desktops, desktopModels } });
+    proc.emit("message", { type: msg.type, id: msg.id, result: { models: catalogModels, desktops, desktopModels, imageModels, previews } });
   };
   const controls = createLaptopControls({
     app: { getPath: () => dir }, storage, server: () => proc, available: () => allowed, fetch,
@@ -114,4 +114,46 @@ test("a text-only model never prompts for desktop access on behalf of a differen
   assert.equal(settings.load().enabled, true);
   assert.equal(settings.load().desktops, undefined);
   assert(!calls.some(message => message.includes("shared VPS")));
+});
+
+test("image access requires a separate grant and is removed when changing to text only", async t => {
+  const { controls, settings } = fixture(t, [0, 0, 0, 0, 0, 0, 1], true, undefined, [], [], models);
+  await controls.menu.install();
+  assert.deepEqual(settings.load().imageModels, models);
+  await controls.menu.manage();
+  assert.deepEqual(settings.load().models, models);
+  assert.equal(settings.load().imageModels, undefined);
+  settings.save({ ...settings.load(), imageModels: [{ ...models[0], model: "unapproved" }] });
+  assert.throws(() => settings.load(), /Invalid laptop settings/);
+});
+
+test("local Data access requires a separate bot grant and is cleared on revocation", async t => {
+  const previews = [{ botId: "data-bot", target: "a".repeat(64), label: "Data" },
+    { botId: "other-bot", target: "b".repeat(64), label: "Other Data" }];
+  const { controls, settings } = fixture(t, [0, 1, 0, 1, 1], true, undefined, [], [], undefined, previews);
+  await controls.menu.install();
+  assert.deepEqual(settings.load().previews, [previews[0].target]);
+  await controls.menu.manage();
+  assert.equal(settings.load().previews, undefined);
+  settings.save({ ...settings.load(), previews: ["invalid"] });
+  assert.throws(() => settings.load(), /Invalid laptop settings/);
+});
+
+test("local Data preview works with its own grant when no model is ready", async t => {
+  const previews = [{ botId: "data-bot", target: "a".repeat(64), label: "Data" }];
+  const probes = [];
+  const { controls, settings } = fixture(t, [0, 0, 1], true, async (url, init) => {
+    const { message } = JSON.parse(init.body);
+    probes.push({ url, message });
+    return Response.json({ ready: true, challenge: message.challenge });
+  }, [], [], [], previews, []);
+  await controls.menu.install();
+  assert.deepEqual(settings.load().models, []);
+  assert.deepEqual(settings.load().previews, [previews[0].target]);
+  assert.equal(settings.load().concurrency, 1);
+  assert.equal(await controls.ready(target), true);
+  assert.equal(probes.length, 1);
+  await controls.menu.manage();
+  assert.equal(settings.load().enabled, false);
+  assert.equal(await controls.ready(target), false);
 });

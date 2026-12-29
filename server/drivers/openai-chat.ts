@@ -15,7 +15,7 @@ import { allowsTool, parseToolScope } from "../../shared/tool-scope.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { toolDetailPreview } from "../tool-summary.ts";
 import { ChatToolSessionError, mountChatTools, trimmedToolsNotice, type ChatToolDefinition, type ChatToolSession, type ChatToolResult } from "./chat-mcp-tools.ts";
-import { assertImageTransport, chatImageBudget, chatToolImages, chatUserContent, type ChatContentPart } from "./chat-images.ts";
+import { assertImageTransport, chatImageBudget, chatToolImages, chatUserContent, workerChatContent, type ChatContentPart } from "./chat-images.ts";
 import { promptHalves, volatileContextNote, withContextNote } from "./prompt-split.ts";
 import { createChatToolApproval, refusal } from "./chat-tool-approval.ts";
 import { ChatProtocolError, ChatReasoningDetails, ChatToolCalls, httpErrorDetail, object, providerError, type ChatToolCall, type CompletionJson } from "./openai-chat-protocol.ts";
@@ -462,7 +462,7 @@ function createRuntime<Config>(options: RuntimeOptions<Config>, workerComputer?:
     }
   };
 
-  const seesImages = (turn: SendTurnInput) =>
+  const seesImages = (turn: Pick<SendTurnInput, "model">) =>
     options.imageInput !== false && (options.imageInput?.(turn.model || options.models().default) ?? true);
   const messagesFor = (turn: SendTurnInput, model: string): OpenAIChatMessage[] => {
     const halves = promptHalves(turn);
@@ -967,11 +967,12 @@ function createRuntime<Config>(options: RuntimeOptions<Config>, workerComputer?:
     ...(options.computerUse && options.tools !== false && !workerComputer ? {
       workerDesktop: computer => createRuntime(options, computer),
     } : {}),
-    isolatedChat: async ({ text, transcript, system }, { signal, onUsage, model }) => {
+    workerImages: model => !!options.computerUse && seesImages({ model }),
+    isolatedChat: async ({ text, transcript, system, images }, { signal, onUsage, model }) => {
       const messages: OpenAIChatMessage[] = [
         ...(system ? [{ role: "system" as const, content: system }] : []),
         ...(transcript ?? []).map(row => ({ role: row.role, content: row.text })),
-        { role: "user", content: text },
+        { role: "user", content: workerChatContent(text, images, options.apiUrl, !!options.computerUse && seesImages({ model })) },
       ];
       const reply = await complete(messages, model, false, signal, undefined, [], onUsage, true);
       if (reply.toolCalls.length) throw new ChatProtocolError("provider returned tool calls to a text-only chat");

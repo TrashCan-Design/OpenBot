@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { laptopImages } from "./laptop-images.ts";
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
@@ -41,7 +45,9 @@ function setup(driverKind = laptopModel.driverKind) {
   let ready = false;
   const events: RuntimeEvent[] = [];
   const instance = withExecution({
-    ...laptopModel, driverKind, enabled: true, get isolatedText() { return ready ? local : undefined; },
+    ...laptopModel, driverKind, enabled: true,
+    models: { default: laptopModel.model, options: [{ id: laptopModel.model, label: laptopModel.model }] },
+    get isolatedText() { return ready ? local : undefined; },
     generateText: local,
     isolatedChat: local, dispose: async () => {},
     adapter: {
@@ -58,15 +64,21 @@ function setup(driverKind = laptopModel.driverKind) {
 }
 
 function connect(a: ReturnType<typeof setup>, provider: ProviderInstance, options: { environmentId?: string; rejectOnce?: boolean; dropReceipt?: number; loseResponse?: number;
-  target?: string; open?: Parameters<typeof createDesktopWorker>[0]["connect"] } = {}) {
+  images?: boolean; target?: string; open?: Parameters<typeof createDesktopWorker>[0]["connect"];
+  preview?: NonNullable<Parameters<typeof createDesktopWorker>[0]["preview"]>; previewGrant?: boolean;
+  networkDown?: boolean; clock?: () => number } = {}) {
   let state = "idle", journal: unknown;
   const actions: object[] = [];
   const proc = Object.assign(new EventEmitter(), { postMessage: (msg: object) => { actions.push(msg); worker.receive(msg); } });
   const worker = createDesktopWorker({
+    preview: options.preview,
     desktops: () => options.target ? [{ target: options.target, label: "VPS" }] : [],
     connect: options.open, provider: () => provider, allowed: () => true, post: msg => proc.emit("message", msg) });
   const client = createExecutionWorker({
-    config: { ...config, desktops: options.target ? [options.target] : [] }, key: privateKey, home: () => config, server: () => proc, idle: () => state,
+    config: { ...config, imageModels: options.images ? config.models : undefined,
+      previews: options.previewGrant ? options.preview?.choices().map(item => item.target) : undefined,
+      desktops: options.target ? [options.target] : [] }, key: privateKey, home: () => config, server: () => proc, idle: () => state,
+    now: options.clock,
     journal: { read: () => { if (!journal) throw Object.assign(new Error(), { code: "ENOENT" }); return journal; }, write: data => { journal = data; } },
     fetch: async (url, init) => {
       if (String(url) === config.origin + "/api/auth/session") return Response.json({ kind: "session", own: true });
@@ -74,6 +86,7 @@ function connect(a: ReturnType<typeof setup>, provider: ProviderInstance, option
         return Response.json({ environmentId: options.environmentId ?? config.environmentId });
       }
       expect(String(url)).toBe(config.origin + "/api/execution/worker");
+      if (options.networkDown) throw new TypeError("Connection lost");
       const envelope = JSON.parse(String(init!.body));
       if (options.rejectOnce && envelope.message.op === "accept") {
         options.rejectOnce = false;
@@ -94,12 +107,55 @@ function connect(a: ReturnType<typeof setup>, provider: ProviderInstance, option
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-it("hands Codex one inline replay with the requested effort and keeps native sessions off the wire", async () => {
-  const model = { ...laptopModel, driverKind: "codex" };
+it.each(["geminiAgent", "piAgent"])("keeps an unsupported %s tool-free turn in the laptop queue", async driverKind => {
+  const a = setup(driverKind);
+  const pending = a.instance.adapter.sendTurn({ threadId: driverKind, model: laptopModel.model,
+    text: "Do not use tools", toolScope: { allow: [] } });
+  expect(a.queue.offerLaptop([{ ...laptopModel, driverKind }])).toBeUndefined();
+  expect(a.localChat).not.toHaveBeenCalled();
+  await a.instance.adapter.interruptTurn(driverKind);
+  await expect(pending).rejects.toThrow();
+  a.close();
+});
+
+it("refuses a laptop offer for a model absent from the server instance catalog", async () => {
+  const a = setup();
+  const pending = a.instance.adapter.sendTurn({ threadId: "model-absent", model: "other-model",
+    text: "Use this exact model", toolScope: { allow: [] } });
+  expect(a.queue.offerLaptop([{ ...laptopModel, model: "other-model" }])).toBeUndefined();
+  expect(a.localChat).not.toHaveBeenCalled();
+  await a.instance.adapter.interruptTurn("model-absent");
+  await expect(pending).rejects.toThrow();
+  a.close();
+});
+
+it("does not advertise or run a forged ACP worker chat", async () => {
+  const id = randomUUID();
+  const isolatedChat = vi.fn(async () => "unexpected");
+  const post = vi.fn();
+  const worker = createDesktopWorker({ post, allowed: () => true,
+    choices: () => [{ instanceId: laptopModel.instanceId, model: laptopModel.model }],
+    provider: () => ({ ...laptopModel, driverKind: "geminiAgent", enabled: true,
+      models: { default: laptopModel.model, options: [{ id: laptopModel.model, label: laptopModel.model }] },
+      isolatedChat, isolatedText: vi.fn() }) as unknown as ProviderInstance });
+  expect(worker.receive({ type: "openbot:primary-worker", action: "catalog", id })).toBe(true);
+  await vi.waitFor(() => expect(post).toHaveBeenCalledWith({ type: "openbot:primary-worker", id,
+    result: expect.objectContaining({ models: [] }) }));
+  expect(worker.receive({ type: "openbot:primary-worker", action: "run", id,
+    assignment: { id, attempt: id, startBy: Date.now() + 10_000, deadline: Date.now() + 60_000,
+      input: { ...laptopModel, driverKind: "geminiAgent", kind: "chat", text: "Try" } } })).toBe(true);
+  await vi.waitFor(() => expect(post).toHaveBeenCalledWith({ type: "openbot:primary-worker", id,
+    result: { status: "failed" } }));
+  expect(isolatedChat).not.toHaveBeenCalled();
+});
+
+it.each(["codex", "claudeAgent"])("hands %s one inline replay and keeps native sessions off the wire", async driverKind => {
+  const model = { ...laptopModel, driverKind };
   const a = setup(model.driverKind);
   const input = {
-    threadId: "codex", model: model.model, text: "User: earlier\n\nCurrent turn", system: "Brief", effort: "high" as const,
-    transcript: [{ role: "user" as const, text: "earlier" }], toolScope: { allow: [] }, cwd: "/private",
+    threadId: driverKind, model: model.model, text: "User: earlier\n\nCurrent turn", system: "Brief",
+    ...(driverKind === "codex" ? { effort: "high" as const } : {}),
+    transcript: [{ role: "user" as const, text: "earlier" }], toolScope: { allow: [] }, cwd: "/private", sessionReset: true,
   };
   const pending = a.instance.adapter.sendTurn(input);
   const offer = a.queue.offerLaptop([model]);
@@ -107,12 +163,22 @@ it("hands Codex one inline replay with the requested effort and keeps native ses
   const task = a.queue.claimLaptop(offer!.id, [model], {
     result: Promise.resolve({ status: "completed", text: "answer" }), cancel: vi.fn(),
   });
-  expect(task?.input).toEqual({ ...model, text: input.text, system: "Brief", effort: "high", kind: "chat" });
+  expect(task?.input).toEqual({ ...model, text: input.text, system: "Brief", ...("effort" in input ? { effort: "high" } : {}), kind: "chat" });
   await pending;
-  const resume = a.instance.adapter.sendTurn({ ...input, resumeCursor: "secret" });
+  const recoveryText = "User: earlier\nAssistant: previous\n\nLatest turn";
+  const resume = a.instance.adapter.sendTurn({ ...input, text: "Latest turn", sessionReset: false,
+    resumeCursor: "secret", recoveryText });
+  const resumedOffer = a.queue.offerLaptop([model]);
+  expect(resumedOffer?.kind).toBe("chat");
+  const resumed = a.queue.claimLaptop(resumedOffer!.id, [model], {
+    result: Promise.resolve({ status: "completed", text: "resumed answer" }), cancel: vi.fn(),
+  });
+  expect(resumed?.input).toEqual({ ...model, text: recoveryText, system: "Brief", ...("effort" in input ? { effort: "high" } : {}), kind: "chat" });
+  await resume;
+  const incomplete = a.instance.adapter.sendTurn({ ...input, text: "Latest turn", sessionReset: false });
   expect(a.queue.offerLaptop([model])).toBeUndefined();
   await a.instance.adapter.interruptTurn(input.threadId);
-  await expect(resume).rejects.toThrow(/cancelled/);
+  await expect(incomplete).rejects.toThrow(/cancelled/);
   expect(a.localChat).not.toHaveBeenCalled();
   a.close();
 });
@@ -242,6 +308,57 @@ it("runs two approved questions concurrently through Electron, waits while locke
   a.close();
 });
 
+it("runs a local Data preview only for the separately granted bot and target", async () => {
+  const a = setup();
+  const target = "a".repeat(64);
+  const preview = { choices: () => [{ botId: "data-bot", target, label: "Data" }],
+    run: vi.fn(async () => ({ tables: [] })) } as NonNullable<Parameters<typeof createDesktopWorker>[0]["preview"]>;
+  const input = { botId: "data-bot", target };
+  const pending = a.queue.acquire({ kind: "helper", laptop: { kind: "preview", preview: input } });
+  const unavailable = { ...laptopModel, enabled: false } as unknown as ProviderInstance;
+  const unapproved = connect(a, unavailable, { preview });
+  await unapproved.client.tick();
+  expect(a.queue.status().queued).toBe(1);
+  expect(preview.run).not.toHaveBeenCalled();
+  unapproved.client.close();
+
+  expect(a.send({ ...poll, models: [], previews: [{ botId: "other-bot", target, label: "Other Data" }] })).toEqual({ keep: [] });
+  const approved = connect(a, unavailable, { preview, previewGrant: true });
+  await approved.client.tick();
+  const permit = await pending;
+  expect(permit.laptop).toBeDefined();
+  expect(await permit.laptop!.result).toEqual({ status: "completed", text: JSON.stringify({ tables: [] }) });
+  permit.finish("completed");
+  expect(preview.run).toHaveBeenCalledOnce();
+  expect(a.queue.status().queued).toBe(0);
+  approved.client.close();
+  a.close();
+});
+
+it("does not replay a long laptop provider call after contact is lost", async () => {
+  const a = setup();
+  let clock = Date.now();
+  const options = { networkDown: false, clock: () => clock };
+  const workerText = vi.fn(async (_text: string, input: TextGenerationOptions) => new Promise<string>(resolve => {
+    input.signal?.addEventListener("abort", () => resolve(""), { once: true });
+  }));
+  const provider = { ...laptopModel, models: { options: [{ id: laptopModel.model }] }, enabled: true,
+    workerText } as unknown as ProviderInstance;
+  const { client } = connect(a, provider, options);
+  const pending = a.ask();
+  await client.tick();
+  await vi.waitFor(() => expect(workerText).toHaveBeenCalledOnce());
+  options.networkDown = true;
+  clock += 16_000;
+  await client.tick();
+  a.broker.tick(Date.now() + 26_000);
+  await expect(pending).rejects.toThrow(/did not complete/);
+  expect(workerText).toHaveBeenCalledOnce();
+  expect(a.queue.status().uncertain).toHaveLength(1);
+  client.close();
+  a.close();
+});
+
 it("runs a tool-free chat through the real HTTP adapter, excluding credentials, integrations and local paths", async () => {
   const a = setup();
   const requests: any[] = [];
@@ -342,14 +459,14 @@ it("prevents offline reuse when the laptop disappears after claiming work", asyn
   a.close();
 });
 
-function desktopTask(a: ReturnType<typeof setup>, approvalMode: "ask" | "full" = "full") {
+function desktopTask(a: ReturnType<typeof setup>, approvalMode: "ask" | "full" = "full", autoStartVps = false) {
   const owner = { threadId: "work", generation: randomUUID() };
   const alias = "private-vps";
   const resources = new TurnResources(), seat = new SharedVpsSeat(resources, new ComputerControl());
-  const bot = { id: "operator", toolScope: { allow: ["mcp:computer:get_desktop_state", "mcp:computer:click"] } };
+  const bot = { id: "operator", autoStartVps, toolScope: { allow: ["mcp:computer:get_desktop_state", "mcp:computer:click"] } };
   const target = desktopKey(bot, alias)!;
   let current = true;
-  const desktop = new LaptopDesktop({ model: laptopModel, target, botId: bot.id, alias, owner, resources, seat, current: () => current });
+  const desktop = new LaptopDesktop({ model: laptopModel, target, botId: bot.id, alias, owner, resources, seat, autoStartVps, current: () => current });
   const turn = prepareTurn(a.queue, { routine: () => undefined, notify: vi.fn() }, {
     instance: a.instance, threadId: owner.threadId, desktop, current: () => current, publish: vi.fn(),
   }).then(preparation => a.instance.adapter.sendTurn({
@@ -449,8 +566,8 @@ it.each(["received", "retry", "lost"])("requires Main approval per tool and hono
   }
 }, 30_000);
 
-async function claimedDesktop(approvalMode: "ask" | "full" = "full", a = setup()) {
-  const task = desktopTask(a, approvalMode);
+async function claimedDesktop(approvalMode: "ask" | "full" = "full", a = setup(), autoStartVps = false) {
+  const task = desktopTask(a, approvalMode, autoStartVps);
   const response = a.send({ ...poll, desktops: [task.target] });
   if (!response || !("offer" in response) || !response.offer) throw new Error("no desktop offer");
   const { id, attempt } = response.offer;
@@ -650,4 +767,79 @@ it.each(["expired", "locked"])("stops the laptop desktop before provider dispatc
     await provider.dispose();
     a.close();
   }
+});
+
+it("keeps image bytes out of offers and only releases them to a separately approved vision model", async () => {
+  const a = setup();
+  const root = mkdtempSync(join(tmpdir(), "openbot-worker-images-"));
+  const path = join(root, "private.jpg");
+  const input = { kind: "chat" as const, ...laptopModel, text: "Review this image" };
+  const image = { path, mime: "image/jpeg" as const, bytes: 4 };
+  const requests: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (!String(url).endsWith("/chat/completions")) return new Response("", { status: 404 });
+    requests.push(String(init.body));
+    return Response.json({ choices: [{ message: { content: "received" } }] });
+  });
+  const provider = await OpenAICompatDriver.create({
+    instanceId: laptopModel.instanceId, displayName: "Test", enabled: true,
+    config: OpenAICompatDriver.decodeConfig({ url: "https://model.test/v1", apiKeyEnv: "MINIMAX_API_KEY", model: laptopModel.model }),
+    environment: { MINIMAX_API_KEY: "test-local-key" },
+  });
+  const plain = connect(a, provider);
+  const worker = connect(a, provider, { images: true });
+  try {
+    writeFileSync(path, Buffer.from("/9j/2Q==", "base64"));
+    expect(laptopImages(tmpdir(), [image])).toBeUndefined();
+    expect(laptopImages(root, Array(5).fill(image))).toBeUndefined();
+    const turn = a.queue.acquire({ kind: "turn", laptop: input, laptopImages: laptopImages(root, [image]) });
+    expect(a.queue.offerLaptop(config.models)).toBeUndefined();
+    await plain.client.tick();
+    expect(plain.journal()).toBeUndefined();
+    const offer = a.queue.offerLaptop(config.models, [], config.models);
+    expect(offer).toEqual({ id: expect.any(String), ...laptopModel, kind: "chat", images: true });
+    await worker.client.tick();
+    const permit = await turn;
+    await expect(permit.laptop!.result).resolves.toMatchObject({ status: "completed", text: "received" });
+    permit.finish("completed");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toContain("data:image/jpeg;base64,/9j/2Q==");
+    expect(JSON.stringify(worker.actions)).not.toContain("private.jpg");
+    expect(JSON.stringify(worker.journal())).not.toContain("/9j/2Q==");
+    const changed = a.queue.acquire({ kind: "turn", laptop: input, laptopImages: laptopImages(root, [image]) });
+    const failure = expect(changed).rejects.toThrow("image changed");
+    writeFileSync(path, Buffer.from("ffd8ffe1", "hex"));
+    await worker.client.tick();
+    await failure;
+    expect(requests).toHaveLength(1);
+    expect(a.queue.status()).toMatchObject({ active: false, queued: 0, uncertain: [] });
+  } finally {
+    plain.client.close();
+    worker.client.close();
+    await provider.dispose();
+    a.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("binds a one-time startup to the desktop grant and still requires a fresh screen before clicks", async () => {
+  const name = "start_shared_desktop";
+  const attempt = { action: "request", operation: randomUUID(), name, args: {}, container: "a".repeat(64) };
+  const plain = await claimedDesktop();
+  expect(plain.step(attempt)).toEqual({ decision: "stopped" });
+  plain.a.close();
+  const { a, task, ref, request, claim, complete, observe, step } = await claimedDesktop("full", setup(), true);
+  expect(task.target).not.toBe(plain.task.target);
+  expect(step({ ...attempt, args: { alias: "other" } })).toEqual({ decision: "stopped" });
+  const operation = request(name);
+  expect(claim(operation)).toEqual({ decision: "allow" });
+  expect(task.seat.unresolved(task.alias)).toHaveLength(1);
+  expect(complete(operation)).toEqual({ decision: "received" });
+  expect(step(attempt)).toEqual({ decision: "stopped" });
+  expect(claim(request("click"))).toEqual({ decision: "observe" });
+  observe();
+  expect(a.queue.ownerStatus().steps?.[0]?.desktopActions).toMatchObject([{ tool: name, result: "completed" }]);
+  a.send({ ...ref, op: "finish", result: { status: "completed", text: "ready" } });
+  await vi.waitFor(() => expect(a.store.state(ref.id)).toBe("completed"));
+  a.close();
 });

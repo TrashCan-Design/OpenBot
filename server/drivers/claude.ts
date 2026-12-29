@@ -9,6 +9,7 @@ import { createServer as createNetServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join, dirname, isAbsolute, normalize } from "node:path";
 import { DATA_DIR, stripWorkspaceCredentialEnv } from "../config.ts";
+import { redactSecretsInText } from "../redact.ts";
 import { openStartupModelCatalog, writeStartupModelCache } from "../startup-model-catalog.ts";
 import { writeFileAtomic, writeFileAtomicIfChanged } from "../atomic.ts";
 import { augmentedPath } from "../env-path.ts";
@@ -56,7 +57,7 @@ import {
 } from "./local-inject.ts";
 import { appendNative } from "./native.ts";
 import type { KeepWarmContract } from "./claude-keepwarm.ts"; import { claudeForks } from "./claude-warm-summary.ts";
-import { BACKGROUND_CALL_TIMEOUT_MS, backgroundCallArgs, isolatedCallAvailable, spawnBackgroundCall } from "./claude-background.ts";
+import { isolatedCallAvailable, runBackgroundCall } from "./claude-background.ts";
 import { permissionLaunchCwd, shellRequest } from "./permission-command.ts"; import { readToolPaths } from "../own-file-reads.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts"; import { OWN_APPS_SERVER } from "../../shared/own-apps.ts";
 import { extractMcpImages } from "../mcp-tool-images.ts"; import { turnRequestsScreenshot } from "../screenshot-request.ts"; import { claudeToolDraft } from "./tool-progress.ts";
@@ -1751,14 +1752,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             emit({
               ...base(threadId, currentTurnId()),
               type: "runtime.error",
-              message: `claude exited ${code} before result${session.stderr ? `: ${session.stderr.trim().slice(-300)}` : ""}`,
+              message: `claude exited ${code} before result${session.stderr ? `: ${redactSecretsInText(session.stderr.trim()).slice(-300)}` : ""}`,
             });
             settleResult({ ...held, ok: false, stopReason: "exit_before_result" });
           }
         } else if (session.turn && !session.turn.settled) {
           const { turnId, input: turn, retryAbort } = session.turn;
           const retry = retryState.get(threadId) ?? { attempt: 0, cancelled: false };
-          const message = `claude exited ${code} before result${session.stderr ? `: ${session.stderr.trim().slice(-300)}` : ""}`;
+          const message = `claude exited ${code} before result${session.stderr ? `: ${redactSecretsInText(session.stderr.trim()).slice(-300)}` : ""}`;
           const verdict = classifyError({ exitCode: code, stderr: message });
           const endedBeforeTurn = session.turn.awaitingInit === true;
           if (
@@ -1964,89 +1965,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     };
     /** One-shot call, prompt on stdin (approval summaries can hold secrets), no tools or MCP servers. */
     const supportsBackground = (flag: Parameters<typeof claudeCliSupports>[1]) => cliVersion !== null && claudeCliSupports(cliVersion, flag);
-    const generateReview = async (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], timeoutMs?: number, named?: string, requireIsolation = false): Promise<string> => {
+    const generateReview = async (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], timeoutMs?: number, named?: string, requireIsolation = false,
+      images?: import("../../shared/execution-worker.ts").WorkerImage[]): Promise<string> => {
       await ensureCliVersion(environment());
-      return new Promise((resolve, reject) => {
-        if (config.requireApiKey && !input.environment.ANTHROPIC_API_KEY) {
-          reject(new Error(NO_ANTHROPIC_KEY));
-          return;
-        }
-        const model = named ?? config.managedModels?.[0] ?? "claude-haiku-5-5";
-        const env = environment(model);
-        const isolated = !inheritsUserConfig(env);
-        if (requireIsolation && !isolatedCallAvailable(isolated, supportsBackground)) return reject(new Error("Isolated text is unavailable"));
-        const args = backgroundCallArgs({ model, outputFormat: onUsage ? "json" : "text", supports: supportsBackground, isolated });
-        const { child, removeCwd } = spawnBackgroundCall(config.cli, args, env);
-        let stdout = "";
-        let stderr = "";
-        let settled = false;
-        const finish = (error?: Error) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          signal?.removeEventListener("abort", onAbort);
-          removeCwd();
-          if (error) reject(error);
-          else resolve(stdout.trim());
-        };
-        const onAbort = () => {
-          killCliTree(child);
-          finish(new Error("Claude review aborted"));
-        };
-        const timer = setTimeout(() => {
-          killCliTree(child);
-          finish(new Error("Claude review timed out"));
-        }, timeoutMs ?? BACKGROUND_CALL_TIMEOUT_MS);
-        timer.unref?.();
-        child.stdout.setEncoding("utf8");
-        child.stderr.setEncoding("utf8");
-        child.stdout.on("data", (chunk: string) => {
-          stdout += chunk;
-          if (stdout.length > 1_000_000) {
-            killCliTree(child);
-            finish(new Error("Claude review output exceeded 1 MB"));
-          }
-        });
-        child.stderr.on("data", (chunk: string) => {
-          stderr = (stderr + chunk).slice(-8_192);
-        });
-        child.on("error", (error) => finish(error));
-        child.on("close", (code) => {
-          if (settled) return;
-          if (onUsage) {
-            try {
-              const result = JSON.parse(stdout);
-              if (!result || result.type !== "result") throw new Error("Claude text generation returned no result");
-              const count = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
-              const cachedInput = count(result.usage?.cache_read_input_tokens);
-              const inputs = [count(result.usage?.input_tokens), cachedInput, count(result.usage?.cache_creation_input_tokens)]
-                .filter((value): value is number => value !== undefined);
-              const models = result.modelUsage && typeof result.modelUsage === "object" && !Array.isArray(result.modelUsage)
-                ? Object.keys(result.modelUsage) : [];
-              onUsage({
-                model: models.length === 1 ? models[0]! : models.find(candidate => candidate === model || candidate.startsWith(`${model}-`)) ?? model,
-                input: inputs.length ? inputs.reduce((sum, value) => sum + value, 0) : undefined,
-                output: count(result.usage?.output_tokens),
-                cachedInput,
-                costUsd: count(result.total_cost_usd),
-              });
-              if (result.is_error === true) throw new Error(typeof result.result === "string" && result.result.trim() ? result.result : stderr.trim() || "Claude text generation failed");
-              if (typeof result.result !== "string") throw new Error("Claude text generation returned no text");
-              stdout = result.result;
-            } catch (error) {
-              finish(error instanceof Error ? error : new Error(String(error)));
-              return;
-            }
-          }
-          if (code === 0) finish();
-          else finish(new Error(stderr.trim() || stdout.trim().slice(0, 500) || `Claude review exited ${code}`));
-        });
-        if (signal?.aborted) onAbort();
-        else {
-          signal?.addEventListener("abort", onAbort, { once: true });
-          child.stdin.end(prompt);
-        }
-      });
+      signal?.throwIfAborted();
+      if (config.requireApiKey && !input.environment.ANTHROPIC_API_KEY) throw new Error(NO_ANTHROPIC_KEY);
+      const model = named ?? config.managedModels?.[0] ?? "claude-haiku-5-5";
+      const env = environment(model);
+      const isolated = !inheritsUserConfig(env);
+      if (requireIsolation && !isolatedCallAvailable(isolated, supportsBackground)) throw new Error("Isolated text is unavailable");
+      return runBackgroundCall(config.cli, env, prompt, { model, signal, onUsage, timeoutMs }, isolated, supportsBackground, images);
     };
 
     return {
@@ -2118,6 +2046,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         return (prompt: string, opts: TextGenerationOptions & { model: string }) =>
           generateReview(prompt, opts.signal, opts.onUsage, opts.timeoutMs, opts.model, true);
       },
+      get isolatedChat(): ProviderInstance["isolatedChat"] {
+        if (!isolatedCallAvailable(!inheritsUserConfig(environment()), supportsBackground)) return undefined;
+        return async ({ text, system, effort, transcript, images }, opts) => {
+          if (effort || transcript?.length) throw new Error("Claude needs the conversation in the turn text without effort overrides");
+          return generateReview(system ? system + "\n\n" + text : text, opts.signal, opts.onUsage, opts.timeoutMs, opts.model, true, images);
+        };
+      },
+      workerImages: () => isolatedCallAvailable(!inheritsUserConfig(environment()), supportsBackground),
       reviewPermission: generateReview,
       dispose: async () => {
         try {

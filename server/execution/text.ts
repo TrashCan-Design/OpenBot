@@ -1,6 +1,7 @@
 import { workerInput } from "../../shared/execution-worker.ts";
 import { UnverifiedStopError, type ProviderInstance, type TextGenerationOptions } from "../contracts.ts";
 import type { ExecutionAdmission } from "./admission.ts";
+import { workerSelectedModel, workerTextProvider } from "./worker-provider.ts";
 
 type Writer = NonNullable<ProviderInstance["isolatedText"]>;
 
@@ -11,7 +12,10 @@ export function routeTextCalls(instance: ProviderInstance, admission: ExecutionA
   const lifetime = new AbortController();
   const route = async (local: () => Promise<string>, prompt: string, options: TextGenerationOptions, model?: string) => {
     const placement = admission.status().primary;
-    if (placement === "unconfigured" || placement === "offline" || !model) return admission.helper(local, options.signal);
+    if (placement === "unconfigured" || placement === "offline" || !model ||
+        !workerTextProvider(instance) || !workerSelectedModel(instance, model)) {
+      return admission.helper(local, options.signal);
+    }
     const input = workerInput.safeParse({ kind: "question", text: prompt, model, instanceId: instance.instanceId, driverKind: instance.driverKind });
     if (!input.success) throw new Error("Question is not compatible with the primary laptop");
     const signals = [lifetime.signal];

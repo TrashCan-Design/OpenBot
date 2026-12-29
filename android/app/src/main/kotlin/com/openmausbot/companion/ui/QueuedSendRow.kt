@@ -7,7 +7,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.IconButton
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -66,6 +70,8 @@ fun QueuedSendRow(
     onEdit: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
+    onMoveUp: (() -> Unit)? = null,
+    onMoveDown: (() -> Unit)? = null,
 ) {
     Row(
         modifier = modifier
@@ -75,6 +81,20 @@ fun QueuedSendRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (onMoveUp != null || onMoveDown != null) {
+            Column {
+                onMoveUp?.let {
+                    IconButton(onClick = it) {
+                        Icon(Icons.Filled.KeyboardArrowUp, stringResource(R.string.mobile_queue_move_up))
+                    }
+                }
+                onMoveDown?.let {
+                    IconButton(onClick = it) {
+                        Icon(Icons.Filled.KeyboardArrowDown, stringResource(R.string.mobile_queue_move_down))
+                    }
+                }
+            }
+        }
         Text(
             text = send.text,
             fontSize = 15.sp,

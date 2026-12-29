@@ -40,6 +40,7 @@ class ConversationAccess internal constructor(
     private val scope: CoroutineScope,
     val target: ChatTarget,
     private val selection: ModelSelection?,
+    internal val currentQuote: (Message) -> Boolean = { false },
     private val current: () -> Boolean,
 ) {
     private val owner = client.connection.pairedWithServer && "admin" in client.connection.serverScopes.orEmpty()
@@ -191,13 +192,14 @@ class SideConversation internal constructor(
         }
     }
 
-    private suspend fun send(action: String, question: String? = null, note: String? = null) =
+    private suspend fun send(action: String, question: String? = null, note: String? = null, quote: Message? = null) =
         access.submit(buildJsonObject {
             put("action", action)
             put("engine", service.engine)
             put("instanceId", service.instanceId)
             put("model", service.model)
             if (question != null) put("text", question.trim())
+            if (quote != null) put("quoteId", quote.id)
             if (note == null) {
                 put("pairs", pairs)
                 id?.let { put("sideId", it) }
@@ -212,9 +214,10 @@ class SideConversation internal constructor(
         response.answer()
     }
 
-    suspend fun ask(question: String) = perform {
+    suspend fun ask(question: String, quote: Message? = null) = perform {
         require(canAsk && valid(question))
-        val response = send("ask", question)
+        if (quote != null && (!canQuote(quote) || !access.currentQuote(quote))) throw APIError.Status(409)
+        val response = send("ask", question, quote = quote)
         val next = response.sideId ?: invalid()
         if (ended || !revisionId.matches(next) || (id != null && next != id)) invalid()
         id = next
@@ -242,6 +245,14 @@ class SideConversation internal constructor(
         const val MAX_PAIRS = 20
         const val LIMIT = 4000
         const val IDLE_MS = 60 * 60_000L
+        fun canQuote(message: Message): Boolean = message.kind == Message.Kind.TEXT &&
+            revisionId.matches(message.id) && valid(message.text.orEmpty()) &&
+            message.queued != true && message.requestPending != true && message.requestCancelled != true &&
+            message.setupRequest != true && message.webhookContent == null && message.webhookPost != true &&
+            message.relayed != true && message.aside != true && message.automation == null &&
+            message.relay == null && message.peerAsk == null && message.fromApp == null &&
+            message.reaction == null && !message.text.orEmpty().contains(privateMarkup)
+
         fun valid(question: String) = question.isNotBlank() && question.length <= LIMIT &&
             !invalidCharacters.containsMatchIn(question)
     }

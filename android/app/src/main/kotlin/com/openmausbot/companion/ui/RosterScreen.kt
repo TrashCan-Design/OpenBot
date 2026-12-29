@@ -87,7 +87,9 @@ import com.openmausbot.companion.core.SearchHit
 import com.openmausbot.companion.core.Session
 import com.openmausbot.companion.core.chat
 import com.openmausbot.companion.core.chatSummaries
+import com.openmausbot.companion.core.displayTitle
 import com.openmausbot.companion.core.forTask
+import com.openmausbot.companion.core.listStamp
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -205,6 +207,8 @@ fun RosterScreen(navigator: CompanionNavigator) {
     val updates = remember(state, approvals, activityDetail) { state.updates(approvals, activityDetail) }
     // The cross-bot Needs attention section rides above every roster section.
     val attention = remember(fleet) { fleet.crossBotAttention() }
+    val completed = remember(fleet) { fleet.completedThreads() }
+    var showCompleted by remember { mutableStateOf(false) }
 
     val queuedThreadIds = fleet.queuedThreadIds
     val toggleBot: (String) -> Unit = { botId ->
@@ -359,6 +363,26 @@ fun RosterScreen(navigator: CompanionNavigator) {
                                         ?.let { bot -> Chat.BotChat(bot.forTask(entry.task.threadId) ?: bot) }
                                         ?.let(navigator::open)
                                 })
+                            }
+                        }
+                        if (completed.isNotEmpty() && status == Session.Status.Live) {
+                            item(key = "completed-label") {
+                                SectionLabel(
+                                    stringResource(if (showCompleted) R.string.mobile_completed_hide else R.string.mobile_completed_show),
+                                    Modifier.fillMaxWidth().clickable(role = Role.Button) { showCompleted = !showCompleted }
+                                        .padding(vertical = 10.dp),
+                                )
+                            }
+                            if (showCompleted) items(completed, key = { "completed-${it.target}" }) { row ->
+                                Column(Modifier.fillMaxWidth().clickable {
+                                    fleet.chat(row.target)?.let(navigator::open)
+                                }.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                                    Text(row.task.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "${row.name} · ${RelativeStamp.updated(row.task.listStamp)}",
+                                        fontSize = 12.sp, color = secondaryTint,
+                                    )
+                                }
                             }
                         }
                         fleet.unsectionedChief?.let { chief ->

@@ -11,6 +11,7 @@ import type { Message } from "../store.ts";
 import { sourceMessage, type ChatStore } from "./delivery.ts";
 import { createAgyDelegation, delegationAllowed, type DelegationHost } from "./delegation.ts";
 import { AgyDispatcher, type AgyScope } from "./dispatcher.ts";
+import { createAgyFileEffects, type AgyFileEffectBridge } from "./file-effects.ts";
 import { messageMaterial, messagePreview, messageTask, textInput } from "./inputs.ts";
 import { check, digest, type AgyTask } from "./wire.ts";
 
@@ -25,6 +26,7 @@ interface RouteDeps {
   visibleFor(auth: RequestAuth): { bot(id: string): boolean; thread(id: string): boolean };
   levelOf(auth: RequestAuth, botId: string): string;
   blocked(botId: string, threadId: string): boolean;
+  fileEffect?: AgyFileEffectBridge;
 }
 const sourceIds = {
   botId: z.string().uuid(), threadId: z.string().uuid(), requestId: z.string().uuid(),
@@ -73,8 +75,14 @@ export function createAgyRoutes(deps: RouteDeps) {
       return !!auth && allowed(auth, scope, phase);
     },
   });
+  const fileEffects = deps.fileEffect && createAgyFileEffects({
+    dataDir: deps.dataDir, dispatcher, store, bridge: deps.fileEffect, owner: deps.owner,
+    actorKey: deps.actorKey, visibleFor: deps.visibleFor, levelOf: deps.levelOf,
+  });
 
-  const route: RouteHandler = async ({ method, path, auth, req, res, json, readBody }) => {
+  const route: RouteHandler = async (context) => {
+    const { method, path, auth, req, res, json, readBody } = context;
+    if (path === "/api/agy/file-effects") return fileEffects ? fileEffects.route(context) : PASS;
     const job = /^\/api\/agy\/([a-f0-9]{64})(?:\/(cancel|recover))?$/.exec(path);
     if (path !== "/api/agy" && !job) return PASS;
     res.setHeader("Cache-Control", "private, no-store");
@@ -150,6 +158,6 @@ export function createAgyRoutes(deps: RouteDeps) {
     route, ownerSession, ...createAgyDelegation({ ...deps, grants: dispatcher.grants }, dispatcher),
     recordRoutine: (auth: RequestAuth, routine: Routine, body: unknown) => dispatcher.grants.recordRoutine(ownerSession(auth), routine, body),
     recordManual: (auth: RequestAuth, run: RoutineRun) => dispatcher.grants.recordManual(ownerSession(auth), run),
-    close: () => dispatcher.close(),
+    close: () => { fileEffects?.close(); return dispatcher.close(); },
   };
 }

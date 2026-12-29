@@ -129,8 +129,8 @@ function fixture() {
   let state, pairing = { code, expiresAt: Date.now() + 600_000 };
   const actions = [], secrets = [], progress = [], shown = [];
   const probes = {
-    main: { host: "a".repeat(64), self_id: "main01", own_ip: "100.64.1.1", role: "main", dns: "main.owner.ts.net" },
-    second: { host: "b".repeat(64), self_id: "second01", own_ip: "100.64.1.2", role: "second", dns: "second.owner.ts.net" },
+    main: { host: "a".repeat(64), self_id: "main01", own_ip: "100.64.1.1", role: "main", dns: "main.owner.ts.net", missing: [] },
+    second: { host: "b".repeat(64), self_id: "second01", own_ip: "100.64.1.2", role: "second", dns: "second.owner.ts.net", missing: [] },
   };
   const active = { main: null, second: null };
   const transport = {
@@ -145,7 +145,7 @@ function fixture() {
       assert.deepEqual(request.pin, pin);
       assert.equal(target.worker, role === "main" ? worker : undefined);
       assert.equal(target.peer_ip, probes[role === "main" ? "second" : "main"].own_ip);
-      if (action === "inspect") return { inventory: { target }, active: active[role] };
+      if (action === "inspect") return { inventory: { target }, active: active[role], missing: [] };
       if (action === "activate") {
         secrets.push(secret);
         active[role] = pin.version;
@@ -189,6 +189,75 @@ test("stage both pinned hosts before Second and Main, verify, acknowledge privat
   assert.deepEqual(await f.run(), result);
   assert.deepEqual(f.actions, ["probe/main", "probe/second", "inspect/main", "inspect/second", "verify/second", "verify/main", "pair/main"]);
   assert.equal(f.shown.length, 1);
+});
+
+test("missing zram package requires a separate approval bound to the selected machine", async () => {
+  const f = fixture();
+  const send = f.params.transport.send;
+  let installed = false;
+  f.params.transport.send = (host, request, secret) => {
+    if (request.action === "install-zram") {
+      assert.equal(request.approved, true);
+      assert.equal(request.role, "main");
+      assert.equal(host.alias, profiles.main.alias);
+      assert.deepEqual(request.target.worker, worker);
+      installed = true;
+      f.actions.push("install-zram/main");
+      return { status: "prerequisite-ready", role: "main", pin, target: request.target, package: "systemd-zram-generator" };
+    }
+    const result = send(host, request, secret);
+    return request.action === "inspect" && request.role === "main"
+      ? { ...result, missing: installed ? [] : ["systemd-zram-generator"] } : result;
+  };
+  f.params.approvePackage = async choice => {
+    assert.deepEqual(choice, { role: "main", alias: main.alias, host: f.probes.main.host,
+      package: "systemd-zram-generator" });
+    return false;
+  };
+  await assert.rejects(f.run());
+  assert.equal(installed, false);
+  assert.equal(f.params.journal.read(), null);
+  assert.deepEqual(f.actions, ["probe/main", "probe/second", "resolve/main", "inspect/main"]);
+
+  f.actions.length = 0;
+  f.params.approvePackage = async () => true;
+  const result = await f.run();
+  assert.equal(result.status, "service-verified");
+  assert.equal(installed, true);
+  assert.deepEqual(f.actions.slice(0, 7), ["probe/main", "probe/second", "resolve/main", "inspect/main",
+    "install-zram/main", "inspect/main", "inspect/second"]);
+});
+
+test("missing trusted prerequisites stop setup before release resolution or host changes", async () => {
+  const f = fixture();
+  f.probes.second.missing = ["agy", "bwrap"];
+  await assert.rejects(f.run());
+  assert.deepEqual(f.actions, ["probe/main", "probe/second"]);
+  assert.equal(f.params.journal.read(), null);
+  assert.match(f.progress.at(-1), /Second needs trusted prerequisites: agy, bwrap/);
+  f.probes.second.missing = ["unknown-package"];
+  f.actions.length = 0;
+  await assert.rejects(f.run());
+  assert.deepEqual(f.actions, ["probe/main", "probe/second"]);
+  f.probes.second.missing = [];
+  f.probes.main.missing = ["python-sqlite"];
+  f.actions.length = 0;
+  await assert.rejects(f.run());
+  assert.deepEqual(f.actions, ["probe/main", "probe/second"]);
+  assert.match(f.progress.at(-1), /Main needs trusted prerequisites: python-sqlite/);
+});
+
+test("setup refuses an inspect response without an explicit prerequisite result", async () => {
+  const f = fixture();
+  const send = f.params.transport.send;
+  f.params.transport.send = (host, request, secret) => {
+    const result = send(host, request, secret);
+    if (request.action === "inspect") delete result.missing;
+    return result;
+  };
+  await assert.rejects(f.run());
+  assert.deepEqual(f.actions, ["probe/main", "probe/second", "resolve/main", "inspect/main"]);
+  assert.equal(f.params.journal.read(), null);
 });
 
 test("refresh a completed pin only after both hosts confirm the same operator change and pass verification", async () => {

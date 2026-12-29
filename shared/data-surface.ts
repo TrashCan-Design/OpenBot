@@ -238,6 +238,7 @@ export interface DataExportRequest {
 
 export const DATA_ROUTES = {
   sheet: (botId: string) => `/api/bots/${encodeURIComponent(botId)}/data`,
+  laptopPreview: (botId: string) => `/api/bots/${encodeURIComponent(botId)}/data/laptop-preview`,
   page: (botId: string) => `/api/bots/${encodeURIComponent(botId)}/data/page`,
   run: (botId: string) => `/api/bots/${encodeURIComponent(botId)}/data/run`,
   cancel: (botId: string) => `/api/bots/${encodeURIComponent(botId)}/data/cancel`,

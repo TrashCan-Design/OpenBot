@@ -330,6 +330,31 @@ cat inputs/sub/a.txt >outputs/report.txt
 }
 
 #[tokio::test]
+async fn only_nonempty_requested_files_are_delivered_on_a_partial_result() {
+    let script = format!(
+        "echo done >outputs/report.txt; touch outputs/empty.txt; echo ignored >outputs/other.txt\n{SUCCESS}"
+    );
+    let f = Fixture::new(&script);
+    let mut job = task();
+    job["outputs"] = json!([
+        {"id":"report","path":"report.txt"},
+        {"id":"empty","path":"empty.txt"},
+        {"id":"missing","path":"missing.txt"}
+    ]);
+    let done = f.run(job).await;
+    assert_eq!(done["status"], "partial");
+    assert_eq!(done["code"], "missing_output");
+    let outputs = done["result"]["outputs"].as_array().unwrap();
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(outputs[0]["id"], "report");
+    let parts = f.record("job1").join("parts");
+    assert_eq!(fs::read_dir(&parts).unwrap().count(), 1);
+    assert_eq!(fs::read(parts.join("report")).unwrap(), b"done\n");
+    f.send(ack(&done), 200).await;
+    assert!(!parts.exists());
+}
+
+#[tokio::test]
 async fn stale_inputs_and_output_links_never_cross_the_boundary() {
     let f = Fixture::new(SUCCESS);
     let staged = f.upload(&with_input(), "abc", 202).await;

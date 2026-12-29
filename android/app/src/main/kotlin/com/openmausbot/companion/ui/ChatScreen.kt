@@ -718,7 +718,7 @@ private fun LoadedChat(
         if (panel == ChatActionId.DOCUMENT && access.canEditDocument) {
             ConversationDocumentDialog(access, chat, rawTranscript, insert) { panel = null }
         } else if (panel == ChatActionId.SIDE && bot != null && access.canAsk) {
-            SideQuestionDialog(access, bot.modelSelection.model, null, insert) { panel = null }
+            SideQuestionDialog(access, bot.modelSelection.model, null, insert, rawTranscript) { panel = null }
         }
     }
     // The computer is bot-only; a non-DM room exposes task navigation when the
@@ -1106,7 +1106,14 @@ private fun LoadedChat(
                     .padding(horizontal = 12.dp),
             )
 
-            Composer(
+            val room = (chat as? Chat.RoomChat)?.room
+            if (room != null) RoomDelegations(room, state.bots)
+            if (room?.threadClosed == true) {
+                TextButton(
+                    onClick = { showingTasks = true },
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                ) { Text(stringResource(R.string.mobile_room_closed_history)) }
+            } else Composer(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
                     .widthIn(max = CHAT_CONTENT_MAX_WIDTH),
@@ -1133,6 +1140,7 @@ private fun LoadedChat(
                 engineCanSteer = engineCanSteer,
                 questionAsker = composerQuestion?.asker,
                 queuedSends = queuedSends,
+                queueTarget = chat.target as? ChatTarget.Bot,
                 steering = steering,
                 onSteer = steerNow,
                 onCancelQueued = { queued ->
@@ -1826,6 +1834,7 @@ private fun Composer(
     /** The bot waiting on the one open question Send would answer. */
     questionAsker: String?,
     queuedSends: List<QueuedSend>,
+    queueTarget: ChatTarget.Bot?,
     steering: Boolean,
     onSteer: (() -> Unit)?,
     onCancelQueued: (QueuedSend) -> Unit,
@@ -1914,8 +1923,10 @@ private fun Composer(
         }
         // Everything the computer is holding, stacked straight above the chat
         // bar in the order it was sent.
-        queuedSends.forEach { queued ->
+        if (queuedSends.isNotEmpty()) QueuedRows(queueTarget, queuedSends, steering) { queued, up, down ->
             QueuedSendRow(
+                onMoveUp = up,
+                onMoveDown = down,
                 send = queued,
                 onSteer = onSteer,
                 steering = steering,

@@ -56,7 +56,7 @@ export interface LimitTakeoverDeps {
    * installation's one backup while Automatic recovery is on. `chosen` when not given. */
   signedOutChosen?(botId: string): ModelSelection[];
   engineName(instanceId: string): string;
-  tell(bot: Bot, text: string): void;
+  tell(bot: Bot, text: string, scope: TakeoverScope, threadId?: string): void;
   /** A conversation moved off a limited or signed-out AI: it goes back once that ends. */
   record(failover: LimitFailover): void;
   /** OMB_QUOTA_SWITCH: off, nothing carries on by itself. */
@@ -200,14 +200,14 @@ export function createLimitTakeover(deps: LimitTakeoverDeps) {
 
   /** Once for this stretch of `from`'s limit or sign-out: which AI carries on for `bot` meanwhile, or that it waits.
    * The words told, or null when this stretch was told already. */
-  const tell = (bot: Bot, from: ModelSelection, facts: { resetsAt?: number; scope?: TakeoverScope; backup?: ModelSelection }): string | null => {
+  const tell = (bot: Bot, from: ModelSelection, facts: { resetsAt?: number; scope?: TakeoverScope; backup?: ModelSelection; threadId?: string }): string | null => {
     const scope = facts.scope ?? "engine";
     const signOut = scope === "signed-out";
     if (!notices.first(bot.id, limitedKey(from, scope), signOut ? now() + SIGNED_OUT_STRETCH_MS : facts.resetsAt)) return null;
     const backup = facts.backup ? { backup: label(facts.backup, from) } : {};
     const text = signOut ? signedOutNoticeText({ engine: refusedName(from, scope), bot: bot.name, where: deps.where ?? "on this computer", ...backup })
       : limitNoticeText({ engine: refusedName(from, scope), bot: bot.name, ...(facts.resetsAt ? { resetsAt: facts.resetsAt } : {}), ...(scope === "credits" ? { credits: true } : {}), ...backup });
-    deps.tell(bot, text);
+    deps.tell(bot, text, scope, facts.threadId);
     return text;
   };
 
@@ -271,7 +271,7 @@ export function createLimitTakeover(deps: LimitTakeoverDeps) {
      * the notice whose Sign in fixes it. */
     carriedOn(bot: Bot, threadId: string, from: ModelSelection, to: ModelSelection, facts: { scope: TakeoverScope; resetsAt?: number }): CarriedOnRow[] {
       moved(bot.id, threadId, from, to, facts.resetsAt, facts.scope);
-      const told = tell(bot, from, { ...facts, backup: to });
+      const told = tell(bot, from, { ...facts, backup: to, threadId });
       const line = facts.scope === "signed-out" ? signedOutLine(refusedName(from, facts.scope), label(to, from))
         : failoverLine(refusedName(from, facts.scope), label(to, from), facts.resetsAt);
       return [{ name: `recovery: ${line}`, ok: true }, ...(told && facts.scope === "signed-out" ? [{ name: `notice: ${told}`, ok: true, setup: true }] : [])];

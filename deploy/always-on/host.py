@@ -34,21 +34,52 @@ def trustworthy(path):
     return True
 
 
-def dependencies(role):
+def program_inventory(role):
     programs = ["tailscale", "ss", "systemctl", "runuser", "useradd", "findmnt", "mkswap"]
     programs += ["node", "codex", "ssh", "docker"] if role == "main" else ["agy", "bwrap"]
     bins = {}
     for name in programs:
         exe = shutil.which(name, path=ENV["PATH"])
         if exe:
-            path = Path(exe).resolve(strict=True)
-            if trustworthy(path) and re.fullmatch(r"/usr/(?:local/)?[\w./@+-]+", str(path)):
+            source = Path(exe)
+            path = source.resolve(strict=True)
+            if not source.is_symlink() and path == source and trustworthy(path) and \
+                    re.fullmatch(r"/usr/(?:local/)?[\w./@+-]+", str(path)):
                 bins[name] = str(path)
+    return programs, bins
+
+
+def prerequisite_gaps(role):
+    programs, bins = program_inventory(role)
+    missing = sorted(set(programs) - bins.keys())
+    if role == "main" and "node" in bins:
+        try:
+            if not run(bins["node"], "--version").startswith("v24."):
+                missing.append("node24")
+        except Stop:
+            missing.append("node24")
+    if role == "main":
+        try:
+            import csv
+            next(csv.reader(["ready"]))
+        except Exception:
+            missing.append("python-csv")
+        try:
+            import sqlite3
+            with sqlite3.connect(":memory:") as connection:
+                connection.execute("SELECT 1").fetchone()
+        except Exception:
+            missing.append("python-sqlite")
+    if role == "second" and bins.get("bwrap") not in (None, "/usr/bin/bwrap"):
+        missing.append("bwrap-system")
+    return missing
+
+
+def dependencies(role):
+    programs, bins = program_inventory(role)
     check(len(bins) == len(programs), "Missing trusted executables " + ", ".join(sorted(set(programs) - bins.keys())))
     if role == "main":
-        import csv
-        import sqlite3
-        check(csv and sqlite3 and run(bins["node"], "--version").startswith("v24."), "Node 24 and Python CSV/SQLite required")
+        check(not prerequisite_gaps(role), "Node 24 and Python CSV/SQLite required")
     else:
         check(bins["bwrap"] == "/usr/bin/bwrap", "Use non-setuid Ubuntu bubblewrap")
     return bins
@@ -98,13 +129,14 @@ def serve_state(config, dns):
     return "reuse"
 
 
-def host_status(role):
+def host_status(role, probe_only=False):
     check(os.geteuid() == 0 and platform.system() == "Linux" and platform.machine() == "x86_64" and
           Path("/run/systemd/system").is_dir() and Path("/sys/fs/cgroup/cgroup.controllers").exists(),
           "Requires an x86-64 Linux systemd host with cgroup v2 and installer rights")
     system = platform.freedesktop_os_release()
     check(system["ID"] == "ubuntu" and system["VERSION_ID"] == "24.04", "Expected Ubuntu 24.04 LTS")
-    bins = dependencies(role)
+    bins = program_inventory(role)[1] if probe_only else dependencies(role)
+    check("tailscale" in bins, "Expected a trusted system Tailscale installation")
     check(Path("/sys/class/net/tailscale0").exists(), "Expected Tailscale kernel networking")
     return bins, json.loads(run(bins["tailscale"], "status", "--json"))
 
@@ -116,13 +148,13 @@ def machine():
 
 
 def probe(role):
-    _, status = host_status(role)
+    _, status = host_status(role, probe_only=True)
     own = status["Self"]
     ips = [item for item in own["TailscaleIPs"] if address(item)]
     check(status.get("BackendState") == "Running" and own.get("Online") is True and
           not status.get("Health") and len(ips) == 1, "Check Tailscale on this host")
     return {"host": machine(), "role": role, "self_id": own["ID"], "own_ip": ips[0],
-            "dns": own.get("DNSName", "").rstrip(".").lower()}
+            "dns": own.get("DNSName", "").rstrip(".").lower(), "missing": prerequisite_gaps(role)}
 
 
 def inventory(role, peer_ip, primary):

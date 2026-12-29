@@ -10,6 +10,9 @@ const roles = ["main", "second"];
 const stable = /^[A-Za-z0-9_-]{4,128}$/;
 const digest = /^[a-f0-9]{64}$/;
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+const prerequisites = new Set(["tailscale", "ss", "systemctl", "runuser", "useradd", "findmnt", "mkswap",
+  "node", "node24", "codex", "ssh", "docker", "python-csv", "python-sqlite",
+  "agy", "bwrap", "bwrap-system"]);
 let busy = false;
 
 function check(ok) {
@@ -49,7 +52,9 @@ function hash(value) {
 
 function validProbe(probe, role) {
   if (!probe || probe.role !== role || !digest.test(probe.host) || typeof probe.self_id !== "string" ||
-      !stable.test(probe.self_id) || !isIPv4(probe.own_ip)) return false;
+      !stable.test(probe.self_id) || !isIPv4(probe.own_ip) || !Array.isArray(probe.missing) ||
+      probe.missing.length > 16 || new Set(probe.missing).size !== probe.missing.length ||
+      probe.missing.some(name => !prerequisites.has(name))) return false;
   const [a, b] = probe.own_ip.split(".").map(Number);
   return a === 100 && b >= 64 && b < 128;
 }
@@ -65,7 +70,7 @@ function targetOf(role, probes, deviceId, worker) {
   };
 }
 
-export async function provisionPair({ profiles, transport, worker, journal, progress, showCode }) {
+export async function provisionPair({ profiles, transport, worker, journal, progress, showCode, approvePackage }) {
   const { main, second } = profiles;
   check(main.alias.toLowerCase() !== second.alias.toLowerCase() && main.hostname !== second.hostname);
   progress("Check the laptop and both saved host keys");
@@ -90,13 +95,33 @@ export async function provisionPair({ profiles, transport, worker, journal, prog
     check(validProbe(probes[role], role) && probes[role].self_id !== deviceId);
   }
   for (const field of ["host", "self_id", "own_ip"]) check(probes.main[field] !== probes.second[field]);
+  for (const role of roles) if (probes[role].missing.length) {
+    progress(`${role === "main" ? "Main" : "Second"} needs trusted prerequisites: ${probes[role].missing.join(", ")}`);
+    check(false);
+  }
   let pin = saved?.pin ?? await send("main", "resolve");
   check(validPin(pin));
   const targets = {};
   const changes = [];
   for (const role of roles) {
     targets[role] = targetOf(role, probes, deviceId, worker);
-    const { inventory, active, phase, change } = await send(role, "inspect", { pin, target: targets[role] });
+    let inspected = await send(role, "inspect", { pin, target: targets[role] });
+    check(isDeepStrictEqual(inspected?.inventory?.target, targets[role]));
+    check(isDeepStrictEqual(inspected.missing, []) ||
+      isDeepStrictEqual(inspected.missing, ["systemd-zram-generator"]));
+    if (inspected.missing.length) {
+      check(!saved && inspected.active === null &&
+        isDeepStrictEqual(inspected.missing, ["systemd-zram-generator"]) &&
+        await approvePackage?.({ role, alias: profiles[role].alias, host: targets[role].host,
+          package: "systemd-zram-generator" }));
+      const installed = await send(role, "install-zram", { pin, target: targets[role], approved: true });
+      check(installed.status === "prerequisite-ready" && installed.role === role &&
+        installed.package === "systemd-zram-generator" && isDeepStrictEqual(installed.pin, pin) &&
+        isDeepStrictEqual(installed.target, targets[role]));
+      inspected = await send(role, "inspect", { pin, target: targets[role] });
+      check(isDeepStrictEqual(inspected.missing, []));
+    }
+    const { inventory, active, phase, change } = inspected;
     check(isDeepStrictEqual(inventory.target, targets[role]));
     if (saved?.complete && active !== pin.version) {
       check(phase === "ready" && change?.health === "verified" && ["upgrade", "rollback"].includes(change.action) &&
@@ -193,6 +218,14 @@ export async function openSetupBot({ app, dialog, storage, window }) {
     const worker = createPublicKey(workerIdentity(dir, storage)).export({ type: "spki", format: "der" }).toString("base64url");
     const result = await provisionPair({
       profiles, transport, worker, journal: setupJournal(dir, storage),
+      async approvePackage({ role, alias, host, package: name }) {
+        const { response } = await ask({
+          type: "question", message: `Install ${name} on ${role === "main" ? "Main" : "Second"}?`,
+          detail: `${alias}\nMachine identity: ${host}\n\nThe installer will simulate a pinned ${name} install and refuse plans that change other packages. Review this host's configured package sources before approving.`,
+          buttons: ["Install this package", "Stop setup"], defaultId: 1, cancelId: 1,
+        });
+        return response === 0;
+      },
       progress(label) {
         step = label;
         if (!window.isDestroyed()) window.setProgressBar(2);

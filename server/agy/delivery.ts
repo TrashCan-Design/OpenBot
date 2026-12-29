@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { open } from "node:fs/promises";
 import { basename } from "node:path";
+import { holdsCredential } from "../../shared/redact.ts";
 import { stripLeakedSystemHarnessMessages } from "../../shared/system-message-guard.ts";
-import { ATTACHMENTS_DIR, extensionForFileMime, extensionForMime, IMAGE_MAX_BYTES, saveFile, saveImageUpload } from "../attachments.ts";
+import { ATTACHMENTS_DIR, extensionForFileMime, extensionForMime, FILE_MAX_BYTES, IMAGE_MAX_BYTES, saveFile, saveImageUpload } from "../attachments.ts";
 import { withStoredAttachment } from "../attachment-containment.ts";
 import { commandReceipt } from "../commands.ts";
 import { mimeFor } from "../message-file.ts";
@@ -77,17 +78,49 @@ export function supportedOutput(path: string) {
   return !!(extensionForMime(mime) || extensionForFileMime(mime));
 }
 
-async function verifyAttachment(attachment: Attachment, output: Output, guard: () => void) {
-  check(await withStoredAttachment(ATTACHMENTS_DIR, attachment.path, output.size, async (handle, size) => {
-    if (size !== output.size || !size) return false;
-    const hash = createHash("sha256");
-    for await (const chunk of handle.createReadStream({ start: 0, end: size - 1, autoClose: false })) {
-      guard();
-      hash.update(chunk);
+export const rejectedAttachments = "rejected";
+
+async function validArtifact(output: Output, guard: () => void) {
+  if (!output.size || output.size > 1024 * 1024) return false;
+  const bytes = Buffer.alloc(output.size);
+  let offset = 0;
+  for await (const chunk of output.open()) {
+    guard();
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  check(offset === output.size && createHash("sha256").update(bytes).digest("hex") === output.sha256);
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    if (!text.trim() || /\p{Cc}/u.test(text.replace(/[\t\r\n]/g, "")) ||
+        holdsCredential(text) || redactSecretsInText(text) !== text ||
+        stripLeakedSystemHarnessMessages(text) !== text.trim() || /<attached-(?:image|file)\b|<!--omb-citation-/i.test(text)) return false;
+    if (/\.json$/i.test(output.path)) {
+      const normalized = JSON.stringify(JSON.parse(text));
+      if (holdsCredential(normalized) || redactSecretsInText(normalized) !== normalized) return false;
     }
-    if (process.platform === "linux") await handle.sync();
-    return hash.digest("hex") === output.sha256;
-  }));
+    if (/\.csv$/i.test(output.path) && (text.startsWith("\uFEFF") || /(?:^|[,;\t\r\n])[ "]*[=+@-]/.test(text))) return false;
+    return true;
+  } catch { return false; }
+}
+
+async function attachmentDigest(attachments: Attachment[], guard: () => void) {
+  const hashes = [];
+  for (const attachment of attachments) {
+    const proof = await withStoredAttachment(ATTACHMENTS_DIR, attachment.path, FILE_MAX_BYTES, async (handle, size) => {
+      check(size > 0);
+      const hash = createHash("sha256");
+      for await (const chunk of handle.createReadStream({ start: 0, end: size - 1, autoClose: false })) {
+        guard();
+        hash.update(chunk);
+      }
+      if (process.platform === "linux") await handle.sync();
+      return [size, hash.digest("hex")];
+    });
+    check(proof);
+    hashes.push(proof);
+  }
+  return digest(hashes);
 }
 
 function replyKey({ threadId, requestId }: AgyScope, ref: Pick<AgyRef, "id" | "digest">) {
@@ -100,10 +133,16 @@ function matchesReply(store: ChatStore, scope: AgyScope, saved: Message) {
     saved.text === message.text && digest(saved.attachments ?? []) === digest(message.attachments ?? []);
 }
 
-export function committedReply(store: ChatStore, scope: AgyScope, ref: Pick<AgyRef, "id" | "digest">, id: string) {
+export async function committedReply(store: ChatStore, scope: AgyScope, ref: Pick<AgyRef, "id" | "digest">, id: string,
+  proof: string | undefined, guard: () => void) {
   const { kind, key } = replyKey(scope, ref);
   const saved = commandReceipt<Message>(kind, key)?.result;
-  return saved?.id === id && matchesReply(store, scope, saved);
+  if (saved?.id !== id || !matchesReply(store, scope, saved)) return false;
+  if (saved.attachments?.length) {
+    if (!proof || proof !== await attachmentDigest(saved.attachments, guard)) return false;
+  } else if (proof && proof !== rejectedAttachments && proof !== digest([])) return false;
+  guard();
+  return matchesReply(store, scope, saved);
 }
 
 export async function importReply(store: ChatStore, scope: AgyScope, result: AgyDelivery, guard: () => void, absent: boolean, previous?: string) {
@@ -112,12 +151,24 @@ export async function importReply(store: ChatStore, scope: AgyScope, result: Agy
   const receipt = commandReceipt<Message>(kind, key);
   if (previous) check(receipt?.result?.id === previous);
   if (receipt) check(receipt.result && matchesReply(store, scope, receipt.result));
+  let rejected = false;
+  if (scope.artifactDigest) {
+    for (const output of result.outputs) {
+      guard();
+      if (!await validArtifact(output, guard)) {
+        rejected = true;
+        break;
+      }
+    }
+  }
+  const outputs = rejected ? [] : result.outputs;
   const attachments: Attachment[] = [];
-  for (const output of result.outputs) {
+  for (const output of outputs) {
     guard();
     attachments.push(await saveOutput(result, output, guard));
   }
-  for (const [i, output] of result.outputs.entries()) await verifyAttachment(attachments[i]!, output, guard);
+  const proof = await attachmentDigest(attachments, guard);
+  check(proof === digest(outputs.map(output => [output.size, output.sha256])));
   if (attachments.length && process.platform === "linux") {
     const dir = await open(ATTACHMENTS_DIR, "r");
     try { await dir.sync(); } finally { await dir.close(); }
@@ -133,12 +184,12 @@ export async function importReply(store: ChatStore, scope: AgyScope, result: Agy
     const answer = redactSecretsInText(stripLeakedSystemHarnessMessages(result.text))
       .replace(/<(?=attached-(?:image|file)\b|!--omb-citation-)/gi, "&lt;");
     const text = absent ? serverLine(language, "server.agy.effectMissing") + "\n\n" + answer
-      : result.partial ? serverLine(language, "server.agy.partial") + "\n\n" + answer : answer;
+      : result.partial || rejected ? serverLine(language, "server.agy.partial") + "\n\n" + answer : answer;
     check(text.trim() || attachments.length);
     id = store.appendMessage(threadId, {
       role: "bot", kind: "text", replyToId: requestId, text, ...(from ? { from } : {}),
       ...(scope.handoff ? { turnId: "agy-" + result.ref.id, turnTerminal: true, turnCompletedAt: Date.now(),
-        turnSucceeded: !absent && !result.partial,
+        turnSucceeded: !absent && !result.partial && !rejected,
         ...(scope.handoff.assignmentId === scope.handoff.rootId ? { requestMessageId: requestId } : {}) } : {}),
       ...(attachments.length ? { attachments } : {}),
     }, { kind, key }).id;
@@ -146,5 +197,5 @@ export async function importReply(store: ChatStore, scope: AgyScope, result: Agy
   const stored = store.activePath(threadId).find(msg => msg.id === id);
   check(stored?.role === "bot" && stored.replyToId === requestId);
   check(digest(stored.attachments ?? []) === digest(attachments));
-  return id;
+  return { id, attachmentDigest: rejected ? rejectedAttachments : proof };
 }

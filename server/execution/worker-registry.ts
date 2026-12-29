@@ -1,5 +1,7 @@
 import { createPublicKey, randomUUID, verify, type KeyObject } from "node:crypto";
 import { z } from "zod";
+import { dataPreviewChoice, type DataPreviewChoice } from "../../shared/data-preview.ts";
+import { workerData } from "./worker-data.ts";
 import type { LaptopDesktop } from "./laptop-desktop.ts";
 import { desktopStep, desktopTarget, workerModel, workerResult, type WorkerModel, type WorkerResult } from "../../shared/execution-worker.ts";
 import type { ExecutionAdmission } from "./admission.ts";
@@ -13,6 +15,8 @@ const ref = { id: uuid, attempt: uuid };
 const command = z.discriminatedUnion("op", [
   z.object({ ...identity, op: z.literal("probe"), challenge: uuid }).strict(),
   z.object({ ...identity, op: z.literal("poll"), models: z.array(workerModel).max(32),
+    previews: z.array(dataPreviewChoice).max(32).optional(),
+    imageModels: z.array(workerModel).max(32).optional(),
     desktops: z.array(desktopTarget).max(32).optional(),
     state: z.enum(["locked", "busy", "unavailable", "ready"]).optional(),
     running: z.array(z.object(ref).strict()).max(8) }).strict(),
@@ -42,7 +46,8 @@ export class WorkerRegistry {
   private readonly presence: PrimaryPresence;
   private readonly seen = new Map<string, number>();
   private readonly active = new Map<string, Claim>();
-  private offer?: { session: string; id: string; attempt: string; expires: number; revision: number; models: WorkerModel[]; desktops?: string[] };
+  private offer?: { session: string; id: string; attempt: string; expires: number; revision: number; models: WorkerModel[]; imageModels?: WorkerModel[]; desktops?: string[]; previews: DataPreviewChoice[] };
+  private previewCatalog?: { at: number; choices: DataPreviewChoice[] };
   private closed = false;
   constructor(key: string, deviceId: string, admission: ExecutionAdmission, presence: PrimaryPresence) {
     this.key = createPublicKey({ key: Buffer.from(key, "base64url"), format: "der", type: "spki" });
@@ -51,6 +56,15 @@ export class WorkerRegistry {
     this.admission = admission;
     this.presence = presence;
     this.admission.laptopStatus("disconnected");
+  }
+
+  preview(owner: (auth: RequestAuth) => boolean) {
+    return workerData(this.admission, owner, () => {
+      const now = Date.now();
+      const catalog = this.previewCatalog;
+      return !this.closed && catalog && catalog.at <= now && now - catalog.at < 15_000 &&
+        this.presence.reachable(now) ? catalog.choices : [];
+    });
   }
 
   tick(now = Date.now()) {
@@ -126,12 +140,14 @@ export class WorkerRegistry {
       }
       this.offer = undefined;
       const state = this.active.size >= 8 ? "busy" : cmd.state ?? (cmd.models.length ? "ready" : "unavailable");
+      this.previewCatalog = cmd.previews?.length ? { at: now, choices: cmd.previews } : undefined;
       this.admission.laptopStatus(state);
       if (state !== "ready" || !this.presence.reachable(now)) return { keep };
-      const offered = this.admission.offerLaptop(cmd.models, cmd.desktops);
+      const previews = cmd.previews ?? [];
+      const offered = this.admission.offerLaptop(cmd.models, cmd.desktops, cmd.imageModels, previews);
       if (!offered) return { keep };
       const attempt = randomUUID();
-      this.offer = { session, id: offered.id, attempt, expires: now + 10_000, revision: this.admission.status().revision, models: cmd.models, desktops: cmd.desktops };
+      this.offer = { session, previews, id: offered.id, attempt, expires: now + 10_000, revision: this.admission.status().revision, models: cmd.models, imageModels: cmd.imageModels, desktops: cmd.desktops };
       return { keep, offer: { ...offered, attempt } };
     }
     const offer = this.offer;
@@ -151,7 +167,7 @@ export class WorkerRegistry {
         claim.stopping = true;
         claim.desktop?.cancel();
       },
-    }, offer.desktops);
+    }, offer.desktops, offer.imageModels, offer.previews);
     if (!accepted) return;
     claim.deadline = accepted.deadline;
     this.active.set(cmd.id, claim);

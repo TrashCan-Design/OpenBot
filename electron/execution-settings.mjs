@@ -28,11 +28,12 @@ export function createLaptopControls({ app, storage, dialog, install, available,
   async function choose(target) {
     const proc = server();
     const catalog = proc && await localRequest(proc, { action: "catalog", id: randomUUID() }, AbortSignal.timeout(5000));
-    const available = catalog?.models;
-    if (!available?.length) return message("No compatible models are ready", "Sign in to a supported model on this laptop and try again from File → Run tasks on this laptop.");
+    const readyModels = Array.isArray(catalog?.models) ? catalog.models : [];
+    const readyPreviews = Array.isArray(catalog?.previews) ? catalog.previews : [];
+    if (!readyModels.length && !readyPreviews.length) return message("No compatible access is ready", "Sign in to a supported model or add local Data on this laptop, then try again from File → Run tasks on this laptop.");
     const models = [];
-    for (let index = 0; index < available.length; index += 6) {
-      const page = available.slice(index, index + 6);
+    for (let index = 0; index < readyModels.length; index += 6) {
+      const page = readyModels.slice(index, index + 6);
       const { response } = await prompt.showMessageBox({
         type: "question", message: "Allow these models on this laptop?",
         detail: [target.origin, "", ...page.map(m => m.instanceId + " (" + m.driverKind + ") — " + m.model), "",
@@ -42,14 +43,48 @@ export function createLaptopControls({ app, storage, dialog, install, available,
       if (response === 2 || closed) return;
       if (response === 0) models.push(...page);
     }
-    if (!models.length) return;
-    const { response } = await prompt.showMessageBox({
-      type: "question", message: "How many requests can run at once?",
-      detail: target.origin + "\n" + models.map(m => m.instanceId + " — " + m.model).join("\n"),
-      buttons: ["One", "Two", "Four", "Eight", "Cancel"], defaultId: 1, cancelId: 4,
-    });
-    const concurrency = [1, 2, 4, 8][response];
-    if (closed || !concurrency) return;
+    let concurrency;
+    if (models.length) {
+      const { response } = await prompt.showMessageBox({
+        type: "question", message: "How many requests can run at once?",
+        detail: target.origin + "\n" + models.map(m => m.instanceId + " — " + m.model).join("\n"),
+        buttons: ["One", "Two", "Four", "Eight", "Cancel"], defaultId: 1, cancelId: 4,
+      });
+      concurrency = [1, 2, 4, 8][response];
+      if (closed || !concurrency) return;
+    }
+    const imageModels = [];
+    for (const model of models.filter(m => catalog.imageModels?.some(candidate => sameModel(m, candidate)))) {
+      const answer = await prompt.showMessageBox({
+        type: "question", message: "Allow image attachments for this model?",
+        detail: [target.origin, model.instanceId + " — " + model.model, "",
+          "This server can send images from conversations to this model using your laptop account. No local files are shared."].join("\n"),
+        buttons: ["Allow images", "Keep text only", "Cancel"], defaultId: 1, cancelId: 2,
+      });
+      if (answer.response === 2 || closed) return;
+      if (answer.response === 0) imageModels.push(model);
+    }
+    const previews = [];
+    for (const preview of readyPreviews) {
+      const answer = await prompt.showMessageBox({
+        type: "question", message: "Allow a local Data preview for this bot?",
+        detail: [target.origin, preview.label, "",
+          "This server can request bounded, read-only results from this bot's local Data on your laptop."].join("\n"),
+        buttons: ["Allow preview", "Skip preview", "Cancel"], defaultId: 1, cancelId: 2,
+      });
+      if (answer.response === 2 || closed) return;
+      if (answer.response === 0) previews.push(preview.target);
+    }
+    if (!models.length && !previews.length) return;
+    if (!concurrency) {
+      const { response } = await prompt.showMessageBox({
+        type: "question", message: "How many Data previews can run at once?",
+        detail: target.origin,
+        buttons: ["One", "Two", "Four", "Eight", "Cancel"], defaultId: 0, cancelId: 4,
+      });
+      concurrency = [1, 2, 4, 8][response];
+      if (closed || !concurrency) return;
+    }
     const desktops = [];
     const desktopModels = models.filter(model => catalog.desktopModels?.some(candidate => sameModel(model, candidate)));
     for (const desktop of desktopModels.length ? catalog.desktops ?? [] : []) {
@@ -57,13 +92,14 @@ export function createLaptopControls({ app, storage, dialog, install, available,
         type: "question", message: "Allow this bot to use the shared VPS from this laptop?",
         detail: [target.origin, desktop.label, ...desktopModels.map(model => model.instanceId + " — " + model.model), "",
           "Approved models can see the shared desktop and act on it using this laptop’s saved SSH connection. Your bot’s tool limits and approval settings still apply. This does not share this laptop’s screen or terminal."].join("\n"),
-        buttons: ["Allow this bot", "Keep text only", "Cancel"], defaultId: 1, cancelId: 2,
+        buttons: ["Allow this bot", "Skip this desktop", "Cancel"], defaultId: 1, cancelId: 2,
       });
       if (answer.response === 2 || closed) return;
       if (answer.response === 0) desktops.push(desktop.target);
     }
     if (proc !== server() || !sameTarget(target, load()) || worker?.busy()) throw new Error("Laptop changed");
-    settings.save({ ...target, models, enabled: true, concurrency, desktops: desktops.length ? desktops : undefined });
+    settings.save({ ...target, models, enabled: true, concurrency, imageModels: imageModels.length ? imageModels : undefined,
+      previews: previews.length ? previews : undefined, desktops: desktops.length ? desktops : undefined });
     restart();
     if (!worker) throw new Error("Worker unavailable");
     await message("Laptop permissions saved", "Tasks can start when this server is your home, you are signed in and the laptop is idle. You can turn this off from the File menu.");
@@ -74,12 +110,12 @@ export function createLaptopControls({ app, storage, dialog, install, available,
     if (saved.enabled) {
       const { response } = await dialog.showMessageBox({
         type: "question", message: "Run tasks on this laptop",
-        detail: [saved.origin, ...saved.models.map(m => m.instanceId + " — " + m.model), "Shared VPS permissions: " + (saved.desktops?.length ?? 0), "", "Turning this off stops the laptop worker. New tasks wait while the laptop is online."].join("\n"),
+        detail: [saved.origin, ...saved.models.map(m => m.instanceId + " — " + m.model), "Image permissions: " + (saved.imageModels?.length ?? 0), "Local Data previews: " + (saved.previews?.length ?? 0), "Shared VPS permissions: " + (saved.desktops?.length ?? 0), "", "Turning this off stops the laptop worker. New tasks wait while the laptop is online."].join("\n"),
         buttons: ["Change permissions", "Turn off", "Cancel"], cancelId: 2, defaultId: 2,
       });
       if (closed || response === 2) return;
       if (response === 1) {
-        settings.save({ ...saved, enabled: false, models: [], desktops: undefined });
+        settings.save({ ...saved, enabled: false, models: [], imageModels: undefined, previews: undefined, desktops: undefined });
         restart();
         return;
       }

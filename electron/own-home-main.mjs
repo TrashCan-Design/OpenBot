@@ -125,7 +125,7 @@ export function installOwnHome({ localRequest, fetch: fetchImpl, environments, h
   version, onChange = () => {}, now = Date.now, log = () => {} }) {
   const journal = jsonStore(journalStore), choice = jsonStore(choiceStore);
   const chosen = () => parseChoice(choice.read());
-  const placeOf = (picked = chosen()) => (picked ? environments().find((entry) => handSaved(entry) && entry.origin === picked.origin) ?? null : null);
+  const placeOf = (picked = chosen()) => (picked ? environments().find((entry) => handSaved(entry) && entry.id === picked.id && entry.origin === picked.origin) ?? null : null);
   const owners = new Map();
 
   async function assertLaptop({ origin, environmentId }) {
@@ -224,7 +224,20 @@ export function installOwnHome({ localRequest, fetch: fetchImpl, environments, h
       frozen: async () => (await local.json("/api/move/freeze"))?.frozen === true,
     },
     session: open,
-    ...(lend ? { lend: (projects) => lend(projects, placeOf()) } : {}),
+    ...(lend ? { lend: async (projects) => {
+      const picked = chosen();
+      const place = placeOf(picked);
+      if (!place) throw tagged("Restore the selected server before lending this computer.", "server_missing");
+      const session = await open();
+      try {
+        const still = chosen(), selected = placeOf(picked);
+        if (!still || still.id !== picked.id || still.origin !== picked.origin ||
+            still.environmentId !== picked.environmentId || !selected) {
+          throw tagged("Check the selected server before lending this computer.", "server_changed");
+        }
+        return await lend(projects, selected);
+      } finally { await session.close(); }
+    } } : {}),
     ...(phone ? { phone } : {}),
     openHome: () => { const place = placeOf(); if (place) openHome?.(place); },
     ...(lastInput ? { lastInput } : {}),
@@ -260,9 +273,10 @@ export function installOwnHome({ localRequest, fetch: fetchImpl, environments, h
   async function kick() {
     if (retry) { clearTimeout(retry); retry = null; }
     await home.kick();
-    const picked = chosen();
-    if (!picked || moving()) return;
-    if (!placeOf(picked)) { choice.write(null); onChange(); return; }
+    const picked = chosen(), state = parseJournal(journal.read());
+    if (!picked) return;
+    if (!moving() && !placeOf(picked)) { choice.write(null); onChange(); return; }
+    if (moving() && (state?.phase !== "done" || state.lent === true && state.phoneStopped === true)) return;
     retry = setTimeout(() => { retry = null; void kick().catch((error) => log(`own home: ${error?.message ?? error}`)); }, START_RETRY_MS);
     retry.unref?.();
   }

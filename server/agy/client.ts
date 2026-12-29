@@ -109,7 +109,7 @@ export class AgyClient {
 
   /** Recover only the original receipt and its verified outputs, including after AGY is turned off. */
   async recover(ref: AgyRef, hooks: Pick<AgyHooks, "allowed" | "canDeliver" | "deliver"> & {
-    delivered?(receipt: Receipt): boolean;
+    delivered?(receipt: Receipt): boolean | Promise<boolean>;
   }, revision = 1, watch?: { signal: AbortSignal; deadline: number; observe(r: Receipt): void }): Promise<AgyOutcome> {
     try {
       const r = await this.query(ref, revision);
@@ -117,7 +117,7 @@ export class AgyClient {
         return await this.watch(ref, r, hooks, watch.deadline, watch.observe, watch.signal);
       }
       if (!r.result && r.result_digest && (r.status === "completed" || r.status === "partial") && hooks.delivered) {
-        if (!hooks.delivered(r)) return uncertain;
+        if (!await hooks.delivered(r)) return uncertain;
         return r.acknowledged ? summary(r) : { ...summary(r), contentExpired: true };
       }
       return await this.deliver(ref, r, hooks);

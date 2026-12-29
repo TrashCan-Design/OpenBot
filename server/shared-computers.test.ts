@@ -3,13 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LentComputers, provenRequestPerson, SharedComputers, sharedComputerOperation, sharedComputerScopeRefusal } from "./shared-computers.ts";
+import { LentComputers, provenRequestPerson, SharedComputers, sharedComputerNeverLeased, sharedComputerOperation, sharedComputerScopeRefusal } from "./shared-computers.ts";
 import { hostScreenBusyText, SharedComputerControl } from "./shared-computer-control.ts";
 import { TurnResources } from "./turn-resources.ts";
 
 const secret = "a".repeat(64);
 const other = "b".repeat(64);
-const registration = (scopes: Partial<{ folders: { id: string; name: string; write: boolean }[]; terminal: boolean; computer: boolean; fileEdits: true }> = {}) =>
+const registration = (scopes: Partial<{ folders: { id: string; name: string; write: boolean }[]; terminal: boolean; computer: boolean; fileEdits: true; atomicFileReplace: true }> = {}) =>
   ({ id: randomUUID(), name: "Desktop", environmentId: randomUUID(), folders: [], terminal: false, computer: false, ...scopes });
 const alice = { session: "owner", person: "p_alice" };
 const bob = { session: "intruder", person: "p_bob" };
@@ -21,6 +21,169 @@ const nothingQueued = async (broker: SharedComputers, id: string) => {
   return poll;
 };
 describe("shared computer authority and lifecycle", () => {
+  it("online-only requests never stage a write in offline copies", async () => {
+    let live = true;
+    const answer = vi.fn(() => null);
+    const broker = new SharedComputers(() => live, undefined, undefined, { away: () => ({}), answer });
+    const computer = registration({ folders: [{ id: randomUUID(), name: "Notes", write: true }] });
+    broker.register(computer, alice, secret);
+    live = false;
+    await expect(broker.requestOnline({ computer_id: computer.id, folder_id: computer.folders[0]!.id,
+      action: "write_file", path: "note.md", content: "reviewed" }, alice.person, () => true)).rejects.toThrow(/offline/);
+    expect(answer).not.toHaveBeenCalled();
+    broker.close();
+  });
+  it("online-only requests refuse a changed desktop grant before the job is leased", async () => {
+    const broker = new SharedComputers(() => true);
+    const computer = registration({ folders: [{ id: randomUUID(), name: "Notes", write: true }] });
+    broker.register(computer, alice, secret);
+    const pending = broker.requestOnline({ computer_id: computer.id, folder_id: computer.folders[0]!.id,
+      action: "write_file", path: "note.md", content: "reviewed" }, alice.person, () => true);
+    const rejected = expect(pending).rejects.toThrow(/requesting turn ended/);
+    broker.register({ ...computer, name: "Changed" }, alice, secret);
+    const gone = new AbortController();
+    const poll = broker.poll(computer.id, alice.session, secret, gone.signal);
+    await rejected;
+    gone.abort();
+    await poll;
+    broker.close();
+  });
+  it("binds atomic replacement to the dispatch and lease without sending the flag to the desktop", async () => {
+    const broker = new SharedComputers(() => true);
+    const folder = { id: randomUUID(), name: "Notes", write: true };
+    const old = registration({ folders: [folder] });
+    broker.register(old, alice, secret);
+    const operation = { computer_id: old.id, folder_id: folder.id, action: "write_file" as const,
+      path: "note.md", content: "reviewed", expected_sha256: "a".repeat(64), atomic_required: true as const };
+    await expect(broker.requestOnline(operation, alice.person, () => true)).rejects.toThrow(/atomically/);
+    broker.register({ ...old, atomicFileReplace: true }, alice, secret);
+    const pending = broker.requestOnline(operation, alice.person, () => true);
+    const polled = await broker.poll(old.id, alice.session, secret);
+    expect(polled?.operation).not.toHaveProperty("atomic_required");
+    expect(broker.liveJob(old.id, alice.session, secret, polled!.id)).toBe(true);
+    broker.complete(old.id, alice.session, secret, polled!.id, { content: [{ type: "text", text: "ok" }] });
+    await expect(pending).resolves.toBeDefined();
+    broker.close();
+  });
+  it("cancels an atomic write when the desktop reconnects without that capability", async () => {
+    const broker = new SharedComputers(() => true);
+    const computer = registration({ folders: [{ id: randomUUID(), name: "Notes", write: true }], atomicFileReplace: true });
+    broker.register(computer, alice, secret);
+    const pending = broker.requestOnline({ computer_id: computer.id, folder_id: computer.folders[0]!.id,
+      action: "write_file", path: "note.md", content: "reviewed", expected_sha256: "a".repeat(64),
+      atomic_required: true }, alice.person, () => true);
+    const rejected = expect(pending).rejects.toThrow(/requesting turn ended/);
+    broker.register({ ...computer, atomicFileReplace: undefined }, alice, secret);
+    const gone = new AbortController();
+    const poll = broker.poll(computer.id, alice.session, secret, gone.signal);
+    await rejected;
+    gone.abort();
+    await poll;
+    broker.close();
+  });
+  it("blocks bot file mutations held for owner review before queue and at lease", async () => {
+    const folder = { id: randomUUID(), name: "Notes", write: true, fileText: true as const };
+    const computer = registration({ folders: [folder], fileEdits: true });
+    let held = true;
+    const checked = vi.fn(() => held);
+    const broker = new SharedComputers(() => true, undefined, undefined, undefined, checked);
+    broker.register(computer, alice, secret);
+    const target = { computer_id: computer.id, folder_id: folder.id, path: "note.md" };
+    for (const action of ["write_file", "edit_file", "append_file", "delete_file"] as const) {
+      await expect(broker.request({ ...target, action }, alice.person, () => true))
+        .rejects.toThrow(/needs review/);
+    }
+    expect(checked).toHaveBeenCalledWith({ computerId: computer.id, folderId: folder.id, path: "note.md" });
+    held = false;
+    const reading = broker.request({ ...target, action: "read_file" }, alice.person, () => true);
+    const readJob = await broker.poll(computer.id, alice.session, secret);
+    expect(broker.liveJob(computer.id, alice.session, secret, readJob!.id)).toBe(true);
+    broker.complete(computer.id, alice.session, secret, readJob!.id, "read");
+    await expect(reading).resolves.toBe("read");
+    const pending = broker.request({ ...target, action: "write_file", content: "new" }, alice.person, () => true);
+    const sent = await broker.poll(computer.id, alice.session, secret);
+    held = true;
+    expect(broker.liveJob(computer.id, alice.session, secret, sent!.id)).toBe(false);
+    broker.complete(computer.id, alice.session, secret, sent!.id, { isError: true });
+    await expect(pending).rejects.toThrow(/needs review/);
+    held = false;
+    const reviewed = broker.requestOnline({ ...target, action: "write_file", content: "reviewed" }, alice.person, () => true);
+    const reviewedJob = await broker.poll(computer.id, alice.session, secret);
+    expect(broker.liveJob(computer.id, alice.session, secret, reviewedJob!.id)).toBe(true);
+    broker.complete(computer.id, alice.session, secret, reviewedJob!.id, "reviewed");
+    await expect(reviewed).resolves.toBe("reviewed");
+    broker.close();
+  });
+  it("holds bot commands and screen calls on a computer with an uncertain file action", async () => {
+    const folder = { id: randomUUID(), name: "Notes", write: true };
+    const computer = registration({ folders: [folder], terminal: true, computer: true });
+    let held = true;
+    const heldComputer = vi.fn(() => held);
+    const broker = new SharedComputers(() => true, undefined, undefined, undefined, undefined, heldComputer);
+    broker.register(computer, alice, secret);
+    const command = { computer_id: computer.id, action: "run_command" as const, command: "type note.md" };
+    const screen = { computer_id: computer.id, action: "computer_call" as const, tool_name: "click", arguments: { x: 1 } };
+    await expect(broker.request(command, alice.person, () => true)).rejects.toThrow(/needs review/);
+    await expect(broker.request(screen, alice.person, () => true)).rejects.toThrow(/needs review/);
+    expect(heldComputer).toHaveBeenCalledWith(computer.id);
+    const listing = broker.request({ computer_id: computer.id, action: "computer_tools" }, alice.person, () => true);
+    const tools = await broker.poll(computer.id, alice.session, secret);
+    expect(broker.liveJob(computer.id, alice.session, secret, tools!.id)).toBe(true);
+    broker.complete(computer.id, alice.session, secret, tools!.id, "tools");
+    await expect(listing).resolves.toBe("tools");
+    for (const operation of [command, screen]) {
+      held = false;
+      const pending = broker.request(operation, alice.person, () => true);
+      const sent = await broker.poll(computer.id, alice.session, secret);
+      held = true;
+      expect(broker.liveJob(computer.id, alice.session, secret, sent!.id)).toBe(false);
+      broker.complete(computer.id, alice.session, secret, sent!.id, { isError: true });
+      await expect(pending).rejects.toThrow(/needs review/);
+    }
+    held = true;
+    const reviewed = broker.requestOnline({ computer_id: computer.id, folder_id: folder.id,
+      action: "write_file", path: "note.md", content: "reviewed" }, alice.person, () => true);
+    const reviewedJob = await broker.poll(computer.id, alice.session, secret);
+    expect(broker.liveJob(computer.id, alice.session, secret, reviewedJob!.id)).toBe(true);
+    broker.complete(computer.id, alice.session, secret, reviewedJob!.id, "reviewed");
+    await expect(reviewed).resolves.toBe("reviewed");
+    broker.close();
+  });
+  it("marks only an online-only action never leased as safe to retract", async () => {
+    const folder = { id: randomUUID(), name: "Notes", write: true };
+    const computer = registration({ folders: [folder] });
+    let live = false;
+    const broker = new SharedComputers(() => live);
+    broker.register(computer, alice, secret);
+    const operation = { computer_id: computer.id, folder_id: folder.id, action: "write_file" as const,
+      path: "note.md", content: "new" };
+    const offline = await broker.requestOnline(operation, alice.person, () => true).catch(error => error);
+    expect(sharedComputerNeverLeased(offline)).toBe(true);
+    live = true;
+    const pending = broker.requestOnline(operation, alice.person, () => true);
+    const sent = await broker.poll(computer.id, alice.session, secret);
+    expect(sent?.operation).toEqual(operation);
+    broker.disconnect(computer.id, alice.session, secret);
+    const dropped = await pending.catch(error => error);
+    expect(sharedComputerNeverLeased(dropped)).toBe(true);
+    broker.register(computer, alice, secret);
+    const refused = broker.requestOnline(operation, alice.person, () => true);
+    const refusedJob = await broker.poll(computer.id, alice.session, secret);
+    broker.complete(computer.id, alice.session, secret, refusedJob!.id, { isError: true });
+    expect(sharedComputerNeverLeased(await refused.catch(error => error))).toBe(true);
+    const accepted = broker.requestOnline(operation, alice.person, () => true);
+    const leased = await broker.poll(computer.id, alice.session, secret);
+    expect(broker.liveJob(computer.id, alice.session, secret, leased!.id)).toBe(true);
+    const desktopError = { isError: true };
+    broker.complete(computer.id, alice.session, secret, leased!.id, desktopError);
+    await expect(accepted).resolves.toEqual(desktopError);
+    const uncertain = broker.requestOnline(operation, alice.person, () => true);
+    const inFlight = await broker.poll(computer.id, alice.session, secret);
+    expect(broker.liveJob(computer.id, alice.session, secret, inFlight!.id)).toBe(true);
+    broker.disconnect(computer.id, alice.session, secret);
+    expect(sharedComputerNeverLeased(await uncertain.catch(error => error))).toBe(false);
+    broker.close();
+  });
   it("requires both the owning paired session and the connector secret", async () => {
     const broker = new SharedComputers(id => id === "owner");
     const computer = registration(); broker.register(computer, alice, secret);
@@ -324,7 +487,7 @@ describe("status for the next step's placement", () => {
     const docs = { id: randomUUID(), name: "Docs", write: true };
     const mac = registration({ computer: true, folders: [docs] }); broker.register(mac, alice, secret);
     broker.register(registration({ terminal: true }), bob, other);
-    expect(broker.status(alice.person)).toEqual([{ id: mac.id, name: "Desktop", online: true, busy: false, lastSeenAt: expect.any(Number), scopes: { folders: [docs], terminal: false, screen: true, internet: false, chrome: false } }]);
+    expect(broker.status(alice.person)).toEqual([{ id: mac.id, name: "Desktop", online: true, busy: false, lastSeenAt: expect.any(Number), atomicFileReplace: false, scopes: { folders: [{ ...docs, fileText: false }], terminal: false, screen: true, internet: false, chrome: false } }]);
     expect(broker.status(null)).toEqual([]);
     expect(JSON.stringify(broker.status(alice.person))).not.toContain(secret);
     await vi.advanceTimersByTimeAsync(40_001);
@@ -459,6 +622,7 @@ describe("text tools on a selected, online folder", () => {
       { ...search, max_matches: 151 }, { ...search, regex: true }, { ...search, start_line: 1 },
       { ...range, encoding: "base64" }, { ...range, path: undefined }, { ...range, start_line: 0 },
       { ...range, end_line: 3 }, { ...range, pattern: "x" }, { ...range, action: "edit_file" },
+      { ...range, atomic_required: true },
       ...["../report", "C:/report", "folder\\hidden", ".git/config", ".env", "/etc", "a/../b"].map(path => ({ ...search, path })),
     ]) expect(sharedComputerOperation.safeParse(invalid).success).toBe(false);
   });

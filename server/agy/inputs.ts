@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { basename, dirname, extname } from "node:path";
 import { PassThrough } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { holdsCredential } from "../../shared/redact.ts";
 import { splitTranscriptAttachments, isPrivateAttachmentPath } from "../../src/lib/composer-attachments.ts";
 import { citationFallback, splitTranscriptCitations } from "../../src/lib/citations.ts";
 import { ATTACHMENTS_DIR, FILE_MAX_BYTES, extensionForFileMime, extensionForMime } from "../attachments.ts";
@@ -106,8 +107,15 @@ export async function messageTask(message: Message, material: ReturnType<typeof 
     const saved = await withStoredAttachment(ATTACHMENTS_DIR, path, FILE_MAX_BYTES, async (handle, size) => {
       check(size > 0 && (total += size) <= 256 * 1024 * 1024);
       const hash = createHash("sha256");
+      const text = file.mime.startsWith("text/") || file.mime === "application/json";
+      let tail = "";
       for await (const chunk of handle.createReadStream({ start: 0, end: size - 1, autoClose: false })) {
         guard();
+        if (text) {
+          const sample = tail + chunk.toString("utf8");
+          check(!holdsCredential(sample) && redactSecretsInText(sample) === sample);
+          tail = sample.slice(-4096);
+        }
         hash.update(chunk);
       }
       return { size, sha256: hash.digest("hex") };

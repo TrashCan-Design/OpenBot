@@ -26,6 +26,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +81,7 @@ fun SettingsScreen(
     val session = environment.session
     val connection by session.connection.collectAsState()
     val connections by session.connections.collectAsState()
+    val companionState by session.state.collectAsState()
     val status by session.status.collectAsState()
     val notifications by environment.notifications.access.collectAsState()
     val activityDetail by environment.chatPreferences.activityDetail.collectAsState()
@@ -102,6 +104,25 @@ fun SettingsScreen(
     var choosingAppearance by remember { mutableStateOf(false) }
     var choosingDensity by remember { mutableStateOf(false) }
     var editingQuickReplies by remember { mutableStateOf(false) }
+    var showingUsage by remember(connection?.id) { mutableStateOf(false) }
+    var showingSkills by remember(connection?.id) { mutableStateOf(false) }
+    var showingSkillAssignments by remember(connection?.id) { mutableStateOf(false) }
+    var showingOrganization by remember(connection?.id) { mutableStateOf(false) }
+    var showingCharts by remember(connection?.id) { mutableStateOf(false) }
+    var showingSharedSearch by remember(connection?.id) { mutableStateOf(false) }
+    val ownerConnectionId = connection?.takeIf {
+        it.pairedWithServer && "admin" in it.serverScopes.orEmpty() && status == Session.Status.Live
+    }?.id
+
+    LaunchedEffect(status, connection?.id) {
+        if (status != Session.Status.Live) {
+            showingUsage = false
+            showingSkills = false
+            showingOrganization = false
+            showingCharts = false
+            showingSharedSearch = false
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -163,6 +184,25 @@ fun SettingsScreen(
             }
 
             connection?.let { ExecutionSettings(session, it.id, it.name) }
+
+            if (ownerConnectionId != null) {
+                SettingsSection(stringResource(R.string.mobile_usage_title)) {
+                    SettingsButton(stringResource(R.string.mobile_usage_open)) { showingUsage = true }
+                }
+                SettingsSection(stringResource(R.string.mobile_skills_library_title)) {
+                    SettingsButton(stringResource(R.string.mobile_skills_library_open)) { showingSkills = true }
+                    SettingsButton(stringResource(R.string.mobile_skill_assign_open)) { showingSkillAssignments = true }
+                }
+                SettingsSection(stringResource(R.string.mobile_org_library_title)) {
+                    SettingsButton(stringResource(R.string.mobile_org_library_open)) { showingOrganization = true }
+                }
+                SettingsSection(stringResource(R.string.mobile_data_charts_title)) {
+                    SettingsButton(stringResource(R.string.mobile_data_charts_open)) { showingCharts = true }
+                }
+                SettingsSection(stringResource(R.string.mobile_shared_search_title)) {
+                    SettingsButton(stringResource(R.string.mobile_shared_search_open)) { showingSharedSearch = true }
+                }
+            }
 
             val otherComputers = connections.filter { it.id != connection?.id }
             if (otherComputers.isNotEmpty()) {
@@ -294,6 +334,25 @@ fun SettingsScreen(
                 Footnote(stringResource(R.string.mobile_settings_not_here_body))
             }
         }
+    }
+
+    if (showingUsage && ownerConnectionId != null) {
+        UsageDialog(session, ownerConnectionId) { showingUsage = false }
+    }
+    if (showingSkills && ownerConnectionId != null) {
+        SkillsLibraryDialog(session, ownerConnectionId) { showingSkills = false }
+    }
+    if (showingSkillAssignments && ownerConnectionId != null) {
+        SkillAssignmentsDialog(session, ownerConnectionId, companionState.bots) { showingSkillAssignments = false }
+    }
+    if (showingOrganization && ownerConnectionId != null) {
+        OrganizationLibraryDialog(session, ownerConnectionId) { showingOrganization = false }
+    }
+    if (showingCharts && ownerConnectionId != null) {
+        SavedDataChartsDialog(session, ownerConnectionId, companionState.bots) { showingCharts = false }
+    }
+    if (showingSharedSearch && ownerConnectionId != null) {
+        SharedFileSearchDialog(session, ownerConnectionId) { showingSharedSearch = false }
     }
 
     if (editingAddress) {

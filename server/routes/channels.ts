@@ -232,9 +232,9 @@ export function createChannelRoutes(deps: ChannelRouteDeps): RouteHandler {
         return json(res, 400, { error: "body must be a JSON object" });
       }
       if (Object.hasOwn(body, "closed")) {
-        const personal = auth.kind === "session" ? !auth.session.token : DESKTOP_MANAGED && auth.companionDevice === undefined;
+        const personal = auth.kind === "session" ? !auth.session.token : DESKTOP_MANAGED && auth.trust !== "service";
         if (!personal || !ownerOrAdmin(auth) || !deps.canCloseRoomThread(auth, group.id, m[2])) {
-          return json(res, 403, { error: "An owner session is required to close or reopen a room thread." });
+          return json(res, 403, { error: "An owner device is required to close or reopen a room thread." });
         }
         if (typeof body.closed !== "boolean" || Object.keys(body).length !== 1) {
           return json(res, 400, { error: "Set closed to true or false separately from other changes." });

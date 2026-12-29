@@ -13,6 +13,7 @@ const effect = z.object({
 export const scopeSchema = z.object({
   ownerId: key, botId: key, threadId: key, requestId: key, grantId: key, generation: z.number().int().positive(),
   routineRunId: key.optional(), effect: effect.optional(), questionDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  artifactDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   handoff: z.object({ rootId: key, assignmentId: key, attempt: z.number().int().positive() }).strict().optional(),
 }).strict();
 export type AgyScope = z.infer<typeof scopeSchema>;
@@ -30,6 +31,7 @@ export interface Assignment {
   resultDigest?: string;
   resultStatus?: string;
   messageId?: string;
+  attachmentDigest?: string;
   proof?: EffectProof;
 }
 
@@ -45,12 +47,18 @@ export class AgyAssignments {
         id TEXT PRIMARY KEY, origin TEXT NOT NULL UNIQUE, owner_hash TEXT NOT NULL,
         scope TEXT, ref TEXT, input_digest TEXT, revision INTEGER NOT NULL DEFAULT 1,
         launched INTEGER NOT NULL DEFAULT 0, stopping INTEGER NOT NULL DEFAULT 0,
-        result_digest TEXT, result_status TEXT, message_id TEXT, effect_proof TEXT,
+        result_digest TEXT, result_status TEXT, message_id TEXT, attachment_digest TEXT, artifact_source TEXT, effect_proof TEXT,
         status TEXT NOT NULL, code TEXT, updated_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS agy_pending ON agy_assignments(updated_at) WHERE ref IS NOT NULL;
     `);
     this.grants = new AgyGrants(db);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('agy_assignments') WHERE name='attachment_digest'").get()) {
+      db.exec("ALTER TABLE agy_assignments ADD COLUMN attachment_digest TEXT");
+    }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('agy_assignments') WHERE name='artifact_source'").get()) {
+      db.exec("ALTER TABLE agy_assignments ADD COLUMN artifact_source TEXT");
+    }
     if (!db.prepare("SELECT 1 FROM pragma_table_info('agy_assignments') WHERE name='result_status'").get()) {
       db.exec(`ALTER TABLE agy_assignments ADD COLUMN result_status TEXT;
         UPDATE agy_assignments SET result_status=status WHERE result_digest IS NOT NULL AND status IN ('completed','partial')`);
@@ -120,16 +128,31 @@ export class AgyAssignments {
     return typeof row?.message_id === "string" ? row.message_id : undefined;
   }
 
+  artifactSource(id: string) {
+    const row = this.db.prepare(`SELECT artifact_source, input_digest, message_id, attachment_digest
+      FROM agy_assignments WHERE id=? AND status='completed' AND artifact_source IS NOT NULL
+        AND result_digest IS NOT NULL AND message_id IS NOT NULL AND attachment_digest IS NOT NULL`).get(id);
+    if (!row) return;
+    const saved = JSON.parse(String(row.artifact_source));
+    const scope = scopeSchema.parse(saved.scope);
+    const output = z.object({ path: key, sha256: z.string().regex(/^[a-f0-9]{64}$/), size: z.number().int().positive().max(1024 * 1024) })
+      .strict().parse(saved.output);
+    check(scope.artifactDigest && scope.handoff && scope.handoff.rootId === scope.handoff.assignmentId &&
+      !scope.routineRunId && !scope.effect);
+    return { scope, output, digest: String(row.input_digest), messageId: String(row.message_id), attachmentDigest: String(row.attachment_digest) };
+  }
+
   handoffReceipt(id: string, scope: AgyScope) {
     const handoff = scope.handoff;
     check(handoff && scope.generation === handoff.attempt);
-    const row = this.db.prepare(`SELECT a.status, a.message_id, a.input_digest, a.ref IS NOT NULL AS pending, s.started
+    const row = this.db.prepare(`SELECT a.status, a.message_id, a.input_digest, a.attachment_digest, a.ref IS NOT NULL AS pending, s.started
       FROM agy_assignments a JOIN execution_handoffs h ON h.step=a.id JOIN execution_steps s ON s.id=a.id
       WHERE a.id=? AND a.origin=? AND a.owner_hash=? AND h.root_id=? AND h.assignment_id=? AND h.attempt=?
         AND s.kind='agy' AND s.started IS NOT NULL AND s.state IN ('uncertain','completed')`)
       .get(id, origin(scope), digest(scope.ownerId), handoff.rootId, handoff.assignmentId, handoff.attempt);
     check(row && typeof row.input_digest === "string" && typeof row.started === "number");
-    return { status: row.status, messageId: row.message_id, digest: row.input_digest, pending: !!row.pending, started: row.started };
+    return { status: row.status, messageId: row.message_id, digest: row.input_digest, pending: !!row.pending, started: row.started,
+      attachmentDigest: typeof row.attachment_digest === "string" ? row.attachment_digest : undefined };
   }
 
   status(id: string, ownerId: string) {
@@ -146,6 +169,7 @@ export class AgyAssignments {
     validateRef(ref);
     const scope = scopeSchema.parse(JSON.parse(String(row.scope)));
     if (scope.questionDigest) check(ref.inputs.some(input => input.id === "question" && input.sha256 === scope.questionDigest));
+    if (scope.artifactDigest) check(digest(ref.outputs) === scope.artifactDigest);
     check(ref.id === id && row.input_digest === ref.digest && ref.generation === scope.generation && row.origin === origin(scope));
     check(row.owner_hash === digest(scope.ownerId));
     return {
@@ -153,6 +177,7 @@ export class AgyAssignments {
       ...(row.result_digest ? { resultDigest: String(row.result_digest) } : {}),
       ...(row.result_status ? { resultStatus: String(row.result_status) } : {}),
       ...(row.message_id ? { messageId: String(row.message_id) } : {}),
+      ...(row.attachment_digest ? { attachmentDigest: String(row.attachment_digest) } : {}),
       ...(row.effect_proof ? { proof: proofSchema.parse(JSON.parse(String(row.effect_proof))) } : {}),
     };
   }
@@ -188,10 +213,19 @@ export class AgyAssignments {
       .run(resultDigest, status, revision, Date.now(), ref.id, ref.digest, revision, resultDigest, revision, status).changes === 1);
   }
 
-  delivered(result: AgyDelivery, messageId: string) {
-    check(this.db.prepare(`UPDATE agy_assignments SET message_id=?,status='imported',updated_at=?
-      WHERE id=? AND result_digest=? AND revision=? AND (message_id IS NULL OR message_id=?)`)
-      .run(messageId, Date.now(), result.ref.id, result.resultDigest, result.revision, messageId).changes === 1);
+  delivered(result: AgyDelivery, { id, attachmentDigest }: { id: string; attachmentDigest: string }) {
+    const row = this.db.prepare("SELECT scope FROM agy_assignments WHERE id=? AND result_digest=? AND revision=?")
+      .get(result.ref.id, result.resultDigest, result.revision);
+    check(row?.scope);
+    const scope = scopeSchema.parse(JSON.parse(String(row.scope)));
+    const source = !result.partial && attachmentDigest !== "rejected" && result.ref.outputs.length === 1 &&
+      result.outputs.length === 1 && scope.artifactDigest && scope.handoff && scope.handoff.rootId === scope.handoff.assignmentId &&
+      !scope.routineRunId && !scope.effect
+      ? JSON.stringify({ scope, output: { path: result.outputs[0]!.path, sha256: result.outputs[0]!.sha256, size: result.outputs[0]!.size } }) : null;
+    check(this.db.prepare(`UPDATE agy_assignments SET message_id=?,attachment_digest=?,artifact_source=?,status='imported',updated_at=?
+      WHERE id=? AND result_digest=? AND revision=? AND (message_id IS NULL OR message_id=?)
+      AND (attachment_digest IS NULL OR attachment_digest=?) AND (artifact_source IS NULL OR artifact_source IS ?)`)
+      .run(id, attachmentDigest, source, Date.now(), result.ref.id, result.resultDigest, result.revision, id, attachmentDigest, source).changes === 1);
   }
 
   record(id: string, outcome: AgyOutcome, done: boolean) {

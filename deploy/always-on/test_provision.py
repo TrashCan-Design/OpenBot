@@ -1,4 +1,5 @@
 import hashlib
+import builtins
 import io
 import json
 import os
@@ -184,12 +185,40 @@ class ReleaseTest(unittest.TestCase):
 
 
 class HostTest(unittest.TestCase):
+    def test_program_inventory_rejects_replaceable_symlink_entry(self):
+        with patch.object(host.shutil, "which", side_effect=lambda name, path: "/usr/bin/agy" if name == "agy" else None), \
+             patch.object(Path, "resolve", return_value=Path("/usr/bin/agy")), \
+             patch.object(Path, "is_symlink", return_value=True), \
+             patch.object(host, "trustworthy", return_value=True):
+            self.assertNotIn("agy", host.program_inventory("second")[1])
+
     def test_probe_exposes_only_the_selected_machine(self):
-        with patch.object(host, "host_status", return_value=({}, STATUS)), patch.object(host, "machine", return_value="a" * 64):
+        with patch.object(host, "host_status", return_value=({}, STATUS)), patch.object(host, "machine", return_value="a" * 64), \
+             patch.object(host, "prerequisite_gaps", return_value=[]):
             self.assertEqual(host.probe("main"), {"role": "main", "host": "a" * 64, "own_ip": "100.64.0.1",
-                                                  "self_id": "main1", "dns": "robot.test.ts.net"})
+                                                  "self_id": "main1", "dns": "robot.test.ts.net", "missing": []})
             with patch.dict(STATUS, {"Health": ["Needs attention"]}), self.assertRaises(release.Stop):
                 host.probe("main")
+
+    def test_probe_reports_missing_trusted_programs_without_starting_setup(self):
+        with patch.object(host, "program_inventory", return_value=(["tailscale", "agy", "bwrap"],
+                                                                  {"tailscale": "/usr/bin/tailscale"})), \
+             patch.object(host, "host_status", return_value=({}, STATUS)), \
+             patch.object(host, "machine", return_value="a" * 64):
+            self.assertEqual(host.probe("second")["missing"], ["agy", "bwrap"])
+
+    def test_probe_reports_broken_python_modules_before_setup(self):
+        imported = builtins.__import__
+        def missing_sqlite(name, *args, **kwargs):
+            if name == "sqlite3":
+                raise ImportError("SQLite unavailable")
+            return imported(name, *args, **kwargs)
+        with patch.object(host, "program_inventory", return_value=(["node"], {"node": "/usr/bin/node"})), \
+             patch.object(host, "run", return_value="v24.0.0"), \
+             patch.object(host, "host_status", return_value=({}, STATUS)), \
+             patch.object(host, "machine", return_value="a" * 64), \
+             patch.object(builtins, "__import__", side_effect=missing_sqlite):
+            self.assertEqual(host.probe("main")["missing"], ["python-sqlite"])
 
     def test_desktop_refuses_host_substitution_before_disk_changes(self):
         target = dict(TARGET, host="a" * 64)
@@ -336,6 +365,104 @@ class HostTest(unittest.TestCase):
             self.assertEqual(result["inventory"], info)
             run.assert_not_called()
             self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_inspect_reports_only_missing_zram_generator_without_mutation(self):
+        info = {"target": TARGET, "swap": dict(SWAPS, zram_generator=False), "disk_free": 10 << 30}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(setup, "inventory", return_value=info), \
+             patch.object(setup, "service_preflight"), patch.object(setup, "run") as run, \
+             patch.object(setup, "RELEASES", Path(tmp) / "staged"), \
+             patch.object(setup, "ROOT", Path(tmp) / "empty"), patch.object(setup, "JOURNAL", Path(tmp) / "journal"):
+            result = setup.provision(SimpleNamespace(role="main", peer_ip="100.64.0.2",
+                                     primary_device_id="laptop1", action="inspect"), PIN)
+            self.assertEqual(result["missing"], ["systemd-zram-generator"])
+            self.assertTrue(result["swap_plan"]["configure_zram"])
+            run.assert_not_called()
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_installs_only_approved_zram_package_after_matching_host_and_plan(self):
+        info = {"swap": dict(SWAPS, zram_generator=False), "disk_free": 10 << 30}
+        calls = []
+
+        def command(*args):
+            calls.append(args)
+            return "Inst systemd-zram-generator (1.0 Ubuntu:24.04/noble [amd64])" if "--simulate" in args else ""
+
+        with patch.object(setup, "trustworthy", return_value=True):
+            setup.install_zram_generator(info, command, lambda _: dict(SWAPS))
+            self.assertEqual(calls, [
+                ("/usr/bin/apt-get", "--simulate", "--no-install-recommends", "--no-upgrade", "--no-remove", "install", "systemd-zram-generator"),
+                ("/usr/bin/apt-get", "--simulate", "--no-install-recommends", "--no-upgrade", "--no-remove", "install", "systemd-zram-generator=1.0"),
+                ("/usr/bin/apt-get", "--yes", "--no-install-recommends", "--no-upgrade", "--no-remove", "install", "systemd-zram-generator=1.0"),
+            ])
+            for plan in ("Inst other-package (1.0)", "Inst systemd-zram-generator (1.0)\nInst other-package (1.0)",
+                         "Inst systemd-zram-generator (1.0)\nConf other-package (1.0)",
+                         "Inst systemd-zram-generator (1.0)\nRemv important-package (1.0)"):
+                calls.clear()
+                with self.assertRaises(release.Stop):
+                    setup.install_zram_generator(info, lambda *args: calls.append(args) or plan,
+                                                 lambda _: dict(SWAPS))
+                self.assertEqual(len(calls), 1)
+            calls.clear()
+            with self.assertRaises(release.Stop):
+                setup.install_zram_generator(info, lambda *args: calls.append(args) or
+                                             ("Inst systemd-zram-generator (2.0 Ubuntu:24.04/noble [amd64])"
+                                              if "=1.0" in args[-1] else
+                                              "Inst systemd-zram-generator (1.0 Ubuntu:24.04/noble [amd64])"),
+                                             lambda _: dict(SWAPS))
+            self.assertEqual(len(calls), 2)
+            with self.assertRaises(release.Stop):
+                setup.install_zram_generator(dict(info, swap=dict(info["swap"], zram_conflict=True)), command)
+        with patch.object(setup, "trustworthy", return_value=False), self.assertRaises(release.Stop):
+            setup.install_zram_generator(info, command)
+
+    def test_package_install_requires_native_approval_and_exact_machine(self):
+        target = dict(TARGET, role="second", primary=None)
+        info = {"target": target, "swap": dict(SWAPS, zram_generator=False), "disk_free": 10 << 30}
+        request = {"action": "install-zram", "role": "second", "pin": PIN, "target": target, "approved": True}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(setup, "ROOT", Path(tmp) / "empty"), \
+             patch.object(setup, "JOURNAL", Path(tmp) / "journal"), \
+             patch.object(setup, "RELEASES", Path(tmp) / "releases"), \
+             patch.object(setup, "ZRAM_ATTEMPT", Path(tmp) / "zram-attempt.json"), \
+             patch.object(setup, "installer_lock", return_value=nullcontext()), \
+             patch.object(setup.os, "fchown"), \
+             patch.object(setup, "inventory", return_value=info), \
+             patch.object(setup, "service_preflight"), \
+             patch.object(setup, "install_zram_generator") as install:
+            with self.assertRaises(release.Stop):
+                setup.desktop(dict(request, approved=False))
+            with self.assertRaises(release.Stop):
+                setup.desktop(dict(request, target=dict(target, host="f" * 64)))
+            install.assert_not_called()
+            self.assertEqual(setup.desktop(request)["status"], "prerequisite-ready")
+            install.assert_called_once_with(info)
+            self.assertFalse(setup.ZRAM_ATTEMPT.exists())
+            Path(tmp, "journal").touch()
+            with self.assertRaises(release.Stop):
+                setup.desktop(request)
+
+    def test_interrupted_package_install_blocks_setup_until_private_review(self):
+        target = dict(TARGET, role="second", primary=None)
+        info = {"target": target, "swap": dict(SWAPS, zram_generator=False), "disk_free": 10 << 30}
+        request = {"action": "install-zram", "role": "second", "pin": PIN, "target": target, "approved": True}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(setup, "ROOT", Path(tmp) / "empty"), \
+             patch.object(setup, "JOURNAL", Path(tmp) / "journal"), \
+             patch.object(setup, "RELEASES", Path(tmp) / "releases"), \
+             patch.object(setup, "ZRAM_ATTEMPT", Path(tmp) / "zram-attempt.json"), \
+             patch.object(setup, "installer_lock", return_value=nullcontext()), \
+             patch.object(setup.os, "fchown"), \
+             patch.object(setup, "inventory", return_value=info), \
+             patch.object(setup, "service_preflight"), \
+             patch.object(setup, "install_zram_generator", side_effect=release.Stop("apt interrupted")) as install:
+            with self.assertRaises(release.Stop):
+                setup.desktop(request)
+            self.assertTrue(setup.ZRAM_ATTEMPT.exists())
+            self.assertEqual(json.loads(setup.ZRAM_ATTEMPT.read_text()), {"target": target, "pin": PIN})
+            with self.assertRaises(release.Stop):
+                setup.desktop(request)
+            with self.assertRaises(release.Stop):
+                setup.provision(SimpleNamespace(role="second", peer_ip=target["peer_ip"],
+                                                primary_device_id=None, action="inspect"), PIN)
+            install.assert_called_once_with(info)
 
     def test_upgrade_stages_only_and_downgrades_stop(self):
         receipt = {"schema": 1, "target": TARGET, "active": PIN["version"], "releases": {PIN["version"]: {"pin": PIN}}}

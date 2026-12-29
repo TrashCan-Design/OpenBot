@@ -19,7 +19,12 @@ import androidx.compose.ui.res.stringResource
 import com.openmausbot.companion.R
 import com.openmausbot.companion.core.Bot
 import com.openmausbot.companion.core.BotTask
+import com.openmausbot.companion.core.ChatTarget
 import com.openmausbot.companion.core.CompanionState
+import com.openmausbot.companion.core.isArchived
+import com.openmausbot.companion.core.isSnoozed
+import com.openmausbot.companion.core.isWaitingOnTeammate
+import com.openmausbot.companion.core.listStamp
 import com.openmausbot.companion.core.displayTitle
 
 /** One thread that needs the person, from any bot in the fleet. */
@@ -36,6 +41,7 @@ internal data class AttentionEntry(
     /** The one status word the row carries, in the order the person cares. */
     fun statusLine(): String = when {
         task.activity == "waiting-on-you" -> "Waiting on you"
+        task.isWaitingOnTeammate -> "Waiting on teammate"
         task.busy == true || task.activity == "working" -> "Working"
         queued -> "Queued"
         else -> "Unread"
@@ -61,7 +67,7 @@ internal fun CompanionState.crossBotAttention(exceptBotId: String? = null): List
                 .map { it to (pendingQueued[it.threadId].orEmpty().isNotEmpty()) }
                 .filter { (task, queued) ->
                     task.activity == "waiting-on-you" || task.activity == "working" ||
-                        task.busy == true || queued || task.unread == true
+                        task.isWaitingOnTeammate || task.busy == true || queued || task.unread == true
                 }
                 .map { (task, queued) -> AttentionEntry(bot.id, bot.name, task, queued) }
         }
@@ -78,7 +84,7 @@ private fun attentionTasks(bot: Bot): List<BotTask> {
     val tasks = bot.tasks ?: listOf(
         BotTask(
             threadId = bot.threadId, title = "", createdAt = bot.createdAt,
-            busy = bot.busy, activity = bot.activity, unread = bot.unread,
+            busy = bot.busy, activity = bot.activity, unread = bot.unread, waitingOnTeammate = bot.waitingOnTeammate,
         ),
     )
     // Routine runs are reachable through their run receipt, never a menu.
@@ -88,7 +94,7 @@ private fun attentionTasks(bot: Bot): List<BotTask> {
 /** Waiting needs the person most, then work, then a queued send, then unread. */
 private fun attentionRank(entry: AttentionEntry): Int = when {
     entry.task.activity == "waiting-on-you" -> 0
-    entry.task.busy == true || entry.task.activity == "working" -> 1
+    entry.task.isWaitingOnTeammate || entry.task.busy == true || entry.task.activity == "working" -> 1
     entry.queued -> 2
     else -> 3
 }
@@ -98,6 +104,7 @@ private fun attentionRank(entry: AttentionEntry): Int = when {
 internal fun AttentionRow(entry: AttentionEntry, onOpen: () -> Unit) {
     val status = when {
         entry.task.activity == "waiting-on-you" -> stringResource(R.string.mobile_waiting_on_you_edab5b72)
+        entry.task.isWaitingOnTeammate -> stringResource(R.string.mobile_waiting_on_teammate_158d309b)
         entry.task.busy == true || entry.task.activity == "working" -> stringResource(R.string.mobile_thread_working)
         entry.queued -> stringResource(R.string.mobile_queued_6a599877)
         else -> stringResource(R.string.mobile_unread_07b032b5)
@@ -131,4 +138,40 @@ internal fun AttentionRow(entry: AttentionEntry, onOpen: () -> Unit) {
             )
         }
     }
+}
+
+internal data class CompletedThread(val target: ChatTarget, val name: String, val task: BotTask)
+
+internal fun CompanionState.completedThreads(now: Long = System.currentTimeMillis()): List<CompletedThread> {
+    fun BotTask.started() = listStamp > createdAt || !lastReadMessageId.isNullOrBlank()
+    val results = mutableListOf<CompletedThread>()
+    for (bot in bots) {
+        if (bot.hidden == true) continue
+        for (task in bot.tasks.orEmpty()) {
+            if (!task.started() || task.routineRunId != null || task.inbox == true || (task.openAsks ?: 0) > 0 ||
+                task.isArchived || task.isSnoozed(now) || task.unread == true || task.busy == true ||
+                task.isWaitingOnTeammate || (task.activity != null && task.activity != "idle") ||
+                !pendingQueued[task.threadId].isNullOrEmpty()
+            ) continue
+            if (task.threadId == bot.threadId && (bot.busy == true || bot.waitingOnTeammate == true ||
+                    (bot.activity != null && bot.activity != "idle") || (bot.unread && task.unread == null))
+            ) continue
+            results.add(CompletedThread(ChatTarget.Bot(bot.id, task.threadId), bot.name, task))
+        }
+    }
+    for (room in rooms) {
+        if (room.dm == true || room.unread) continue
+        val pending = room.queue.orEmpty().mapTo(mutableSetOf()) { it.threadId }
+        room.heldMessages.orEmpty().values.forEach { items -> items.mapTo(pending) { it.threadId } }
+        for (task in room.tasks.orEmpty()) {
+            val current = task.threadId == room.threadId
+            if (!task.started() && !(current && !room.lastReadMessageId.isNullOrEmpty())) continue
+            if (task.working == true || task.busyBotId != null ||
+                (task.working == null && current && (room.working == true || room.busyBotId != null)) ||
+                task.threadId in pending || !pendingQueued[task.threadId].isNullOrEmpty()
+            ) continue
+            results.add(CompletedThread(ChatTarget.Room(room.id, task.threadId), room.name, task))
+        }
+    }
+    return results.sortedByDescending { it.task.listStamp }.take(10)
 }

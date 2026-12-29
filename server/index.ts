@@ -631,8 +631,10 @@ import { createAntigravityAccountRoutes } from "./routes/antigravity-accounts.ts
 import { createExecutionRoutes } from "./routes/execution.ts";
 import { LaptopDesktop } from "./execution/laptop-desktop.ts";
 import { createWorkerComputers } from "./execution/worker-vps.ts";
-import { createDesktopWorker } from "./execution/desktop-worker.ts";
+import { createOwnerDesktopWorker } from "./execution/owner-desktop-worker.ts";
 import { createAgyRoutes } from "./agy/routes.ts";
+import { createOwnerSharedFileIntegration } from "./routes/owner-shared-file-integration.ts";
+import { sharedFileComputerHeld, sharedFileFolderHeld } from "./shared-file-effect-claims.ts";
 import type { AgyOwner } from "./agy/grants.ts";
 import { createMainExecution } from "./execution/main.ts";
 import type { TurnPreparation } from "./execution/preparation.ts";
@@ -708,7 +710,8 @@ const sessions = new SessionRegistry({
   },
   portalMembership: hostedWorkspaceConfiguration()?.portalMembership === true,
 });
-const deviceLinks = new DeviceLinks(); const sharedComputers = new SharedComputers(id => sessions.isLive(id), new LentComputers(join(DATA_DIR, "lent-computers.json")), deviceLinks, lentCopies);
+const deviceLinks = new DeviceLinks(); const sharedComputers = new SharedComputers(id => sessions.isLive(id), new LentComputers(join(DATA_DIR, "lent-computers.json")), deviceLinks, lentCopies,
+  target => sharedFileFolderHeld(DATA_DIR, target), computerId => sharedFileComputerHeld(DATA_DIR, computerId));
 // A Cloud home's secrets come over the launcher's pipe, never this process's environment.
 const CLOUD_SECRETS = BOOT_CLOUD_SECRETS;
 const CLOUD_ENV: NodeJS.ProcessEnv = { ...process.env, ...CLOUD_SECRETS };
@@ -838,9 +841,11 @@ const mainExecution = createMainExecution(DATA_DIR, DESKTOP_MANAGED || CLOUD_HOM
     return generation ? coordinator.handoff(directCoordinationSettlers.get(generation)?.nodeId ?? generation, threadId) : undefined;
   },
   singleOwner: () => oneOwner({ managed: false, shared: sharedMembership(), admins: signInAllowList().admins }),
-  notify: (threadId, botId, message) => {
+  notify: (threadId, botId, message, kind) => {
     const bot = botId && store.bot(botId);
-    if (bot) notify(buildNoticeNotification(bot, threadId, message));
+    if (bot) notify(kind === "approval-grace"
+      ? buildNotification(kind, bot, threadId, message, { avatarUrl: bot.avatarUrl })
+      : buildNoticeNotification(bot, threadId, message));
   },
 });
 const agyConfigured = !!(mainExecution && process.env.OPENBOT_ALWAYS_ON === "1" && process.env.OPENBOT_AGY_URL && process.env.OPENBOT_AGY_TOKEN_FILE);
@@ -1574,20 +1579,10 @@ const workerComputers = createWorkerComputers({
   busy: owner => computerLifecycleBusyBots.has(owner),
   controls: () => ({ browserTurns, gateway: sharedVpsGateway, seat: sharedVpsSeat, resources: turnResources }),
 });
-const desktopWorker = DESKTOP_MANAGED && process.platform === "win32" && utilityParentPort ? createDesktopWorker({
-  post: message => utilityParentPort.postMessage(message),
-  desktops: workerComputers.desktops, connect: workerComputers.connect,
-  choices: () => [
-    ...store.bots.map(bot => bot.modelSelection),
-    ...registry.instances().map(instance => ({ instanceId: instance.instanceId, model: instance.models.default })),
-  ],
+const desktopWorker = DESKTOP_MANAGED && process.platform === "win32" && utilityParentPort ? createOwnerDesktopWorker({
+  post: message => utilityParentPort.postMessage(message), computers: workerComputers, bots: () => store.bots, registry,
   allowed: () => moveFreeze.frozen() && !!moveFreeze.place() && !companyShutdown && !workspaceMaintenance.active && !CLOUD_HOME && !HOSTED_WORKSPACE,
-  provider: id => {
-    const instance = registry.get(id), snapshot = registry.lastSnapshot(id);
-    if (!instance || snapshot?.state !== "available" || snapshot.authenticated !== true || policyModelRefusal(instance)) return null;
-    try { assertWithinBudget(cfg, DATA_DIR); } catch { return null; }
-    return instance;
-  },
+  policyAllowed: instance => !policyModelRefusal(instance), assertBudget: () => assertWithinBudget(cfg, DATA_DIR),
 }) : undefined;
 const phoneSecrets = new PhoneSecretBridge(postDesktopPrivateMessage);
 utilityParentPort?.on("message", (event) => {
@@ -8737,7 +8732,7 @@ async function startTurn(
         turnSucceeded: false,
         tool: failedTurnTool(message, e instanceof PlaceUnavailableError ? { place: e.row } : e instanceof TurnUsageLimitRefusedError ? { limitResetsAt: e.resetsAt } : e instanceof TurnAuthenticationRefusedError ? { setup: true } : {}),
       });
-      const personTurn = opts?.automationSource === undefined && !opts?.commsDepth && !opts?.cardContinuation, told = personTurn && takeoverScope === "signed-out" ? limitTakeover.tell(bot, bot.modelSelection, { scope: "signed-out" }) : null; // a limit or a sign-out is heard once a stretch, not once a turn
+      const personTurn = opts?.automationSource === undefined && !opts?.commsDepth && !opts?.cardContinuation, told = personTurn && takeoverScope === "signed-out" ? limitTakeover.tell(bot, bot.modelSelection, { scope: "signed-out", threadId }) : null; // a limit or a sign-out is heard once a stretch, not once a turn
       if (told) store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `notice: ${told}`, ok: true, setup: true } });
       if (personTurn && (!takeoverScope || limitTakeover.firstIncident(bot.id, bot.modelSelection, takeoverScope, e instanceof TurnUsageLimitRefusedError ? e.resetsAt : undefined))) {
         if (!told) notify(
@@ -8896,7 +8891,7 @@ async function stopBotForEmergencyApprovalDowngrade(botId: string): Promise<void
 
 const engineName = (engine: string) => engineLabel(engine, registry.get(engine) ?? undefined);
 const limitClock = new LimitResetClock({ file: join(DATA_DIR, "limit-holds.json"), accounts: () => planAccountsFromInstances(instanceConfigs(cfg)), onChange: () => routines?.retimeLimitResets(),
-  waiting: () => Boolean(routines?.listRoutines().some((routine) => routine.enabled && routine.schedule.type === "limit_reset")) }); const limitTakeover = createLimitTakeover({ file: join(DATA_DIR, "limit-notices.json"), holdsFile: join(DATA_DIR, "limit-takeover-holds.json"), configs: () => instanceConfigs(cfg), context: selectionContext, blockedUntil: (engine) => limitClock.blockedUntil(engine), resetAt: (engine) => limitClock.resetAt(engine), enabled: () => quotaSwitchEnabled(), where: CLOUD_HOME ? "on the Cloud" : "on this computer", signedOutNow: (id) => registry.knownSnapshot(id)?.authenticated === false, signedOutNoticed: () => registry.forgetSnapshots(), engineName, engines: () => selectableInstances(registry.instances().map((engine) => ({ instanceId: engine.instanceId, driverKind: engine.driverKind, displayName: engine.displayName, enabled: engine.enabled, access: registry.access(engine.instanceId), models: engine.models, snapshot: registry.knownSnapshot(engine.instanceId) ?? { state: "unavailable" as const, reason: "not read yet" }, capabilities: engine.adapter.capabilities }))), chosen: (botId) => [...(store.bot(botId)?.fallback ?? []), ...(cfg.automaticRecovery?.backup ? [cfg.automaticRecovery.backup] : [])], signedOutChosen: (botId) => { const bot = store.bot(botId); return bot ? startupBackups(bot, cfg.automaticRecovery) : []; }, tell: (about, text) => notify(buildNoticeNotification(about, store.bot(about.id)?.threadId ?? "", text)), record: (failover) => limitFailovers.record(failover) });
+  waiting: () => Boolean(routines?.listRoutines().some((routine) => routine.enabled && routine.schedule.type === "limit_reset")) }); const limitTakeover = createLimitTakeover({ file: join(DATA_DIR, "limit-notices.json"), holdsFile: join(DATA_DIR, "limit-takeover-holds.json"), configs: () => instanceConfigs(cfg), context: selectionContext, blockedUntil: (engine) => limitClock.blockedUntil(engine), resetAt: (engine) => limitClock.resetAt(engine), enabled: () => quotaSwitchEnabled(), where: CLOUD_HOME ? "on the Cloud" : "on this computer", signedOutNow: (id) => registry.knownSnapshot(id)?.authenticated === false, signedOutNoticed: () => registry.forgetSnapshots(), engineName, engines: () => selectableInstances(registry.instances().map((engine) => ({ instanceId: engine.instanceId, driverKind: engine.driverKind, displayName: engine.displayName, enabled: engine.enabled, access: registry.access(engine.instanceId), models: engine.models, snapshot: registry.knownSnapshot(engine.instanceId) ?? { state: "unavailable" as const, reason: "not read yet" }, capabilities: engine.adapter.capabilities }))), chosen: (botId) => [...(store.bot(botId)?.fallback ?? []), ...(cfg.automaticRecovery?.backup ? [cfg.automaticRecovery.backup] : [])], signedOutChosen: (botId) => { const bot = store.bot(botId); return bot ? startupBackups(bot, cfg.automaticRecovery) : []; }, tell: (about, text, scope, threadId) => { const targetThread = threadId ?? store.bot(about.id)?.threadId ?? ""; notify(scope === "signed-out" ? buildNotification("sign-in", about, targetThread, text) : buildNoticeNotification(about, targetThread, text)); }, record: (failover) => limitFailovers.record(failover) });
 const limitFailovers = new LimitFailovers({ file: join(DATA_DIR, "limit-failovers.json"), blockedUntil: (engine) => limitClock.blockedUntil(engine), signedOut: (engine) => limitTakeover.stillSignedOut(engine), engineName,
   threadModel: (botId, threadId) => store.projectBotForTask(botId, threadId)?.modelSelection ?? null,
   note: (threadId, line) => store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `recovery: ${line}`, ok: true } }),
@@ -12234,6 +12229,9 @@ const orgInstallStatuses = () => orgLibrary?.installStatuses() ?? new Map();
 ROUTES.push(createBotPresetRoutes({ presets: presetStore, orgStatuses: orgInstallStatuses })); ROUTES.push(createWorkspaceBannerRoutes({ changed: () => broadcast({ kind: "config", ...configStatus() }) }));
 ROUTES.push(createSharedComputerRoutes({ enabled: lendingEnabled, computers: sharedComputers, sessionLive: (id) => sessions.isLive(id), environmentId: ENVIRONMENT_ID,
   cloudHomeLender: CLOUD_HOME ? CLOUD_HOME_LENDER : null, principal: sessionLendingPrincipal, personKey, power: () => cloudPower, links: CLOUD_HOME ? deviceLinks : null, upgrades, asks: computerAsks?.asks ?? null, answerer: cardAnswererFor }));
+const ownerSharedFiles = createOwnerSharedFileIntegration(DATA_DIR, sharedComputers, sessionLendingPrincipal,
+  auth => ownHome.owner(auth) && sessions.isLive(auth.session.id), () => !companyShutdown && !workspaceMaintenance.active && !moveFreeze.frozen());
+ROUTES.push(...ownerSharedFiles.routes);
 // `routines` is assigned at boot, so it is read per request.
 ROUTES.push(createBotMessageRoutes({
   agyOwner: auth => agy?.ownerSession(auth),
@@ -12390,6 +12388,7 @@ if (mainExecution?.worker) ROUTES.push(mainExecution.worker.route(ENVIRONMENT_ID
 const agy = mainExecution && agyConfigured
   ? createAgyRoutes({
       dataDir: DATA_DIR, admission: mainExecution.admission, store, actorKey, levelOf,
+      fileEffect: ownerSharedFiles.fileEffect,
       delegation: {
         coordinator, request: id => directRequestOwners.get(id), routine: activeRoutineRunForThread,
         live: id => sessions.isLive(id), definition: id => routines?.listRoutines().find(r => r.id === id),
@@ -12706,11 +12705,10 @@ const liveCalls = new LiveCallController({
 });
 sessions.onSessionRevoked((sessionId) => liveCalls.sessionRevoked(sessionId));
 ROUTES.push(createDataRoutes({
-  bot: (id) => store.bot(id),
-  engine: dataEngine,
-  sheets: dataSheets,
-  compileChart, validateVegaLite, renderer: chartRenderer,
-  exportRoots: dataExportRoots,
+  bot: (id) => store.bot(id), engine: dataEngine, sheets: dataSheets,
+  preview: mainExecution?.worker?.preview(auth => ownHome.owner(auth) && sessions.isLive(auth.session.id) &&
+    !companyShutdown && !moveFreeze.frozen() && !workspaceMaintenance.active),
+  compileChart, validateVegaLite, renderer: chartRenderer, exportRoots: dataExportRoots,
 }));
 ROUTES.push(createLiveRoutes({
   calls: liveCalls,

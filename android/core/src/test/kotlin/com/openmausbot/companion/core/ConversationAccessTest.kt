@@ -33,6 +33,7 @@ class ConversationAccessTest {
     private val saved = """{"text":"secret","revision":"$rev","linked":true}"""
     private val reply = """{"text":"answer","sideId":"$id"}"""
     private var current = true
+    private var selected: Message? = null
 
     @BeforeTest
     fun start() = server.start()
@@ -48,6 +49,7 @@ class ConversationAccessTest {
             CompanionClient(connection, "token"), this,
             if (room) ChatTarget.Room("team", "thread") else target,
             if (room) null else ModelSelection("local", "small"),
+            currentQuote = { it == selected },
         ) { current }
     }
 
@@ -156,6 +158,30 @@ class ConversationAccessTest {
         val count = server.requestCount
         assertFailsWith<APIError.Transport> { doc.askOnce("Review", true) }
         assertEquals(count + 6, server.requestCount)
+    }
+
+    @Test
+    fun quotesOnlyCurrentPlainMessagesAndSendsOnlyTheirId() = runBlocking {
+        val quote = Message(rev, Message.Role.BOT, Message.Kind.TEXT, 1.0, "Quote this")
+        assertTrue(SideConversation.canQuote(quote))
+        for (invalid in listOf(
+            quote.copy(id = "temp"), quote.copy(kind = Message.Kind.ACTIVITY), quote.copy(queued = true),
+            quote.copy(text = "x".repeat(4001)), quote.copy(text = "<attached-file>private"),
+            quote.copy(text = ""), quote.copy(requestPending = true), quote.copy(setupRequest = true),
+        )) assertFalse(SideConversation.canQuote(invalid))
+        selected = quote
+        enqueue(service)
+        val chat = access(owner = false).sideChat()
+        take(side, "GET")
+        enqueue(reply)
+        assertEquals("answer", chat.ask("What?", quote))
+        take(side, body = """{$selection,"action":"ask","pairs":0,"text":"What?","quoteId":"$rev"}""")
+        enqueue(service)
+        val stale = access().sideChat()
+        take(side, "GET")
+        selected = quote.copy(text = "Changed")
+        assertFailsWith<APIError.Status> { stale.ask("What?", quote) }
+        assertEquals(6, server.requestCount)
     }
 
     @Test

@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { chmodSync, closeSync, openSync } from "node:fs";
-import { DEFAULT_EXECUTION_POLICY, type DesktopAction, type ExecutionPolicy } from "../../shared/execution-policy.ts";
+import { DEFAULT_EXECUTION_POLICY, type DesktopAction, type ExecutionHistory, type ExecutionHistoryEntry, type ExecutionPolicy } from "../../shared/execution-policy.ts";
 import { parseExecutionPolicy } from "./policy.ts";
 import type { HandoffClaim } from "./handoff.ts";
 
@@ -24,7 +24,8 @@ export class ExecutionStore {
       );
       CREATE TABLE IF NOT EXISTS execution_steps (
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, state TEXT NOT NULL, ready INTEGER NOT NULL,
-        expires INTEGER NOT NULL, started INTEGER, ended INTEGER
+        expires INTEGER NOT NULL, started INTEGER, ended INTEGER,
+        read_only INTEGER NOT NULL DEFAULT 0 CHECK(read_only IN (0,1))
       );
       CREATE TABLE IF NOT EXISTS execution_routines (
         step TEXT PRIMARY KEY, run_id TEXT NOT NULL, policy TEXT NOT NULL
@@ -45,11 +46,21 @@ export class ExecutionStore {
     if (!db.prepare("SELECT 1 FROM pragma_table_info('execution_steps') WHERE name='executor'").get()) {
       db.exec("ALTER TABLE execution_steps ADD COLUMN executor TEXT CHECK(executor IN ('main','second','laptop'))");
     }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('execution_steps') WHERE name='thread_id'").get()) {
+      db.exec("ALTER TABLE execution_steps ADD COLUMN thread_id TEXT");
+    }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('execution_steps') WHERE name='read_only'").get()) {
+      db.exec("ALTER TABLE execution_steps ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0 CHECK(read_only IN (0,1))");
+    }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('execution_handoffs') WHERE name='parent_id'").get()) {
+      db.exec("ALTER TABLE execution_handoffs ADD COLUMN parent_id TEXT");
+    }
     db.prepare("INSERT OR IGNORE INTO execution_settings VALUES(1,1,?)").run(JSON.stringify(DEFAULT_EXECUTION_POLICY));
     this.settings();
   }
 
   recover(now: number): void {
+    this.db.prepare("UPDATE execution_steps SET state='failed', ended=? WHERE read_only=1 AND state IN ('running','laptop')").run(now);
     // A crash loses in-memory continuations. Never replay an accepted external effect on a restart.
     this.db.prepare(`UPDATE execution_steps SET state='uncertain', executor=COALESCE(executor,
       CASE WHEN state='laptop' THEN 'laptop' WHEN kind='agy' THEN 'second' ELSE 'main' END)
@@ -113,8 +124,10 @@ export class ExecutionStore {
     }
   }
 
-  queue(id: string, kind: ExecutionKind, ready: number, expires: number, run?: { id: string; policy: ExecutionPolicy }, handoff?: HandoffClaim) {
-    const insert = () => this.db.prepare("INSERT INTO execution_steps(id,kind,state,ready,expires) VALUES(?,?,'queued',?,?)").run(id, kind, ready, expires);
+  queue(id: string, kind: ExecutionKind, ready: number, expires: number, run?: { id: string; policy: ExecutionPolicy }, handoff?: HandoffClaim,
+    threadId?: string, readOnly = false) {
+    const insert = () => this.db.prepare("INSERT INTO execution_steps(id,kind,state,ready,expires,thread_id,read_only) VALUES(?,?,'queued',?,?,?,?)")
+      .run(id, kind, ready, expires, threadId ?? null, readOnly ? 1 : 0);
     if (!run && !handoff) return void insert();
     this.transaction(() => {
       const restored = kind === "agy" && handoff && this.db.prepare(`UPDATE execution_steps SET state='queued', ended=NULL
@@ -127,8 +140,12 @@ export class ExecutionStore {
       } else {
         insert();
         if (run) this.db.prepare("INSERT INTO execution_routines VALUES(?,?,?)").run(id, run.id, JSON.stringify(run.policy));
-        if (handoff) this.db.prepare("INSERT INTO execution_handoffs(step, root_id, assignment_id, attempt) VALUES(?,?,?,?)")
-          .run(id, handoff.rootId, handoff.assignmentId, handoff.attempt);
+        if (handoff) {
+          const parent = this.hasAssignments() ? this.db.prepare("SELECT parent_id FROM assignments WHERE id=? AND root_id=?")
+            .get(handoff.assignmentId, handoff.rootId)?.parent_id : null;
+          this.db.prepare("INSERT INTO execution_handoffs(step, root_id, assignment_id, attempt, parent_id) VALUES(?,?,?,?,?)")
+            .run(id, handoff.rootId, handoff.assignmentId, handoff.attempt, parent ?? null);
+        }
       }
     });
   }
@@ -198,6 +215,40 @@ export class ExecutionStore {
 
   uncertain(): string[] {
     return this.db.prepare("SELECT id FROM execution_steps WHERE state='uncertain'").all().map(row => String(row.id));
+  }
+
+  private hasAssignments() {
+    return !!this.db.prepare("SELECT 1 FROM pragma_table_info('assignments') WHERE name='parent_id'").get();
+  }
+
+  links(id: string) {
+    const row = this.db.prepare(`SELECT s.thread_id, r.run_id FROM execution_steps s
+      LEFT JOIN execution_routines r ON r.step=s.id WHERE s.id=?`).get(id);
+    return {
+      ...(row?.thread_id ? { threadId: String(row.thread_id) } : {}),
+      ...(row?.run_id ? { runId: String(row.run_id) } : {}),
+    };
+  }
+
+  history(before = Number.MAX_SAFE_INTEGER): ExecutionHistory {
+    const assignments = this.hasAssignments();
+    const rows = this.db.prepare(`SELECT s.rowid AS cursor, s.id, s.kind, s.state, s.executor, s.ready, s.started, s.ended,
+        h.root_id, h.assignment_id, h.attempt, h.active_ms, ${assignments ? "COALESCE(h.parent_id, a.parent_id)" : "h.parent_id"} AS parent
+      FROM execution_steps s LEFT JOIN execution_handoffs h ON h.step=s.id
+      ${assignments ? "LEFT JOIN assignments a ON a.id=h.assignment_id AND a.root_id=h.root_id" : ""}
+      WHERE s.rowid < ? ORDER BY s.rowid DESC LIMIT 51`).all(before);
+    const entries = rows.slice(0, 50).map((row): ExecutionHistoryEntry => ({
+      id: String(row.id), kind: row.kind as ExecutionKind, executor: (row.executor ?? "unknown") as Executor,
+      state: row.state === "laptop" ? "running" : row.state as ExecutionHistoryEntry["state"], ready: Number(row.ready),
+      ...(row.started != null ? { started: Number(row.started) } : {}),
+      ...(row.ended != null ? { ended: Number(row.ended) } : {}),
+      ...(row.assignment_id ? { handoff: {
+        root: String(row.root_id), assignment: String(row.assignment_id), attempt: Number(row.attempt),
+        ...(row.parent ? { parent: String(row.parent) } : {}),
+        ...(row.active_ms != null ? { activeMs: Number(row.active_ms) } : {}),
+      } } : {}),
+    }));
+    return { entries, ...(rows.length > 50 ? { before: Number(rows[49]!.cursor) } : {}) };
   }
 
   unresolvedSteps(): { id: string; kind: ExecutionKind; started: number; executor: Executor }[] {

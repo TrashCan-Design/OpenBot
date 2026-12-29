@@ -1391,6 +1391,9 @@ class Session(
      * this returns true.
      */
     suspend fun send(text: String, attachments: List<PendingMessageAttachment>, to: Chat): Boolean {
+        if (to is Chat.RoomChat && (to.room.threadClosed ||
+                (_state.value.chat(to.target) as? Chat.RoomChat)?.room?.threadClosed == true)
+        ) return false
         val activeClient = client ?: run {
             _actionError.value = "This computer is offline."
             return false
@@ -1575,6 +1578,21 @@ class Session(
             if (retry != null && retry !== first && _connection.value?.id == connectionId) {
                 return action(retry)
             }
+            throw error
+        }
+    }
+
+    /** Owner mutations use one attempt because an uncertain response cannot authorize replay. */
+    suspend fun <T> withOwnerActionClient(connectionId: String, action: suspend (CompanionClient) -> T): T {
+        val selected = _connection.value
+        if (selected?.id != connectionId || selected.pairedWithServer != true ||
+            "admin" !in selected.serverScopes.orEmpty() || _status.value != Status.Live
+        ) throw APIError.Status(403)
+        val current = client ?: throw APIError.Status(403)
+        try {
+            return action(current)
+        } catch (error: APIError) {
+            if (error.isUnauthorized && _connection.value?.id == connectionId) _status.value = Status.Unauthorized
             throw error
         }
     }
@@ -2206,7 +2224,20 @@ class Session(
                 ConversationAccess.valid(snapshot) && (snapshot as? Chat.BotChat)?.bot?.modelSelection == model
         }
         if (!activeClient.connection.pairedWithServer || !current()) return null
-        return ConversationAccess(activeClient, scope, target, model, ::current)
+        return ConversationAccess(activeClient, scope, target, model, currentQuote = { message ->
+            val snapshot = _state.value
+            snapshot.pendingEdits[target.threadId]?.placeholderId != message.id &&
+                snapshot.visibleTranscript(target.threadId).any { it == message }
+        }, current = ::current)
+    }
+
+    suspend fun queueMoves(connectionId: String, target: ChatTarget.Bot, queue: List<QueuedSend>): QueueMoves? {
+        val activeClient = client ?: return null
+        return QueueMoves.open(activeClient, target, queue) {
+            val snapshot = _state.value
+            _status.value == Status.Live && client === activeClient && _connection.value?.id == connectionId &&
+                snapshot.chat(target) != null && snapshot.pendingQueued[target.threadId] == queue
+        }
     }
 
     suspend fun agyChat(connectionId: String, target: ChatTarget.Bot): AgyChat? {
@@ -2244,6 +2275,18 @@ class Session(
                 _state.update { it.apply(Frame.Room(updated)) }
             }
         }
+    }
+
+    suspend fun setRoomTaskClosed(connectionId: String, target: ChatTarget.Room, closed: Boolean) {
+        val activeClient = client ?: throw APIError.Status(403)
+        fun current() = _status.value == Status.Live && _connection.value?.id == connectionId && client === activeClient
+        val room = _state.value.chat(target) as? Chat.RoomChat
+        if (!current() || room == null || !room.supportsTasks || room.room.threadClosed == closed ||
+            room.room.tasks.orEmpty().none { it.threadId == target.threadId }
+        ) throw APIError.Status(409)
+        activeClient.setRoomTaskClosed(target, closed)
+        currentCoroutineContext().ensureActive()
+        if (current()) refresh()
     }
 
     suspend fun renameTask(task: BotTask, forRoom: Room, title: String): Boolean = mutateTask(false) { client ->

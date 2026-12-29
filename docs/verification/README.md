@@ -322,6 +322,8 @@ desktop routing, cancellation, and computer authority cleanup.
 
 ## Evidence
 
+The [29 December always-on development record](always-on-2026-12-29.md) records the isolated chat, reviewed shared-file actions, package checks and remaining hardware qualification.
+
 The [OpenBot 0.1.160 verification record](openbot-0.1.160.md) maps release
 changes to regression tests, reproduction steps and platform limitations.
 

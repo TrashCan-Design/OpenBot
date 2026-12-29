@@ -93,16 +93,16 @@ describe("closing a room thread", () => {
       phoneSecretSubmissions: { hasThread: () => false },
     };
     const route = createChannelRoutes(deps as unknown as ChannelRouteDeps);
-    const close = async (status: number, auth: object = { kind: "loopback" }) => {
+    const close = async (status: number, auth: object = { kind: "loopback" }, closed = true) => {
       const json = vi.fn();
       await route({
-        path: "/api/groups/" + room.id + "/tasks/" + threadId, method: "PATCH", json, readBody: async () => ({ closed: true }),
+        path: "/api/groups/" + room.id + "/tasks/" + threadId, method: "PATCH", json, readBody: async () => ({ closed }),
         auth,
       } as unknown as RouteContext);
       expect(json).toHaveBeenCalledWith(undefined, status, expect.anything());
-      expect(store.groupTaskByThread(room.id, threadId)?.closedAt !== undefined).toBe(status === 200);
+      expect(store.groupTaskByThread(room.id, threadId)?.closedAt !== undefined).toBe(status === 200 && closed);
     };
-    await close(403, { kind: "loopback", companionDevice: "phone" });
+    await close(403, { kind: "loopback", trust: "service", companionDevice: "phone" });
     await close(403, { kind: "session", scopes: ["admin"], session: { token: true } });
     deps.canCloseRoomThread.mockReturnValueOnce(false);
     await close(403);
@@ -130,6 +130,8 @@ describe("closing a room thread", () => {
     const request = store.appendMessage(threadId, { role: "bot", kind: "options", card });
     await close(409);
     store.patchMessage(threadId, request.id, { card: { ...card, dismissed: true } });
+    await close(200, { kind: "loopback", companionDevice: "phone" });
+    await close(200, { kind: "loopback", companionDevice: "phone" }, false);
     await close(200);
   });
 });

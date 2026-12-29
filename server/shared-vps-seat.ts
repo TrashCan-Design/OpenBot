@@ -344,6 +344,13 @@ export class SharedVpsSeat {
     return !holder || !!this.checkpoints.forThread(alias, holder.threadId);
   }
 
+  admitStart(alias: string, owner: string, id: string, target: string): boolean {
+    if (this.recovering(alias) || this.requested(alias) || this.currentOwner(alias) !== owner || this.pending(alias) ||
+        !/^[a-f0-9]{64}$/.test(target) || !this.journal.add({ id, alias, owner, target })) return false;
+    this.advance(alias);
+    return true;
+  }
+
   admit(alias: string, owner: string, id: string, target = "", kind: "mutation" | "discovery" = "mutation", browserEpoch?: number): "ok" | "recovering" | "stale" {
     if (this.recovering(alias) || this.currentOwner(alias) !== owner) return "recovering";
     if (!this.hasObservation(alias, owner) &&

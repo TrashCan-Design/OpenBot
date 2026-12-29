@@ -2,7 +2,7 @@ import type { ExecutionAdmission } from "../execution/admission.ts";
 import { parseExecutionPolicy } from "../execution/policy.ts";
 import { AgyAssignments, proofSchema, scopeSchema, type AgyScope, type Assignment, type EffectProof } from "./assignments.ts";
 import { AgyClient, type AgyDelivery, type AgyHooks, type AgyOutcome, type AgyTask } from "./client.ts";
-import { committedReply, importReply, sourceMessage, supportedOutput, type ChatStore } from "./delivery.ts";
+import { committedReply, importReply, rejectedAttachments, sourceMessage, supportedOutput, type ChatStore } from "./delivery.ts";
 import { check, digest, validateIdentity, type Receipt } from "./wire.ts";
 
 export type { AgyScope, EffectProof } from "./assignments.ts";
@@ -42,6 +42,10 @@ function snapshot(task: AgyTask, scope: AgyScope): AgyTask {
     check(!scope.effect && !task.outputs?.length);
     check(task.inputs?.some(input => input.id === "question" && input.path === "question.txt" && input.sha256 === scope.questionDigest));
   }
+  if (scope.artifactDigest) {
+    check(handoff && handoff.assignmentId === handoff.rootId && !scope.effect && task.outputs?.length);
+    check(digest(task.outputs.map(({ id, path }) => ({ id, path }))) === scope.artifactDigest);
+  }
   check((task.outputs?.length ?? 0) <= 10 && (task.outputs ?? []).every(out => supportedOutput(out.path)));
   return {
     ...task, handoff, inputs: task.inputs?.map(input => ({ ...input, open: input.open.bind(input) })),
@@ -74,6 +78,8 @@ export class AgyDispatcher {
   }
 
   replyId(id: string, ownerId: string) { return this.jobs.replyId(id, ownerId); }
+
+  artifactSource(id: string) { return this.jobs.artifactSource(id); }
 
   status(id: string, ownerId: string) {
     const status = this.jobs.status(id, ownerId);
@@ -120,6 +126,8 @@ export class AgyDispatcher {
       if (terminal(outcome.status)) await this.verify(job);
       if (job.proof?.state === "absent" && outcome.status === "completed") {
         resolved = { ...outcome, status: "partial", code: "effect_missing" };
+      } else if (result && job.attachmentDigest === rejectedAttachments) {
+        resolved = { ...outcome, status: "partial", code: "invalid_output" };
       }
     } catch { resolved = uncertain; }
     const end = terminal(resolved.status);
@@ -189,7 +197,8 @@ export class AgyDispatcher {
       const receipt = this.jobs.handoffReceipt(id, scope);
       if (!receipt.pending) {
         check(receipt.status === "completed" && typeof receipt.messageId === "string" &&
-          committedReply(this.authority.store, scope, { id, digest: receipt.digest }, receipt.messageId));
+          await committedReply(this.authority.store, scope, { id, digest: receipt.digest }, receipt.messageId,
+            receipt.attachmentDigest, () => check(!signal.aborted && this.authorized(scope, "deliver"))));
         return { status: "completed" };
       }
       const job = this.jobs.load(id);
@@ -213,7 +222,7 @@ export class AgyDispatcher {
         deliver: (result: AgyDelivery) => this.deliver(result, () => check(allowed())),
         delivered: (r: Receipt) => allowed() && !!job.messageId && r.revision === job.revision + 1 &&
           r.result_digest === job.resultDigest && r.status === job.resultStatus &&
-          committedReply(this.authority.store, job.scope, job.ref, job.messageId),
+          committedReply(this.authority.store, job.scope, job.ref, job.messageId, job.attachmentDigest, () => check(allowed())),
       };
       let outcome = await this.client.recover(job.ref, hooks, job.revision, watch && {
         signal, deadline: job.stopping ? 0 : watch.deadline,

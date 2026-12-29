@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -24,6 +25,7 @@ import com.openmausbot.companion.core.Frame
 import com.openmausbot.companion.core.GroupResponder
 import com.openmausbot.companion.core.Message
 import com.openmausbot.companion.core.ModelSelection
+import com.openmausbot.companion.core.QueuedSend
 import com.openmausbot.companion.core.Room
 import com.openmausbot.companion.core.Sender
 import com.openmausbot.companion.core.Session
@@ -79,12 +81,15 @@ class ConversationDialogsTest {
         server.shutdown()
     }
 
-    private fun show(group: Boolean = false, owner: Boolean = true, conflict: Boolean = false) {
+    private fun show(group: Boolean = false, owner: Boolean = true, conflict: Boolean = false,
+        queued: Boolean = false, closed: Boolean = false, quoted: Boolean = false,
+    ) {
         val thread = if (group) "agent" else "thread"
         val target = if (group) ChatTarget.Room("room", "thread") else ChatTarget.Bot("a", thread)
         val bot = Bot(
             "a", thread, "Ada", "", "", false, "blue", false, ModelSelection("local", "small"), 0.0,
-            tasks = listOf(BotTask(thread, "Project", 1.0)), messages = emptyList(),
+            tasks = listOf(BotTask(thread, "Project", 1.0)),
+            messages = if (quoted) listOf(proposal.copy(id = rev, text = "Quote this")) else emptyList(),
         )
         server.dispatcher = object : Dispatcher() {
             private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
@@ -94,6 +99,17 @@ class ConversationDialogsTest {
                 val body = if (request.bodySize > 0) CompanionJson.parseToJsonElement(request.body.readUtf8()).jsonObject else null
                 return when (path) {
                     "/.well-known/openbot/environment" -> json("""{"environmentId":"personal","label":"Main"}""")
+                    "/api/groups/room/tasks/thread" -> {
+                        writes.add(requireNotNull(body))
+                        json("""{"task":{"threadId":"thread","title":"Project","createdAt":1}}""")
+                    }
+                    "/api/bots/a/queue/reorder" -> when (request.method) {
+                        "GET" -> json("""{"threadId":"thread","pairs":[["first","next"]]}""")
+                        else -> {
+                            writes.add(requireNotNull(body))
+                            json("""{"threadId":"thread","ok":true}""")
+                        }
+                    }
                     "/api/config" -> json("{}")
                     "/api/instances" -> json("""{"instances":[]}""")
                     "/api/bots/a/tasks/thread/private-notes", "/api/groups/room/plan" -> {
@@ -125,7 +141,13 @@ class ConversationDialogsTest {
             connection = requireNotNull(Connection.parse(server.url("/").toString())).copy(
                 serverEnvironmentId = "personal", serverScopes = if (owner) listOf("client", "admin") else listOf("client"),
             ),
-            fleet = Fleet(listOf(bot), if (group) listOf(room) else emptyList()),
+            fleet = Fleet(
+                listOf(bot),
+                if (group) listOf(
+                    if (closed) room.copy(tasks = listOf(BotTask("thread", "Project", 1.0, closedAt = 0.0))) else room,
+                ) else emptyList(),
+                if (queued) mapOf("thread" to listOf(QueuedSend("first", "One"), QueuedSend("next", "Two"))) else null,
+            ),
             events = {
                 flow {
                     emit(StreamFrame(Frame.Hello(cursor = "fixture:1", resumed = false), seq = 1))
@@ -145,6 +167,7 @@ class ConversationDialogsTest {
         }
         compose.runOnIdle { scene.session.connect() }
         compose.waitUntil(20_000) { compose.runOnIdle { scene.session.status.value } == Session.Status.Live }
+        if (queued || closed) return
         compose.onNode(hasSetTextAction()).performTextInput("Unsent draft")
         compose.onNodeWithContentDescription("More").performClick()
     }
@@ -156,6 +179,57 @@ class ConversationDialogsTest {
     private fun tap(text: String) {
         await(text)
         compose.onNodeWithText(text).performClick()
+    }
+
+    @Test
+    fun ownerReopensFromHistoryOnlyAfterConfirming() {
+        show(group = true, closed = true)
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        tap("Closed conversation · View threads")
+        await("Completed conversations")
+        tap("Reopen “Project”")
+        await("Members will be able to send messages in this conversation again.")
+        assertTrue(writes.isEmpty())
+        compose.onAllNodesWithText("Reopen “Project”").let { it[it.fetchSemanticsNodes().lastIndex] }.performClick()
+        compose.waitUntil(10_000) { writes.isNotEmpty() }
+        assertEquals("""{"closed":false}""", writes.single().toString())
+    }
+
+    @Test
+    fun viewerCanReadClosedHistoryWithoutReopening() {
+        show(group = true, closed = true, owner = false)
+        tap("Closed conversation · View threads")
+        await("Completed conversations")
+        compose.onNodeWithText("Reopen “Project”").assertDoesNotExist()
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test
+    fun queuedMessagesMoveUsingTheCurrentOrderAndOnlyOnce() {
+        show(queued = true)
+        compose.waitUntil(20_000) {
+            compose.onAllNodesWithContentDescription("Move queued message down").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription("Move queued message down").performClick()
+        compose.waitUntil(10_000) { writes.isNotEmpty() }
+        assertEquals("""["first","next"]""", writes.single().getValue("expected").toString())
+        assertEquals("0", writes.single().getValue("index").toString())
+        compose.onNodeWithContentDescription("Move queued message up").assertDoesNotExist()
+    }
+
+    @Test
+    fun quoteSelectionIsRemovedBeforeAnotherQuestionAndNeverUploadsText() {
+        show(quoted = true)
+        tap("Ask a side question")
+        tap("Quote a message")
+        compose.onAllNodesWithText("Quote this").let { it[it.fetchSemanticsNodes().lastIndex] }.performClick()
+        await("Remove quote")
+        compose.onNodeWithText("Ask a question…").performTextInput("Explain")
+        tap("Send")
+        await("my answer")
+        await("Quote a message")
+        assertEquals(rev, writes.single().getValue("quoteId").jsonPrimitive.content)
+        assertTrue("Quote this" !in writes.single().toString())
     }
 
     @Test

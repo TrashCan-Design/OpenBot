@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { json, readBody } from "../harness/http.ts";
 import { dispatchRoutes } from "../routes/table.ts";
@@ -64,6 +64,21 @@ async function serve(overrides: Partial<DataRouteDeps> = {}) {
 }
 
 describe("the Data routes", () => {
+  it("serves only a matching bot's bounded laptop preview", async () => {
+    const run = vi.fn(async () => ({ tables: [{ name: "orders", rowCount: 2, columns: [] }] }));
+    const { call } = await serve({ preview: {
+      choices: (_auth, botId) => botId === "bot-1" ? [{ target: "a".repeat(64), label: "Orders" }] : [],
+      run,
+    } });
+    const sheet = await call("GET", "/api/bots/bot-1/data");
+    expect(sheet.body.laptopPreviews).toEqual([{ target: "a".repeat(64), label: "Orders" }]);
+    const input = { botId: "bot-1", target: "a".repeat(64), table: "orders" };
+    expect((await call("POST", "/api/bots/bot-1/data/laptop-preview", input)).body.tables[0].name).toBe("orders");
+    expect(run).toHaveBeenCalledOnce();
+    expect((await call("POST", "/api/bots/bot-1/data/laptop-preview", { ...input, botId: "other" })).status).toBe(400);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
   it("passes on other paths and answers the sheet with the loaded tables", async () => {
     const { call } = await serve();
     expect((await call("GET", "/api/bots/bot-1/memory")).body).toEqual({ from: "inline routes" });

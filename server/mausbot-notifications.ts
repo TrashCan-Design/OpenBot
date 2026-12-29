@@ -21,6 +21,7 @@ const LEAN: Record<NotifyKind, Lean> = {
   done: "fyi",
   "delegation-settled": "fyi",
   approval: "needs-you",
+  "approval-grace": "needs-you",
   question: "needs-you",
   "sign-in": "needs-you",
   incident: "needs-you",

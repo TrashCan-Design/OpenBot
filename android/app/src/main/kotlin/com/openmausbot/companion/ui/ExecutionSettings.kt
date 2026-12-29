@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -12,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -25,6 +27,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.openmausbot.companion.R
 import com.openmausbot.companion.core.APIError
+import com.openmausbot.companion.core.CompanionState
 import com.openmausbot.companion.core.ExecutionControl
 import com.openmausbot.companion.core.ExecutionLimit
 import com.openmausbot.companion.core.ExecutionPolicy
@@ -133,7 +136,8 @@ internal fun ExecutionSettings(session: Session, connectionId: String, name: Str
         val current = control
         if (current != null) {
             SettingsSection(stringResource(R.string.mobile_execution_title, name)) {
-                ExecutionPanel(current, onChanged = { control = it })
+                val state by session.state.collectAsState()
+                ExecutionPanel(current, state, onChanged = { control = it })
                 key(current) {
                     OwnerDeviceSettings(current)
                 }
@@ -143,7 +147,7 @@ internal fun ExecutionSettings(session: Session, connectionId: String, name: Str
 }
 
 @Composable
-private fun ExecutionPanel(control: ExecutionControl, onChanged: (ExecutionControl?) -> Unit) {
+private fun ExecutionPanel(control: ExecutionControl, snapshot: CompanionState, onChanged: (ExecutionControl?) -> Unit) {
     val scope = rememberCoroutineScope()
     val status = control.status
     var expanded by remember { mutableStateOf(false) }
@@ -151,6 +155,7 @@ private fun ExecutionPanel(control: ExecutionControl, onChanged: (ExecutionContr
     var pending by remember { mutableStateOf(false) }
     var error by remember(control) { mutableStateOf<Int?>(null) }
     var verified by remember(control) { mutableStateOf<String?>(null) }
+    var releaseCandidate by remember(control) { mutableStateOf<String?>(null) }
     val initial = remember(control) { ExecutionLimit.entries.associateWith { status.policy[it].toString() } }
     var limits by remember(control) { mutableStateOf(initial) }
     var flags by remember(control) { mutableStateOf(status.policy) }
@@ -158,18 +163,19 @@ private fun ExecutionPanel(control: ExecutionControl, onChanged: (ExecutionContr
     val validPolicy = flags.withLimits(limits)
     val enabled = !pending && error == null
 
-    fun request(operation: suspend () -> ExecutionControl) {
+    fun request(recovery: Boolean = false, operation: suspend () -> ExecutionControl) {
         if (pending) return
         pending = true
         verified = null
+        error = null
         scope.launch {
             try {
                 onChanged(operation())
             } catch (failure: APIError) {
                 when ((failure as? APIError.Status)?.code) {
                     401, 403, 404 -> onChanged(null)
-                    409 -> error = R.string.mobile_execution_conflict
-                    else -> error = R.string.mobile_execution_error
+                    409 -> error = if (recovery) R.string.mobile_execution_recheck else R.string.mobile_execution_conflict
+                    else -> error = if (recovery) R.string.mobile_execution_recheck else R.string.mobile_execution_error
                 }
             } finally {
                 pending = false
@@ -225,7 +231,7 @@ private fun ExecutionPanel(control: ExecutionControl, onChanged: (ExecutionContr
             Text(stringResource(R.string.mobile_step_details))
         }
         if (details) {
-            status.steps.forEach { StepDetails(it) }
+            status.steps.forEach { StepDetails(it, snapshot) }
             if (status.queued > 32) Text(stringResource(R.string.mobile_step_queue_limit))
         }
     }
@@ -261,22 +267,48 @@ private fun ExecutionPanel(control: ExecutionControl, onChanged: (ExecutionContr
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val interrupted = status.steps.firstOrNull { it.id == id }
             if (interrupted == null) Text(id, style = MaterialTheme.typography.bodySmall)
-            else StepDetails(interrupted)
+            else StepDetails(interrupted, snapshot)
             SwitchRow(stringResource(R.string.mobile_execution_confirm), verified == id, enabled && !dirty) {
                 verified = if (it) id else null
             }
             Button(
                 enabled = enabled && !dirty && verified == id,
-                onClick = {
-                    if (verified == id && !dirty) request { control.reconcile(id, confirmedStopped = true) }
-                },
+                onClick = { releaseCandidate = id },
             ) { Text(stringResource(R.string.mobile_execution_release)) }
         }
+    }
+    releaseCandidate?.let { id ->
+        val interrupted = status.steps.firstOrNull { it.id == id }
+        AlertDialog(
+            onDismissRequest = { if (!pending) releaseCandidate = null },
+            title = { Text(stringResource(R.string.mobile_execution_release_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.mobile_execution_release_review))
+                    interrupted?.let { StepDetails(it, snapshot) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !pending && !dirty && error == null && verified == id && id in status.uncertain,
+                    onClick = {
+                        releaseCandidate = null
+                        request(recovery = true) { control.reconcile(id, confirmedStopped = true) }
+                    },
+                ) { Text(stringResource(R.string.mobile_execution_release)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { releaseCandidate = null }, enabled = !pending) {
+                    Text(stringResource(R.string.mobile_cancel_77dfd213))
+                }
+            },
+        )
     }
 }
 
 @Composable
-private fun StepDetails(step: ExecutionStep) {
+private fun StepDetails(step: ExecutionStep, snapshot: CompanionState) {
+    val activity = remember(step, snapshot) { step.activity(snapshot) }
     val kind = when (step.kind) {
         "turn" -> R.string.mobile_step_turn
         "helper" -> R.string.mobile_step_helper
@@ -306,6 +338,26 @@ private fun StepDetails(step: ExecutionStep) {
         Text(stringResource(state))
         step.started?.let { Text(stringResource(R.string.mobile_step_started, formatter.format(Instant.ofEpochMilli(it)))) }
         step.deadline?.let { Text(stringResource(R.string.mobile_step_deadline, formatter.format(Instant.ofEpochMilli(it)))) }
+        step.threadId?.let { id ->
+            val title = activity.conversation?.let { (name, task) -> "$name · $task" } ?: id
+            Text(stringResource(R.string.mobile_step_thread, title))
+        }
+        step.runId?.let { id ->
+            Text(stringResource(R.string.mobile_step_run, activity.routineName?.let { "$it · $id" } ?: id))
+        }
+        if (step.desktopActions.isNotEmpty()) {
+            Text(stringResource(R.string.mobile_execution_recent_actions), style = MaterialTheme.typography.titleSmall)
+            step.desktopActions.forEach { action ->
+                val outcome = when (action.result) {
+                    "completed" -> R.string.mobile_execution_action_completed
+                    "failed" -> R.string.mobile_execution_action_failed
+                    else -> R.string.mobile_execution_action_unverified
+                }
+                Text(stringResource(R.string.mobile_execution_action_row, action.tool,
+                    formatter.format(Instant.ofEpochMilli(action.authorizedAt)), stringResource(outcome)))
+            }
+            Text(stringResource(R.string.mobile_execution_action_warning), style = MaterialTheme.typography.bodySmall)
+        }
         Text(step.id, style = MaterialTheme.typography.bodySmall)
     }
 }

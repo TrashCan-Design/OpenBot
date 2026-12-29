@@ -81,7 +81,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-function wire() {
+function wire(download = file) {
   const actions: string[] = [];
   const states: string[] = [];
   const uploads: Buffer[] = [];
@@ -130,7 +130,7 @@ function wire() {
   });
   vi.spyOn(AgyTransport.prototype, "download").mockImplementation(async (_ref, dir, item, guard) => {
     guard();
-    writeFileSync(join(dir, item.id), file);
+    writeFileSync(join(dir, item.id), download);
   });
   return { actions, states, state, uploads };
 }
@@ -217,6 +217,25 @@ it("recovers a lost ack after restart with the service disabled and without repe
   expect(store.messagesFor(scope.threadId)).toHaveLength(2);
   expect((await dispatcher.run(task, scope)).code).toBe("duplicate_attempt");
   expect((await dispatcher.run({ ...task, id: "different" }, scope)).code).toBe("duplicate_attempt");
+});
+
+it.each(["expired", "acknowledged"] as const)("rechecks the local attachment after Second reports %s", async reason => {
+  const { state, actions } = wire();
+  state.ack = false;
+  state.result = { ...answer, outputs: [output] };
+  expect((await dispatcher.run({ ...task, outputs: [output] }, scope)).status).toBe("completed");
+  const saved = store.messagesFor(scope.threadId)[1]!.attachments![0]!.path;
+  await restart();
+  state[reason] = true;
+  writeFileSync(saved, Buffer.alloc(file.length));
+  expect((await dispatcher.recover(task.id)).status).toBe("uncertain");
+  expect(dispatcher.pending()).toEqual([task.id]);
+  rmSync(saved);
+  expect((await dispatcher.recover(task.id)).status).toBe("uncertain");
+  writeFileSync(saved, file);
+  expect((await dispatcher.recover(task.id)).status).toBe("completed");
+  expect(dispatcher.pending()).toEqual([]);
+  expect(actions.filter(op => op !== "query")).toEqual(["create", "launch", "ack"]);
 });
 
 it.each(["expired", "acknowledged"] as const)("closes an imported reply when its content is %s, only on exact receipt evidence", async reason => {
@@ -332,6 +351,39 @@ function routineStep() {
     live,
   };
 }
+
+it.each([
+  ["invalid UTF-8", "draft.md", Buffer.from([0xff])],
+  ["embedded control code", "draft.txt", Buffer.from("x\u0000y")],
+  ["credential", "draft.txt", Buffer.from("sk-" + "a".repeat(34))],
+  ["escaped credential", "draft.json", Buffer.from('{"key":"sk\\u002d' + "a".repeat(34) + '"}')],
+  ["transport marker", "draft.md", Buffer.from('<attached-file path="foo" />')],
+  ["oversized file", "draft.txt", Buffer.alloc(1024 * 1024 + 1, 65)],
+  ["invalid JSON", "counts.json", Buffer.from("{oops}")],
+  ["formula", "notes.csv", Buffer.from('name,value\ntest,"=A1"')],
+  ["BOM formula", "notes.csv", Buffer.from("\uFEFF=1+1")],
+] as const)("withholds %s and keeps the outcome partial after acknowledgment loss", async (_reason, path, bytes) => {
+  const { actions, state } = wire(bytes);
+  const step = routineStep();
+  const outputs = [{ id: "artifact_1", path }];
+  const grant = { ...step.grant, artifactDigest: digest(outputs) };
+  expect((await dispatcher.run({ ...step.task, outputs }, grant)).code).toBe("admission_denied");
+  step.grant.handoff.assignmentId = step.task.handoff.rootId;
+  step.task.handoff.assignmentId = step.task.handoff.rootId;
+  state.result = { ...answer, outputs: [{ ...outputs[0]!, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }] };
+  state.ack = false;
+  expect((await dispatcher.run({ ...step.task, outputs: [{ id: "other", path }] }, grant)).code).toBe("admission_denied");
+  const result = await dispatcher.run({ ...step.task, outputs }, grant);
+  expect(result).toMatchObject({ status: "partial", code: "invalid_output" });
+  const reply = store.messagesFor(scope.threadId)[1]!;
+  expect(reply.attachments).toBeUndefined();
+  expect(reply.turnSucceeded).toBe(false);
+  await restart();
+  state.acknowledged = true;
+  expect(await dispatcher.recover(task.id)).toMatchObject({ status: "partial", code: "invalid_output" });
+  expect(dispatcher.pending()).toEqual([]);
+  expect(actions).toEqual(["create", "launch", "ack", "query"]);
+});
 
 it("resumes only the identical unclaimed delegation on the next coordinator attempt", async () => {
   const { actions } = wire();
@@ -784,6 +836,18 @@ it("does not send any bytes if a stored attachment changes while queued", async 
   admission.wake();
   await expect.poll(async () => (await call(undefined, "/api/agy/" + body.id)).body.status).toBe("failed");
   expect(actions).toEqual([]);
+});
+
+it("checks authorized text uploads for credentials across stream boundaries before staging any part", async () => {
+  const { actions } = wire();
+  const { call, submit, inspect } = endpoint();
+  const filePath = await attach();
+  writeFileSync(filePath, " ".repeat(65530) + "-----BEGIN OPENSSH PRIVATE KEY-----\nfixture");
+  const revision = (await inspect()).body.revision;
+  expect((await call({ ...submit, shareAttachments: true, revision })).status).toBe(409);
+  expect(actions).toEqual([]);
+  expect((await call({ ...submit, shareAttachments: false, revision })).status).toBe(202);
+  await expect.poll(async () => (await inspect()).body.status).toBe("completed");
 });
 
 it("does not launch after a lost upload response when Second reports cancellation", async () => {

@@ -7,6 +7,7 @@ import type { ChatTransport } from "../drivers/mcp-lazy-catalog.ts";
 import { annotateSandboxInputResult, foregroundSandboxInput } from "../sandbox-desktop-input.ts";
 import type { BrowserTurns } from "../browser-work.ts";
 import type { BotRecord } from "../store.ts";
+import { wakeDesktop } from "./worker-wake.ts";
 import { desktopKey } from "./laptop-desktop.ts";
 import { vpsConfigForBot, vpsSshAliasForBot } from "../vps-hosts.ts";
 import type { AppConfig } from "../config.ts";
@@ -41,24 +42,27 @@ export function createWorkerComputers(host: DesktopHost) {
     const alias = vpsSshAliasForBot(host.config, bot);
     if (!alias || host.busy(sharedVpsOwnerId(alias))) return;
     const key = desktopKey(bot, alias);
-    if (key) return { target: key, alias };
+    if (key) return { target: key, alias, autoStartVps: bot.autoStartVps === true };
   }
   const desktops = () => host.bots().flatMap(bot => {
     const info = target(bot);
-    return info ? [{ target: info.target, label: bot.name + " — " + info.alias }] : [];
+    return info ? [{ target: info.target, label: bot.name + " — " + info.alias + (info.autoStartVps ? " (may start a stopped desktop)" : "") }] : [];
   });
-  async function connect(input: DesktopInput, attempt: string, current: () => boolean) {
+  async function connect(input: DesktopInput, attempt: string, current: () => boolean, step: Run["step"], signal: AbortSignal) {
     const bot = host.bots().find(candidate => target(candidate)?.target === input.target);
     const alias = bot && vpsSshAliasForBot(host.config, bot);
     const { browserTurns, gateway, seat, resources } = host.controls();
     if (!bot || !alias || !current() || seat.recovering(alias)) throw new Error("No matching desktop");
     const config = vpsConfigForBot(host.config, bot);
     const prompt = input.text, session = host.session(bot);
-    const status = await inspectVpsForAuto(config, sharedVpsOwnerId(alias));
+    let status = await inspectVpsForAuto(config, sharedVpsOwnerId(alias));
+    const owner = { threadId: attempt, generation: attempt };
+    if (bot.autoStartVps && status.container === "stopped") {
+      status = await wakeDesktop({ status, alias, config, owner, seat, resources, current, step, signal });
+    }
     const container = status.container_id;
     if (!current() || status.sshAlias !== alias || !status.ready || !status.managed || !status.imageMatches ||
         !container || !/^[0-9a-f]{64}$/.test(container)) throw new Error("The shared VPS desktop is not ready");
-    const owner = { threadId: attempt, generation: attempt };
     const temporaryProfile = bot.browserProfile === "guest";
     const openBrowser = !temporaryProfile ? createSharedBrowser({
       alias, container, botId: bot.id, session, prompt,

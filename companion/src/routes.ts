@@ -145,6 +145,10 @@ const ALLOWED: ReadonlyArray<{ method: string; path: RegExp }> = [
   { method: "PATCH", path: /^\/api\/bots\/[\w-]+\/profile$/ },
   // The harness validates the live catalog and refuses changes mid-turn.
   { method: "PATCH", path: /^\/api\/bots\/[\w-]+\/model$/ },
+  { method: "PUT", path: /^\/api\/bots\/[\w-]+\/skills-library$/ },
+  { method: "GET", path: /^\/api\/shared-computers$/ },
+  { method: "POST", path: /^\/api\/owner\/shared-files\/(?:search|edit)$/ },
+  { method: "POST", path: /^\/api\/agy\/file-effects$/ },
   { method: "POST", path: /^\/api\/bots\/[\w-]+\/avatar\/generate$/ },
   // The proxy applies a second, per-device capability check.
   CLOUD_DESKTOP_JOIN_ROUTE,

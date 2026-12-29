@@ -338,3 +338,27 @@ Neither change affects server execution, shared contracts, Android or
 release workflows. No port was needed. The plan records isolated checks
 of the existing move, scheduling, desktop sharing, server limits, Data
 and packaging behavior. No app settings or deployment were changed.
+
+## Always-on development — 29 December 2026 (UTC)
+
+Fetched `milind-soni/OpenMausBot` at
+[`5b1412c98e1d5105e5769fc4d0434ccb39c5a7fa`](https://github.com/milind-soni/OpenMausBot/commit/5b1412c98e1d5105e5769fc4d0434ccb39c5a7fa)
+and compared its retained features with this fork at `fb0f8104b`. The
+upstream range after `acc42ea922` contains 410 commits. No upstream branch
+was merged.
+
+| Upstream fix | Decision |
+| --- | --- |
+| `00eed132f`, `998735344` | Ported plain web URL validation for engine sign-in and bounded image upload with exact receipt checks. |
+| `02fdc7736`, `5f3400a00` | Ported visibility checks on synced trash restore using a direct entry lookup, including entries older than the newest 200. |
+| `3dfe0fc66` | Ported the shared bot profile's edit access requirement. |
+| `bd09c4e54` | Ported credential redaction before Claude exit errors enter a conversation. |
+| `7582643a6` | Ported fixed errors for unpassable process values in the retained Codex and MCP gate launch paths, including retry settlement. |
+| `c8fc63632`, `7f885e5b2` | Existing local database deletion is transactional; backup copy already syncs each file. |
+| `1e7844e56`, `caf0409eb`, `a15cb9306` | Mapped IPv6 checks already exist in this fork; the thread notes route is absent; Pi emits a generic early-exit error without stderr. |
+| `98b772d72`, `9d2538165`, `8e911cee7`, `9f211e6df`, `917e400f4` | The affected upstream hosting, app settings, internal MCP and published page paths are absent or removed here. |
+
+Vendor hosting and Boat integrations remain excluded. The affected local
+checks passed: 100 renderer attachment and sign-in cases, 278 focused server
+cases with one skip, a separate Claude redaction case, and 316 Codex and MCP
+gate cases. The disposable fake-engine chat settled and returned its reply.

@@ -3,6 +3,7 @@ import type { ExecutionPolicy, ExecutionStatus, ExecutionStep } from "../../shar
 import { activeLocale, t } from "@/lib/i18n";
 import { api, useStore } from "@/state/store";
 import { LimitFields, useExecutionStatus, validLimits } from "./ExecutionLimits";
+import { ExecutionHistoryPanel } from "./ExecutionHistory";
 import { OwnerDevices } from "./OwnerDevices";
 import { Card, Switch } from "./SettingsPrimitives";
 
@@ -136,6 +137,7 @@ function ExecutionCard({ initial }: { initial: ExecutionStatus }) {
           ))}
         </ol>
       )}
+      <ExecutionHistoryPanel />
       {error && <p role="alert" className="mt-2 text-[12px] text-danger">{t("execution.error")}</p>}
       <fieldset disabled={pending || error} className="mt-3 flex min-w-0 flex-col gap-3">
         {(["paused", "agyEnabled"] as const).map(key => (

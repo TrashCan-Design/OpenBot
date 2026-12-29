@@ -11,17 +11,20 @@ import type { TurnOwner, TurnResources } from "../turn-resources.ts";
 import { ApprovalDeadlines, permissionTimeout } from "./approval-deadline.ts";
 import type { ExecutionPermit } from "./admission.ts";
 
-export function desktopKey(bot: { id: string; browserProfile?: unknown; toolScope?: ToolScope }, alias: string) {
+export const START_DESKTOP = "start_shared_desktop";
+
+export function desktopKey(bot: { id: string; autoStartVps?: boolean; browserProfile?: unknown; toolScope?: ToolScope }, alias: string) {
   const scope = parseToolScope(bot.toolScope);
   if (!scope.ok || !allowsTool(scope.scope, { kind: "mcp", server: "computer", name: "get_desktop_state" })) return;
   return createHash("sha256").update(JSON.stringify([bot.id, alias, bot.browserProfile ?? null,
-    scope.scope?.allow?.slice().sort(), scope.scope?.deny?.slice().sort()])).digest("hex");
+    scope.scope?.allow?.slice().sort(), scope.scope?.deny?.slice().sort(), ...(bot.autoStartVps ? [START_DESKTOP] : [])])).digest("hex");
 }
 
 interface Target {
   model: WorkerModel;
   target: string;
   botId: string;
+  autoStartVps?: boolean;
   alias: string;
   owner: TurnOwner;
   resources: TurnResources;
@@ -129,16 +132,19 @@ export class LaptopDesktop {
     if (!this.launched || !this.gate || !this.turn || !this.current() || seat.recovering(alias)) return "stopped";
     if (step.action === "request") {
       const { name, args, container } = step;
+      const starting = name === START_DESKTOP;
       if (action || this.used.has(operation) || this.used.size >= 512 ||
-          (this.container && this.container !== container) || !listsComputerTool(name, true) ||
-          !allowsTool(this.turn.toolScope, { kind: "mcp", server: "computer", name }, args) ||
+          (this.container && this.container !== container)) return "stopped";
+      if (starting) {
+        if (!this.target.autoStartVps || this.used.size || Object.keys(args).length) return "stopped";
+      } else if (!listsComputerTool(name, true) || !allowsTool(this.turn.toolScope, { kind: "mcp", server: "computer", name }, args) ||
           (sharedObservationTool(name) && Object.keys(args).length)) return "stopped";
       this.used.add(operation);
       this.container = container;
       const automatic = this.full();
       const pending: Action = { request: step, automatic };
       this.action = pending;
-      const summary = toolDetailPreview(args);
+      const summary = starting ? "Start the existing shared VPS desktop for this bot." : toolDetailPreview(args);
       const shown = { title: "computer_" + name, input: args, ask: true };
       const block = this.gate.floored({ full: automatic, threadId: owner.threadId, botId: this.target.botId, shown, summary });
       if (block) {
@@ -163,7 +169,9 @@ export class LaptopDesktop {
     }
     const { name, container, args } = action.request;
     if (!sharedObservationTool(name)) {
-      const result = seat.admit(alias, this.owner, operation, container);
+      const result = name === START_DESKTOP
+        ? seat.admitStart(alias, this.owner, operation, container) ? "ok" : "recovering"
+        : seat.admit(alias, this.owner, operation, container);
       if (result !== "ok") {
         this.action = undefined;
         return result === "stale" ? "observe" : "stopped";

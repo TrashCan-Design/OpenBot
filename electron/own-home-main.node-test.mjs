@@ -30,7 +30,7 @@ function servers(answers) {
 }
 
 function install({ answers, cloudJournal = null, journal = null, choice = null, now = () => 1_000, laptopReady, version,
-  localRequest = async () => new Response("", { status: 503 }) }) {
+  localRequest = async () => new Response("", { status: 503 }), places, lend }) {
   const { fetch, asked } = servers(answers);
   const changes = [];
   const own = installOwnHome({
@@ -38,12 +38,13 @@ function install({ answers, cloudJournal = null, journal = null, choice = null, 
     fetch,
     laptopReady,
     version,
-    environments: () => [garage, family, { id: "home", kind: "remote", name: "My Cloud", origin: "https://omb-u-1.fly.dev", home: true }],
+    environments: () => places ?? [garage, family, { id: "home", kind: "remote", name: "My Cloud", origin: "https://omb-u-1.fly.dev", home: true }],
     handoff: async () => null,
     journal: memory(journal),
     choice: memory(choice),
     sendState: memory(),
     cloudJournal: () => cloudJournal,
+    lend,
     onChange: () => changes.push(1),
     now,
   });
@@ -201,6 +202,69 @@ test("updating the laptop after an always-on handoff never replays the original 
   assert.equal(own.journal().version, "new");
   assert.deepEqual(asked, []);
   assert.deepEqual(calls, []);
+  own.close();
+});
+
+test("a missing selected server keeps lending pending until its saved connection returns", async () => {
+  const places = [];
+  const lent = [];
+  const calls = [];
+  const choice = { v: 1, id: garage.id, origin: garage.origin, environmentId: ID, name: garage.name };
+  const cloud = { origin: garage.origin, account: `own:${ID}`, machine: garage.origin, name: garage.name };
+  const { own } = install({ answers: { [garage.origin]: { own: true } }, places, choice,
+    journal: { v: 1, phase: "done", cloud, doneAt: 1, phoneStopped: true },
+    lend: async (projects, place) => lent.push({ projects, place }),
+    localRequest: async (route, { method }) => {
+      calls.push({ route, method });
+      return Response.json({ bots: [{ cwd: "/fixture/project" }] });
+    },
+  });
+  assert.equal(own.home(), null);
+  await own.kick();
+  assert.equal(own.journal().lent, undefined);
+  assert.deepEqual(lent, []);
+  assert.ok(calls.every(({ method }) => method === "GET"));
+  places.push(garage);
+  await own.kick();
+  assert.deepEqual(lent, [{ projects: ["/fixture/project"], place: garage }]);
+  assert.equal(own.journal().lent, true);
+  own.close();
+});
+
+test("a completed move retries lending after the original server identity returns", async t => {
+  const otherId = "0d9e8f7a-6b5c-4d3e-9f8a-7b6c5d4e3f2a";
+  const answers = { [garage.origin]: { own: true, execution: true, primary: "online", environmentId: otherId } };
+  const choice = { v: 1, id: garage.id, origin: garage.origin, environmentId: ID, name: garage.name, freshAuth: true };
+  const cloud = { origin: garage.origin, account: `own:${ID}`, machine: garage.origin, name: garage.name };
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  let retry;
+  t.mock.method(globalThis, "setTimeout", (work, delay, ...args) => {
+    if (delay === 30_000) {
+      retry = work;
+      return { fake: true, unref() {} };
+    }
+    return originalSetTimeout(work, delay, ...args);
+  });
+  t.mock.method(globalThis, "clearTimeout", timer => {
+    if (!timer?.fake) originalClearTimeout(timer);
+  });
+  const lent = [];
+  const { own } = install({ answers, choice, places: [garage], laptopReady: async () => true,
+    journal: { v: 1, phase: "done", cloud, doneAt: 1, phoneStopped: true },
+    lend: async (projects, place) => { lent.push({ projects, place }); },
+    localRequest: async () => Response.json({ bots: [{ cwd: "/fixture/project" }] }),
+  });
+  await own.kick();
+  assert.equal(own.journal().lent, undefined);
+  assert.deepEqual(lent, []);
+  assert.equal(typeof retry, "function");
+  answers[garage.origin].environmentId = ID;
+  retry();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(lent, [{ projects: ["/fixture/project"], place: garage }]);
+  assert.equal(own.journal().lent, true);
   own.close();
 });
 

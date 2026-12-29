@@ -1,17 +1,20 @@
 import { newEventId, newId, TurnNotStartedError, type ProviderAdapter, type ProviderInstance, type RuntimeEvent, type RuntimeEventListener } from "../contracts.ts";
 import { conversationLanguage, serverLine } from "../server-lines.ts";
 import { replaysNatively } from "../turn-context.ts";
+import { ATTACHMENTS_DIR } from "../attachments.ts";
+import { laptopImages } from "./laptop-images.ts";
 import { workerInput } from "../../shared/execution-worker.ts";
 import type { RoutineExecution } from "../../shared/execution-policy.ts";
 import type { ExecutionAdmission, ExecutionPermit } from "./admission.ts";
 import { routeTextCalls } from "./text.ts";
 import { ApprovalDeadlines } from "./approval-deadline.ts";
+import { workerSelectedModel, workerTextProvider } from "./worker-provider.ts";
 import type { HandoffClaim } from "./handoff.ts";
 
 export interface ExecutionHooks {
   handoff?(threadId: string): HandoffClaim | undefined;
   routine(threadId: string): { id?: string; createdAt?: number; timeoutMinutes?: number; execution?: RoutineExecution } | undefined;
-  notify(threadId: string, botId: string | undefined, message: string): void;
+  notify(threadId: string, botId: string | undefined, message: string, kind?: "approval-grace"): void;
 }
 
 interface Active {
@@ -104,18 +107,25 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
         emit(threadId, { type: "turn.wait_ended", resource: "execution", outcome: acquired ? "acquired" : "stopped", waitedMs: Date.now() - waitingAt });
         waitingAt = undefined;
       };
-      const laptopInput = instance.isolatedChat && input.toolScope?.allow?.length === 0 &&
-        !input.images?.length && !input.resumeCursor && !input.variant && !input.guestConfined &&
+      const selectedModel = input.model ?? instance.models.default;
+      const nativeSession = !replaysNatively(instance.driverKind);
+      const oneShotText = nativeSession && !input.sessionReset && (input.resumeCursor != null || input.transcript?.length)
+        ? input.recoveryText : input.text;
+      const laptopInput = workerTextProvider(instance) && workerSelectedModel(instance, selectedModel) &&
+        instance.isolatedChat && input.toolScope?.allow?.length === 0 &&
+        oneShotText && (nativeSession || input.resumeCursor == null) && !input.variant && !input.guestConfined &&
         (!input.effort || instance.driverKind === "codex" && adapter.capabilities.effortLevels?.includes(input.effort))
         ? workerInput.safeParse({
-            kind: "chat", instanceId: instance.instanceId, driverKind: instance.driverKind, model: input.model ?? instance.models.default,
-            text: input.text, system: input.system, effort: input.effort,
+            kind: "chat", instanceId: instance.instanceId, driverKind: instance.driverKind, model: selectedModel,
+            text: oneShotText, system: input.system, effort: input.effort,
             transcript: replaysNatively(instance.driverKind) ? input.transcript : undefined,
           }) : undefined;
+      const images = laptopInput?.success && input.images?.length && instance.workerImages?.(laptopInput.data.model)
+        ? laptopImages(ATTACHMENTS_DIR, input.images) : undefined;
       let permit: ExecutionPermit | undefined;
       try {
         permit = input.preparation?.take() ?? await admission.acquire({
-          laptop: laptopInput?.success ? laptopInput.data : undefined,
+          laptop: laptopInput?.success && (!input.images?.length || images) ? laptopInput.data : undefined, laptopImages: images,
           kind: "turn", threadId, signal: controller.signal, routine: hooks.routine(threadId),
           handoff: hooks.handoff?.(threadId),
           waiting,
@@ -133,7 +143,7 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
           const warning = () => {
             const message = serverLine(conversationLanguage(threadId), "server.execution.approval", { minutes: permit.policy.graceMinutes });
             emit(threadId, { type: "runtime.notice", message, turnId });
-            hooks.notify(threadId, botId, message);
+            hooks.notify(threadId, botId, message, "approval-grace");
           };
           const expire = (reason: "approval" | "limit") => {
             emit(threadId, { type: "runtime.notice", turnId, message: serverLine(conversationLanguage(threadId),
@@ -178,7 +188,7 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
         }
         const message = serverLine(conversationLanguage(threadId), "server.execution.approval", { minutes: permit.policy.graceMinutes });
         emit(threadId, { type: "runtime.notice", message });
-        hooks.notify(threadId, botId, message);
+        hooks.notify(threadId, botId, message, "approval-grace");
       };
       const deadlines = new ApprovalDeadlines(threadId, permit.policy, warning, reason => {
         emit(threadId, { type: "runtime.notice", message: serverLine(conversationLanguage(threadId), reason === "approval" ? "server.execution.expired" : "server.execution.limit") });

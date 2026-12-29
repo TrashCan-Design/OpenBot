@@ -1,5 +1,6 @@
 import type { LaptopDesktop } from "./laptop-desktop.ts";
-import type { WorkerInput, WorkerModel, WorkerResult } from "../../shared/execution-worker.ts";
+import type { DataPreviewChoice } from "../../shared/data-preview.ts";
+import type { WorkerImage, LaptopInput, WorkerModel, WorkerResult } from "../../shared/execution-worker.ts";
 import { randomUUID } from "node:crypto";
 import { UnverifiedStopError } from "../contracts.ts";
 import type { ExecutionPolicy, ExecutionStatus, ExecutionStep, LaptopState, PrimaryState, RoutineExecution } from "../../shared/execution-policy.ts";
@@ -27,7 +28,9 @@ export interface ExecutionPermit {
 interface Claim {
   kind: ExecutionKind;
   threadId?: string;
-  laptop?: WorkerInput;
+  laptop?: LaptopInput;
+  valid?(): boolean;
+  laptopImages?(): WorkerImage[] | undefined;
   desktop?: LaptopDesktop;
   id?: string;
   signal?: AbortSignal;
@@ -51,7 +54,7 @@ interface Ticket {
 }
 
 function currentAssignment(ticket: Ticket): boolean {
-  try { return ticket.request.handoff?.current() ?? true; } catch { return false; }
+  try { return (ticket.request.valid?.() ?? true) && (ticket.request.handoff?.current() ?? true); } catch { return false; }
 }
 
 export class ExecutionAdmission {
@@ -112,7 +115,11 @@ export class ExecutionAdmission {
     return false;
   }
 
-  ownerStatus(): ExecutionStatus {
+  history(before?: number) {
+    return this.store.history(before);
+  }
+
+  ownerStatus(links = false): ExecutionStatus {
     const status = this.status();
     const steps: ExecutionStep[] = [];
     const running = (ticket: Ticket) => {
@@ -139,6 +146,7 @@ export class ExecutionAdmission {
     }
     for (const entry of this.store.unresolvedSteps()) steps.push({ ...entry, state: "uncertain" });
     for (const step of steps) {
+      if (links) Object.assign(step, this.store.links(step.id));
       if (step.executor !== "laptop" || step.started === undefined || step.kind !== "turn") continue;
       const actions = this.store.recentDesktopActions(step.id);
       if (actions.length) step.desktopActions = actions;
@@ -162,7 +170,7 @@ export class ExecutionAdmission {
     return true;
   }
 
-  offerLaptop(models: WorkerModel[], desktops: string[] = []) {
+  offerLaptop(models: WorkerModel[], desktops: string[] = [], imageModels: WorkerModel[] = [], previews: DataPreviewChoice[] = []) {
     if (this.closed || this.selected || this.policy.paused || this.store.uncertain().length ||
         this.presence(this.policy.disconnectMinutes) !== "online") return;
     for (const ticket of this.queue) {
@@ -170,18 +178,34 @@ export class ExecutionAdmission {
       const job = desktop?.offer ?? laptop;
       if (!job || Date.now() >= ticket.expires || !currentAssignment(ticket) || (job.kind === "desktop" &&
           (!desktop || !desktops.includes(job.target) || !desktop.current()))) continue;
+      if (job.kind === "preview") {
+        if (previews.some(choice => choice.target === job.preview.target && choice.botId === job.preview.botId)) {
+          return { id: ticket.id, kind: job.kind, target: job.preview.target, botId: job.preview.botId };
+        }
+        continue;
+      }
       const { instanceId, driverKind, model, kind } = job;
-      if (models.some(m => m.instanceId === instanceId && m.driverKind === driverKind && m.model === model)) {
-        return { id: ticket.id, instanceId, driverKind, model, kind, ...(desktop ? { target: desktop.offer.target } : {}) };
+      const matches = (m: WorkerModel) => m.instanceId === instanceId && m.driverKind === driverKind && m.model === model;
+      const images = !!ticket.request.laptopImages || job.kind === "chat" && !!job.images;
+      if (models.some(matches) && (!images || imageModels.some(matches))) {
+        return { id: ticket.id, instanceId, driverKind, model, kind, ...(images ? { images: true } : {}), ...(desktop ? { target: desktop.offer.target } : {}) };
       }
     }
   }
 
-  claimLaptop(id: string, models: WorkerModel[], call: NonNullable<ExecutionPermit["laptop"]>, desktops: string[] = []) {
-    if (this.offerLaptop(models, desktops)?.id !== id) return;
+  claimLaptop(id: string, models: WorkerModel[], call: NonNullable<ExecutionPermit["laptop"]>, desktops: string[] = [], imageModels: WorkerModel[] = [], previews: DataPreviewChoice[] = []) {
+    if (this.offerLaptop(models, desktops, imageModels, previews)?.id !== id) return;
     const ticket = this.queue.find(t => t.id === id);
-    const input = ticket?.request.laptop;
+    let input = ticket?.request.laptop;
     const desktop = ticket?.request.desktop;
+    if (ticket?.request.laptopImages) {
+      const images = ticket.request.laptopImages();
+      if (!images || input?.kind !== "chat") {
+        this.remove(ticket, "failed", "An image changed or became unavailable before dispatch");
+        return;
+      }
+      input = { ...input, images };
+    }
     if (!ticket || (!input && !desktop) || ticket.request.signal?.aborted || !this.store.claimLaptop(id, Date.now())) return;
     this.queue.splice(this.queue.indexOf(ticket), 1);
     ticket.clear();
@@ -228,7 +252,7 @@ export class ExecutionAdmission {
       !this.store.uncertain().length;
   }
 
-  private remove(ticket: Ticket, reason: "expired" | "cancelled", message: string) {
+  private remove(ticket: Ticket, reason: "expired" | "cancelled" | "failed", message: string) {
     const index = this.queue.indexOf(ticket);
     if (index < 0) return;
     this.queue.splice(index, 1);
@@ -254,7 +278,12 @@ export class ExecutionAdmission {
         this.remove(ticket, "cancelled", "The assignment changed before it could start");
         continue;
       }
-      if (!this.eligible(ticket.request.kind) || !this.store.claim(ticket.id, now)) return;
+      if (!this.eligible(ticket.request.kind)) return;
+      if (ticket.request.laptop?.kind === "preview") {
+        this.remove(ticket, "cancelled", "The primary laptop is unavailable");
+        continue;
+      }
+      if (!this.store.claim(ticket.id, now)) return;
       this.queue.shift();
       ticket.clear();
       ticket.started = now;
@@ -307,7 +336,8 @@ export class ExecutionAdmission {
     const expires = ready + policy.queueMinutes * 60_000;
     const run = handoff ? handoff.runId : request.routine?.id;
     const allowanceMs = policy.executionMinutes * 60_000 - (handoff ? this.store.activeMs(handoff.rootId, handoff.runId) : 0);
-    this.store.queue(id, request.kind, ready, expires, run ? { id: run, policy } : undefined, handoff);
+    this.store.queue(id, request.kind, ready, expires, run ? { id: run, policy } : undefined, handoff, request.threadId,
+      request.kind === "helper" && request.laptop?.kind === "preview");
     if (expires <= Date.now() || allowanceMs <= 0) {
       this.store.finish(id, "expired", Date.now());
       if (allowanceMs <= 0) throw new Error("The shared execution time for this request has run out");
@@ -357,7 +387,8 @@ export class ExecutionAdmission {
     for (const ticket of this.queue.slice()) this.remove(ticket, "cancelled", "Server stopped");
     for (const ticket of this.parked) this.store.finish(ticket.id, "cancelled", Date.now());
     this.parked.clear();
-    for (const ticket of this.laptops) this.store.finish(ticket.id, "uncertain", Date.now());
+    for (const ticket of this.laptops) this.store.finish(ticket.id,
+      ticket.request.kind === "helper" && ticket.request.laptop?.kind === "preview" ? "failed" : "uncertain", Date.now());
     this.laptops.clear();
     if (!this.selected) this.store.close();
   }

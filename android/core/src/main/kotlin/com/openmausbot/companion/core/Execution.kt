@@ -64,6 +64,20 @@ data class RoutineExecution(
 @Serializable
 data class LaptopStatus(val state: String, val active: Int)
 
+private val linkId = Regex("[a-zA-Z0-9_-]{1,128}")
+private val desktopTool = Regex("[a-zA-Z0-9_.-]{1,80}")
+
+@Serializable
+data class DesktopAction(
+    val operation: String,
+    val tool: String,
+    val authorizedAt: Long,
+    val result: String,
+) {
+    internal val valid: Boolean get() = linkId.matches(operation) && desktopTool.matches(tool) &&
+        authorizedAt in 0..8_640_000_000_000_000L && result in setOf("unverified", "completed", "failed")
+}
+
 @Serializable
 data class ExecutionStep(
     val id: String,
@@ -72,10 +86,34 @@ data class ExecutionStep(
     val state: String,
     val started: Long? = null,
     val deadline: Long? = null,
+    val threadId: String? = null,
+    val runId: String? = null,
+    val desktopActions: List<DesktopAction> = emptyList(),
 ) {
+    fun activity(state: CompanionState): ExecutionActivity {
+        val direct = threadId?.let { id -> state.bots.firstNotNullOfOrNull { bot ->
+            if (bot.hidden == true) null else bot.tasks?.firstOrNull { it.threadId == id && it.routineRunId == null }
+                ?.let { bot.name to it.displayTitle }
+        } }
+        val room = threadId?.let { id -> state.rooms.firstNotNullOfOrNull { room ->
+            room.tasks?.firstOrNull { it.threadId == id }?.let { room.name to it.displayTitle }
+        } }
+        val name = runId?.let { id ->
+            state.messages.values.asSequence().flatten().mapNotNull { it.routineRun }
+                .firstOrNull { it.runId == id }?.routineName?.takeIf { it.isNotBlank() }
+        }
+        return ExecutionActivity(direct ?: room, name)
+    }
+
     internal val valid: Boolean get() = ExecutionStatus.stepId.matches(id) &&
-        listOfNotNull(started, deadline).all { it in 0..8_640_000_000_000_000L }
+        listOfNotNull(threadId, runId).all { linkId.matches(it) } &&
+        listOfNotNull(started, deadline).all { it in 0..8_640_000_000_000_000L } &&
+        desktopActions.size <= 5 && desktopActions.all { it.valid } &&
+        desktopActions.distinctBy { it.operation }.size == desktopActions.size &&
+        (desktopActions.isEmpty() || (kind == "turn" && executor == "laptop" && started != null))
 }
+
+data class ExecutionActivity(val conversation: Pair<String, String>?, val routineName: String?)
 
 @Serializable
 data class ExecutionStatus(
@@ -124,11 +162,21 @@ class ExecutionControl internal constructor(
     suspend fun refresh(): ExecutionControl = request { executionStatus() }
 
     suspend fun save(policy: ExecutionPolicy): ExecutionControl =
-        request { updateExecution(status.revision, policy) }
+        request { updateExecution(status.revision, policy) }.withLinks()
 
     suspend fun reconcile(id: String, confirmedStopped: Boolean): ExecutionControl {
         require(id in status.uncertain && confirmedStopped)
-        return request { reconcileExecution(id, confirmedStopped) }
+        return request { reconcileExecution(id, confirmedStopped) }.withLinks()
+    }
+
+    private suspend fun withLinks(): ExecutionControl {
+        if (status.steps.isEmpty()) return this
+        return try {
+            refresh()
+        } catch (failure: APIError) {
+            if (!current() || (failure as? APIError.Status)?.code in listOf(401, 403)) throw failure
+            this
+        }
     }
 
     private suspend fun request(block: suspend CompanionClient.() -> ExecutionStatus): ExecutionControl =

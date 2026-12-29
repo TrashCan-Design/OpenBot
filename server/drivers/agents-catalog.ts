@@ -223,7 +223,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "delegate_agy",
-    description: "Ask AGY to answer the owner's current message or saved routine, only when it starts with @AGY or @AGY+files. Only the latter includes the attached uploads. Text answers only. No tools, commands or external actions. Call once with no arguments and end this turn. The answer is delivered automatically after this turn finishes.",
+    description: "Ask AGY to answer the owner's current message or saved routine, only with the owner's explicit @AGY prefix. @AGY+files includes authorized uploads, @AGY+files(draft.txt,notes.md) selects names. The owner may request named result files with @AGY+out(report.md) or @AGY+files+out(report.md) on a direct request or eligible bot routine. Teammate requests return text only. No tools, commands or external actions. Call once with no arguments and end this turn. The answer is delivered automatically after this turn finishes.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {

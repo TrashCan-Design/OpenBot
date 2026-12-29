@@ -878,7 +878,7 @@ const playTurn = (prompt: JsonValue, late = false) => {
   }
 
   if (mode === "exit-early") {
-    process.stderr.write("fake-claude: simulated crash before result\n");
+    process.stderr.write(process.env.FAKE_CLAUDE_EXIT_STDERR ?? "fake-claude: simulated crash before result\n");
     process.exit(3);
   }
   // FAKE_CLAUDE_TRANSIENTS launches fail transiently (exit 5), counted in the FAKE_CLAUDE_STATE file;

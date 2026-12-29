@@ -16,6 +16,7 @@ function setup(queue = new ExecutionAdmission(new ExecutionStore(":memory:")), d
   const generate = vi.fn(async () => "text");
   const instance = withExecution({
     driverKind, generateText: generate, dispose: async () => {},
+    models: { default: "fixture", options: [{ id: "fixture", label: "Fixture" }] },
     adapter: {
       sendTurn, interruptTurn: stop, respondToRequest: respond, hasSession: () => true,
       onEvent(listener: RuntimeEventListener) {
@@ -28,7 +29,7 @@ function setup(queue = new ExecutionAdmission(new ExecutionStore(":memory:")), d
     const event = { eventId: "example", provider: "test", createdAt: new Date().toISOString(), type, threadId, turnId: threadId + "-turn", ok: true, requestId: "r", requestType: "permission", ...fields } as RuntimeEvent;
     for (const listener of listeners) listener(event);
   };
-  const start = (threadId: string) => instance.adapter.sendTurn({ threadId } as SendTurnInput);
+  const start = (threadId: string, botId?: string) => instance.adapter.sendTurn({ threadId, botId } as SendTurnInput);
   return { queue, sendTurn, instance, start, fire, stop, respond, generate, notify };
 }
 afterEach(() => { vi.useRealTimers(); });
@@ -79,7 +80,7 @@ it("notifies once, accepts approval at the exact grace boundary and excludes app
   vi.useFakeTimers();
   const a = setup();
   a.queue.update(1, { ...defaults, executionMinutes: 5 });
-  await a.start("one");
+  await a.start("one", "bot-one");
   await vi.advanceTimersByTimeAsync(60_000);
   a.fire("one", "request.opened");
   a.fire("one", "request.opened");
@@ -88,6 +89,7 @@ it("notifies once, accepts approval at the exact grace boundary and excludes app
   expect(a.notify).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(300_001);
   expect(a.notify).toHaveBeenCalledTimes(1);
+  expect(a.notify).toHaveBeenCalledWith("one", "bot-one", expect.any(String), "approval-grace");
   await a.instance.adapter.respondToRequest("one", "r", { behavior: "allow" });
   expect(a.respond).toHaveBeenCalledTimes(1);
   a.fire("one", "request.resolved");

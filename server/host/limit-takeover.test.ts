@@ -42,7 +42,7 @@ const freshDir = () => {
 /** `dir`: the data folder, the same one again for a restart. */
 function takeover(overrides: Partial<LimitTakeoverDeps> = {}, dir = freshDir()) {
   const now = { at: NOW };
-  const told: Array<{ bot: string; text: string }> = [];
+  const told: Array<{ bot: string; text: string; scope: string; threadId?: string }> = [];
   const record = vi.fn();
   const instance = createLimitTakeover({
     file: join(dir, "limit-notices.json"),
@@ -53,7 +53,7 @@ function takeover(overrides: Partial<LimitTakeoverDeps> = {}, dir = freshDir()) 
     blockedUntil: () => null,
     chosen: () => [],
     engineName: (id) => NAMES[id] ?? id,
-    tell: (bot, text) => { told.push({ bot: bot.name, text }); },
+    tell: (bot, text, scope, threadId) => { told.push({ bot: bot.name, text, scope, threadId }); },
     record,
     now: () => now.at,
     ...overrides,
@@ -284,12 +284,13 @@ describe("an AI that is signed out", () => {
     signedOut(instance);
     expect(instance.heldAtStart(KAI, CLAUDE_ON)).toEqual({ scope: "signed-out" });
     expect(instance.backups("kai", CLAUDE_ON, "signed-out")).toEqual([on("codex", "gpt-6")]);
-    expect(instance.tell(KAI, CLAUDE_ON, { scope: "signed-out" })).toBe("Claude is signed out on the Cloud. Sign in again in Settings → AI to keep using it.");
+    expect(instance.tell(KAI, CLAUDE_ON, { scope: "signed-out", threadId: "t1" })).toBe("Claude is signed out on the Cloud. Sign in again in Settings → AI to keep using it.");
     expect(instance.tell(KAI, CLAUDE_ON, { scope: "signed-out", backup: on("codex", "gpt-6") }), "once, not once a turn").toBeNull();
     signedOut(instance);
     expect(instance.carriedOn(KAI, "t2", CLAUDE_ON, on("codex", "gpt-6"), { scope: "signed-out" }))
       .toEqual([{ name: "recovery: Claude is signed out, so Codex took over.", ok: true }]);
     expect(told.map((entry) => entry.text)).toEqual(["Claude is signed out on the Cloud. Sign in again in Settings → AI to keep using it."]);
+    expect(told[0]).toMatchObject({ scope: "signed-out", threadId: "t1" });
     expect(record.mock.calls.at(-1)![0]).toMatchObject({ threadId: "t2", why: "signed-out", resetsAt: null });
 
     instance.signedIn("claude");
@@ -300,6 +301,7 @@ describe("an AI that is signed out", () => {
       { name: "recovery: Claude is signed out, so Codex took over.", ok: true },
       { name: "notice: Claude is signed out on the Cloud, so Kai is using Codex meanwhile. Sign in again in Settings → AI to keep using Claude.", ok: true, setup: true },
     ]);
+    expect(told[1]).toMatchObject({ scope: "signed-out", threadId: "t3" });
   });
 
   it("picks no AI by itself for it, so with no backup chosen the AI is tried as usual", () => {

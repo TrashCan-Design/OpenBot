@@ -1057,6 +1057,7 @@ export async function vpsComputerAction(
   botId: string,
   runner: VpsCommandRunner = defaultRunner,
   preparedSsh?: VpsSshSetup,
+  authorizeStart?: (status: VpsComputerStatus) => boolean,
 ): Promise<VpsComputerStatus> {
   if (action === "remove" && isProfileVpsContainerName(vpsContainerName(botId))) throw Object.assign(new Error("Delete this dedicated browser guest through its browser profile."), { status: 409 });
   cfg = snapshotVpsConfig(cfg);
@@ -1094,6 +1095,7 @@ export async function vpsComputerAction(
         if (before.container === "missing") throw Object.assign(new Error("No VPS container exists for this bot"), { status: 409 });
         if (before.container === "running") throw Object.assign(new Error("The VPS container is already running"), { status: 409 });
         assertUsableContainer(before);
+        if (authorizeStart && !authorizeStart(before)) throw new Error("VPS start permission expired");
         await run(["start", containerRef]);
       } else if (action === "remove") {
         // Skips the usability check (remove escapes a broken container); the ownership labels are the only gate.

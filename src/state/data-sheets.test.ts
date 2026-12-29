@@ -37,7 +37,7 @@ const answers: Record<string, unknown> = {
   [DATA_ROUTES.sheet("bot")]: sheet(["from-get"]),
 };
 
-const { StoreProvider, useStore, dataSheetFromResponse, reducer } = await import("./store");
+const { StoreProvider, useStore, dataSheetFromResponse, dataLaptopPreviewsFromResponse, reducer } = await import("./store");
 
 let seen!: AppState;
 let dispatch!: ReturnType<typeof useStore>["dispatch"];
@@ -140,5 +140,16 @@ describe("data sheets in the store", () => {
     expect(dataSheetFromResponse({ sheet: direct }, "bot")).toEqual(direct);
     expect(dataSheetFromResponse({}, "bot")).toMatchObject({ version: 1, botId: "bot", cards: [], sources: [] });
     expect(dataSheetFromResponse({ version: 1, cards: [] }, "bot")).toMatchObject({ botId: "bot", sources: [] });
+  });
+
+  it("accepts only bounded laptop Data choices from the sheet response", () => {
+    const choice = { target: "a".repeat(64), label: "Orders" };
+    expect(dataLaptopPreviewsFromResponse({ laptopPreviews: [choice, { target: "bad", label: "Other" }] })).toEqual([choice]);
+    const loaded = reducer(reducer(seen, { type: "connected", value: true }),
+      { type: "dataSheet", sheet: sheet([]), laptopPreviews: [choice] });
+    expect(loaded.dataLaptopPreviews.bot).toEqual([choice]);
+    const disconnected = reducer(loaded, { type: "connected", value: false });
+    expect(disconnected.dataLaptopPreviews).toEqual({});
+    expect(reducer(disconnected, { type: "dataSheet", sheet: sheet([]), laptopPreviews: [choice] }).dataLaptopPreviews).toEqual({});
   });
 });

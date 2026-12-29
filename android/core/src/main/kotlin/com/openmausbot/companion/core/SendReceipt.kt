@@ -1,6 +1,7 @@
 package com.openmausbot.companion.core
 
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -56,7 +57,7 @@ data class SendReceiptBody(
 }
 
 /** A message waiting in the harness's steer queue, as this client knows it. */
-data class QueuedSend(val queueId: String, val text: String) {
+data class QueuedSend(val queueId: String, val text: String, val steering: Boolean = false) {
     /**
      * The composer text after this held send is pulled back for editing. Its
      * words lead — they were written first — and anything already typed stays
@@ -75,11 +76,12 @@ data class QueuedSend(val queueId: String, val text: String) {
 internal fun JsonObject.queuedSendOrNull(): QueuedSend? {
     val queueId = this["queueId"]?.jsonPrimitive?.contentOrNull ?: return null
     val text = this["text"]?.jsonPrimitive?.contentOrNull ?: return null
-    return QueuedSend(queueId, text)
+    return QueuedSend(queueId, text, this["steering"]?.let { it != JsonPrimitive(false) } ?: false)
 }
 
 /** The wire shape of a held send, for frames this client re-encodes. */
 internal fun QueuedSend.toJsonObject(): JsonObject = buildJsonObject {
     put("queueId", queueId)
+    if (steering) put("steering", true)
     put("text", text)
 }

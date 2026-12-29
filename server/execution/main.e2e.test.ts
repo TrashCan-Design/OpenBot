@@ -33,6 +33,12 @@ it.skipIf(process.platform !== "linux")("a paired owner controls the server queu
     const { steps } = await status();
     expect(steps).toEqual([{ id: expect.any(String), kind: "turn", state: "paused", executor: "main", deadline: expect.any(Number) }]);
     expect(JSON.stringify(steps)).not.toContain(threadId);
+    expect((await request("GET", "/api/execution?links=1")).body.steps).toMatchObject([{ threadId }]);
+    expect((await fetch(base + "/api/execution/history")).status).toBe(403);
+    expect((await request("GET", "/api/execution/history?before=-1")).status).toBe(400);
+    const history = (await request("GET", "/api/execution/history")).body;
+    expect(history.entries).toContainEqual(expect.objectContaining({ id: steps[0].id, state: "queued" }));
+    expect(JSON.stringify(history)).not.toContain(threadId);
     const transcript = async () => (await request("GET", "/api/threads/" + threadId + "/messages?limit=20")).body.messages;
     expect(JSON.stringify(await transcript())).not.toContain("hello from fake claude");
     expect((await update(2, false)).status).toBe(200);

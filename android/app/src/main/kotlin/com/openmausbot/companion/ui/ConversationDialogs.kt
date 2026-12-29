@@ -130,7 +130,7 @@ internal fun ConversationDocumentDialog(
 
     LaunchedEffect(Unit) { read() }
     if (sharing && doc != null && model != null) {
-        SideQuestionDialog(access, model, doc, null, dismiss)
+        SideQuestionDialog(access, model, doc, null, dismiss = dismiss)
         return
     }
     AlertDialog(
@@ -240,9 +240,16 @@ internal fun SideQuestionDialog(
     model: String,
     note: SavedDocument?,
     insert: ((String) -> Unit)?,
+    messages: List<Message> = emptyList(),
     dismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val candidates = remember(messages, note) {
+        if (note == null) messages.asReversed().filter(SideConversation::canQuote) else emptyList()
+    }
+    var picking by remember { mutableStateOf(false) }
+    var quote by remember { mutableStateOf<Message?>(null) }
+    val stale = quote != null && quote !in candidates
     var side by remember { mutableStateOf<SideConversation?>(null) }
     var question by remember { mutableStateOf("") }
     var pairs by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
@@ -282,7 +289,8 @@ internal fun SideQuestionDialog(
                     chat.save()
                     saved = true
                 } else {
-                    val answer = note?.askOnce(input, confirmed = true) ?: requireNotNull(chat).ask(input)
+                    val answer = note?.askOnce(input, confirmed = true) ?: requireNotNull(chat).ask(input, quote)
+                    quote = null
                     pairs = pairs + (input to answer)
                     question = ""
                 }
@@ -300,6 +308,27 @@ internal fun SideQuestionDialog(
         }
     }
 
+    if (picking) {
+        AlertDialog(
+            properties = privateDialog,
+            modifier = privateDialogBounds,
+            onDismissRequest = { picking = false },
+            title = { Text(stringResource(R.string.mobile_quote_choose)) },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    items(candidates) { message ->
+                        TextButton(onClick = { quote = message; picking = false }, modifier = Modifier.fillMaxWidth()) {
+                            Text(message.text.orEmpty(), maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { picking = false }) { Text(stringResource(R.string.mobile_cancel_77dfd213)) }
+            },
+        )
+        return
+    }
     val canAsk = !saved && error == null && if (note == null) chat?.canAsk == true else pairs.isEmpty()
     AlertDialog(
         properties = privateDialog,
@@ -326,6 +355,17 @@ internal fun SideQuestionDialog(
                         onClick = { run(true) }, enabled = !busy,
                     ) { Text(stringResource(R.string.mobile_side_save)) }
                 }
+                if (canAsk && quote != null) {
+                    Text(quote?.text.orEmpty(), maxLines = 4, overflow = TextOverflow.Ellipsis)
+                    if (stale) Text(stringResource(R.string.mobile_quote_changed), color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = { quote = null }, enabled = !busy) {
+                        Text(stringResource(R.string.mobile_quote_remove))
+                    }
+                } else if (canAsk && candidates.isNotEmpty()) {
+                    TextButton(onClick = { picking = true }, enabled = !busy) {
+                        Text(stringResource(R.string.mobile_quote_choose))
+                    }
+                }
                 if (canAsk) OutlinedTextField(
                     value = question, onValueChange = { if (it.length <= SideConversation.LIMIT) question = it },
                     label = { Text(stringResource(R.string.mobile_side_field)) },
@@ -335,7 +375,7 @@ internal fun SideQuestionDialog(
             }
         },
         confirmButton = {
-            if (canAsk) TextButton(onClick = { run(false) }, enabled = !busy && SideConversation.valid(question)) {
+            if (canAsk) TextButton(onClick = { run(false) }, enabled = !busy && !stale && SideConversation.valid(question)) {
                 Text(stringResource(if (note == null) R.string.mobile_send_9bc2575c else R.string.mobile_notes_send))
             }
         },

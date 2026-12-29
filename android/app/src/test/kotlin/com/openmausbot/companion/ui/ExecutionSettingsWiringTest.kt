@@ -22,6 +22,7 @@ import kotlin.test.assertNotNull
 import kotlinx.serialization.json.jsonObject
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -94,13 +95,15 @@ class ExecutionSettingsWiringTest {
         MockWebServer().use { server ->
             mount(server, status.dropLast(1) + ""","steps":[
                 {"id":"step-1","kind":"agy","executor":"second","state":"uncertain","started":1000},
-                {"id":"step-2","kind":"turn","executor":"laptop","state":"approval","deadline":3000},
+                {"id":"step-2","kind":"turn","executor":"laptop","state":"approval","deadline":3000,"threadId":"project","runId":"daily"},
                 {"id":"step-3","kind":"helper","executor":"main","state":"offlineRequired","deadline":5000}
             ]}""")
             tap("Task details")
             awaitText("AGY task · Second server")
             awaitText("Stop unconfirmed")
             awaitText("Bot turn · Primary laptop")
+            awaitText("Conversation · project")
+            awaitText("Routine run · daily")
             awaitText("Waiting for approval")
             awaitText("Waiting for the primary laptop to go offline")
             compose.onNodeWithText("Started ·", substring = true).assertExists()
@@ -110,6 +113,60 @@ class ExecutionSettingsWiringTest {
             awaitText("Stop unconfirmed")
             compose.onNodeWithText("Release this slot").performScrollTo().assertIsNotEnabled()
             assertEquals(4, server.requestCount)
+        }
+    }
+
+    @Test
+    fun interruptedDesktopReleaseRequiresASecondReviewOfTheActionReceipts() {
+        MockWebServer().use { server ->
+            val action = """{"operation":"desktop-1","tool":"click","authorizedAt":1000,"result":"unverified"}"""
+            val step = """{"id":"step-1","kind":"turn","executor":"laptop","state":"uncertain","started":1000,"desktopActions":[$action]}"""
+            val initial = status.dropLast(1) + ""","steps":[$step]}"""
+            mount(server, initial, status.replace("""["step-1"]""", "[]"))
+            tap("Settings")
+            awaitText("Recent shared desktop actions")
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("click · Authorized ", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            tap("I verified that this task has stopped.")
+            tap("Release this slot")
+            awaitText("Release this slot?")
+            assertEquals(4, server.requestCount)
+            compose.onNodeWithText("Cancel").performClick()
+            assertEquals(4, server.requestCount)
+            tap("Release this slot")
+            val buttons = compose.onAllNodesWithText("Release this slot")
+            buttons[buttons.fetchSemanticsNodes().lastIndex].performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("Release this slot").fetchSemanticsNodes().isEmpty() }
+            assertEquals(6, server.requestCount)
+            val requests = List(6) { assertNotNull(server.takeRequest(2, TimeUnit.SECONDS)) }
+            assertEquals("/api/execution/reconcile", requests.last().path)
+            assertEquals("POST", requests.last().method)
+        }
+    }
+
+    @Test
+    fun lostReleaseResponseNeedsAReadOnlyRefreshBeforeAnotherDecision() {
+        MockWebServer().use { server ->
+            mount(server, status)
+            server.enqueue(MockResponse().setBody("""{"environmentId":"test-server","label":"Main"}"""))
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+            server.enqueue(MockResponse().setBody("""{"environmentId":"test-server","label":"Main"}"""))
+            server.enqueue(MockResponse().setBody(status))
+            tap("Settings")
+            tap("I verified that this task has stopped.")
+            tap("Release this slot")
+            val buttons = compose.onAllNodesWithText("Release this slot")
+            buttons[buttons.fetchSemanticsNodes().lastIndex].performClick()
+            awaitText("The release result is unconfirmed. Refresh server execution before trying again.")
+            compose.onNodeWithText("Release this slot").assertIsNotEnabled()
+            tap("Refresh")
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("The release result is unconfirmed. Refresh server execution before trying again.")
+                    .fetchSemanticsNodes().isEmpty()
+            }
+            compose.onNodeWithText("Release this slot").assertIsNotEnabled()
+            assertEquals(8, server.requestCount)
         }
     }
 

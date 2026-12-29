@@ -10,7 +10,7 @@ import kotlinx.serialization.json.put
 internal val agyKey = Regex("[a-f0-9]{64}")
 private val uuid = Regex("(?i)[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}")
 private val invalidFilename = Regex("""[/\\:\p{Cc}\p{Cf}\p{Cs}]""")
-private val privateMarkup = Regex("""<attached-(?:image|file)\b|<!--omb-citation-""", RegexOption.IGNORE_CASE)
+internal val privateMarkup = Regex("""<attached-(?:image|file)\b|<!--omb-citation-""", RegexOption.IGNORE_CASE)
 private val invalidQuestion = Regex("""[\p{Cc}\p{Cs}&&[^\t\r\n]]""")
 
 val Bot.allowsAgyChat: Boolean

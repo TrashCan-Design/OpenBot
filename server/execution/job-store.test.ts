@@ -46,6 +46,25 @@ it.each([
   final.close();
 });
 
+it("releases an interrupted read-only laptop preview after restart", () => {
+  const path = database();
+  const first = new ExecutionStore(path);
+  first.queue("preview", "helper", 100, 1_000, undefined, undefined, undefined, true);
+  first.queue("next", "turn", 100, 1_000);
+  expect(first.claimLaptop("preview", 200)).toBe(true);
+  first.close();
+
+  const next = new ExecutionStore(path);
+  next.recover(300);
+  expect(next.state("preview")).toBe("failed");
+  expect(next.uncertain()).toEqual([]);
+  expect(next.claim("next", 400)).toBe(false);
+  next.queue("later", "turn", 400, 1_000);
+  expect(next.claim("later", 500)).toBe(true);
+  next.finish("later", "completed", 600);
+  next.close();
+});
+
 it("preserves bounded VPS receipts across restarts without changing an action's reported outcome", () => {
   const path = database();
   const store = new ExecutionStore(path);
@@ -186,5 +205,31 @@ it("only reclaims a never-started AGY wait for a later attempt on the same depen
   store.finish("step", "cancelled", 400);
   expect(() => store.queue("step", "agy", 100, 1_000, run, { ...handoff, attempt: 3 })).toThrow();
   expect(store.activeMs("root")).toBe(100);
+  store.close();
+});
+
+it("pages through retained steps and preserves handoff ancestry after the assignment is removed", () => {
+  const path = database();
+  const db = new DatabaseSync(path);
+  db.exec("CREATE TABLE assignments(id TEXT PRIMARY KEY, root_id TEXT, parent_id TEXT, json TEXT); INSERT INTO assignments VALUES('child','root','parent','private prompt')");
+  const store = new ExecutionStore(path);
+  const policy = { ...DEFAULT_EXECUTION_POLICY };
+  store.queue("step", "turn", 100, 1000, { id: "private-run", policy }, {
+    rootId: "root", assignmentId: "child", attempt: 2, readyAt: 100, current: () => true, policy,
+  }, "private-thread");
+  expect(store.claimLaptop("step", 123)).toBe(true);
+  store.finish("step", "completed", 200, 62);
+  db.exec("DELETE FROM assignments");
+  db.close();
+  for (let i = 0; i < 50; i++) store.queue(String(i), "helper", 200, 1000);
+  const page = store.history();
+  expect(page.entries).toHaveLength(50);
+  expect(page.before).toBeDefined();
+  store.queue("new", "helper", 300, 1000);
+  expect(store.history(page.before)).toEqual({ entries: [{
+    id: "step", kind: "turn", ready: 100, started: 123, ended: 200, state: "completed", executor: "laptop",
+    handoff: { root: "root", parent: "parent", assignment: "child", attempt: 2, activeMs: 62 },
+  }] });
+  expect(store.links("step")).toEqual({ runId: "private-run", threadId: "private-thread" });
   store.close();
 });

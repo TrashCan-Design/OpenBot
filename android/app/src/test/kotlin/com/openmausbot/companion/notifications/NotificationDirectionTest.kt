@@ -367,6 +367,11 @@ class NotificationDirectionTest {
         )
     }
 
+    @Test
+    fun `posted notification hides its content on the lock screen`() {
+        assertEquals(Notification.VISIBILITY_PRIVATE, postedNotification().visibility)
+    }
+
     // ------------------------------------------------------------- machinery
 
     private fun postedBody(body: String): String = postedExtra(Notification.EXTRA_TEXT, body = body)
@@ -379,7 +384,9 @@ class NotificationDirectionTest {
         extra: String,
         title: String = "Luna finished",
         body: String = "done",
-    ): String {
+    ): String = postedNotification(title, body).extras.getCharSequence(extra).toString()
+
+    private fun postedNotification(title: String = "Luna finished", body: String = "done"): Notification {
         val context = RuntimeEnvironment.getApplication() as Application
         shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -396,8 +403,7 @@ class NotificationDirectionTest {
             sequence = 1,
             connectionId = "computer-1",
         )
-        val posted = shadowOf(manager).allNotifications.single()
-        return posted.extras.getCharSequence(extra).toString()
+        return shadowOf(manager).allNotifications.single()
     }
 
     /** The layout the shade's own `TextView` would build in a mirrored window. */

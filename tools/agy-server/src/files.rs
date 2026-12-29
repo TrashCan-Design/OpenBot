@@ -204,6 +204,7 @@ pub fn outputs(work: &Path, requested: &[Output]) -> io::Result<Vec<Part>> {
     fs::create_dir(&parts)?;
     for output in requested {
         match inspect(&work.join("outputs"), output) {
+            Ok(p) if p.size == 0 => continue,
             Ok(p) => {
                 total += p.size;
                 if total > MAX_UPLOAD as u64 {
