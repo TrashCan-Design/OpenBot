@@ -12,6 +12,7 @@ const effect = z.object({
 export const scopeSchema = z.object({
   ownerId: key, botId: key, threadId: key, requestId: key, grantId: key, generation: z.number().int().positive(),
   routineRunId: key.optional(), effect: effect.optional(), questionDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  handoff: z.object({ rootId: key, assignmentId: key, attempt: z.number().int().positive() }).strict().optional(),
 }).strict();
 export type AgyScope = z.infer<typeof scopeSchema>;
 export const proofSchema = z.object({ state: z.enum(["confirmed", "absent"]), receiptId: key }).strict();

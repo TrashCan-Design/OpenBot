@@ -49,7 +49,7 @@ export function createAgyRoutes(deps: RouteDeps) {
   const canAsk = (botId: string) => allowsTool(store.bot(botId)?.toolScope, { kind: "mcp", server: "agents", name: "agy_ask" });
   const allowed = (auth: Session, scope: AgyScope, phase: "execute" | "deliver") => {
     const { botId, threadId, grantId } = scope;
-    if (!current(auth) || scope.ownerId !== ownerId(auth) || scope.effect || scope.routineRunId) return false;
+    if (!current(auth) || scope.ownerId !== ownerId(auth) || scope.effect || scope.routineRunId || scope.handoff) return false;
     const visible = deps.visibleFor(auth);
     if (!visible.bot(botId) || !visible.thread(threadId) || !["chat", "edit"].includes(deps.levelOf(auth, botId))) return false;
     const bot = store.bot(botId);

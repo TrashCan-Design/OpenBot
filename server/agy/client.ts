@@ -148,7 +148,7 @@ export class AgyClient {
     try {
       validateIdentity(task);
       check(hooks.allowed());
-      permit = await this.admission.acquire({ id: task.id, kind: "agy", signal, routine: task.routine });
+      permit = await this.admission.acquire({ id: task.id, kind: "agy", signal, routine: task.routine, handoff: task.handoff });
     } catch {
       return signal?.aborted ? { status: "cancelled" } : { status: "failed", code: "admission_denied" };
     }
@@ -160,7 +160,7 @@ export class AgyClient {
       const guard = () => check(permit.current() && this.admission.status().primary === "offline" && hooks.allowed());
       guard();
       check(permit.id === task.id);
-      const { ref, manifest } = prepare(task, permit.policy, performance.now() - queuedAt);
+      const { ref, manifest } = prepare(task, permit.policy, performance.now() - queuedAt, permit.allowanceMs);
       const limit = AbortSignal.timeout(Math.max(1, ref.expires - Date.now()));
       const stageSignal = signal ? AbortSignal.any([limit, signal]) : limit;
       const sources = task.inputs?.map(item => item.open.bind(item)) ?? [];

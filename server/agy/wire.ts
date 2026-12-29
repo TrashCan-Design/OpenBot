@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { FILE_MAX_BYTES } from "../../shared/upload-limits.ts";
 import type { ExecutionPolicy, RoutineExecution } from "../../shared/execution-policy.ts";
+import type { HandoffClaim } from "../execution/handoff.ts";
 
 export interface Output { id: string; path: string }
 export interface Part extends Output { size: number; sha256: string }
@@ -17,6 +18,7 @@ export interface AgyTask {
   inputs?: readonly Input[];
   outputs?: readonly Output[];
   routine?: { id?: string; createdAt?: number; timeoutMinutes?: number; execution?: RoutineExecution };
+  handoff?: HandoffClaim;
   remainingMs?: number;
 }
 export interface AgyRef {
@@ -94,11 +96,12 @@ export function validateRef(ref: AgyRef) {
   paths(ref.inputs, ids);
   paths(ref.outputs, ids);
 }
-export function prepare(task: AgyTask, policy: ExecutionPolicy, queuedMs = 0) {
-  const elapsed = task.routine?.createdAt === undefined ? queuedMs : Math.max(queuedMs, Date.now() - task.routine.createdAt);
+export function prepare(task: AgyTask, policy: ExecutionPolicy, queuedMs = 0, allowanceMs = Infinity) {
+  const now = Date.now();
+  const elapsed = Math.max(queuedMs, now - (task.routine?.createdAt ?? now), now - (task.handoff?.readyAt ?? now));
   const remaining = Math.floor(policy.queueMinutes * 60_000 - elapsed);
   check(remaining > 0);
-  const executionMs = Math.min(policy.executionMinutes * 60_000, task.remainingMs ?? Infinity);
+  const executionMs = Math.min(policy.executionMinutes * 60_000, task.remainingMs ?? Infinity, allowanceMs);
   check(Number.isSafeInteger(executionMs) && executionMs > 0);
   check(typeof task.instructions === "string" && task.instructions.trim() && Buffer.byteLength(task.instructions) <= 65536);
   check((task.inputs?.length ?? 0) + (task.outputs?.length ?? 0) <= 512);
@@ -112,7 +115,7 @@ export function prepare(task: AgyTask, policy: ExecutionPolicy, queuedMs = 0) {
   const outputs = (task.outputs ?? []).map(({ id, path }) => Object.freeze({ id, path }));
   const body = {
     version: 1, job_id: task.id, generation: task.generation, instructions: task.instructions,
-    expires_at_ms: Date.now() + Math.min(600_000, remaining),
+    expires_at_ms: now + Math.min(600_000, remaining),
     timeout_ms: executionMs, retention_ms: policy.retentionMinutes * 60_000,
     inputs: inputs.map(part), outputs,
   };

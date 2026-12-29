@@ -1,4 +1,5 @@
 import type { ExecutionAdmission } from "../execution/admission.ts";
+import { parseExecutionPolicy } from "../execution/policy.ts";
 import { AgyAssignments, proofSchema, scopeSchema, type AgyScope, type Assignment, type EffectProof } from "./assignments.ts";
 import { AgyClient, type AgyDelivery, type AgyHooks, type AgyOutcome, type AgyTask } from "./client.ts";
 import { committedReply, importReply, sourceMessage, supportedOutput, type ChatStore } from "./delivery.ts";
@@ -28,13 +29,22 @@ function terminal(status: string) {
 function snapshot(task: AgyTask, scope: AgyScope): AgyTask {
   validateIdentity(task);
   check(task.generation === scope.generation && task.routine?.id === scope.routineRunId);
+  let handoff = task.handoff;
+  if (handoff || scope.handoff) {
+    check(handoff && scope.handoff && handoff.rootId === scope.handoff.rootId &&
+      handoff.assignmentId === scope.handoff.assignmentId && handoff.attempt === scope.handoff.attempt);
+    check(handoff.runId === scope.routineRunId && Number.isSafeInteger(handoff.readyAt) && handoff.readyAt > 0);
+    const policy = parseExecutionPolicy(handoff.policy);
+    check(policy && handoff.current());
+    handoff = { ...handoff, policy, current: handoff.current.bind(handoff) };
+  }
   if (scope.questionDigest) {
     check(!scope.effect && !task.outputs?.length);
     check(task.inputs?.some(input => input.id === "question" && input.path === "question.txt" && input.sha256 === scope.questionDigest));
   }
   check((task.outputs?.length ?? 0) <= 10 && (task.outputs ?? []).every(out => supportedOutput(out.path)));
   return {
-    ...task, inputs: task.inputs?.map(input => ({ ...input, open: input.open.bind(input) })),
+    ...task, handoff, inputs: task.inputs?.map(input => ({ ...input, open: input.open.bind(input) })),
     outputs: task.outputs?.map(({ id, path }) => ({ id, path })), routine: structuredClone(task.routine),
   };
 }
@@ -139,8 +149,11 @@ export class AgyDispatcher {
       const cancellation = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
       const stop = () => this.jobs.stop(task.id);
       cancellation.addEventListener("abort", stop, { once: true });
-      const allowed = () => !cancellation.aborted && this.authorized(scope, "execute");
-      const canDeliver = () => !cancellation.aborted && this.authorized(scope, "deliver");
+      const current = () => {
+        try { return !cancellation.aborted && (!task.handoff || task.handoff.current()); } catch { return false; }
+      };
+      const allowed = () => current() && this.authorized(scope, "execute");
+      const canDeliver = () => current() && this.authorized(scope, "deliver");
       let reserved = false;
       const hooks: AgyHooks = {
         allowed, canDeliver,

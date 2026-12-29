@@ -320,6 +320,76 @@ it("pins the owner, generation, original request and lifetime before staging", a
   expect(actions).toEqual([]);
 });
 
+function routineStep() {
+  const routine = { id: "run-1", createdAt: Date.now() - 1000, timeoutMinutes: 5, execution: { queueMinutes: 10, retentionMinutes: 3 } };
+  store.patchTask(scope.botId, scope.threadId, { routineRunId: routine.id });
+  const identity = { rootId: "parent", assignmentId: "child", attempt: 1 };
+  const live = { current: true };
+  const handoff = { ...admission.handoffBudget(routine), ...identity, current: () => live.current };
+  return {
+    task: { ...task, routine, handoff },
+    grant: { ...scope, routineRunId: routine.id, handoff: identity },
+    live,
+  };
+}
+
+it("uses the original routine budget and attempt after a parent released its process", async () => {
+  const { state, actions } = wire();
+  const step = routineStep();
+  const { handoff } = step.task;
+  const parent = await admission.acquire({ kind: "turn", handoff: { ...handoff, assignmentId: "parent" } });
+  parent.finish("completed", 290_000);
+  state.ack = false;
+  const outcome = await dispatcher.run({ ...step.task, remainingMs: 25_000 }, step.grant);
+  expect(outcome.status).toBe("completed");
+  const saved = row("SELECT scope,ref FROM agy_assignments");
+  expect(JSON.parse(String(saved.scope))).toMatchObject({ routineRunId: "run-1", handoff: step.grant.handoff });
+  expect(JSON.parse(String(saved.ref)).executionMs).toBe(10_000);
+  expect(admission.handoffDispatched("child", 1)).toBe(true);
+  expect(queue.dispatched("run-1")).toBe(true);
+  expect(row("SELECT ready,expires FROM execution_steps WHERE kind='agy'")).toEqual({
+    ready: handoff.readyAt, expires: handoff.readyAt + 600_000,
+  });
+  expect(JSON.parse(String(row("SELECT policy FROM execution_routines WHERE step='approved'").policy))).toMatchObject({
+    executionMinutes: 5, retentionMinutes: 3, queueMinutes: 10,
+  });
+  await restart();
+  state.ack = true;
+  authority.authorized = grant => grant.handoff?.attempt === 2;
+  expect((await dispatcher.recover(task.id)).status).toBe("uncertain");
+  authority.authorized = grant => grant.handoff?.attempt === 1 && grant.handoff.assignmentId === "child";
+  expect((await dispatcher.recover(task.id)).acknowledged).toBe(true);
+  expect(actions).toEqual(["create", "launch", "ack", "query", "query", "ack"]);
+  expect(store.messagesFor(scope.threadId)).toHaveLength(2);
+});
+
+it("refuses mismatched or exhausted routine handoffs before transferring any files", async () => {
+  const { actions } = wire();
+  const step = routineStep();
+  const { handoff } = step.task;
+  for (const patch of [{ runId: "other" }, { assignmentId: "other" }, { rootId: "other" }, { attempt: 2 }]) {
+    const outcome = await dispatcher.run({ ...step.task, handoff: { ...handoff, ...patch } }, step.grant);
+    expect(outcome.code).toBe("admission_denied");
+  }
+  expect((await dispatcher.run({ ...step.task, handoff: undefined }, step.grant)).code).toBe("admission_denied");
+  const parent = await admission.acquire({ kind: "turn", handoff: { ...handoff, assignmentId: "parent" } });
+  parent.finish("completed", 300_000);
+  expect((await dispatcher.run(step.task, step.grant)).code).toBe("admission_denied");
+  expect(queue.state(task.id)).toBe("expired");
+  expect(admission.handoffDispatched("child", 1)).toBe(false);
+  expect(actions).toEqual([]);
+});
+
+it("cancels a staged handoff if its coordinator assignment is withdrawn before launch", async () => {
+  const { state, actions } = wire();
+  const step = routineStep();
+  state.status = "staged";
+  state.created = () => { step.live.current = false; };
+  expect((await dispatcher.run(step.task, step.grant)).status).toBe("cancelled");
+  expect(actions).toEqual(["create", "query", "cancel"]);
+  expect(admission.status()).toMatchObject({ active: false, uncertain: [] });
+});
+
 it("does not convert a skipped write into success and waits for independent proof of what happened", async () => {
   const { state, actions } = wire();
   state.status = "partial";
