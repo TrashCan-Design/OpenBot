@@ -10,7 +10,7 @@ import { personOnly, requesterDecides, withDefault } from "./runtime/questions.t
 import { answersSender, childrenSince, clip, isTerminal, path } from "./runtime/tree.ts";
 import type { Answerer, Assignment, EndResult, Origin, Owner, Reply, Requester, RunInput, RunResult, StatusView, TurnRunner } from "./runtime/types.ts";
 import { sameRequest } from "./same-request.ts";
-import type { HandoffClaim } from "./execution/handoff.ts";
+import type { AgyHandoff, HandoffClaim } from "./execution/handoff.ts";
 
 const NOT_RUNNING = "The originating room task is no longer running";
 const WRONG_SPEAKER = "The handoff belongs to a different room speaker";
@@ -85,6 +85,10 @@ export function view(a: Assignment, parent?: Assignment): HandoffView {
     mode: a.mode, reply: a.reply,
   };
   if (a.outcome !== undefined) node.outcome = a.outcome;
+  if (a.agy) {
+    const { requestedOn: _attempt, ...request } = a.agy;
+    node.agy = request;
+  }
   if (a.outcomeDetail !== undefined) node.outcomeDetail = a.outcomeDetail;
   if (a.question !== undefined) node.question = a.question;
   if (a.decide !== undefined) node.decide = a.decide;
@@ -168,6 +172,16 @@ export class RuntimeCoordinator implements Coordinator {
     return a && this.project(a);
   }
 
+  delegateAgy(id: string, threadId: string, request: AgyHandoff): boolean {
+    this.ready();
+    return this.runtime.delegateAgy(id, threadId, request);
+  }
+
+  pendingAgy(threadId: string): boolean {
+    this.ready();
+    return this.runtime.pendingAgy(threadId);
+  }
+
   handoff(id: string, threadId: string): HandoffClaim | undefined {
     this.ready();
     const a = this.store.get(id);
@@ -220,6 +234,7 @@ export class RuntimeCoordinator implements Coordinator {
     const parent = parentId ? this.store.get(parentId) : this.store.get(generation);
     if (!parent) throw new Error(parentId ? NOT_RUNNING : NO_TURN);
     if (parent.status !== "running") throw new Error(NOT_RUNNING);
+    if (parent.agy) throw new Error("This turn already delegated its answer to AGY");
     if (!sameSpeaker(parent, source)) throw new Error(WRONG_SPEAKER);
     const brief = clip(text, BRIEF_MAX);
     const kind: HandoffView["kind"] = target.groupId !== undefined && target.groupId === source.groupId ? "assignment" : "work";
@@ -432,6 +447,7 @@ export class RuntimeCoordinator implements Coordinator {
     this.ready();
     const threads = new Set<string>();
     for (const n of this.live()) {
+      if (n.agy) threads.add(n.assignee.destination.threadId);
       const parent = n.parentId && n.reply !== "none" ? this.store.get(n.parentId) : undefined;
       if (parent && !isTerminal(parent) && parent.assignee.destination.groupId === undefined) threads.add(parent.assignee.destination.threadId);
       const root = view(n);
@@ -531,7 +547,7 @@ export class RuntimeCoordinator implements Coordinator {
   }
 
   private async run(a: Assignment, input: RunInput, signal: AbortSignal): Promise<RunResult> {
-    const first = input.turn === "first" || input.turn === "rerun" ? this.answeredElsewhere(a) : undefined;
+    const first = !a.agy && (input.turn === "first" || input.turn === "rerun") ? this.answeredElsewhere(a) : undefined;
     if (first && input.turn === "first") this.host.joined?.(this.project(a), this.project(first));
     const answer = first ? await this.joinAnswer(a, first.id, signal) : undefined;
     if (answer) return answer;
@@ -557,7 +573,7 @@ export class RuntimeCoordinator implements Coordinator {
     if (result.cap) return { kind: "continue", text: result.text, note: result.cap.note, ...(result.cap.handoffPath ? { handoffPath: result.cap.handoffPath } : {}), ...evidence(result) };
     if (result.cards) return { kind: "needs_input", question: result.cards.question, cards: result.cards.ids, ...evidence(result) };
     if (!result.ok) return { kind: "failed", outcome: result.stalled ? "stalled" : "provider_error", text: result.text, ...evidence(result) };
-    const question = root ? undefined : needsInputQuestion(result.text);
+    const question = root || a.agy ? undefined : needsInputQuestion(result.text);
     if (question === undefined) return { kind: "completed", text: result.text, ...evidence(result) };
     const named = withDefault(question);
     const decide = requesterDecides(a) && !result.privateQuestion && !personOnly(named.question) ? { decide: named.default ? { default: named.default } : {} } : {};
@@ -581,7 +597,7 @@ export class RuntimeCoordinator implements Coordinator {
     const rows = this.store.all({ openSince: a.createdAt });
     const at = rows.findIndex(o => o.id === a.id);
     return rows.slice(0, Math.max(at, 0))
-      .filter(o => o.parentId !== undefined && o.parentId !== a.parentId && !o.rework && o.mode === a.mode
+      .filter(o => o.parentId !== undefined && o.parentId !== a.parentId && !o.rework && !o.agy && o.mode === a.mode
         && o.level === a.level && o.doneWhen === a.doneWhen
         && o.assignee.botId === a.assignee.botId && o.assignee.destination.groupId === undefined
         && (o.status === "completed" || (!isTerminal(o) && o.assignee.destination.threadId !== a.assignee.destination.threadId))
@@ -598,6 +614,7 @@ export class RuntimeCoordinator implements Coordinator {
     for (;;) {
       if (signal.aborted) return { kind: "failed", outcome: "stopped", text: "" };
       const first = this.store.get(firstId);
+      if (first?.agy) return undefined;
       if (first?.status === "completed") return { kind: "completed", text: `${JOINED_NOTE}\n${first.result.replace(`${JOINED_NOTE}\n`, "")}` };
       if (!first || isTerminal(first)) return undefined;
       this.runtime.progress(a.id);

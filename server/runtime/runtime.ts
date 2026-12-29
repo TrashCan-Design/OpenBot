@@ -1,6 +1,6 @@
 // The store is the only state: tick() is the only place work is admitted or dispatched, and no timer lives here.
 import { randomUUID } from "node:crypto";
-import type { SerialHandoffs } from "../execution/handoff.ts";
+import { agyHandoffSchema, type AgyHandoff, type SerialHandoffs } from "../execution/handoff.ts";
 
 import { composeEnvelope } from "./envelope.ts";
 import { assignmentLevel } from "./level.ts";
@@ -93,7 +93,8 @@ export class Runtime {
           this.cancelTree(n, "The original execution policy is unavailable. Review the saved work before continuing.", "failed", "interrupted");
           continue;
         }
-        if (this.serialHandoffs && n.status === "running" && (!n.execution || this.serialHandoffs.dispatched(n.id, n.executions))) {
+        if (this.serialHandoffs && n.status === "running" &&
+            (!n.execution || n.agy?.requestedOn === n.executions || this.serialHandoffs.dispatched(n.id, n.executions))) {
           this.cancelTree(this.store.get(n.rootId) ?? n, "The server restarted during an active step. Check its effects before continuing.", "failed", "interrupted");
           continue;
         }
@@ -119,7 +120,7 @@ export class Runtime {
         } else if (outward.length > 0) {
           this.store.update(n, { kind: "restart_reconciled", at: now, detail: "failed: outward action done" });
           this.settle(n, "failed", "interrupted", outwardDetail(outward));
-        } else if (n.execution && (n.continuation || n.answer !== undefined)) {
+        } else if (n.execution && (n.agy || n.continuation || n.answer !== undefined)) {
           n.status = "queued";
           this.store.update(n, { kind: "restart_reconciled", at: now, detail: "queued: restored pending continuation" });
           this.touch(n);
@@ -168,6 +169,7 @@ export class Runtime {
   end(rootId: string, result: EndResult): void {
     const n = this.store.get(rootId);
     if (!n || n.parentId !== undefined || n.status !== "running") { this.log(`end(${rootId}): not a running root`); return; }
+    if (n.agy && n.executions !== n.agy.requestedOn) return;
     if (!result.ok && !result.needsInput && !result.continue && this.closing) return;
     const live = this.turns.get(rootId);
     // Dropping the handle without an abort makes turnEnded ignore the run() result that follows.
@@ -192,6 +194,30 @@ export class Runtime {
     return this.store.prune(before);
   }
 
+  pendingAgy(threadId: string): boolean {
+    const matches = (n?: Assignment) => !!n?.agy?.runId && !n.parentId && n.assignee.destination.threadId === threadId;
+    return this.store.all({ roots: true, nonTerminal: true }).some(matches) ||
+      [...this.reportDue].some(id => matches(this.store.get(id)));
+  }
+
+  delegateAgy(id: string, threadId: string, request: AgyHandoff): boolean {
+    const n = this.store.get(id);
+    if (this.closing || !n?.execution?.policy.agyEnabled || !this.serialHandoffs || n.status !== "running" ||
+        n.agy || n.goalRunId || n.mode !== "work" || n.assignee.destination.groupId ||
+        n.assignee.destination.threadId !== threadId || n.origin.kind === "outside") return false;
+    const parsed = agyHandoffSchema.safeParse(request);
+    if (!parsed.success || parsed.data.runId !== n.execution.runId || !this.serialHandoffs.dispatched(n.id, n.executions)) return false;
+    if (this.store.children(id).some(child => !isTerminal(child) || child.reportedAt === undefined)) return false;
+    const parent = n.parentId ? this.store.get(n.parentId) : undefined;
+    if (n.parentId && (!parent || isTerminal(parent))) return false;
+    const problem = this.safe("validate", () => this.runner.validate(n, parent));
+    if (problem || this.lastThrew) return false;
+    n.agy = { ...parsed.data, requestedOn: n.executions };
+    this.store.update(n, { kind: "progress", at: this.clock.now(), detail: "AGY requested" });
+    this.touch(n);
+    return true;
+  }
+
   /** Hand work to a teammate from a running node. Never throws. */
   enqueue(req: EnqueueRequest): EnqueueResult {
     try {
@@ -208,6 +234,7 @@ export class Runtime {
     const parent = req.parentId ? this.store.get(req.parentId) : undefined;
     if (req.parentId && !parent) return refuse("The requesting turn no longer exists");
     if (parent && parent.status !== "running") return refuse("The requesting turn is not running");
+    if (parent?.agy) return refuse("This turn already delegated its answer to AGY");
     const brief = clip(req.brief, BRIEF_MAX);
     const mode = req.mode ?? "work";
     const lineage = parent ? path(this.store, parent) : [];
@@ -494,9 +521,23 @@ export class Runtime {
     // Access is rechecked as the turn ends: a reply that lands after the route closed is never retained.
     const parentRow = n.parentId ? this.store.get(n.parentId) : undefined;
     const problem = this.safe("validate", () => this.runner.validate(n, parentRow));
-    if (!this.lastThrew && problem) { this.settle(n, "failed", "refused", problem); return; }
+    if (problem || (this.lastThrew && n.agy)) { this.settle(n, "failed", "refused", problem ?? "Could not verify AGY access"); return; }
     if (result.evidence) n.evidence = result.evidence;
     const root = n.parentId ? this.store.get(n.rootId) : n;
+    if (n.agy && n.agy.requestedOn === n.executions) {
+      if (result.kind === "completed" && n.execution) {
+        n.status = "queued";
+        n.result = "";
+        n.execution.readyAt = n.lastActivityAt = now;
+        this.store.update(n, { kind: "continued", at: now, detail: "queued: AGY" });
+        this.touch(n);
+        return;
+      }
+      delete n.agy;
+    } else if (n.agy && (result.kind === "continue" || result.kind === "needs_input")) {
+      this.settle(n, "failed", "provider_error", "AGY did not return a final answer");
+      return;
+    }
     if (result.kind === "continue") {
       n.result = clip(result.text, RESULT_MAX);
       n.guard = nextGuard(n.guard, result.evidence);
@@ -546,7 +587,7 @@ export class Runtime {
       this.touch(n, ...root && root.id !== n.id ? [root] : []);
       return;
     }
-    const ownTurn = !n.parentId;
+    const ownTurn = !n.parentId && !n.agy;
     if (result.kind === "completed") this.settle(n, "completed", "done", undefined, ownTurn);
     else this.settle(n, "failed", result.outcome, undefined, ownTurn);
   }

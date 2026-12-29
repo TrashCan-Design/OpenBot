@@ -1,6 +1,6 @@
 // The job runtime's public types: one record for every hand-off between bots, one lifecycle, one wake lane.
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
-import type { HandoffBudget } from "../execution/handoff.ts";
+import type { AgyHandoff, HandoffBudget } from "../execution/handoff.ts";
 
 /** Where the work ultimately started. Immutable down the whole tree. */
 export type OriginKind = "person" | "routine" | "outside";
@@ -82,6 +82,7 @@ export interface Assignment {
   id: string;
   rootId: string;
   execution?: HandoffBudget;
+  agy?: AgyHandoff & { requestedOn: number };
   parentId?: string;
   /** Edges from the root: a root is 0. */
   depth: number;

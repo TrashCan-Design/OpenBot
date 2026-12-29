@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { APPROVAL_MODES } from "../../shared/approval-mode.ts";
 import type { ExecutionPolicy } from "../../shared/execution-policy.ts";
+import { agyHandoffSchema } from "../execution/handoff.ts";
 import { parseExecutionPolicy } from "../execution/policy.ts";
 import { TERMINAL, type Assignment, type AssignmentEvent, type EventKind, type InboxItem, type Owner } from "./types.ts";
 
@@ -22,6 +23,7 @@ const evidenceSchema = z.object({
 const assignmentSchema = z.object({
   id: z.string().min(1),
   rootId: z.string().min(1),
+  agy: agyHandoffSchema.extend({ requestedOn: z.number().int().positive() }).optional(),
   execution: z.object({
     policy: z.custom<ExecutionPolicy>(input => parseExecutionPolicy(input) !== null),
     readyAt: z.number().int().nonnegative(),

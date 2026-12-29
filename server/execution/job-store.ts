@@ -6,6 +6,7 @@ import type { HandoffClaim } from "./handoff.ts";
 
 export type ExecutionState = "laptop" | "parked" | "queued" | "running" | "completed" | "failed" | "expired" | "cancelled" | "uncertain";
 export type ExecutionKind = "turn" | "helper" | "agy";
+type Executor = "main" | "second" | "laptop" | "unknown";
 
 export class ExecutionStore {
   private readonly db: DatabaseSync;
@@ -36,13 +37,18 @@ export class ExecutionStore {
       CREATE INDEX IF NOT EXISTS execution_root_idx ON execution_handoffs(root_id);
       CREATE UNIQUE INDEX IF NOT EXISTS execution_single_step ON execution_steps((1)) WHERE state='running';
     `);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('execution_steps') WHERE name='executor'").get()) {
+      db.exec("ALTER TABLE execution_steps ADD COLUMN executor TEXT CHECK(executor IN ('main','second','laptop'))");
+    }
     db.prepare("INSERT OR IGNORE INTO execution_settings VALUES(1,1,?)").run(JSON.stringify(DEFAULT_EXECUTION_POLICY));
     this.settings();
   }
 
   recover(now: number): void {
     // A crash loses in-memory continuations. Never replay an accepted external effect on a restart.
-    this.db.prepare("UPDATE execution_steps SET state='uncertain' WHERE state IN ('running','laptop')").run();
+    this.db.prepare(`UPDATE execution_steps SET state='uncertain', executor=COALESCE(executor,
+      CASE WHEN state='laptop' THEN 'laptop' WHEN kind='agy' THEN 'second' ELSE 'main' END)
+      WHERE state IN ('running','laptop')`).run();
     this.db.prepare("UPDATE execution_steps SET state='cancelled', ended=? WHERE state IN ('queued','parked')").run(now);
     const assignments = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='assignments'").get();
     const preserve = assignments ? `AND NOT EXISTS (
@@ -90,10 +96,19 @@ export class ExecutionStore {
     if (!run && !handoff) return void insert();
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      insert();
-      if (run) this.db.prepare("INSERT INTO execution_routines VALUES(?,?,?)").run(id, run.id, JSON.stringify(run.policy));
-      if (handoff) this.db.prepare("INSERT INTO execution_handoffs(step, root_id, assignment_id, attempt) VALUES(?,?,?,?)")
-        .run(id, handoff.rootId, handoff.assignmentId, handoff.attempt);
+      const restored = kind === "agy" && handoff && this.db.prepare(`UPDATE execution_steps SET state='queued', ended=NULL
+        WHERE id=? AND kind='agy' AND state='cancelled' AND started IS NULL AND ready=? AND expires=?
+        AND EXISTS (SELECT 1 FROM execution_handoffs h LEFT JOIN execution_routines r ON r.step=h.step
+          WHERE h.step=execution_steps.id AND h.root_id=? AND h.assignment_id=? AND h.attempt<? AND r.run_id IS ?)`)
+        .run(id, ready, expires, handoff.rootId, handoff.assignmentId, handoff.attempt, run?.id ?? null).changes;
+      if (restored && handoff) {
+        this.db.prepare("UPDATE execution_handoffs SET attempt=?, active_ms=NULL WHERE step=?").run(handoff.attempt, id);
+      } else {
+        insert();
+        if (run) this.db.prepare("INSERT INTO execution_routines VALUES(?,?,?)").run(id, run.id, JSON.stringify(run.policy));
+        if (handoff) this.db.prepare("INSERT INTO execution_handoffs(step, root_id, assignment_id, attempt) VALUES(?,?,?,?)")
+          .run(id, handoff.rootId, handoff.assignmentId, handoff.attempt);
+      }
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -114,14 +129,15 @@ export class ExecutionStore {
   }
 
   claim(id: string, now: number): boolean {
-    return this.db.prepare(`UPDATE execution_steps SET state='running', started=COALESCE(started,?)
+    return this.db.prepare(`UPDATE execution_steps SET state='running', started=COALESCE(started,?),
+      executor=CASE WHEN kind='agy' THEN 'second' ELSE 'main' END
       WHERE id=? AND state='queued' AND expires>? AND NOT EXISTS (
         SELECT 1 FROM execution_steps WHERE state IN ('running','uncertain','laptop')
       )`).run(now, id, now).changes === 1;
   }
 
   claimLaptop(id: string, now: number) {
-    return this.db.prepare(`UPDATE execution_steps SET state='laptop', started=?
+    return this.db.prepare(`UPDATE execution_steps SET state='laptop', started=?, executor='laptop'
       WHERE id=? AND state='queued' AND started IS NULL AND expires>? AND NOT EXISTS (
         SELECT 1 FROM execution_steps WHERE state IN ('running','uncertain')
       )`).run(now, id, now).changes === 1;
@@ -144,6 +160,13 @@ export class ExecutionStore {
 
   uncertain(): string[] {
     return this.db.prepare("SELECT id FROM execution_steps WHERE state='uncertain'").all().map(row => String(row.id));
+  }
+
+  unresolvedSteps(): { id: string; kind: ExecutionKind; started: number; executor: Executor }[] {
+    return this.db.prepare(`SELECT id, kind, started, executor FROM execution_steps
+      WHERE state='uncertain' ORDER BY started, id`).all().map(row => ({
+      id: String(row.id), kind: row.kind as ExecutionKind, started: Number(row.started), executor: (row.executor ?? "unknown") as Executor,
+    }));
   }
 
   reconcile(id: string, now: number, state: "completed" | "failed" | "cancelled" | "expired" = "failed") {
