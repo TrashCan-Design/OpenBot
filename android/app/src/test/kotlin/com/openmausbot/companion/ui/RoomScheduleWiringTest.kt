@@ -3,6 +3,7 @@ package com.openmausbot.companion.ui
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.DialogInterface
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.MotionDurationScale
@@ -52,6 +53,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 
@@ -175,12 +177,13 @@ class RoomScheduleWiringTest {
             val dialog = ShadowDialog.getLatestDialog() as DatePickerDialog
             dialog.updateDate(day.year, day.monthValue - 1, day.dayOfMonth)
             dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
         }
-        compose.waitUntil(10_000) { ShadowDialog.getLatestDialog() is TimePickerDialog }
         compose.runOnIdle {
             val dialog = ShadowDialog.getLatestDialog() as TimePickerDialog
             dialog.updateTime(13, 45)
             dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
         }
         assertTrue(mutations.isEmpty())
         tap("Confirm schedule")
