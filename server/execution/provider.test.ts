@@ -137,6 +137,8 @@ it("only parks an explicitly blocked local tool loop and reclaims its permit bef
   await vi.advanceTimersByTimeAsync(1);
   await next;
   expect(a.sendTurn).toHaveBeenCalledTimes(2);
+  expect(a.queue.computerAllowed("one")).toBe(false);
+  expect(a.queue.computerAllowed("two")).toBe(true);
   a.fire("one", "request.resolved");
   answer(true);
   await vi.advanceTimersByTimeAsync(60_000);
@@ -145,6 +147,8 @@ it("only parks an explicitly blocked local tool loop and reclaims its permit bef
   a.fire("two", "turn.completed");
   await blocked;
   expect(resume).toHaveBeenCalledWith(true);
+  expect(a.queue.computerAllowed("one")).toBe(true);
+  expect(a.queue.computerAllowed("two")).toBe(false);
   expect(a.queue.status()).toMatchObject({ active: true, queued: 0 });
   a.fire("one", "turn.completed");
   expect(a.queue.status().active).toBe(false);

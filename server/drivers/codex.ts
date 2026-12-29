@@ -756,6 +756,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const commandCwd = permissionLaunchCwd(turn.cwd ?? homedir());
         const releaseSlot = tryCodexLaunchSlot() ?? await waitForLaunchSlot(attempt);
         if (!releaseSlot) return;
+        if (turn.executionAllowed?.() === false) {
+          releaseSlot();
+          throw new Error("Execution stopped before Codex started because the assigned computer changed");
+        }
         const child = spawnHoldingSlot(releaseSlot, () => spawnCli(...codexLaunch(config.cli, appServerArgs), {
           cwd: turn.cwd ?? homedir(),
           env,
@@ -1558,6 +1562,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         ];
         const startTurn = () => {
           if (computerStartupFailed) throw new Error(CODEX_COMPUTER_FAILED);
+          if (turn.executionAllowed?.() === false) throw new Error("Execution stopped before sending the prompt because the assigned computer changed");
           promptSubmitted = true;
           startingNativeTurn = true;
           return request("turn/start", {
@@ -1642,7 +1647,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
 
   /** The background one-shot: `codex exec` with no tools or session, in an empty folder. Never
    * generateText, or titles and compaction would each start a Codex process. */
-  const generateMemoryText = async (prompt: string, options: TextGenerationOptions = {}): Promise<string> => {
+  const oneShot = async (prompt: string, options: TextGenerationOptions, exact?: string, chat?: Pick<SendTurnInput, "effort">): Promise<string> => {
     if (startupModelRefresh) await startupModelRefresh;
     if (disposed) throw new Error("This provider was removed.");
     if (planUnavailable) throw new Error(planUnavailable);
@@ -1661,12 +1666,15 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       }
       providerArgs = managedCodexArgs(config.managed);
     }
-    const route = codexBackgroundRoute(models, smallModelsUsable(), options.fallback);
+    if (exact !== undefined && (!/^[A-Za-z0-9][!-~]*$/.test(exact) || !models.options.some(m => m.id === exact && !("custom" in m && m.custom)))) {
+      throw new Error("The selected Codex model is not available for isolated questions");
+    }
+    const route = exact ? { model: exact } : codexBackgroundRoute(models, smallModelsUsable(), options.fallback);
     if (!route) throw new Error("Codex lists no model for background calls. Refresh models in Settings → Model providers → Codex.");
     return runCodexBackgroundRoute(route, (id) => {
       const selection = planAuth || config.managed ? { model: id, modelProvider: null } : decodeCodexSelection(id);
       return runCodexOneShot({
-        spawn: spawnCli, kill: killCliTree, cli: config.cli, env, prompt, options,
+        spawn: spawnCli, kill: killCliTree, cli: config.cli, env, prompt, options, chat,
         model: selection.model ?? id,
         modelProvider: selection.modelProvider,
         providerArgs: planAuth || config.managed ? providerArgs : codexLocalProviderArgs(env, id),
@@ -1686,7 +1694,14 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     quickModelsUsable: smallModelsUsable,
     refreshModels,
     ...(startupModelRefresh ? { startupModelRefresh } : {}),
-    generateMemoryText,
+    generateMemoryText: (prompt, options = {}) => oneShot(prompt, options),
+    ...(!config.managed ? {
+      workerText: (prompt: string, options: TextGenerationOptions & { model: string }) => oneShot(prompt, options, options.model),
+      isolatedChat: async ({ text, system, effort, transcript }, options) => {
+        if (transcript?.length) throw new Error("Codex needs the conversation in the turn text");
+        return oneShot(system ? system + "\n\n" + text : text, options, options.model, { effort });
+      },
+    } satisfies Pick<ProviderInstance, "workerText" | "isolatedChat"> : {}),
     ...(plan ? { authenticationMethod: "browser-pkce" as const } : {}),
     startAuthentication: async () => {
       if (planUnavailable) throw new Error(planUnavailable);

@@ -1,7 +1,9 @@
 import { join } from "node:path";
 import { mkdirSync } from "node:fs";
 import { ExecutionAdmission } from "./admission.ts";
+import { WorkerRegistry } from "./worker-registry.ts";
 import { ExecutionStore } from "./job-store.ts";
+import { prepareTurn } from "./preparation.ts";
 import { executionProfile } from "./policy.ts";
 import { PrimaryPresence } from "./placement.ts";
 import { primaryDeviceStatus } from "../tailscale.ts";
@@ -18,6 +20,10 @@ export function createMainExecution(dataDir: string, embedded: boolean, hooks: E
   const presence = new PrimaryPresence();
   const admission = new ExecutionAdmission(store, minutes =>
     profile === "serial" ? "unconfigured" : hooks.singleOwner() ? presence.state(Date.now(), minutes) : "unknown");
+  const key = process.env.OPENBOT_PRIMARY_WORKER_KEY?.trim();
+  const worker = profile === "primary" && device && key ? new WorkerRegistry(key, device, admission, presence) : undefined;
+  const heartbeat = worker && setInterval(() => worker.tick(), 2000);
+  heartbeat?.unref();
   let closed = false;
   let timer: NodeJS.Timeout | undefined;
   async function poll(id: string) {
@@ -30,12 +36,15 @@ export function createMainExecution(dataDir: string, embedded: boolean, hooks: E
   }
   if (profile === "primary" && device) void poll(device);
   return {
-    admission,
+    admission, worker,
+    prepare: (setup: Parameters<typeof prepareTurn>[2]) => prepareTurn(admission, hooks, setup),
     routineDispatched: (id: string) => store.dispatched(id),
     wrap: (instance: ProviderInstance) => withExecution(instance, admission, hooks),
     close() {
       closed = true;
       clearTimeout(timer);
+      clearInterval(heartbeat);
+      worker?.close();
       admission.close();
     },
   };

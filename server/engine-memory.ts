@@ -547,6 +547,7 @@ export function withEngineMemory(instance: ProviderInstance, memory: EngineMemor
             for (const listener of listeners) listener(event(threadId, { type: "runtime.notice", message }));
           }, start, joining);
           if (!admitted) throw new TurnNotStartedError(newId(), "stopped while waiting for memory");
+          if (input.executionAllowed?.() === false) throw new TurnNotStartedError(newId(), "execution site changed while waiting for memory");
         } finally {
           if (waiting.get(threadId) === controller) waiting.delete(threadId);
         }

@@ -1,6 +1,10 @@
 import { newEventId, newId, TurnNotStartedError, type ProviderAdapter, type ProviderInstance, type RuntimeEvent, type RuntimeEventListener } from "../contracts.ts";
+import { conversationLanguage, serverLine } from "../server-lines.ts";
+import { replaysNatively } from "../turn-context.ts";
+import { workerInput } from "../../shared/execution-worker.ts";
 import type { RoutineExecution } from "../../shared/execution-policy.ts";
 import type { ExecutionAdmission, ExecutionPermit } from "./admission.ts";
+import { routeTextCalls } from "./text.ts";
 import { ApprovalDeadlines } from "./approval-deadline.ts";
 
 export interface ExecutionHooks {
@@ -21,6 +25,7 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
   const adapter = instance.adapter;
   const pending = new Map<string, AbortController>();
   const running = new Map<string, Active>();
+  const remote = new Map<string, { id: string; cancel(): void }>();
   const listeners = new Set<RuntimeEventListener>();
   const emit = (threadId: string, fields: Partial<RuntimeEvent>) => {
     const event = { provider: instance.driverKind, threadId, createdAt: new Date().toISOString(), eventId: newEventId(), ...fields } as RuntimeEvent;
@@ -53,6 +58,11 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
   const unsubscribe = adapter.onEvent(observe);
 
   const interrupt = async (threadId: string, turnId?: string) => {
+    const laptop = remote.get(threadId);
+    if (laptop) {
+      if (turnId === undefined || turnId === laptop.id) laptop.cancel();
+      return;
+    }
     const controller = pending.get(threadId);
     if (controller && turnId === undefined) {
       controller.abort();
@@ -79,7 +89,7 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
     },
     async sendTurn(input) {
       const { threadId, botId } = input;
-      if (pending.has(threadId) || running.has(threadId)) throw new Error("A task is already active in this thread");
+      if (pending.has(threadId) || running.has(threadId) || remote.has(threadId)) throw new Error("A task is already active in this thread");
       const controller = new AbortController();
       pending.set(threadId, controller);
       let waitingAt: number | undefined;
@@ -88,10 +98,19 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
         emit(threadId, { type: "turn.wait_ended", resource: "execution", outcome: acquired ? "acquired" : "stopped", waitedMs: Date.now() - waitingAt });
         waitingAt = undefined;
       };
+      const laptopInput = instance.isolatedChat && input.toolScope?.allow?.length === 0 &&
+        !input.images?.length && !input.resumeCursor && !input.variant && !input.guestConfined &&
+        (!input.effort || instance.driverKind === "codex" && adapter.capabilities.effortLevels?.includes(input.effort))
+        ? workerInput.safeParse({
+            kind: "chat", instanceId: instance.instanceId, driverKind: instance.driverKind, model: input.model ?? instance.models.default,
+            text: input.text, system: input.system, effort: input.effort,
+            transcript: replaysNatively(instance.driverKind) ? input.transcript : undefined,
+          }) : undefined;
       let permit: ExecutionPermit | undefined;
       try {
-        permit = await admission.acquire({
-          kind: "turn", signal: controller.signal, routine: hooks.routine(threadId),
+        permit = input.preparation?.take() ?? await admission.acquire({
+          laptop: laptopInput?.success ? laptopInput.data : undefined,
+          kind: "turn", threadId, signal: controller.signal, routine: hooks.routine(threadId),
           waiting: position => {
             waitingAt = Date.now();
             emit(threadId, { type: "turn.wait_started", resource: "execution", position });
@@ -100,6 +119,28 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
       } finally {
         pending.delete(threadId);
         endWait(!!permit);
+      }
+      if (permit.laptop) {
+        const { id: turnId, laptop } = permit;
+        let cancelled = false;
+        const cancel = () => { cancelled = true; laptop.cancel(); };
+        remote.set(threadId, { id: turnId, cancel });
+        if (!permit.current()) cancel();
+        emit(threadId, { type: "turn.started", turnId });
+        emit(threadId, { type: "session.started", sessionId: null, model: input.model, turnId });
+        void laptop.result.then(({ status, text, usage }) => {
+          remote.delete(threadId);
+          const ok = status === "completed" && !cancelled;
+          const tokens = usage && { input: usage.input ?? 0, output: usage.output ?? 0, cachedInput: usage.cachedInput };
+          try {
+            if (ok) emit(threadId, { type: "item.completed", itemType: "assistant_text", text, turnId });
+            else if (!cancelled) emit(threadId, { type: "runtime.error", message: serverLine(conversationLanguage(threadId),
+              status === "uncertain" ? "server.execution.lost" : "server.execution.failed"), turnId });
+            emit(threadId, { type: "turn.completed", ok, turnId, cost: usage?.costUsd ?? null, usage: tokens });
+            permit.finish(status);
+          } catch { permit.finish("uncertain"); }
+        });
+        return { turnId };
       }
       if (!permit.current()) {
         permit.finish("cancelled");
@@ -112,12 +153,12 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
           resume = active.permit.park();
           active.deadlines.setParked(true);
         }
-        const message = `This task is still waiting for approval. It will stop in ${permit.policy.graceMinutes} min if you do not respond.`;
+        const message = serverLine(conversationLanguage(threadId), "server.execution.approval", { minutes: permit.policy.graceMinutes });
         emit(threadId, { type: "runtime.notice", message });
         hooks.notify(threadId, botId, message);
       };
       const deadlines = new ApprovalDeadlines(threadId, permit.policy, warning, reason => {
-        emit(threadId, { type: "runtime.notice", message: reason === "approval" ? "The approval expired. Stopping the task." : "The task reached its time limit." });
+        emit(threadId, { type: "runtime.notice", message: serverLine(conversationLanguage(threadId), reason === "approval" ? "server.execution.expired" : "server.execution.limit") });
         void interrupt(threadId).catch(() => finish(threadId, active, "uncertain"));
       });
       const active: Active = { permit, deadlines, stopping: false, early: [] };
@@ -125,6 +166,7 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
       try {
         const result = await adapter.sendTurn({
           ...input,
+          executionAllowed: () => !active.stopping && active.permit.current(),
           async waitForToolApproval(ask, signal) {
             let answer: boolean;
             blockedOnCard = true;
@@ -162,6 +204,7 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
         throw error;
       }
     },
+    hasSession: threadId => remote.has(threadId) || adapter.hasSession(threadId),
     interruptTurn: interrupt,
     respondToRequest(threadId, id, decision) {
       const active = running.get(threadId);
@@ -169,6 +212,7 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
       return adapter.respondToRequest(threadId, id, decision);
     },
     async stopAll() {
+      for (const call of remote.values()) call.cancel();
       for (const controller of pending.values()) controller.abort();
       await adapter.stopAll();
       for (const [id, active] of running) finish(id, active, adapter.hasSession(id) ? "uncertain" : "cancelled");
@@ -180,16 +224,13 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
     ping: (threadId, options) => admission.helper(() => warm.ping(threadId, options), options?.signal),
     ...(warm.compact ? { compact: (threadId, options) => admission.helper(() => warm.compact!(threadId, options), options.signal) } : {}),
   };
-  const generate = instance.generateText?.bind(instance);
-  const isolated = instance.isolatedText?.bind(instance);
-  const memory = instance.generateMemoryText?.bind(instance);
+  const stopText = routeTextCalls(instance, admission);
   const review = instance.reviewPermission?.bind(instance);
   const dispose = instance.dispose.bind(instance);
-  if (generate) instance.generateText = (prompt, options) => admission.helper(() => generate(prompt, options), options?.signal);
-  if (isolated) instance.isolatedText = (prompt, options) => admission.helper(() => isolated(prompt, options), options.signal);
-  if (memory) instance.generateMemoryText = (prompt, options) => admission.helper(() => memory(prompt, options), options?.signal);
   if (review) instance.reviewPermission = (prompt, signal) => admission.helper(() => review(prompt, signal), signal);
   instance.dispose = async () => {
+    stopText();
+    for (const call of remote.values()) call.cancel();
     for (const controller of pending.values()) controller.abort();
     await dispose();
     unsubscribe();

@@ -500,6 +500,9 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
 
     const turnId = newId();
     const abort = new AbortController();
+    const checkPlacement = () => {
+      if (turn.executionAllowed?.() === false) throw new ChatToolSessionError("Execution stopped because the assigned computer changed");
+    };
     const model = turn.model || options.models().default;
     const contextWindow = options.models().options.find(entry => entry.id === model)?.contextWindow;
     const messages = messagesFor(turn, model);
@@ -587,6 +590,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         const parsed = parseToolScope(turn.toolScope);
         if (!parsed.ok) throw new Error(parsed.error);
         const scope = parsed.scope;
+        checkPlacement();
         tools = await mountChatTools(options.tools === false ? undefined : turn.integrations, abort.signal, options.computerUse, scope, turn.mcpCallTimeoutMs,
           toolSchemaProfileFor({ url: options.apiUrl, model }), turn.browserLookup, turn.optimization, contextWindow);
         for (const { server, reason } of tools.skipped) {
@@ -630,6 +634,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
               const visible = safeText(hold ? combined.slice(0, -hold) : combined);
               if (visible) emit({ ...base(turn.threadId, turnId), type: "content.delta", streamKind, delta: visible });
             };
+            checkPlacement();
             try {
               completion = await complete(messages, model, true, abort.signal, (text, streamKind) => {
                 streamed = true;
@@ -812,6 +817,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
                 });
                 started = true;
                 if (allowed) {
+                  checkPlacement();
                   result = await tools.execute(call.function.name, args as Record<string, unknown>, abort.signal);
                   if (result.images?.length && !seesImages(turn)) {
                     const { images: _dropped, ...rest } = result;
@@ -953,6 +959,16 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
+    },
+    isolatedChat: async ({ text, transcript, system }, { signal, onUsage, model }) => {
+      const messages: OpenAIChatMessage[] = [
+        ...(system ? [{ role: "system" as const, content: system }] : []),
+        ...(transcript ?? []).map(row => ({ role: row.role, content: row.text })),
+        { role: "user", content: text },
+      ];
+      const reply = await complete(messages, model, false, signal, undefined, [], onUsage, true);
+      if (reply.toolCalls.length) throw new ChatProtocolError("provider returned tool calls to a text-only chat");
+      return redactSecretsInText(options.apiKey ? reply.text.split(options.apiKey).join("[redacted]") : reply.text);
     },
     isolatedText: async (prompt, { signal, onUsage, model }) => {
       const { text, toolCalls } = await complete([{ role: "user", content: prompt }], model, false, signal, undefined, [], onUsage, true);

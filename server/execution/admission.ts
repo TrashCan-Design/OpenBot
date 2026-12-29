@@ -1,11 +1,14 @@
+import type { WorkerInput, WorkerModel, WorkerResult } from "../../shared/execution-worker.ts";
 import { randomUUID } from "node:crypto";
-import type { ExecutionPolicy, ExecutionStatus, PrimaryState, RoutineExecution } from "../../shared/execution-policy.ts";
+import { UnverifiedStopError } from "../contracts.ts";
+import type { ExecutionPolicy, ExecutionStatus, LaptopState, PrimaryState, RoutineExecution } from "../../shared/execution-policy.ts";
 import { effectivePolicy } from "./policy.ts";
 import type { ExecutionKind, ExecutionState, ExecutionStore } from "./job-store.ts";
 
-type End = Exclude<ExecutionState, "running" | "queued" | "parked">;
+type End = Exclude<ExecutionState, "laptop" | "running" | "queued" | "parked">;
 export interface ExecutionPermit {
   readonly id: string;
+  readonly laptop?: { result: Promise<WorkerResult>; cancel(): void };
   readonly policy: Readonly<ExecutionPolicy>;
   current(): boolean;
   park(): (signal: AbortSignal) => Promise<ExecutionPermit>;
@@ -14,6 +17,8 @@ export interface ExecutionPermit {
 
 interface Claim {
   kind: ExecutionKind;
+  threadId?: string;
+  laptop?: WorkerInput;
   id?: string;
   signal?: AbortSignal;
   routine?: { id?: string; createdAt?: number; timeoutMinutes?: number; execution?: RoutineExecution };
@@ -35,6 +40,9 @@ export class ExecutionAdmission {
   private readonly presence: (disconnectMinutes: number) => PrimaryState;
   private readonly queue: Ticket[] = [];
   private selected?: Ticket;
+  private readonly laptops = new Set<Ticket>();
+  private laptop: LaptopState = "unenrolled";
+  private lastPoll = -Infinity;
   private readonly parked = new Set<Ticket>();
   private closed = false;
   private revision: number;
@@ -47,10 +55,19 @@ export class ExecutionAdmission {
     ({ revision: this.revision, policy: this.policy } = store.settings());
   }
 
+  laptopStatus(state: LaptopState) {
+    this.laptop = state;
+    this.lastPoll = Date.now();
+  }
+
   status(): ExecutionStatus {
+    const primary = this.presence(this.policy.disconnectMinutes);
+    const since = Date.now() - this.lastPoll;
+    const state = this.laptop !== "unenrolled" && (since < 0 || since > 25_000) ? "disconnected" as const : this.laptop;
     return {
-      revision: this.revision, policy: { ...this.policy }, primary: this.presence(this.policy.disconnectMinutes),
-      queued: this.queue.length, active: !!this.selected, uncertain: this.store.uncertain(),
+      revision: this.revision, policy: { ...this.policy }, primary,
+      ...(primary === "online" ? { laptop: { state, active: this.laptops.size } } : {}),
+      queued: this.queue.length, active: !!this.selected || this.laptops.size > 0, uncertain: this.store.uncertain(),
     };
   }
 
@@ -64,16 +81,55 @@ export class ExecutionAdmission {
     return true;
   }
 
-  reconcile(id: string) {
-    if (this.closed || !this.store.reconcile(id, Date.now())) return false;
+  reconcile(id: string, state: "completed" | "failed" | "cancelled" | "expired" = "failed") {
+    if (this.closed || !this.store.reconcile(id, Date.now(), state)) return false;
     this.wake();
     return true;
+  }
+
+  offerLaptop(models: WorkerModel[]) {
+    if (this.closed || this.selected || this.policy.paused || this.store.uncertain().length ||
+        this.presence(this.policy.disconnectMinutes) !== "online") return;
+    const ticket = this.queue.find(({ request: { laptop }, expires }) => laptop && Date.now() < expires &&
+      models.some(m => m.instanceId === laptop.instanceId && m.driverKind === laptop.driverKind && m.model === laptop.model));
+    if (ticket?.request.laptop) {
+      const { instanceId, driverKind, model, kind } = ticket.request.laptop;
+      return { id: ticket.id, instanceId, driverKind, model, kind };
+    }
+  }
+
+  claimLaptop(id: string, models: WorkerModel[], call: NonNullable<ExecutionPermit["laptop"]>) {
+    if (this.offerLaptop(models)?.id !== id) return;
+    const ticket = this.queue.find(t => t.id === id);
+    const input = ticket?.request.laptop;
+    if (!ticket || !input || ticket.request.signal?.aborted || !this.store.claimLaptop(id, Date.now())) return;
+    this.queue.splice(this.queue.indexOf(ticket), 1);
+    ticket.clear();
+    this.laptops.add(ticket);
+    ticket.resolve({
+      id, policy: ticket.policy, laptop: call,
+      current: () => this.laptops.has(ticket) && !ticket.request.signal?.aborted && !this.closed,
+      park: () => { throw new Error("Laptop work cannot park on Main"); },
+      finish: outcome => {
+        if (!this.laptops.has(ticket)) return;
+        this.store.finish(id, outcome, Date.now());
+        this.laptops.delete(ticket);
+        queueMicrotask(() => this.wake());
+      },
+    });
+    return { input, deadline: Date.now() + ticket.policy.executionMinutes * 60_000 };
   }
 
   private eligible(kind: ExecutionKind) {
     if (this.closed || this.policy.paused || (kind === "agy" && !this.policy.agyEnabled)) return false;
     const primary = this.presence(this.policy.disconnectMinutes);
     return primary === "offline" || primary === "unconfigured";
+  }
+
+  computerAllowed(threadId: string) {
+    const request = this.selected?.request;
+    return request?.kind === "turn" && request.threadId === threadId && !request.signal?.aborted &&
+      this.eligible("turn") && !this.store.uncertain().length;
   }
 
   private remove(ticket: Ticket, reason: "expired" | "cancelled", message: string) {
@@ -86,7 +142,7 @@ export class ExecutionAdmission {
   }
 
   wake() {
-    if (this.selected || this.closed) return;
+    if (this.selected || this.closed || this.laptops.size) return;
     while (this.queue.length) {
       const ticket = this.queue[0]!;
       const now = Date.now();
@@ -169,7 +225,7 @@ export class ExecutionAdmission {
 
   async helper<T>(call: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     // Background model calls can themselves be dependencies of an active turn.
-    if (this.selected || this.queue.length || !this.eligible("helper") || this.store.uncertain().length) {
+    if (this.selected || this.laptops.size || this.queue.length || !this.eligible("helper") || this.store.uncertain().length) {
       throw new Error("Background call deferred while execution is reserved");
     }
     const permit = await this.acquire({ kind: "helper", signal });
@@ -182,7 +238,7 @@ export class ExecutionAdmission {
       permit.finish("completed");
       return result;
     } catch (err) {
-      permit.finish("failed");
+      permit.finish(err instanceof UnverifiedStopError ? "uncertain" : "failed");
       throw err;
     }
   }
@@ -192,6 +248,8 @@ export class ExecutionAdmission {
     for (const ticket of this.queue.slice()) this.remove(ticket, "cancelled", "Server stopped");
     for (const ticket of this.parked) this.store.finish(ticket.id, "cancelled", Date.now());
     this.parked.clear();
+    for (const ticket of this.laptops) this.store.finish(ticket.id, "uncertain", Date.now());
+    this.laptops.clear();
     if (!this.selected) this.store.close();
   }
 }

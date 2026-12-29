@@ -157,6 +157,18 @@ describe("CodexDriver turns (fake app-server)", () => {
     scratch = mkdtempSync(join(tmpdir(), "omb-codex-test-"));
   });
 
+  it("rechecks the assigned computer before starting Codex and before submitting a prompt", async () => {
+    await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex") } });
+    const check = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true).mockReturnValue(false);
+    for (const threadId of ["before-launch", "before-prompt"]) {
+      await instance.adapter.sendTurn({ threadId, text: "Do not submit", executionAllowed: check });
+      await recorder.until(event => event.type === "turn.completed" && event.threadId === threadId);
+      expect(recorder.events).toContainEqual(expect.objectContaining({ threadId, type: "turn.completed", ok: false }));
+    }
+    expect(check).toHaveBeenCalledTimes(3);
+    expect(recorder.events.some(event => event.type === "item.completed")).toBe(false);
+  });
+
   it("says once when its team tools did not start", async () => {
     await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_FAILED: "agents" } });
     await instance.adapter.sendTurn({ threadId: "team-tools", text: "Fixture" });

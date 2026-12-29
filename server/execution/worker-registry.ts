@@ -1,0 +1,143 @@
+import { createPublicKey, randomUUID, verify, type KeyObject } from "node:crypto";
+import { z } from "zod";
+import { workerModel, workerResult, type WorkerModel, type WorkerResult } from "../../shared/execution-worker.ts";
+import type { ExecutionAdmission } from "./admission.ts";
+import type { PrimaryPresence } from "./placement.ts";
+import { PASS, type RouteHandler } from "../routes/table.ts";
+import type { RequestAuth } from "../request-auth.ts";
+
+const uuid = z.string().uuid();
+const identity = { version: z.literal(1), environmentId: uuid, deviceId: z.string().min(1).max(256), nonce: uuid, at: z.number().int() };
+const ref = { id: uuid, attempt: uuid };
+const command = z.discriminatedUnion("op", [
+  z.object({ ...identity, op: z.literal("probe"), challenge: uuid }).strict(),
+  z.object({ ...identity, op: z.literal("poll"), models: z.array(workerModel).max(32),
+    state: z.enum(["locked", "busy", "unavailable", "ready"]).optional(),
+    running: z.array(z.object(ref).strict()).max(8) }).strict(),
+  z.object({ ...identity, op: z.literal("accept"), ...ref }).strict(),
+  z.object({ ...identity, op: z.literal("finish"), ...ref, result: workerResult }).strict(),
+]);
+const signed = z.object({ signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/), message: z.unknown() }).strict();
+const MAX_GAP = 25_000;
+
+interface Claim {
+  session: string;
+  attempt: string;
+  deadline: number;
+  lastSeen: number;
+  stopping: boolean;
+  resolve: (result: WorkerResult) => void;
+}
+
+export class WorkerRegistry {
+  private readonly key: KeyObject;
+  private readonly deviceId: string;
+  private readonly admission: ExecutionAdmission;
+  private readonly presence: PrimaryPresence;
+  private readonly seen = new Map<string, number>();
+  private readonly active = new Map<string, Claim>();
+  private offer?: { session: string; id: string; attempt: string; expires: number; revision: number; models: WorkerModel[] };
+  private closed = false;
+  constructor(key: string, deviceId: string, admission: ExecutionAdmission, presence: PrimaryPresence) {
+    this.key = createPublicKey({ key: Buffer.from(key, "base64url"), format: "der", type: "spki" });
+    if (this.key.asymmetricKeyType !== "ed25519") throw new Error("Expected an Ed25519 laptop key");
+    this.deviceId = deviceId;
+    this.admission = admission;
+    this.presence = presence;
+    this.admission.laptopStatus("disconnected");
+  }
+
+  tick(now = Date.now()) {
+    for (const [nonce, expires] of this.seen) if (expires < now) this.seen.delete(nonce);
+    if (!this.presence.reachable(now) || (this.offer && now > this.offer.expires)) this.offer = undefined;
+    for (const [id, claim] of this.active) {
+      if (now >= claim.deadline) claim.stopping = true;
+      if (now > Math.min(claim.lastSeen, claim.deadline) + MAX_GAP || now < claim.lastSeen || this.closed) {
+        this.active.delete(id);
+        claim.resolve({ status: "uncertain" });
+      }
+    }
+  }
+
+  close() {
+    this.closed = true;
+    this.tick();
+  }
+
+  handle(raw: unknown, session: string, environmentId: string) {
+    const now = Date.now();
+    this.tick(now);
+    const parsed = signed.safeParse(raw);
+    if (this.closed || !parsed.success || !parsed.data.message || this.seen.size >= 1024) return;
+    const { message, signature } = parsed.data;
+    if (!verify(null, Buffer.from(JSON.stringify(message)), this.key, Buffer.from(signature, "base64url"))) return;
+    const body = command.safeParse(message);
+    if (!body.success) return;
+    const cmd = body.data;
+    if (cmd.environmentId !== environmentId || cmd.deviceId !== this.deviceId ||
+        Math.abs(now - cmd.at) > 15_000 || this.seen.has(cmd.nonce)) return;
+    this.seen.set(cmd.nonce, now + 31_000);
+    this.presence.heartbeat(now);
+
+    if (cmd.op === "probe") {
+      const status = this.admission.status();
+      return { challenge: cmd.challenge, ready: this.presence.reachable(now) && status.primary === "online" &&
+        !status.active && !status.uncertain.length && !status.queued };
+    }
+    if (cmd.op === "finish") {
+      const claim = this.active.get(cmd.id);
+      if (claim?.session !== session || claim.attempt !== cmd.attempt) return;
+      this.active.delete(cmd.id);
+      claim.resolve(claim.stopping && cmd.result.status === "completed"
+        ? { status: "cancelled", usage: cmd.result.usage } : cmd.result);
+      return { ok: true };
+    }
+    if (cmd.op === "poll") {
+      const keep: string[] = [];
+      for (const { id, attempt } of cmd.running) {
+        const claim = this.active.get(id);
+        if (claim?.session !== session || claim.attempt !== attempt || claim.stopping) continue;
+        claim.lastSeen = now;
+        keep.push(attempt);
+      }
+      this.offer = undefined;
+      const state = this.active.size >= 8 ? "busy" : cmd.state ?? (cmd.models.length ? "ready" : "unavailable");
+      this.admission.laptopStatus(state);
+      if (state !== "ready" || !this.presence.reachable(now)) return { keep };
+      const offered = this.admission.offerLaptop(cmd.models);
+      if (!offered) return { keep };
+      const attempt = randomUUID();
+      this.offer = { session, id: offered.id, attempt, expires: now + 10_000, revision: this.admission.status().revision, models: cmd.models };
+      return { keep, offer: { ...offered, attempt } };
+    }
+    const offer = this.offer;
+    if (!offer || offer.session !== session || offer.id !== cmd.id || offer.attempt !== cmd.attempt ||
+        !this.presence.reachable(now) || this.admission.status().revision !== offer.revision) return;
+    this.offer = undefined;
+    let resolve!: (result: WorkerResult) => void;
+    const promise = new Promise<WorkerResult>(done => { resolve = done; });
+    const claim: Claim = { session, attempt: cmd.attempt, deadline: now, lastSeen: now, stopping: false, resolve };
+    const accepted = this.admission.claimLaptop(cmd.id, offer.models, {
+      result: promise,
+      cancel() { claim.stopping = true; claim.deadline = Math.min(claim.deadline, Date.now()); },
+    });
+    if (!accepted) return;
+    claim.deadline = accepted.deadline;
+    this.active.set(cmd.id, claim);
+    return { ...accepted, id: cmd.id, attempt: cmd.attempt, startBy: now + 10_000 };
+  }
+
+  route(environmentId: string, owner: (auth: RequestAuth) => boolean): RouteHandler {
+    return async ({ path, method, auth, req, res, readBody, json }) => {
+      if (path !== "/api/execution/worker") return PASS;
+      res.setHeader("Cache-Control", "private, no-store");
+      if (method !== "POST") return json(res, 405, { error: "Method not allowed" });
+      const denied = () => json(res, 403, { error: "Worker request refused" });
+      if (auth.kind !== "session" || auth.via === "ticket" || auth.session.token || !owner(auth)) return denied();
+      const body = await readBody(req, 800_000);
+      if (!owner(auth)) return denied();
+      const result = this.handle(body, auth.session.id, environmentId);
+      return result ? json(res, 200, result) : denied();
+    };
+  }
+}

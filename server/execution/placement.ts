@@ -32,6 +32,10 @@ export class PrimaryPresence {
     this.observed = now;
   }
 
+  reachable(now: number) {
+    return this.latest === "online" && now >= this.observed && now - this.observed <= this.freshMs;
+  }
+
   heartbeat(now: number) {
     this.lastHeartbeat = now;
     this.offlineSince = undefined;

@@ -629,7 +629,11 @@ import { createComputerPreviews } from "./computer-previews.ts";
 import { createAntigravityLeftoverRoutes } from "./routes/antigravity-leftovers.ts";
 import { createAntigravityAccountRoutes } from "./routes/antigravity-accounts.ts";
 import { createExecutionRoutes } from "./routes/execution.ts";
+import { createDesktopWorker } from "./execution/desktop-worker.ts";
+import { createAgyRoutes } from "./agy/routes.ts";
 import { createMainExecution } from "./execution/main.ts";
+import type { TurnPreparation } from "./execution/preparation.ts";
+import { createOwnerDevices } from "./routes/owner-devices.ts";
 import { oneOwner } from "./own-home.ts";
 import { createConfigRoutes } from "./routes/config.ts";
 import { createInstanceRoutes } from "./routes/instances.ts";
@@ -829,6 +833,7 @@ const mainExecution = createMainExecution(DATA_DIR, DESKTOP_MANAGED || CLOUD_HOM
     if (bot) notify(buildNoticeNotification(bot, threadId, message));
   },
 });
+const agyConfigured = !!(mainExecution && process.env.OPENBOT_ALWAYS_ON === "1" && process.env.OPENBOT_AGY_URL && process.env.OPENBOT_AGY_TOKEN_FILE);
 const registry = new ProviderRegistry(BUILT_IN_DRIVERS, { wrapExecution: mainExecution?.wrap, statusFile: join(DATA_DIR, "providers", "engine-status.json") });
 const supportsApprovalMode = createApprovalModeSupport(registry);
 registerEnginesBinDir();
@@ -1553,11 +1558,25 @@ const browserCleanup: BrowserCleanupCoordinator = new BrowserCleanupCoordinator(
     return true;
   },
 });
+const desktopWorker = DESKTOP_MANAGED && process.platform === "win32" && utilityParentPort ? createDesktopWorker({
+  post: message => utilityParentPort.postMessage(message),
+  choices: () => [
+    ...store.bots.map(bot => bot.modelSelection),
+    ...registry.instances().map(instance => ({ instanceId: instance.instanceId, model: instance.models.default })),
+  ],
+  allowed: () => moveFreeze.frozen() && !!moveFreeze.place() && !companyShutdown && !workspaceMaintenance.active && !CLOUD_HOME && !HOSTED_WORKSPACE,
+  provider: id => {
+    const instance = registry.get(id), snapshot = registry.lastSnapshot(id);
+    if (!instance || snapshot?.state !== "available" || snapshot.authenticated !== true || policyModelRefusal(instance)) return null;
+    try { assertWithinBudget(cfg, DATA_DIR); } catch { return null; }
+    return instance;
+  },
+}) : undefined;
 const phoneSecrets = new PhoneSecretBridge(postDesktopPrivateMessage);
 utilityParentPort?.on("message", (event) => {
   const message = event?.data;
   try {
-    if (applyDesktopMutationTokenMessage(message) || desktopComputer.receive(message)) return;
+    if (applyDesktopMutationTokenMessage(message) || desktopWorker?.receive(message) || desktopComputer.receive(message)) return;
     if (handleDesktopTrustedApprovalMessage(message)) return;
     if (browserCleanup.receive(message)) return;
     if (phoneSecrets.receive(message) || botLogins.receiveHandoff(message, postDesktopPrivateMessage, (what) => cloudConnections.handoff(what))) return;
@@ -2221,6 +2240,7 @@ async function bindTurnComputer(owner: TurnOwner, resource: string, exclusive = 
   try {
     while (true) {
       if (!active()) throw new DirectTurnSetupCancelled("Computer wait cancelled");
+      if (mainExecution && !mainExecution.admission.computerAllowed(owner.threadId)) throw new DirectTurnSetupCancelled("Computer reservation changed");
       if (!exclusive || claimTurnResource(owner, resource)) break;
       if (!waitingMessage) {
         const position = turnResources.startWaiting(resource, owner, active);
@@ -4646,6 +4666,7 @@ interface SseClient {
   admin: boolean;
   /** On a Team Cloud, who the stream is for: its config frames carry that person's own profile. */
   person?: SessionRecord;
+  agyOwner?: SessionRecord;
   screens: boolean;
   /** Revoking or expiring this session must end the stream, not just future requests. */
   sessionId?: string;
@@ -4745,7 +4766,7 @@ function broadcast(payload: Record<string, unknown>, options: { adminOnly?: bool
   for (const client of Array.from(sseClients)) {
     if (!wants(client, kind) || !teamOwners.reaches(client.ask, payload) || !streamFor(client, options.person)) continue;
     // Admin-only frames (clientFrame null) never reach members, and a member never falls back to the admin frame.
-    const out = CLOUD_TEAM && kind === "config" && clientFrame !== null ? teamConfigFrame(client, seq, payload)
+    const out = (CLOUD_TEAM || agyConfigured) && kind === "config" && clientFrame !== null ? teamConfigFrame(client, seq, payload)
       : memberFrame(client, seq, payload, client.admin ? frame : clientFrame, ownGroups);
     if (out === null) continue;
     if (deliverSseFrame(client, kind, out) === "disconnected") client.close();
@@ -4754,7 +4775,7 @@ function broadcast(payload: Record<string, unknown>, options: { adminOnly?: bool
 
 /** A Team Cloud's config frame is each person's own: it carries their profile as "you". */
 function teamConfigFrame(client: SseClient, seq: number, payload: Record<string, unknown>): string {
-  const own = configForAccess(payload as ReturnType<typeof configStatus>, client.admin, client.person);
+  const own = configForAccess(payload as ReturnType<typeof configStatus>, client.admin, client.person ?? client.agyOwner);
   return `id: ${STREAM_ID}:${seq}\ndata: ${JSON.stringify({ ...own, seq })}\n\n`;
 }
 
@@ -5694,6 +5715,7 @@ async function computerCallGate(internalCapability: InternalCapability, signal?:
   const deadline = askedAt + COMPUTER_CALL_WAIT_MS;
   let personHeld = false;
   for (;;) {
+    if (mainExecution && !mainExecution.admission.computerAllowed(threadId)) return { held: true, helpOpen: false, blockedReason: CONTROL_BUSY };
     const snapshot = botComputerControlSnapshot(botId, internalCapability.teamComputerId);
     const helpOpen = snapshot.helpReason !== null;
     const slot = autoVmClaims.get(threadId);
@@ -7825,19 +7847,15 @@ async function startTurn(
   turnContext.delete(threadId);
 
   void (async () => {
+    let preparation: TurnPreparation | undefined;
     try {
       const engineRead = registry.engineRead(instance.instanceId);
       if (engineRead) {
         await engineRead;
         if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) throw new DirectTurnSetupCancelled("turn stopped while the engine was read");
       }
-      if (opts?.runOn === "cloud") {
-        const readiness = await cloudRoutineReadiness(botId, threadId);
-        if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) {
-          throw new DirectTurnSetupCancelled("turn stopped during cloud readiness");
-        }
-        if (!readiness.ready) throw new Error(readiness.reason ?? "The cloud computer is not ready");
-      }
+      const textOnly = !!mainExecution && toolScope?.allow?.length === 0 &&
+        (plan.computer === undefined || plan.computer === "off") && !inheritedTeamComputer(bot) && opts?.runOn !== "cloud";
       await warmSummaries.beforeTurn(threadId, () => directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId));
       await compactConversation({ bot, threadId, generation: dispatchClaimId, instance, model,
         excludedIds: new Set([userMessage.id, ...(opts?.excludeMessageIds ?? [])]), manual: opts?.compactOnly === true });
@@ -7852,6 +7870,19 @@ async function startTurn(
         directTurnBots.delete(threadId);
         drainQueuedSends();
         return;
+      }
+      if (mainExecution && !textOnly) {
+        preparation = await mainExecution.prepare({
+          instance, threadId, publish: event => bus.publish(event),
+          current: () => directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId) && registry.get(instance.instanceId) === instance,
+        });
+      }
+      if (opts?.runOn === "cloud") {
+        const readiness = await cloudRoutineReadiness(botId, threadId);
+        if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) {
+          throw new DirectTurnSetupCancelled("turn stopped during cloud readiness");
+        }
+        if (!readiness.ready) throw new Error(readiness.reason ?? "The cloud computer is not ready");
       }
       const skipTranscript = new Set<string>([userMessage.id, ...(opts?.excludeMessageIds ?? [])]);
       const activeMessages = store.activePath(threadId);
@@ -7965,11 +7996,11 @@ async function startTurn(
         skills,
       );
       if (phoneOffered) integrations.phone = phoneIntegration(bot.id, threadId, dispatchClaimId);
-      if (bot.composio !== false && composio.configured(cfg) && instance.adapter.capabilities.composioMcp === true) {
+      if (!textOnly && bot.composio !== false && composio.configured(cfg) && instance.adapter.capabilities.composioMcp === true) {
         Object.assign(integrations, await teamConnections.appsIntegrations(bot, threadId, dispatchClaimId, instance.adapter.capabilities.mcpToolsFoundByName ? "dotted" : "plain"));
       }
       // User MCP servers' tools are never pre-allowed: every call rides the normal permission flow.
-      if (instance.adapter.capabilities.customMcp === true && !proactive.fence.confines(threadId)) {
+      if (!textOnly && instance.adapter.capabilities.customMcp === true && !proactive.fence.confines(threadId)) {
         const custom = await mcpServersHost.prepare(bot).then(() => teamConnections.turnMcp(bot, threadId, dispatchClaimId));
         attachCustomMcp(integrations, custom, cfg, { botId: bot.id, threadId });
         if (Object.keys(custom).length) Object.assign(integrations, chatAppsMcp.turnMounts(custom, bot.toolScope));
@@ -7998,7 +8029,7 @@ async function startTurn(
       const mountsComputerMcp = instance.adapter.capabilities.computerMcp === true;
       const mountsLocalComputer = instance.adapter.capabilities.localComputerMcp === true;
       const dispatchTask = store.taskByThread(bot.id, threadId);
-      let wants: ComputerWant = computerSkipped ? "off" : plan.computer;
+      let wants: ComputerWant = computerSkipped || textOnly ? "off" : plan.computer;
       const skipComputer = (error: unknown) => {
         if (!answer.incident || error instanceof DirectTurnSetupCancelled || error instanceof ComputerWaitParked) throw error;
         computerSkipped ??= error instanceof Error ? error.message : String(error);
@@ -8206,6 +8237,7 @@ async function startTurn(
         }
       };
       // An explicit place that cannot be attached fails the turn; it never quietly moves the work elsewhere.
+      preparation?.assertCurrent();
       try {
         if (wants === "vm") {
           if (await attachLocalVm(true)) computerKind = "vm";
@@ -8345,12 +8377,13 @@ async function startTurn(
       const mountedComputer = surfaceOfComputerKind(computerKind);
       if (
         liveBot &&
-        plan.browser &&
+        !textOnly && plan.browser &&
         builtInBrowserEnabled(cfg) &&
         liveBot.browser !== false &&
         instance.adapter.capabilities.browserMcp === true
       ) {
         const selectedProfile = liveBot.browserProfile;
+        preparation?.assertCurrent();
         browser = await browserIntegration(bot.id, selectedProfile, { threadId, generation: dispatchClaimId }, undefined, { promptText: text, sharedVps: computerKind === "vps" && usesSharedVpsDesktop(liveBot) });
         if (browser) integrations.browser = browser.integration;
         else {
@@ -8475,6 +8508,7 @@ async function startTurn(
         threadId,
         botId: bot.id,
         startupRecovery,
+        preparation,
         text: suppliedText,
         screenshotRequested,
         ...(recalled ? { recalled } : {}),
@@ -8548,6 +8582,7 @@ async function startTurn(
         drainQueuedSends();
       }
     } catch (cause) {
+      preparation?.release();
       let e = cause;
       // Only the driver can prove a task was never submitted; an error string is not that proof.
       const mayRecover = e instanceof TurnNotStartedError &&
@@ -8664,6 +8699,8 @@ async function startTurn(
       opts?.onDispatchError?.(message);
       // A dispatch failure emits no turn.completed, so drain here or the queue behind this turn strands.
       drainQueuedSends();
+    } finally {
+      preparation?.release();
     }
   })();
   return userMessage;
@@ -8818,7 +8855,12 @@ const limitFailovers = new LimitFailovers({ file: join(DATA_DIR, "limit-failover
   } });
 const automationDestinations = createAutomationDestinations({ store, mainThread: botMainThread, runs: () => routines?.listRuns() ?? [],
   cloud: CLOUD_HOME ? { owner: CLOUD_OWNER_KEY!, opener: routineOpener, reportFromOthers: cloudReportFromOthers, opened: (threadId, person) => threadStarters.set(threadId, person) } : null });
+const ownerDevices = mainExecution ? createOwnerDevices({
+  dataDir: DATA_DIR, environmentId: ENVIRONMENT_ID, sessions, owner: ownHome.owner,
+  supported: () => ownHome.takesMove() && !companyShutdown && !moveFreeze.frozen() && !workspaceMaintenance.active,
+}) : undefined;
 const roomSchedules = createRoomSchedules({
+  ownerDevices,
   store, cfg, dataDir: DATA_DIR, sessions, desktopManaged: DESKTOP_MANAGED,
   supported: () => !CLOUD_HOME && !HOSTED_WORKSPACE && !companyShutdown && !moveFreeze.frozen() && !workspaceMaintenance.active,
   lastRestore: workspaceRestore.restored ? workspaceRestore.id : undefined,
@@ -9721,6 +9763,7 @@ async function runClaimedGroupMemberTurn(
   const resourceOwner: TurnOwner = { threadId, generation: internalGeneration };
   turnResourceOwners.set(threadId, resourceOwner);
   let roomClaimFailure: RoomClaimEnd | undefined;
+  let preparation: TurnPreparation | undefined;
   let roomVmTarget: ReturnType<typeof localVmTargetForBot> | null = null;
   let retainRoomVmLease = false;
   let roomSpeaker: { botId: string; name: string; color: string; since?: number } | undefined;
@@ -9963,6 +10006,14 @@ async function runClaimedGroupMemberTurn(
   });
   const roomKind = roomTeamComputer ? "box" : roomPlan.computer === "local" ? "thisComputer" : readyBot.computer === "vm" ? "localVm"
     : roomPlan.computer === "cloud" ? (turnProvider(readyBot) === "vps" ? "vps" : "box") : undefined;
+  const textOnly = !!mainExecution && selectedRoomTools?.allow?.length === 0 && !roomKind;
+  if (mainExecution && !textOnly) {
+    preparation = await mainExecution.prepare({
+      instance, threadId, publish: event => bus.publish(event),
+      current: () => !isCancelled?.() && !setupStallReason && groupSpeakers.get(threadId) === roomSpeaker &&
+        activeInternalGenerationByThread.get(threadId) === internalGeneration && registry.get(instance.instanceId) === instance,
+    });
+  }
   const roomPlaceRefusal = roomKind && computerPlaceRefusal(roomKind);
   if (roomPlaceRefusal) throw Object.assign(new Error(roomPlaceRefusal.message), { code: roomPlaceRefusal.code });
   if (!roomTeamComputer && roomPlan.computer === "cloud") {
@@ -9977,7 +10028,7 @@ async function runClaimedGroupMemberTurn(
   if (instance.adapter.capabilities.highlevelMcp === true) { const crm = highlevelIntegration(readyBot, { threadId, generation: internalGeneration }); if (crm) integrations.highlevel = crm; }
   const phone = instance.adapter.capabilities.deviceMcp === true ? phones.integration(readyBot, { threadId, generation: internalGeneration }) : null;
   if (phone) integrations.device = phone;
-  if (roomPlan.browser && !(roomPlan.computer === undefined && roomTeamComputer)) {
+  if (!textOnly && roomPlan.browser && !(roomPlan.computer === undefined && roomTeamComputer)) {
     const selectedProfile = readyBot.browserProfile;
     const browser = await browserIntegration(readyBot.id, selectedProfile, { threadId, generation: internalGeneration }, undefined, { promptText: resolvedLatestImages.text, sharedVps: roomKind === "vps" && usesSharedVpsDesktop(readyBot) });
     if (browser) integrations.browser = browser.integration;
@@ -10021,6 +10072,7 @@ async function runClaimedGroupMemberTurn(
     void instance.adapter.interruptTurn(threadId).catch(() => {});
   };
   try {
+    preparation?.assertCurrent();
     if (!roomTeamComputer && roomPlan.computer === "local") {
       integrations.localComputer = await mountHostComputer(
         resourceOwner, readyBot.id, instance.adapter.capabilities.localComputerMcp === true, failRoomClaim);
@@ -10336,6 +10388,7 @@ async function runClaimedGroupMemberTurn(
     optimization.context.source(roomSession.text, undefined, turnImages?.length);
     guardTurnDispatch(roomShareNote.after(instance.adapter.sendTurn({
         ...roomSession.send,
+        preparation,
         threadId,
         botId: readyBot.id,
         text: roomSession.text,
@@ -10600,6 +10653,7 @@ async function runClaimedGroupMemberTurn(
     return isToolScopeError;
   } finally {
     // Covers every early return that never produces a provider terminal event.
+    preparation?.release();
     unregisterSetupStall();
     revokeInternalCapabilityGeneration(threadId, internalGeneration);
     settleDirectCoordination(internalGeneration, { ok: roomOutcome === "settled", ...(roomOutcome === "stalled" || setupStallReason !== undefined ? { stalled: true } : {}),
@@ -11828,6 +11882,7 @@ function configStatus() {
 /** `session`: who is asking. On a Team Cloud the profile is theirs alone, never the server's. */
 function configForAccess(status: ReturnType<typeof configStatus>, admin: boolean, session?: SessionRecord | null) {
   const profile: MemberProfile = CLOUD_TEAM ? (session ? teamHost.memberProfile(session) : NOBODY_PROFILE) : status.profile;
+  if (agyConfigured && admin && session && !session.token && sessions.isLive(session.id) && ownHome.takesMove()) return { ...status, agySummary: true };
   if (admin) return CLOUD_TEAM ? { ...status, profile } : status;
   // Client sessions get configured-or-not only: no SSH alias, email, browser partition id or sign-in list.
   return {
@@ -12277,7 +12332,21 @@ ROUTES.push(createSideQuestionRoutes({
 }));
 if (mainExecution) ROUTES.push(createExecutionRoutes(mainExecution.admission, auth =>
   ownHome.owner(auth) && sessions.isLive(auth.session.id)));
+if (mainExecution?.worker) ROUTES.push(mainExecution.worker.route(ENVIRONMENT_ID, auth =>
+  ownHome.owner(auth) && sessions.isLive(auth.session.id) && !companyShutdown && !moveFreeze.frozen() && !workspaceMaintenance.active));
+const agy = mainExecution && agyConfigured
+  ? createAgyRoutes({
+      dataDir: DATA_DIR, admission: mainExecution.admission, store, actorKey, levelOf,
+      owner: auth => ownHome.owner(auth) && sessions.isLive(auth.session.id) && !companyShutdown && !workspaceMaintenance.active && !moveFreeze.frozen(),
+      visibleFor: auth => visibleTo(viewerFor(auth)),
+      blocked: (botId, threadId) => threadBusy(botId, threadId) || botAtThreadCapacity(botId, threadId) ||
+        phoneSecretSubmissions.hasBot(botId) || spendState(cfg, DATA_DIR)?.exceeded === true,
+    })
+  : undefined;
+if (agy) ROUTES.push(agy.route);
+if (ownerDevices) ROUTES.push(ownerDevices.routes(roomSchedules));
 ROUTES.push(createConversationDocumentRoutes({
+  ownerDevices,
   store, actorKey, desktopManaged: DESKTOP_MANAGED, live: id => sessions.isLive(id),
   supported: () => !CLOUD_HOME && !HOSTED_WORKSPACE, visible: auth => visibleTo(viewerFor(auth)),
 }));
@@ -12434,7 +12503,7 @@ const postiz = createPostiz({ cfg: () => cfg, mcpOAuth, persistMcpServers, mcpCo
   providerConfigBusy: { get: () => providerConfigBusy, set: (busy) => { providerConfigBusy = busy; } },
   computerProviderConfigTransitions, managedComputerOwners, providerOperationConflict, perBotLocalVmCountForModeChange,
   checkedModelSelection, policyModelRefusal, browserSessionSpec, configStatus,
-  configForAccess: (status, auth) => configForAccess(status as ReturnType<typeof configStatus>, auth.scopes.includes("admin"), auth.kind === "session" ? auth.session : null),
+  configForAccess: (status, auth) => configForAccess(status as ReturnType<typeof configStatus>, auth.scopes.includes("admin"), auth.kind === "session" && (!agyConfigured || auth.via !== "ticket" && ownHome.owner(auth)) ? auth.session : null),
   ...(CLOUD_TEAM ? { ownProfile: (auth: RequestAuth, profile: { name?: string; avatarUrl?: string; aboutMe?: string }) => auth.kind === "session" ? (teamHost.saveMemberProfile(auth.session, profile), true) : false } : {}),
   resyncOpenCodeProviderKeys, revokeEngineCapabilities, reloadProviders, broadcast, drainQueuedSends, postiz,
 }));
@@ -14911,6 +14980,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       };
       if (auth.kind === "session") client.sessionId = auth.session.id;
       if (CLOUD_TEAM && auth.kind === "session") client.person = auth.session;
+      if (agyConfigured && ownHome.owner(auth) && auth.via !== "ticket") client.agyOwner = auth.session;
       res.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
@@ -14940,7 +15010,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (resumed) {
         for (const buffered of replayBuffer) {
           if (buffered.seq <= since || !wants(client, buffered.kind) || (buffered.payload && !teamOwners.reaches(client.ask, buffered.payload)) || !streamFor(client, buffered.person)) continue;
-          const frame = CLOUD_TEAM && buffered.kind === "config" && buffered.clientFrame !== null && buffered.payload
+          const frame = (CLOUD_TEAM || agyConfigured) && buffered.kind === "config" && buffered.clientFrame !== null && buffered.payload
             ? teamConfigFrame(client, buffered.seq, buffered.payload)
             : buffered.payload
               ? memberFrame(client, buffered.seq, buffered.payload, client.admin ? buffered.frame : buffered.clientFrame)
@@ -15645,7 +15715,7 @@ const gracefulShutdown = createGracefulShutdown({
       webhookIngress?.server.close();
       tunnelListener?.close(); stopCloudHomeConnectedApps();
     },
-    async () => { await managedDesktop.close(); await registry.disposeAll(); mainExecution?.close(); },
+    async () => { desktopWorker?.stop(); await agy?.close(); await managedDesktop.close(); await registry.disposeAll(); mainExecution?.close(); },
     async () => { await dataEngine.closeAll().catch((error) => console.warn("data: close failed", error)); },
     async () => {
       await closeDualBrowsers();

@@ -35,6 +35,9 @@ export class ProviderError extends Error {
   }
 }
 
+/** A process may still be alive. Retain the execution hold until its termination is verified. */
+export class UnverifiedStopError extends Error {}
+
 /** The attempt never reached a prompt or client-side action and its process stopped, so the harness may recover it. */
 export class TurnNotStartedError extends Error {
   readonly turnId: TurnId;
@@ -110,6 +113,10 @@ export type RequestOutcome = "allowed-once" | "rejected" | "answered" | "unavail
 
 // Sessions start implicitly on the first turn; resumeCursor carries the provider-native continuation (e.g. a Claude session id).
 export interface SendTurnInput {
+  /** The server reservation acquired before computer setup. The adapter consumes it once. */
+  preparation?: import("./execution/preparation.ts").TurnPreparation;
+  /** Recheck the execution site after a wait and before starting another operation. */
+  executionAllowed?: () => boolean;
   threadId: ThreadId;
   /** Drivers namespace process-level resources (broker socket, CLI session) by botId too: threadIds may coincide across bots. */
   botId?: string;
@@ -558,6 +565,10 @@ export interface ProviderInstance {
   generateText?(prompt: string, options?: TextGenerationOptions): Promise<string>;
   /** One request on the specified model with no tools, transcript, hooks or session reuse. */
   isolatedText?(prompt: string, options: TextGenerationOptions & { model: string }): Promise<string>;
+  /** A tool-free CLI invocation restricted to an enrolled worker or the opted-in coordinator. */
+  workerText?(prompt: string, options: TextGenerationOptions & { model: string }): Promise<string>;
+  /** One tool-free completion using the supplied context without opening a persistent session. */
+  isolatedChat?(input: Pick<SendTurnInput, "system" | "transcript" | "text" | "effort">, options: TextGenerationOptions & { model: string }): Promise<string>;
   /** One-shot text for background steps only, on engines whose turns are whole agent processes; never for titles or compaction. */
   generateMemoryText?(prompt: string, options?: TextGenerationOptions): Promise<string>;
   /** Isolated, tool-free permission review; separate from generateText so no security capability is inferred from a generic helper. */

@@ -3,7 +3,7 @@ import { chmodSync, closeSync, openSync } from "node:fs";
 import { DEFAULT_EXECUTION_POLICY, type ExecutionPolicy } from "../../shared/execution-policy.ts";
 import { parseExecutionPolicy } from "./policy.ts";
 
-export type ExecutionState = "parked" | "queued" | "running" | "completed" | "failed" | "expired" | "cancelled" | "uncertain";
+export type ExecutionState = "laptop" | "parked" | "queued" | "running" | "completed" | "failed" | "expired" | "cancelled" | "uncertain";
 export type ExecutionKind = "turn" | "helper" | "agy";
 
 export class ExecutionStore {
@@ -36,7 +36,7 @@ export class ExecutionStore {
 
   recover(now: number): void {
     // A crash loses in-memory continuations. Never replay an accepted external effect on a restart.
-    this.db.prepare("UPDATE execution_steps SET state='uncertain' WHERE state='running'").run();
+    this.db.prepare("UPDATE execution_steps SET state='uncertain' WHERE state IN ('running','laptop')").run();
     this.db.prepare("UPDATE execution_steps SET state='cancelled', ended=? WHERE state IN ('queued','parked')").run(now);
     this.db.prepare("DELETE FROM execution_steps WHERE ended IS NOT NULL AND ended<? AND state!='uncertain'").run(now - 30 * 86400_000);
     this.db.exec("DELETE FROM execution_routines WHERE NOT EXISTS (SELECT 1 FROM execution_steps WHERE id=step)");
@@ -91,12 +91,19 @@ export class ExecutionStore {
   claim(id: string, now: number): boolean {
     return this.db.prepare(`UPDATE execution_steps SET state='running', started=COALESCE(started,?)
       WHERE id=? AND state='queued' AND expires>? AND NOT EXISTS (
+        SELECT 1 FROM execution_steps WHERE state IN ('running','uncertain','laptop')
+      )`).run(now, id, now).changes === 1;
+  }
+
+  claimLaptop(id: string, now: number) {
+    return this.db.prepare(`UPDATE execution_steps SET state='laptop', started=?
+      WHERE id=? AND state='queued' AND started IS NULL AND expires>? AND NOT EXISTS (
         SELECT 1 FROM execution_steps WHERE state IN ('running','uncertain')
       )`).run(now, id, now).changes === 1;
   }
 
-  finish(id: string, state: Exclude<ExecutionState, "running" | "queued" | "parked">, now: number) {
-    if (!this.db.prepare("UPDATE execution_steps SET state=?, ended=? WHERE id=? AND state IN ('running','queued','parked')")
+  finish(id: string, state: Exclude<ExecutionState, "laptop" | "running" | "queued" | "parked">, now: number) {
+    if (!this.db.prepare("UPDATE execution_steps SET state=?, ended=? WHERE id=? AND state IN ('running','laptop','queued','parked')")
       .run(state, now, id).changes) throw new Error("Execution claim no longer held");
   }
 
@@ -104,8 +111,8 @@ export class ExecutionStore {
     return this.db.prepare("SELECT id FROM execution_steps WHERE state='uncertain'").all().map(row => String(row.id));
   }
 
-  reconcile(id: string, now: number) {
-    return this.db.prepare("UPDATE execution_steps SET state='failed', ended=? WHERE id=? AND state='uncertain'").run(now, id).changes === 1;
+  reconcile(id: string, now: number, state: "completed" | "failed" | "cancelled" | "expired" = "failed") {
+    return this.db.prepare("UPDATE execution_steps SET state=?, ended=? WHERE id=? AND state='uncertain'").run(state, now, id).changes === 1;
   }
 
   state(id: string): ExecutionState | undefined {

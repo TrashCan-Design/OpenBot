@@ -20,7 +20,9 @@ export const DEFAULT_EXECUTION_POLICY: Readonly<ExecutionPolicy> = Object.freeze
 });
 
 export type PrimaryState = "unconfigured" | "online" | "offline" | "unknown";
+export type LaptopState = "unenrolled" | "disconnected" | "locked" | "busy" | "unavailable" | "ready";
 export interface ExecutionStatus {
+  laptop?: { state: LaptopState; active: number };
   revision: number;
   policy: ExecutionPolicy;
   primary: PrimaryState;
