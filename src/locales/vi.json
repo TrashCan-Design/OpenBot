@@ -5243,15 +5243,18 @@
   "server.execution.limit": "Tác vụ đã hết thời gian.",
   "server.execution.lost": "Mất kết nối với máy tính xách tay chính. Hãy kiểm tra tác vụ trước khi mở khóa.",
   "server.execution.failed": "Máy tính xách tay chính không thể hoàn thành tác vụ.",
-  "agy.title": "Tóm tắt bằng AGY",
-  "agy.explain": "AGY chỉ nhận tin nhắn này trên máy chủ thứ hai khi máy tính xách tay chính ngoại tuyến. Bản tóm tắt sẽ xuất hiện trong cuộc trò chuyện này.",
+  "agy.title": "Hỏi AGY",
+  "agy.explain": "AGY chỉ nhận tin nhắn này trên máy chủ thứ hai khi máy tính xách tay chính ngoại tuyến. Câu trả lời sẽ xuất hiện trong cuộc trò chuyện này.",
   "agy.share": "Gửi kèm các tệp này",
   "agy.submit": "Gửi đến AGY",
   "agy.queued": "Đang xếp hàng. AGY có thể bắt đầu khi máy tính xách tay chính ngoại tuyến.",
   "agy.stopping": "Đang chờ AGY dừng…",
   "agy.unconfirmed": "Kết quả chưa được xác nhận. Việc kiểm tra kết quả sẽ không bắt đầu tác vụ mới.",
   "agy.recover": "Kiểm tra kết quả",
-  "agy.unavailable": "Không xác nhận được trạng thái bản tóm tắt. Hãy kiểm tra quyền truy cập tin nhắn này và cài đặt AGY.",
+  "agy.unavailable": "Không xác nhận được trạng thái yêu cầu. Hãy kiểm tra quyền truy cập tin nhắn này và cài đặt AGY.",
   "agy.signIn": "Đăng nhập vào AGY trên máy chủ thứ hai.",
-  "agy.disabled": "Để bắt đầu tóm tắt, hãy bật AGY và tiếp tục các tác vụ máy chủ trong Cài đặt."
+  "agy.disabled": "Hãy bật AGY và tiếp tục các tác vụ máy chủ trong Cài đặt.",
+  "agy.question": "Câu hỏi về tin nhắn này (không bắt buộc)",
+  "agy.questionHint": "Để trống nếu bạn muốn nhận bản tóm tắt. AGY có thể soạn văn bản nhưng không thể gửi thay bạn.",
+  "agy.invalidQuestion": "Hãy xóa thông tin bí mật và định dạng đặc biệt khỏi câu hỏi."
 }

@@ -11,7 +11,7 @@ const effect = z.object({
 }).strict();
 export const scopeSchema = z.object({
   ownerId: key, botId: key, threadId: key, requestId: key, grantId: key, generation: z.number().int().positive(),
-  routineRunId: key.optional(), effect: effect.optional(),
+  routineRunId: key.optional(), effect: effect.optional(), questionDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 }).strict();
 export type AgyScope = z.infer<typeof scopeSchema>;
 export const proofSchema = z.object({ state: z.enum(["confirmed", "absent"]), receiptId: key }).strict();
@@ -106,6 +106,7 @@ export class AgyAssignments {
     const ref = JSON.parse(String(row.ref)) as AgyRef;
     validateRef(ref);
     const scope = scopeSchema.parse(JSON.parse(String(row.scope)));
+    if (scope.questionDigest) check(ref.inputs.some(input => input.id === "question" && input.sha256 === scope.questionDigest));
     check(ref.id === id && row.input_digest === ref.digest && ref.generation === scope.generation && row.origin === origin(scope));
     check(row.owner_hash === digest(scope.ownerId));
     return {

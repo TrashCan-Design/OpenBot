@@ -8,6 +8,7 @@ import { DEFAULT_EXECUTION_POLICY, type PrimaryState } from "../../shared/execut
 import { ExecutionAdmission } from "../execution/admission.ts";
 import { ExecutionStore } from "../execution/job-store.ts";
 import { AgyClient, type AgyDelivery, type AgyHooks, type AgyRef, type AgyTask } from "./client.ts";
+import { messageMaterial, messageTask, textInput } from "./inputs.ts";
 import { AgyTransport } from "./transport.ts";
 import { digest, prepare, receipt } from "./wire.ts";
 
@@ -278,6 +279,13 @@ if (process.env.OPENBOT_TEST_AGY_SOCKET) {
       const result = await new AgyClient(admission).run(files, hooks);
       expect(result).toMatchObject({ status: "completed", acknowledged: true });
       expect(received).toEqual(bytes);
+      const source = { role: "user", kind: "text", id: "message-id", text: "A private fixture line", at: 1 } as const;
+      const question = textInput(source, "question", "Which words are repeated?");
+      const reviewed = await messageTask(source, messageMaterial(source), false, () => {}, question);
+      const reply = vi.fn(confirmed);
+      const asked = await new AgyClient(admission).run({ id: "fixture-question", generation: 1, ...reviewed }, { ...hooks, deliver: reply });
+      expect(asked).toMatchObject({ status: "completed", acknowledged: true });
+      expect(reply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: "finished", outputs: [] }));
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 }

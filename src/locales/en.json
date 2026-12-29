@@ -7436,15 +7436,18 @@
   "server.execution.limit": "The task reached its time limit.",
   "server.execution.lost": "Lost contact with the primary laptop. Verify the task before releasing it.",
   "server.execution.failed": "The primary laptop could not complete the task.",
-  "agy.title": "AGY summary",
-  "agy.explain": "AGY receives this message on the second server only when the primary laptop is offline. The summary will appear in this chat.",
+  "agy.title": "Ask AGY",
+  "agy.explain": "AGY receives this message on the second server only when the primary laptop is offline. The reply will appear in this chat.",
   "agy.share": "Include these attachments",
   "agy.submit": "Send to AGY",
   "agy.queued": "Queued. AGY can start when the primary laptop is offline.",
   "agy.stopping": "Waiting for AGY to stop…",
   "agy.unconfirmed": "The outcome is unconfirmed. Checking the result won’t start a new task.",
   "agy.recover": "Check result",
-  "agy.unavailable": "Couldn’t confirm the summary status. Check access to this message and your AGY settings.",
+  "agy.unavailable": "Couldn’t confirm the request status. Check access to this message and your AGY settings.",
   "agy.signIn": "Sign in to AGY on the second server.",
-  "agy.disabled": "To start a summary, turn on AGY and resume server tasks in Settings."
+  "agy.disabled": "Turn on AGY and resume server tasks in Settings.",
+  "agy.question": "Question about this message (optional)",
+  "agy.questionHint": "Leave blank for a summary. AGY can draft text but cannot send it for you.",
+  "agy.invalidQuestion": "Remove secrets and special formatting from the question."
 }

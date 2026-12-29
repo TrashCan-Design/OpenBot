@@ -5752,15 +5752,18 @@
   "server.execution.limit": "La tarea agotó el tiempo disponible.",
   "server.execution.lost": "Se perdió la conexión con el portátil principal. Verifica la tarea antes de liberarla.",
   "server.execution.failed": "El portátil principal no pudo completar la tarea.",
-  "agy.title": "Resumen de AGY",
-  "agy.explain": "AGY recibe este mensaje en el segundo servidor solo cuando el portátil principal está desconectado. El resumen aparecerá en este chat.",
+  "agy.title": "Preguntar a AGY",
+  "agy.explain": "AGY recibirá este mensaje en el segundo servidor solo cuando el portátil principal esté desconectado. La respuesta aparecerá en este chat.",
   "agy.share": "Incluir estos archivos adjuntos",
   "agy.submit": "Enviar a AGY",
   "agy.queued": "En cola. AGY puede empezar cuando el portátil principal esté desconectado.",
   "agy.stopping": "Esperando a que AGY se detenga…",
   "agy.unconfirmed": "El resultado está sin confirmar. Comprobarlo no iniciará otra tarea.",
   "agy.recover": "Comprobar resultado",
-  "agy.unavailable": "No se pudo confirmar el estado del resumen. Revisa el acceso a este mensaje y la configuración de AGY.",
+  "agy.unavailable": "No se pudo confirmar el estado de la solicitud. Revisa el acceso a este mensaje y la configuración de AGY.",
   "agy.signIn": "Inicia sesión en AGY en el segundo servidor.",
-  "agy.disabled": "Para iniciar un resumen, activa AGY y reanuda las tareas del servidor en Configuración."
+  "agy.disabled": "Activa AGY y reanuda las tareas del servidor en Configuración.",
+  "agy.question": "Pregunta sobre este mensaje (opcional)",
+  "agy.questionHint": "Deja el campo en blanco para obtener un resumen. AGY puede redactar textos, pero no enviarlos por ti.",
+  "agy.invalidQuestion": "Quita los datos secretos y el formato especial de la pregunta."
 }

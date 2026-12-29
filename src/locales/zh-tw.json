@@ -4635,15 +4635,18 @@
   "server.execution.limit": "工作已達時間上限。",
   "server.execution.lost": "與主要筆記型電腦的連線已中斷。請先確認工作再解除限制。",
   "server.execution.failed": "主要筆記型電腦無法完成工作。",
-  "agy.title": "AGY 摘要",
-  "agy.explain": "只有主要筆記型電腦離線時，第二台伺服器上的 AGY 才會收到這則訊息。摘要會顯示在這段對話中。",
+  "agy.title": "詢問 AGY",
+  "agy.explain": "只有主要筆記型電腦離線時，第二台伺服器上的 AGY 才會收到這則訊息。回覆會顯示在這段對話中。",
   "agy.share": "包含這些附件",
   "agy.submit": "傳送給 AGY",
   "agy.queued": "正在排隊。主要筆記型電腦離線時，AGY 即可開始工作。",
   "agy.stopping": "正在等待 AGY 停止…",
   "agy.unconfirmed": "結果尚未確認。檢查結果不會啟動新工作。",
   "agy.recover": "檢查結果",
-  "agy.unavailable": "無法確認摘要狀態。請檢查這則訊息的存取權限和 AGY 設定。",
+  "agy.unavailable": "無法確認請求狀態。請檢查這則訊息的存取權限和 AGY 設定。",
   "agy.signIn": "請在第二台伺服器上登入 AGY。",
-  "agy.disabled": "若要開始產生摘要，請在設定中啟用 AGY 並恢復伺服器工作。"
+  "agy.disabled": "請在設定中啟用 AGY 並恢復伺服器工作。",
+  "agy.question": "關於這則訊息的問題（選填）",
+  "agy.questionHint": "留空即可取得摘要。AGY 可以撰寫草稿，但無法代你傳送。",
+  "agy.invalidQuestion": "請移除問題中的機密資訊和特殊格式。"
 }

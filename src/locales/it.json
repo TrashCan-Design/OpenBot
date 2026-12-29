@@ -6444,15 +6444,18 @@
   "server.execution.limit": "L’attività ha raggiunto il limite di tempo.",
   "server.execution.lost": "Connessione al portatile principale persa. Verifica l’attività prima di sbloccarla.",
   "server.execution.failed": "Il portatile principale non ha potuto completare l’attività.",
-  "agy.title": "Riepilogo AGY",
-  "agy.explain": "AGY riceve questo messaggio sul secondo server solo quando il portatile principale è offline. Il riepilogo apparirà in questa chat.",
+  "agy.title": "Chiedi ad AGY",
+  "agy.explain": "AGY riceve questo messaggio sul secondo server solo quando il portatile principale è offline. La risposta apparirà in questa chat.",
   "agy.share": "Includi questi allegati",
   "agy.submit": "Invia ad AGY",
   "agy.queued": "In coda. AGY può iniziare quando il portatile principale è offline.",
   "agy.stopping": "In attesa che AGY si arresti…",
   "agy.unconfirmed": "Esito da confermare. La verifica del risultato non avvierà una nuova attività.",
   "agy.recover": "Verifica risultato",
-  "agy.unavailable": "Impossibile confermare lo stato del riepilogo. Controlla l’accesso a questo messaggio e le impostazioni di AGY.",
+  "agy.unavailable": "Impossibile confermare lo stato della richiesta. Verifica l’accesso a questo messaggio e le impostazioni di AGY.",
   "agy.signIn": "Accedi ad AGY sul secondo server.",
-  "agy.disabled": "Per avviare un riepilogo, attiva AGY e riprendi le attività del server nelle impostazioni."
+  "agy.disabled": "Attiva AGY e riprendi le attività del server nelle impostazioni.",
+  "agy.question": "Domanda sul messaggio (facoltativa)",
+  "agy.questionHint": "Lascia vuoto per un riepilogo. AGY può scrivere una bozza ma non può inviarla per te.",
+  "agy.invalidQuestion": "Rimuovi le informazioni riservate e la formattazione speciale dalla domanda."
 }

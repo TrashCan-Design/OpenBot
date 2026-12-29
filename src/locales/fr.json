@@ -2804,15 +2804,18 @@
   "server.execution.limit": "La durée maximale de la tâche est atteinte.",
   "server.execution.lost": "Connexion perdue avec le portable principal. Vérifiez la tâche avant de la libérer.",
   "server.execution.failed": "Le portable principal n’a pas pu terminer la tâche.",
-  "agy.title": "Résumé AGY",
-  "agy.explain": "AGY reçoit ce message sur le second serveur uniquement quand le portable principal est hors ligne. Le résumé apparaîtra dans cette discussion.",
+  "agy.title": "Demander à AGY",
+  "agy.explain": "AGY reçoit ce message sur le second serveur uniquement quand le portable principal est hors ligne. La réponse apparaîtra dans cette discussion.",
   "agy.share": "Inclure ces pièces jointes",
   "agy.submit": "Envoyer à AGY",
   "agy.queued": "En attente. AGY peut démarrer quand le portable principal est hors ligne.",
   "agy.stopping": "En attente de l’arrêt d’AGY…",
   "agy.unconfirmed": "Le résultat reste à confirmer. Sa vérification ne lancera aucune nouvelle tâche.",
   "agy.recover": "Vérifier le résultat",
-  "agy.unavailable": "Impossible de confirmer l’état du résumé. Vérifiez l’accès à ce message et vos paramètres AGY.",
+  "agy.unavailable": "Impossible de confirmer l’état de la demande. Vérifiez l’accès à ce message et vos paramètres AGY.",
   "agy.signIn": "Connectez-vous à AGY sur le second serveur.",
-  "agy.disabled": "Pour lancer un résumé, activez AGY et reprenez les tâches du serveur dans les paramètres."
+  "agy.disabled": "Activez AGY et reprenez les tâches du serveur dans les paramètres.",
+  "agy.question": "Question sur ce message (facultatif)",
+  "agy.questionHint": "Laissez ce champ vide pour obtenir un résumé. AGY peut rédiger un texte, mais ne peut pas l’envoyer à votre place.",
+  "agy.invalidQuestion": "Retirez les données confidentielles et la mise en forme spéciale de la question."
 }

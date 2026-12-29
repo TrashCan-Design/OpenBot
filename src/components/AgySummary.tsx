@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { FileText, X } from "lucide-react";
+import { AGY_QUESTION_LIMIT, validAgyQuestion } from "../../shared/agy";
 import { useModalDialog } from "@/hooks/use-modal-dialog";
 import { t } from "@/lib/i18n";
 import { api } from "@/state/api";
 import type { Message } from "@/state/store";
 import { ACTION_ICON, type MessageMenuItem } from "./MessageActions";
 
-type Preview = { status: "ready"; revision: string; text: string; files: string[] };
+type Preview = { status: "ready"; revision: string; text: string; files: string[]; canAsk?: boolean };
 type Job = {
   id: string;
   status: "queued" | "reserved" | "staged" | "running" | "stopping" | "imported" | "completed" | "partial" |
@@ -19,6 +20,7 @@ type Job = {
 };
 type Operation = { action: "inspect" }
   | { action: "summarize"; revision: string; shareAttachments: boolean }
+  | { action: "ask"; revision: string; shareAttachments: boolean; question: string }
   | { action: "poll" | "recover" | "cancel"; id: string };
 
 const key = /^[a-f0-9]{64}$/;
@@ -54,6 +56,7 @@ export function AgySummary({ botId, threadId, requestId, onClose }: Props) {
   const request = useRef<{ controller: AbortController; poll: boolean } | null>(null);
   const [view, setView] = useState<Preview | Job>();
   const [share, setShare] = useState(false);
+  const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<"agy.disabled" | "agy.unavailable">();
   useModalDialog(dialog, onClose);
@@ -74,9 +77,10 @@ export function AgySummary({ botId, threadId, requestId, onClose }: Props) {
       let next: Preview | Job;
       if (operation.action === "inspect") {
         setShare(false);
+        setQuestion("");
         next = await post<Preview | Job>("/api/agy", { ...operation, botId, threadId, requestId });
       } else {
-        const id = operation.action === "summarize"
+        const id = operation.action === "summarize" || operation.action === "ask"
           ? (await post<{ id: string }>("/api/agy", { ...operation, botId, threadId, requestId, confirmed: true })).id
           : operation.id;
         if (typeof id !== "string" || !key.test(id)) throw new Error();
@@ -116,6 +120,8 @@ export function AgySummary({ botId, threadId, requestId, onClose }: Props) {
   }, [run]);
 
   const job = view?.status !== "ready" ? view : undefined;
+  const ask = view?.status === "ready" && view.canAsk === true && !!question.trim();
+  const invalidQuestion = ask && !validAgyQuestion(question);
   useEffect(() => {
     if (!job?.pending || job.recoverable || busy) return;
     const timer = setTimeout(() => void run({ action: "poll", id: job.id }), 3000);
@@ -146,10 +152,21 @@ export function AgySummary({ botId, threadId, requestId, onClose }: Props) {
             {view.files.map((name, index) => <li key={index} className="break-words"><bdi>{name}</bdi></li>)}
           </ul>
         </div>}
+        {view.canAsk === true && <label className="block space-y-1.5">
+          <span className="font-medium">{t("agy.question")}</span>
+          <textarea dir="auto" rows={3} maxLength={AGY_QUESTION_LIMIT} value={question} disabled={busy}
+            aria-invalid={invalidQuestion} onChange={event => setQuestion(event.target.value)}
+            className="block w-full resize-y rounded-lg border border-hairline bg-inset px-3 py-2 focus:border-accent focus:outline-none" />
+          {invalidQuestion ? <span role="alert" className="block text-danger">{t("agy.invalidQuestion")}</span> :
+            <span className="block text-ink-secondary">{t("agy.questionHint")}</span>}
+        </label>}
         <div className="flex justify-end gap-2">
           <button type="button" className={button} onClick={onClose}>{t("common.close")}</button>
-          <button type="button" className={primary} disabled={busy || (!view.text.trim() && !share)}
-            onClick={() => void run({ action: "summarize", revision: view.revision, shareAttachments: share })}>{t("agy.submit")}</button>
+          <button type="button" className={primary} disabled={busy || invalidQuestion || (!view.text.trim() && !share)}
+            onClick={() => {
+              const scope = { revision: view.revision, shareAttachments: share };
+              void run(ask ? { ...scope, action: "ask", question } : { ...scope, action: "summarize" });
+            }}>{t("agy.submit")}</button>
         </div>
       </>}
       {job && <>

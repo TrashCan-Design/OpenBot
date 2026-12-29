@@ -117,7 +117,7 @@ describe("conversational replies", () => {
     const id = "48df7633-56b2-445c-9bd0-4b55897211d9";
     const bot = profile({ messages: [{ ...messages[0]!, id }], activeLeafId: id });
     const more = () => document.querySelector<HTMLButtonElement>(`[data-mid='${id}'] button[aria-label="Message actions"]`)!;
-    const item = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(button => button.textContent === "AGY summary");
+    const item = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(button => button.textContent === "Ask AGY");
     await draw(bot);
     flushSync(() => more().click());
     expect(item()).toBeUndefined();
@@ -125,9 +125,9 @@ describe("conversational replies", () => {
     await draw(bot, true);
     flushSync(() => more().click());
     flushSync(() => item()!.click());
-    expect(document.querySelector('[role="dialog"][aria-label="AGY summary"]')).not.toBeNull();
+    expect(document.querySelector('[role="dialog"][aria-label="Ask AGY"]')).not.toBeNull();
     await draw(bot, false);
-    expect(document.querySelector('[role="dialog"][aria-label="AGY summary"]')).toBeNull();
+    expect(document.querySelector('[role="dialog"][aria-label="Ask AGY"]')).toBeNull();
   });
 
   it("puts a formatted reply in the bot's bubble in Simple mode, and on the open page in Advanced", async () => {

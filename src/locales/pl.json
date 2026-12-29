@@ -6565,15 +6565,18 @@
   "server.execution.limit": "Zadanie osiągnęło limit czasu.",
   "server.execution.lost": "Utracono połączenie z głównym laptopem. Sprawdź zadanie przed jego odblokowaniem.",
   "server.execution.failed": "Główny laptop nie mógł ukończyć zadania.",
-  "agy.title": "Podsumowanie AGY",
-  "agy.explain": "AGY otrzyma tę wiadomość na drugim serwerze tylko wtedy, gdy główny laptop jest offline. Podsumowanie pojawi się na tym czacie.",
+  "agy.title": "Zapytaj AGY",
+  "agy.explain": "AGY otrzyma tę wiadomość na drugim serwerze tylko wtedy, gdy główny laptop będzie offline. Odpowiedź pojawi się na tym czacie.",
   "agy.share": "Dołącz te załączniki",
   "agy.submit": "Wyślij do AGY",
   "agy.queued": "W kolejce. AGY może rozpocząć pracę, gdy główny laptop jest offline.",
   "agy.stopping": "Oczekiwanie na zatrzymanie AGY…",
   "agy.unconfirmed": "Wynik nie został potwierdzony. Sprawdzenie go nie uruchomi nowego zadania.",
   "agy.recover": "Sprawdź wynik",
-  "agy.unavailable": "Nie udało się potwierdzić stanu podsumowania. Sprawdź dostęp do tej wiadomości i ustawienia AGY.",
+  "agy.unavailable": "Nie udało się potwierdzić stanu prośby. Sprawdź dostęp do tej wiadomości i ustawienia AGY.",
   "agy.signIn": "Zaloguj się do AGY na drugim serwerze.",
-  "agy.disabled": "Aby rozpocząć tworzenie podsumowania, włącz AGY i wznów zadania serwera w ustawieniach."
+  "agy.disabled": "W ustawieniach włącz AGY i wznów zadania serwera.",
+  "agy.question": "Pytanie dotyczące wiadomości (opcjonalne)",
+  "agy.questionHint": "Pozostaw puste, aby uzyskać podsumowanie. AGY może przygotować tekst, ale nie może go wysłać w Twoim imieniu.",
+  "agy.invalidQuestion": "Usuń z pytania poufne dane i specjalne formatowanie."
 }

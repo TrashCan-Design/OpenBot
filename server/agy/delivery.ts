@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { open } from "node:fs/promises";
 import { basename } from "node:path";
+import { stripLeakedSystemHarnessMessages } from "../../shared/system-message-guard.ts";
 import { ATTACHMENTS_DIR, extensionForFileMime, extensionForMime, IMAGE_MAX_BYTES, saveFile, saveImageUpload } from "../attachments.ts";
 import { withStoredAttachment } from "../attachment-containment.ts";
 import { commandReceipt } from "../commands.ts";
 import { mimeFor } from "../message-file.ts";
+import { redactSecretsInText } from "../redact.ts";
 import { conversationLanguage, serverLine } from "../server-lines.ts";
 import type { Message, Store } from "../store.ts";
 import type { AgyScope } from "./assignments.ts";
@@ -125,8 +127,10 @@ export async function importReply(store: ChatStore, scope: AgyScope, result: Agy
     const bot = store.bot(botId)!;
     const from = store.groupByThread(threadId) ? { botId, name: bot.name, color: bot.color } : undefined;
     const language = conversationLanguage(threadId);
-    const text = absent ? serverLine(language, "server.agy.effectMissing") + "\n\n" + result.text
-      : result.partial ? serverLine(language, "server.agy.partial") + "\n\n" + result.text : result.text;
+    const answer = redactSecretsInText(stripLeakedSystemHarnessMessages(result.text))
+      .replace(/<(?=attached-(?:image|file)\b|!--omb-citation-)/gi, "&lt;");
+    const text = absent ? serverLine(language, "server.agy.effectMissing") + "\n\n" + answer
+      : result.partial ? serverLine(language, "server.agy.partial") + "\n\n" + answer : answer;
     check(text.trim() || attachments.length);
     id = store.appendMessage(threadId, {
       role: "bot", kind: "text", replyToId: requestId, text, ...(from ? { from } : {}),

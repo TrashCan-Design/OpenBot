@@ -539,7 +539,18 @@ cp inputs/sub/a.txt outputs/report.txt
 #[ignore = "requires the Main development dependencies"]
 async fn main_transport() {
     let fixture = Fixture::new(&format!(
-        "test -f inputs/project/image.bin\ncp inputs/project/image.bin outputs/result.bin\n{SUCCESS}"
+        r#"
+if test -f inputs/question.txt; then
+    test "$(cat inputs/question.txt)" = "Which words are repeated?"
+    test "$(cat inputs/message.txt)" = "A private fixture line"
+    grep -q '/work/inputs/question.txt' brief.json
+    if grep -q 'Which words' brief.json; then exit 1; fi
+    case "$2" in *"Which words"*) exit 1;; esac
+else
+    test -f inputs/project/image.bin
+    cp inputs/project/image.bin outputs/result.bin
+fi
+{SUCCESS}"#
     ));
     let socket = fixture.dir.path().join("integration.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
@@ -563,6 +574,8 @@ async fn main_transport() {
         .unwrap();
     service.abort();
     assert!(status.success());
-    let record = fixture.service.get("fixture-42").await.unwrap();
-    assert!(record.acknowledged && record.result.is_none());
+    for id in ["fixture-42", "fixture-question"] {
+        let record = fixture.service.get(id).await.unwrap();
+        assert!(record.acknowledged && record.result.is_none());
+    }
 }

@@ -4,7 +4,7 @@ Only the primary-aware Linux coordinator registers the routes. Configure `OPENBO
 
 ## Owner requests
 
-In a direct chat, open **Message actions** on your own saved message and select **AGY summary**. Review the text and select **Include these attachments** only if you intend to send all listed files. Click **Send to AGY**. The same menu shows the task when you return. **Stop** requests cancellation. If the result is uncertain, **Check result** queries the existing attempt. A successful summary is an ordinary reply in that chat.
+In a direct chat, open **Message actions** on your own saved message and select **Ask AGY**. Review the text and select **Include these attachments** only if you intend to send all listed files. Leave the question blank for a summary, or ask for a text response such as “Which deadlines conflict?” or “Draft a reply in Spanish.” Click **Send to AGY**. The same menu shows the task when you return. **Stop** requests cancellation. If the result is uncertain, **Check result** queries the existing attempt. The answer appears as an ordinary reply to the saved message.
 
 The owner session needs the `agySummary` capability in the server configuration. For a preview, send `POST /api/agy` with `action` set to `inspect` and the three conversation IDs below. If a job already exists for this session, the response contains its status. Otherwise the preview contains the text, attachment display names and a revision. This request never queues work. After owner confirmation, include that revision with the following fields. A changed preview requires fresh review.
 
@@ -20,7 +20,9 @@ The owner session needs the `agySummary` capability in the server configuration.
 }
 ```
 
-The server reads one existing user line on the current branch. It removes internal citation metadata and attachment tags. File sharing defaults to off in the app. Only the stored uploads associated with the message can be included. External paths and duplicate files are refused. No HTTP field accepts a task prompt, command, filesystem path, arbitrary endpoint, tool grant or external action. The fixed summary instruction goes to Second with source material in read-only files. A prompt cannot enforce isolation. The CLI can reach its authenticated home and network, so enforce a restrictive tool and network policy on Second before live use.
+When the preview includes `canAsk: true`, you can change `action` to `ask` and add a nonblank `question` of up to 2,000 UTF-16 code units. Keep the confirmation, source IDs, revision and attachment choice. This requires the `mcp:agents:agy_ask` permission in addition to the summary permissions. An older server or a bot that lacks this permission can still provide summaries. Both actions share one attempt per saved message. A different question needs a separate message.
+
+The server reads one existing user line on the current branch. It removes internal citation metadata and attachment tags. File sharing defaults to off in the app. Only the stored uploads associated with the message can be included. External paths and duplicate files are refused. The question travels in a separate read-only file. Main binds its digest to the reviewed message and file choice and keeps the question text out of the assignment record. Second receives a fixed instruction for a text reply. This grants no commands, additional tools, file writes or external actions. A prompt cannot enforce isolation. The CLI can reach its authenticated home and network, so enforce a restrictive tool and network policy on Second before live use.
 
 The response is HTTP 202 with an opaque `id`. Acceptance can mean queued. While Windows is online or its state is uncertain, the request waits for Second. The same paired session can use the following routes.
 
@@ -44,7 +46,7 @@ Use `AgyDispatcher.run(task, scope, signal)` after the parent CLI and tools have
 
 ## Offline tests
 
-Run `pnpm exec vitest run --maxWorkers 1 server/agy/ server/message-db.test.ts server/commands.test.ts` with the isolated test homes. With the development dependencies, Linux user namespaces and Bubblewrap available, run the following command from the repository root to exercise the actual multipart exchange, sandboxed fake CLI, download, digest checks and acknowledgment. It uses an isolated Unix socket, an ephemeral credential and a temporary SQLite store.
+Run `pnpm exec vitest run --maxWorkers 1 server/agy/ server/message-db.test.ts server/commands.test.ts` with the isolated test homes. With the development dependencies, Linux user namespaces and Bubblewrap available, run the following command from the repository root to exercise the multipart exchange, sandboxed fake CLI, download, digest checks and acknowledgment. It sends a second task with a question and verifies that the question text stays out of the CLI arguments and task manifest. It uses an isolated Unix socket, an ephemeral credential and a temporary SQLite store.
 
 ```sh
 AGY_TEST_SANDBOX=1 cargo test --manifest-path tools/agy-server/Cargo.toml --locked main_transport -- --ignored

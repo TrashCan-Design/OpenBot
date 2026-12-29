@@ -5243,15 +5243,18 @@
   "server.execution.limit": "Görevin süre sınırına ulaşıldı.",
   "server.execution.lost": "Ana dizüstü bilgisayarla bağlantı kesildi. Serbest bırakmadan önce görevi doğrulayın.",
   "server.execution.failed": "Ana dizüstü bilgisayar görevi tamamlayamadı.",
-  "agy.title": "AGY özeti",
-  "agy.explain": "AGY, bu mesajı ikinci sunucuda yalnızca birincil dizüstü bilgisayar çevrimdışıyken alır. Özet bu sohbette görünür.",
+  "agy.title": "AGY’ye sor",
+  "agy.explain": "AGY bu mesajı ikinci sunucuda yalnızca birincil dizüstü bilgisayar çevrimdışıyken alır. Yanıt bu sohbette görünür.",
   "agy.share": "Bu ekleri dahil et",
   "agy.submit": "AGY’ye gönder",
   "agy.queued": "Sırada. AGY, birincil dizüstü bilgisayar çevrimdışıyken başlayabilir.",
   "agy.stopping": "AGY’nin durması bekleniyor…",
   "agy.unconfirmed": "Sonuç henüz doğrulanmadı. Sonucu kontrol etmek yeni bir görev başlatmaz.",
   "agy.recover": "Sonucu kontrol et",
-  "agy.unavailable": "Özetin durumu doğrulanamadı. Bu mesaja erişiminizi ve AGY ayarlarını kontrol edin.",
+  "agy.unavailable": "İsteğin durumu doğrulanamadı. Bu mesaja erişiminizi ve AGY ayarlarınızı kontrol edin.",
   "agy.signIn": "İkinci sunucuda AGY’de oturum açın.",
-  "agy.disabled": "Özeti başlatmak için Ayarlar’dan AGY’yi açın ve sunucu görevlerini sürdürün."
+  "agy.disabled": "Ayarlardan AGY’yi açın ve sunucu görevlerini devam ettirin.",
+  "agy.question": "Bu mesajla ilgili soru (isteğe bağlı)",
+  "agy.questionHint": "Özet için boş bırakın. AGY taslak hazırlayabilir ancak sizin adınıza gönderemez.",
+  "agy.invalidQuestion": "Sorudan gizli bilgileri ve özel biçimlendirmeyi kaldırın."
 }

@@ -3655,15 +3655,18 @@
   "server.execution.limit": "任务已达到时间上限。",
   "server.execution.lost": "与主笔记本电脑的连接已中断。请先核实任务再解除限制。",
   "server.execution.failed": "主笔记本电脑未能完成任务。",
-  "agy.title": "AGY 摘要",
-  "agy.explain": "只有主笔记本电脑离线时，第二台服务器上的 AGY 才会收到这条消息。摘要将显示在本次对话中。",
+  "agy.title": "询问 AGY",
+  "agy.explain": "只有主笔记本电脑离线时，第二台服务器上的 AGY 才会收到这条消息。回复会显示在此聊天中。",
   "agy.share": "包含这些附件",
   "agy.submit": "发送给 AGY",
   "agy.queued": "正在排队。主笔记本电脑离线时，AGY 可以开始工作。",
   "agy.stopping": "正在等待 AGY 停止…",
   "agy.unconfirmed": "结果尚未确认。检查结果不会启动新任务。",
   "agy.recover": "检查结果",
-  "agy.unavailable": "无法确认摘要状态。请检查这条消息的访问权限和 AGY 设置。",
+  "agy.unavailable": "无法确认请求状态。请检查此消息的访问权限和 AGY 设置。",
   "agy.signIn": "请在第二台服务器上登录 AGY。",
-  "agy.disabled": "要开始生成摘要，请在设置中启用 AGY 并恢复服务器任务。"
+  "agy.disabled": "请在设置中启用 AGY 并恢复服务器任务。",
+  "agy.question": "关于此消息的问题（可选）",
+  "agy.questionHint": "留空即可获取摘要。AGY 可以起草文本，但无法代你发送。",
+  "agy.invalidQuestion": "请删除问题中的机密信息和特殊格式。"
 }

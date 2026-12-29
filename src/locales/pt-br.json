@@ -6426,15 +6426,18 @@
   "server.execution.limit": "A tarefa atingiu o limite de tempo.",
   "server.execution.lost": "Conexão perdida com o notebook principal. Verifique a tarefa antes de liberá-la.",
   "server.execution.failed": "O notebook principal não conseguiu concluir a tarefa.",
-  "agy.title": "Resumo do AGY",
-  "agy.explain": "O AGY recebe esta mensagem no segundo servidor somente quando o notebook principal está offline. O resumo aparecerá nesta conversa.",
+  "agy.title": "Perguntar ao AGY",
+  "agy.explain": "O AGY só recebe esta mensagem no segundo servidor quando o notebook principal está offline. A resposta aparecerá nesta conversa.",
   "agy.share": "Incluir estes anexos",
   "agy.submit": "Enviar para o AGY",
   "agy.queued": "Na fila. O AGY pode começar quando o notebook principal estiver offline.",
   "agy.stopping": "Aguardando o AGY parar…",
   "agy.unconfirmed": "O resultado ainda não foi confirmado. Verificá-lo não iniciará outra tarefa.",
   "agy.recover": "Verificar resultado",
-  "agy.unavailable": "Não foi possível confirmar o status do resumo. Confira o acesso a esta mensagem e as configurações do AGY.",
+  "agy.unavailable": "Não foi possível confirmar o status da solicitação. Confira o acesso a esta mensagem e as configurações do AGY.",
   "agy.signIn": "Entre no AGY no segundo servidor.",
-  "agy.disabled": "Para iniciar um resumo, ative o AGY e retome as tarefas do servidor em Configurações."
+  "agy.disabled": "Ative o AGY e retome as tarefas do servidor nas Configurações.",
+  "agy.question": "Pergunta sobre esta mensagem (opcional)",
+  "agy.questionHint": "Deixe em branco para obter um resumo. O AGY pode escrever um rascunho, mas não pode enviá-lo por você.",
+  "agy.invalidQuestion": "Remova as informações confidenciais e a formatação especial da pergunta."
 }

@@ -22,6 +22,13 @@ const submitted = (shareAttachments: boolean) => ({ ...source, action: "summariz
 const dialog = () => document.querySelector<HTMLDivElement>('[role="dialog"]')!;
 const button = (label: string) => [...dialog().querySelectorAll("button")].find(item => item.textContent === label);
 const click = async (label: string) => { await act(async () => button(label)!.click()); };
+const ask = async (question: string) => {
+  const field = dialog().querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, question);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
 const body = (index: number) => JSON.parse(api.mock.calls[index]![1].body);
 const show = async (requestId = source.requestId) => {
   await act(async () => root.render(createElement(AgySummary, { ...source, requestId, onClose: vi.fn() })));
@@ -61,6 +68,7 @@ it.each([true, false])("reviews exactly one line before sharing files (%s), then
   expect(body(0)).toEqual({ ...source, action: "inspect" });
   expect(dialog().textContent).toContain("report.pdf");
   expect(dialog().textContent).toContain("My message");
+  expect(dialog().querySelector("textarea")).toBeNull();
   const checkbox = dialog().querySelector("input")!;
   expect(checkbox.checked).toBe(false);
   if (share) await act(async () => checkbox.click());
@@ -85,9 +93,38 @@ it.each([true, false])("reviews exactly one line before sharing files (%s), then
   expect(api).toHaveBeenCalledTimes(7);
 });
 
-it("requires an explicit file grant for an attachment-only message", async () => {
-  api.mockResolvedValueOnce({ ...preview, text: "" });
+it("sends only the reviewed question, blocks secrets and leaves optional files unshared", async () => {
+  api.mockResolvedValueOnce({ ...preview, canAsk: true }).mockResolvedValueOnce({ id }).mockResolvedValueOnce(queued);
   await show();
+  expect(dialog().querySelector("textarea")!.maxLength).toBe(2000);
+  await ask("password=privateFixtureValue");
+  expect(button("Send to AGY")!.disabled).toBe(true);
+  expect(dialog().querySelector('[role="alert"]')).not.toBeNull();
+  await ask("Which dates are missing?");
+  expect(dialog().querySelector('[role="alert"]')).toBeNull();
+  expect(api).toHaveBeenCalledOnce();
+  await click("Send to AGY");
+  expect(body(1)).toEqual({ ...submitted(false), action: "ask", question: "Which dates are missing?" });
+  expect(api.mock.calls[2]![0]).toBe(path);
+});
+
+it("clears a private draft and attachment choice before a different message can be sent", async () => {
+  api.mockResolvedValue({ ...preview, canAsk: true });
+  await show();
+  await ask("Private draft");
+  await act(async () => dialog().querySelector("input")!.click());
+  await show("another");
+  expect(dialog().querySelector("textarea")!.value).toBe("");
+  expect(dialog().querySelector("input")!.checked).toBe(false);
+  await ask("  ");
+  await click("Send to AGY");
+  expect(body(2)).toEqual({ ...submitted(false), requestId: "another" });
+});
+
+it("requires an explicit file grant for an attachment-only message", async () => {
+  api.mockResolvedValueOnce({ ...preview, text: "", canAsk: true });
+  await show();
+  await ask("Which dates are missing?");
   expect(button("Send to AGY")!.disabled).toBe(true);
   await act(async () => dialog().querySelector("input")!.click());
   expect(button("Send to AGY")!.disabled).toBe(false);

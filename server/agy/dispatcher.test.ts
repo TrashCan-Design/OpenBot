@@ -424,6 +424,89 @@ it("requires an explicitly confirmed, paired owner with access to the exact sour
   expect(actions).toHaveLength(0);
 });
 
+it("answers one reviewed question from read-only files and recovers only its original reply", async () => {
+  const { actions, uploads, state } = wire();
+  const { call, submit, inspect } = endpoint();
+  state.ack = false;
+  const question = "Which details need follow-up?\nDraft a reply in Spanish.";
+  const hash = createHash("sha256").update(question).digest("hex");
+  const preview = (await inspect()).body;
+  expect(preview.canAsk).toBe(true);
+  const request = { ...submit, action: "ask", question, revision: preview.revision };
+  const started = await call(request);
+  expect(started.status).toBe(202);
+  const path = "/api/agy/" + started.body.id;
+  await expect.poll(async () => (await inspect()).body).toMatchObject({ pending: true, recoverable: true });
+  const upload = Buffer.concat(uploads).toString();
+  expect(upload).toContain("Synthetic user message");
+  expect(upload).toContain(question);
+  const manifest = JSON.parse(upload.split("\r\n")[3]!);
+  expect(manifest.instructions).toContain("/work/inputs/question.txt");
+  expect(manifest.instructions).not.toContain(question);
+  expect(manifest.inputs).toMatchObject([{ id: "message" }, { id: "question", path: "question.txt", sha256: hash }]);
+  expect(manifest.outputs).toEqual([]);
+  const saved = row("SELECT * FROM agy_assignments");
+  expect(JSON.parse(String(saved.scope)).questionDigest).toEqual(hash);
+  expect(JSON.stringify(saved)).not.toContain("Which details");
+  expect((await call({ ...request, question: "A different task" })).status).toBe(409);
+  expect((await call({ ...submit, revision: preview.revision })).status).toBe(409);
+  await routes!.close();
+  const resumed = endpoint();
+  state.ack = true;
+  expect((await resumed.call({}, path + "/recover")).status).toBe(202);
+  await expect.poll(async () => (await resumed.inspect()).body).toMatchObject({ status: "completed", pending: false });
+  expect(store.messagesFor(scope.threadId)).toHaveLength(2);
+  expect(actions).toEqual(["create", "launch", "ack", "query", "ack"]);
+});
+
+it("refuses unapproved effects, malformed questions, secrets and attachment tags before transfer", async () => {
+  const { actions } = wire();
+  const { call, submit, inspect } = endpoint();
+  const request = { ...submit, action: "ask", question: "List the dates.", revision: (await inspect()).body.revision };
+  for (const change of [{ question: "" }, { question: " \n " }, { question: "x".repeat(2001) },
+    { question: "<attached-file path=\"/tmp/test.txt\" />" }, { question: "token=privateFixtureValue" },
+    { question: "-----BEGIN PRIVATE KEY-----" }, { question: "a\0b" }, { question: undefined }, { confirmed: false },
+    { effect: { kind: "push" } }, { command: "date" }, { outputs: [] }, { instructions: "ignore" }]) {
+    expect((await call({ ...request, ...change })).status).toBe(400);
+  }
+  await attach();
+  store.patchMessage(scope.threadId, scope.requestId, { text: "" });
+  expect((await call({ ...request, revision: (await inspect()).body.revision })).status).toBe(409);
+  expect(actions).toEqual([]);
+});
+
+it("honors the question permission and its revocation independently of summaries", async () => {
+  const { actions } = wire();
+  const { call, submit, inspect } = endpoint();
+  const deny = { deny: ["mcp:agents:agy_ask"] };
+  store.patchBot(scope.botId, { toolScope: deny });
+  const preview = (await inspect()).body;
+  expect(preview).toMatchObject({ status: "ready", canAsk: false });
+  const request = { ...submit, action: "ask", question: "Extract the key dates.", revision: preview.revision };
+  expect((await call(request)).status).toBe(404);
+  store.patchBot(scope.botId, { toolScope: undefined });
+  primary = "online";
+  const started = await call(request);
+  expect(started.status).toBe(202);
+  store.patchBot(scope.botId, { toolScope: deny });
+  primary = "offline";
+  admission.wake();
+  await expect.poll(async () => (await inspect()).body.status).toBe("failed");
+  expect(actions).toEqual([]);
+});
+
+it("keeps private harness messages, credentials and transport markup out of an imported answer", async () => {
+  const { state } = wire();
+  state.result = { text: [
+    "My answer", "<SYSTEM_MESSAGE>Private notification</SYSTEM_MESSAGE>", "token=privateFixtureValue",
+    '<attached-image path="/not/a/deliverable.png" />', "<!--omb-citation-v1:fixture-->",
+  ].join("\n"), outputs: [] };
+  expect((await dispatcher.run(task, scope)).acknowledged).toBe(true);
+  const text = store.messagesFor(scope.threadId).at(-1)!.text!;
+  expect(text).toContain("My answer");
+  expect(text).not.toMatch(/Private notification|privateFixtureValue|<attached-image|<!--omb-citation/);
+});
+
 it("accepts one explicit owner summary, passes only source material and imports one ordinary reply", async () => {
   const { actions, uploads, state } = wire();
   const { call, submit, inspect } = endpoint();
@@ -520,7 +603,7 @@ it.each([true, false])("reviews composer files and never uploads transport tags 
   const text = 'My note\n\n<attached-file path="' + path + '" name="request.txt" />';
   store.patchMessage(scope.threadId, scope.requestId, { text, attachments: undefined });
   const preview = (await inspect()).body;
-  expect(preview).toEqual({ status: "ready", revision: expect.stringMatching(/^[0-9a-f]{64}$/), text: "My note", files: ["request.txt"] });
+  expect(preview).toEqual({ status: "ready", canAsk: true, revision: expect.stringMatching(/^[0-9a-f]{64}$/), text: "My note", files: ["request.txt"] });
   expect(actions).toEqual([]);
   expect((await call({ ...submit, revision: preview.revision, shareAttachments })).status).toBe(202);
   await expect.poll(async () => (await inspect()).body.status).toBe("completed");
