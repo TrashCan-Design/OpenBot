@@ -1,7 +1,8 @@
 import type { OneHomeView } from "./one-home.mjs";
 
+interface Omitted { logins: number; onePassword: boolean; appEvents: number; connections: number; credentialFiles: number; paused: number }
 /** A server of the person's own as their bots' home, chosen once. */
-export interface OwnHomeChoice { v: 1; id: string; origin: string; environmentId: string; name: string; at: number }
+export interface OwnHomeChoice { v: 1; id: string; origin: string; environmentId: string; name: string; at: number; freshAuth?: true; omitted?: Omitted }
 /** A saved place, as main keeps it (environments.cjs). */
 export interface SavedPlace { id: string; kind: string; name: string; origin?: string; home?: true; team?: unknown; cloud?: unknown }
 type Answer = { ok: boolean; status: number; body: any };
@@ -16,6 +17,7 @@ export function serverRequests(place: { origin: string }, fetchImpl: typeof fetc
   who(): Promise<{ signedIn: boolean; own: boolean; environmentId: string | null; takesMove: boolean; status: number }>;
 };
 export function openServerSession(chosen: OwnHomeChoice, fetchImpl: typeof fetch): Promise<{
+  freshAuth: boolean;
   call(method: string, route: string, body?: unknown): Promise<Answer>;
   upload(route: string, bytes: Uint8Array, type: string): Promise<Answer>;
   fetch(route: string, init?: RequestInit): Promise<Response>;
@@ -35,6 +37,7 @@ export function installOwnHome(deps: {
   sendState: { read(): unknown; write(value: unknown): void };
   /** The move to My Cloud's journal. */
   cloudJournal(): unknown;
+  laptopReady?(chosen: { origin: string; environmentId: string }): Promise<boolean>;
   lend?(projects: string[], place: SavedPlace | null): Promise<unknown>;
   phone?: { paired(): boolean; stop(): Promise<void>; start(): Promise<void> };
   openHome?(place: SavedPlace): void;
@@ -45,7 +48,7 @@ export function installOwnHome(deps: {
   log?(line: string): void;
 }): {
   kick(): Promise<void>;
-  view(): OneHomeView | null;
+  view(): (OneHomeView & { freshAuth?: true; omitted?: Omitted }) | null;
   seen(): OneHomeView | null;
   retry(): Promise<void>;
   busy(): boolean;

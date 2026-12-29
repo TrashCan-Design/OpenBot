@@ -48,6 +48,46 @@ server and never asks for a MausBot Cloud sign-in; and connected apps through
 MausBot's service stay on this computer (a final, plain reason) when the server
 has no such service, so the move's check still passes.
 
+## Moving to an always-on personal server
+
+```sh
+pnpm exec vitest run electron/own-home-always-on.e2e.test.mjs server/own-home.e2e.test.ts server/own-home.test.ts server/move-freeze.test.ts --maxWorkers=1
+node --test electron/{cloud-send*,one-home*,own-home*,cloud-lending}.node-test.mjs
+```
+
+The Linux fixture pairs a disposable Main with an isolated desktop. It uses a
+synthetic Tailscale status and controls the result of the laptop readiness
+probe. The packaged Windows app uses the enrolled worker's signed probe.
+Every move session checks the owner and environment again. If authenticated
+configuration advertises server execution, a paired session must read the
+execution policy. The serial profile reports `unconfigured` and keeps the
+ordinary move behavior. A configured primary requires the laptop probe, even
+while its presence is unknown. Losing that profile blocks a pending move.
+
+The fixture disconnects the laptop after freezing, then again at the switch.
+It restarts the desktop at both points. The original scheduler stays frozen.
+Electron waits for the correct freeze marker and a new laptop probe before
+opening Main or lending it projects. Updating Electron after the handoff
+does not replay the old frozen workspace. If a saved server disappears during
+this stage, restore access to the same environment. Never clear the freeze
+or start another import to make a pending move finish.
+
+Verify that the report and routine arrive with the bot and that the routine
+stays paused. Check that the test login, provider key and `.ssh` file stay on
+the desktop. The completion view and choice file record counts in `omitted`.
+The move skips provider and connection handoffs, saved logins, 1Password and
+account-bound app events. It excludes known credential paths in bot files
+and recognizable key extensions on attachments. An imported skill containing
+such a file is left out as a whole and listed in the send result. This is a
+path filter. Review free text, chat history, code, other file contents and
+custom filenames for embedded secrets before moving.
+
+Sign in again on Main and recreate any needed app triggers. Check new webhook
+addresses and review target permissions before enabling individual routines,
+calls or webhooks. A matching active automation on the server blocks the
+move. The fixture does not exercise a real laptop, production accounts or
+the full device-linking and recovery sequence.
+
 ## Bots in two places, noticed
 
 ```sh

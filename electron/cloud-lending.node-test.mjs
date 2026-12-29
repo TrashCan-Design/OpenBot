@@ -135,9 +135,12 @@ test("the terminal is lent only when asked for with exactly true: the bots can t
   const { folderPath, home, sharing } = await lendingFixture(t);
   const folders = [{ id: randomUUID(), path: folderPath, write: false }];
   assert.equal((await sharing.saveCloud(env, { folders, screen: false, terminal: "true" })).terminal, false, "only a real true counts");
+  await connected(sharing, 1, home);
+  assert.equal(home.connects.at(-1).terminal, false);
+  const previous = home.connects.length;
   const lent = await sharing.saveCloud(env, { folders, screen: false, terminal: true });
   assert.equal(lent.terminal, true);
-  await connected(sharing, 2, home);
+  await until(() => home.connects.length > previous && home.connects.at(-1).terminal === true && sharing.cloudState(env).connected, "the updated terminal grant");
   assert.equal(home.connects.at(-1).terminal, true);
   home.push({ action: "run_command", command: "echo fixture-terminal" });
   // On Windows a command starts two PowerShells, which on a fresh CI runner can take longer than the default wait.

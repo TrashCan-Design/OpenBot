@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { EMPTY, itemKey } from "./cloud-send-parts.mjs";
 import { createCloudSend, sendNotice } from "./cloud-send.mjs";
+import { assertPaused, portablePath } from "./cloud-send-portable.mjs";
 import { manifestGaps, noGaps } from "./cloud-send-check.mjs";
 import { installCloudSend, openOwnerSession } from "./cloud-send-main.mjs";
 
@@ -115,6 +116,67 @@ test("a move carries everything: what was once kept here goes, what was removed 
   assert.deepEqual(button.result.bots, [], "Send everything still keeps here what the person kept here");
   assert.ok(!sending.calls.includes("PATCH /api/config"), "only a move carries apps and keys");
   assert.deepEqual(sending.opened, [null]);
+});
+
+test("a portable move never exports or releases accounts, skips device files and still verifies ordinary work", async () => {
+  const botItem = bot("desk", { soul: "report" });
+  const hook = { key: "webhook:h", kind: "webhook", id: "h", bot: "desk", parts: { def: "d" } };
+  const localItems = [botItem, hook, { key: "app-event:e", kind: "app-event", id: "e", bot: "desk", parts: { def: "evt" } },
+    { key: itemKey.login("example.test", "fixture-user"), kind: "login", parts: { saved: "x" } },
+    { key: itemKey.onePassword(), kind: "1password", parts: { saved: "x" } }];
+  const writes = [];
+  let active = false;
+  const move = sides({ here: localItems, there: [botItem], bots: { desk: { soul: "report" } },
+    onCall(method, route, body, cloud) {
+      if (route === "/api/cloud-send/manifest") return reply(200, { ...summary([...cloud.values()]), automations: [{ key: hook.key, on: active }] });
+      if (method === "PUT") {
+        writes.push(body);
+        if (body.key === hook.key) cloud.set(hook.key, hook);
+        return reply(200, {});
+      }
+    },
+  });
+  const { open } = move.deps.cloud;
+  move.deps.cloud.open = async options => ({ ...await open(options), freshAuth: true });
+  const { local } = move.deps;
+  let extraFile = false;
+  const reads = [];
+  move.deps.local = async (route, init) => {
+    reads.push(route);
+    if (route === "/api/cloud-send/manifest") return json({
+      ...summary(localItems), attachments: ["fixture.pem"], connections: ["key:fixture"],
+      files: [{ path: "workspaces/desk/.env" }, ...(extraFile ? [{ path: "workspaces/desk/report.txt", sha256: "abc" }] : [])],
+      automations: [{ key: "app-event:e", on: true }, { key: hook.key, on: true }],
+    });
+    if (route === "/api/cloud-send/kind?key=webhook%3Ah") return json({ v: 1, dataDir: "/", record: {
+      id: "h", enabled: true, endpointId: "local-endpoint", verificationSample: { token: "private" }, secretHash: "hash", sealedSecret: "sealed",
+    } });
+    return local(route, init);
+  };
+  const send = createCloudSend(move.deps);
+  for (const final of [false, true]) assert.deepEqual((await send.send({ reason: "move", final })).result.failed, []);
+  const report = await send.check();
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.omitted, { logins: 1, onePassword: true, appEvents: 1, connections: 1, credentialFiles: 2, paused: 1 });
+  assert.deepEqual(writes.map(item => item.record), [{ id: "h", enabled: false }]);
+  assert.deepEqual(send.switches(), { [hook.key]: false });
+  assert.deepEqual(move.asked, []);
+  assert.ok(![...move.calls, ...reads].some(route => /connections|logins|verify-secrets|app-event|1password|DELETE/u.test(route)));
+  assert.ok(!JSON.stringify(move.deps.store.value).includes("fixture-user"));
+  extraFile = true;
+  assert.equal((await send.check()).ok, false);
+  active = true;
+  await assert.rejects(send.send({ reason: "move", final: true }), /paused/u);
+  await assert.rejects(send.check(), /paused/u);
+  assert.throws(() => assertPaused([hook], reply(200, { automations: [] }), true), /paused/u);
+});
+
+test("portable paths exclude credential folders, keys and login databases on both platforms", () => {
+  for (const path of ["a/.SSH/settings", "a\\.Codex\\config.toml", "b/.aws/credentials", ".env.local", "secrets.PEM", "login data",
+    "id_ed25519", ".npmrc", "engine-homes/cli/settings", "private.ppk", "task-workspaces/x/y/.config/account", "credentials.json"]) {
+    assert.equal(portablePath(path), false, path);
+  }
+  for (const path of ["dir/main.ts", "README.md", "models/env.py", "report.pdf", "ledger.json"]) assert.equal(portablePath(path), true, path);
 });
 
 test("a move goes only to a Cloud that says it takes one, and touches nothing on one that doesn't", async () => {

@@ -7,6 +7,7 @@
 // the choice is bound to that server's identity, so another server behind the same address takes nothing of this
 // computer's and is never lent it.
 import { createCloudSend } from "./cloud-send.mjs";
+import { assertPaused, portableManifest } from "./cloud-send-portable.mjs";
 import { freezeAnswer } from "./one-home-main.mjs";
 import { awayIn, createOneHome, parseJournal } from "./one-home.mjs";
 
@@ -29,7 +30,8 @@ async function answer(response) {
 /** The person's choice of home, read back; null when there is none or it is damaged. */
 export function parseChoice(value) {
   if (!record(value) || value.v !== 1 || typeof value.id !== "string" || typeof value.origin !== "string" || !ORIGIN.test(value.origin)
-    || typeof value.environmentId !== "string" || !ENVIRONMENT_ID.test(value.environmentId) || typeof value.name !== "string" || !value.name.trim()) return null;
+    || typeof value.environmentId !== "string" || !ENVIRONMENT_ID.test(value.environmentId) || typeof value.name !== "string" || !value.name.trim()
+    || (value.freshAuth !== undefined && value.freshAuth !== true)) return null;
   return value;
 }
 
@@ -59,6 +61,20 @@ export function serverRequests(place, fetchImpl) {
   };
 }
 
+async function requiresFreshAuth(server) {
+  const refused = () => tagged("Pair this computer with the server and check its execution settings before moving.", "execution_unverified");
+  const config = await server.call("GET", "/api/config");
+  if (!config.ok || !record(config.body) || (config.body.serverExecution !== undefined && typeof config.body.serverExecution !== "boolean")) throw refused();
+  if (!config.body.serverExecution) {
+    if (typeof config.body.language !== "string") throw refused();
+    return false;
+  }
+  const status = await server.call("GET", "/api/execution");
+  if (!status.ok || !["unconfigured", "online", "offline", "unknown"].includes(status.body?.primary) ||
+      !Number.isSafeInteger(status.body.revision) || status.body.revision < 1) throw refused();
+  return status.body.primary !== "unconfigured";
+}
+
 /** The move's session at the chosen server: this window's own sign-in, checked to be its owner's, at the server chosen. */
 export async function openServerSession(chosen, fetchImpl) {
   const server = serverRequests(chosen, fetchImpl);
@@ -66,7 +82,11 @@ export async function openServerSession(chosen, fetchImpl) {
   if (!who.signedIn) throw tagged(`This app isn't signed in to ${chosen.name}. Open ${chosen.name} in this app, then try again.`, "signed_out", { status: who.status === 403 ? 403 : 401 });
   if (who.environmentId !== chosen.environmentId) throw tagged(`The server at ${chosen.name}'s address is another one now, so nothing more goes there.`, "other_server");
   if (!who.own) throw tagged(`${chosen.name} has other people on it now, so your bots can't move there.`, "not_own");
+  const freshAuth = await requiresFreshAuth(server);
+  if (chosen.freshAuth && !freshAuth) throw tagged("Server execution settings changed. Check the destination before resuming.", "execution_changed");
+  if (freshAuth && !who.takesMove) throw tagged("This server cannot receive the move.", "execution_unverified");
   return {
+    freshAuth,
     call: server.call,
     upload: async (route, bytes, type) => answer(await server.request("POST", route, { headers: { "content-type": type }, body: bytes })),
     fetch: (route, init = {}) => server.request(init.method ?? "GET", route, { ...init, headers: init.headers ?? {} }),
@@ -88,6 +108,7 @@ function jsonStore(store) {
  *   choice: { read(): unknown, write(value: unknown): void },
  *   sendState: { read(): unknown, write(value: unknown): void },
  *   cloudJournal(): unknown,
+ *   laptopReady?(chosen: { origin: string, environmentId: string }): Promise<boolean>,
  *   lend?(projects: string[], place: any): Promise<unknown>,
  *   phone?: { paired(): boolean, stop(): Promise<void>, start(): Promise<void> },
  *   openHome?(place: any): void,
@@ -100,12 +121,43 @@ function jsonStore(store) {
  * `handoff`: this computer's server's private port, which hands a moving secret to main alone. `cloudJournal()`: the move
  * to My Cloud's journal: while it is under way or done, no server of the person's own is chosen.
  */
-export function installOwnHome({ localRequest, fetch: fetchImpl, environments, handoff, journal: journalStore, choice: choiceStore, sendState, cloudJournal, lend, phone, openHome, lastInput,
+export function installOwnHome({ localRequest, fetch: fetchImpl, environments, handoff, journal: journalStore, choice: choiceStore, sendState, cloudJournal, laptopReady, lend, phone, openHome, lastInput,
   version, onChange = () => {}, now = Date.now, log = () => {} }) {
   const journal = jsonStore(journalStore), choice = jsonStore(choiceStore);
   const chosen = () => parseChoice(choice.read());
   const placeOf = (picked = chosen()) => (picked ? environments().find((entry) => handSaved(entry) && entry.origin === picked.origin) ?? null : null);
   const owners = new Map();
+
+  async function assertLaptop({ origin, environmentId }) {
+    if (await laptopReady?.({ origin, environmentId }) !== true) {
+      throw tagged("Approve this laptop for the selected server and reconnect before moving.", "laptop_unavailable");
+    }
+  }
+
+  async function open() {
+    const place = chosen();
+    const state = parseJournal(journal.read());
+    if (!place || (state?.holdFrozen && !place.freshAuth)) throw tagged("Restore the selected server before resuming.", "execution_changed");
+    const session = await openServerSession(place, fetchImpl);
+    if (!session.freshAuth) return session;
+    if (!place.freshAuth) choice.write({ ...place, freshAuth: true });
+    if (!placeOf(place) || state?.cloud.origin !== place.origin || state.cloud.account !== `own:${place.environmentId}`) {
+      throw tagged("Check the selected server before resuming.", "execution_changed");
+    }
+    if (["final", "check", "switch"].includes(state.phase)) {
+      const freeze = await local.json("/api/move/freeze");
+      if (freeze?.frozen !== true || freeze.cloud !== place.origin) {
+        throw tagged("Check the original workspace freeze before resuming.", "freeze_unverified");
+      }
+    }
+    if (state.phase === "switch") {
+      if (!state.holdFrozen || !place.omitted) throw tagged("Check the move and its execution settings before switching.", "execution_changed");
+      const source = await local.json("/api/cloud-send/manifest");
+      assertPaused(source.items, await session.call("GET", "/api/cloud-send/manifest"), true);
+    }
+    await assertLaptop(place);
+    return session;
+  }
 
   const local = {
     call: async (method, route, body) => answer(await localRequest(route, { method, signal: AbortSignal.timeout(120_000),
@@ -113,7 +165,7 @@ export function installOwnHome({ localRequest, fetch: fetchImpl, environments, h
     async json(route) {
       const got = await local.call("GET", route);
       if (!got.ok) throw new Error("OpenBot on this computer did not answer. Try again in a moment.");
-      return got.body;
+      return route === "/api/cloud-send/manifest" && chosen()?.freshAuth ? portableManifest(got.body) : got.body;
     },
   };
   const send = createCloudSend({
@@ -122,9 +174,13 @@ export function installOwnHome({ localRequest, fetch: fetchImpl, environments, h
       origin: () => chosen()?.origin ?? null,
       asleep: () => false,
       read: (route) => serverRequests(chosen(), fetchImpl).request("GET", route),
-      open: () => openServerSession(chosen(), fetchImpl),
+      open,
     },
-    handoff,
+    handoff: what => {
+      const place = chosen();
+      if (!place || place.freshAuth) throw tagged("Sign in again on the server.", "fresh_auth");
+      return handoff(what);
+    },
     store: jsonStore(sendState),
     onChange: () => onChange(),
   });
@@ -139,7 +195,25 @@ export function installOwnHome({ localRequest, fetch: fetchImpl, environments, h
   const home = createOneHome({
     journal,
     cloud: target,
-    send: { move: (options) => send.send({ reason: "move", final: options?.final === true }), check: () => send.check(), switches: () => send.switches(), snapshot: () => send.snapshot() },
+    holdFrozen: () => chosen()?.freshAuth === true,
+    send: {
+      async move(options) {
+        if (chosen()?.freshAuth && journal.read()?.phase === "done") return;
+        return send.send({ reason: "move", final: options?.final === true });
+      },
+      async check() {
+        const checked = await send.check();
+        if (checked.ok && checked.omitted) {
+          const place = chosen();
+          if (!place?.freshAuth) throw tagged("Check the selected server before resuming.", "execution_changed");
+          choice.write({ ...place, omitted: checked.omitted });
+          log(`own home: sign in again on the server before enabling automations. Kept on this computer ${JSON.stringify(checked.omitted)}`);
+        }
+        return checked;
+      },
+      switches: () => chosen()?.freshAuth ? {} : send.switches(),
+      snapshot: () => send.snapshot(),
+    },
     local: {
       ...local,
       freeze: async (origin) => freezeAnswer(await local.call("POST", "/api/move/freeze", { cloud: origin, place: chosen()?.name })),
@@ -149,7 +223,7 @@ export function installOwnHome({ localRequest, fetch: fetchImpl, environments, h
       },
       frozen: async () => (await local.json("/api/move/freeze"))?.frozen === true,
     },
-    session: () => openServerSession(chosen(), fetchImpl),
+    session: open,
     ...(lend ? { lend: (projects) => lend(projects, placeOf()) } : {}),
     ...(phone ? { phone } : {}),
     openHome: () => { const place = placeOf(); if (place) openHome?.(place); },
@@ -195,7 +269,10 @@ export function installOwnHome({ localRequest, fetch: fetchImpl, environments, h
 
   return {
     kick,
-    view: () => home.view(),
+    view() {
+      const view = home.view(), place = chosen();
+      return view?.phase === "done" && place?.freshAuth ? { ...view, freshAuth: true, omitted: place.omitted } : view;
+    },
     seen: () => home.seen(),
     retry: () => home.retry(),
     busy: () => home.busy(),
@@ -235,11 +312,16 @@ export function installOwnHome({ localRequest, fetch: fetchImpl, environments, h
       if (!place) throw new Error("That server isn't in this app any more.");
       if (moving() || chosen()) throw new Error("Your bots are already moving.");
       if (cloudMoving()) throw new Error("Your bots are moving to My Cloud.");
-      const who = await serverRequests(place, fetchImpl).who().catch(() => null);
+      const server = serverRequests(place, fetchImpl);
+      const who = await server.who().catch(() => null);
       if (!who?.signedIn) throw new Error(`This app isn't signed in to ${place.name}. Open ${place.name} in this app, then try again.`);
       if (!who.own) throw new Error(`${place.name} has other people on it, so your bots stay here. Only a server that's yours alone can be your bots' home.`);
       if (!who.takesMove || !who.environmentId) throw new Error(`Update OpenBot on ${place.name} first, then try again.`);
-      choice.write({ v: 1, id: place.id, origin: place.origin, environmentId: who.environmentId, name: place.name, at: now() });
+      const freshAuth = await requiresFreshAuth(server);
+      if (freshAuth) await assertLaptop({ origin: place.origin, environmentId: who.environmentId });
+      if (moving() || chosen() || cloudMoving()) throw new Error("Your bots are already moving.");
+      choice.write({ v: 1, id: place.id, origin: place.origin, environmentId: who.environmentId, name: place.name, at: now(),
+        ...(freshAuth ? { freshAuth: true } : {}) });
       onChange();
       void kick().catch((error) => log(`own home: ${error?.message ?? error}`));
       return { started: true };

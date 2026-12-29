@@ -85,7 +85,7 @@ export function parseJournal(value) {
 }
 
 /** Home is My Cloud by this journal: its switch happened, and its bots are not on their way back here. */
-export const awayIn = (journal) => AWAY.has(journal?.phase ?? "");
+export const awayIn = (journal) => AWAY.has(journal?.phase ?? "") && !(journal.phase === "switch" && journal.holdFrozen === true);
 
 /** This computer's bots are on their way home and past turning back: their automations stopped on My Cloud, or this
  * computer opened again. */
@@ -143,6 +143,7 @@ export function arrivedCounts(here, there) {
  *   local: { freeze(origin: string): Promise<{ frozen: true } | { busy: string, what?: string }>, unfreeze(options?: { automations?: "off" }): Promise<void>, frozen(): Promise<boolean>, json(route: string): Promise<any>,
  *     call(method: string, route: string, body?: unknown): Promise<{ ok: boolean, status: number, body: any }>, forget?(): Promise<void> },
  *   session(): Promise<{ call(method: string, route: string, body?: unknown): Promise<{ ok: boolean, status: number, body: any }>, close(): Promise<void> }>,
+ *   holdFrozen?(): boolean,
  *   release?(): Promise<void>,
  *   lend?(projects: string[]): Promise<unknown>,
  *   phone?: { paired(): boolean, stop(): Promise<void>, start(): Promise<void> },
@@ -173,6 +174,8 @@ export function createOneHome(deps) {
   let noted = null;
 
   const read = () => parseJournal(deps.journal.read());
+  const holdFrozen = (journal) => (FROZEN.has(journal?.phase) || journal?.phase === "switch")
+    && (journal.holdFrozen === true || deps.holdFrozen?.() === true);
   const kept = () => { try { return parseKeep(deps.keep?.read()).on; } catch { return false; } };
   const publish = () => { try { deps.onChange?.(view()); } catch {} };
   /** Each stage the journal enters is dated (`phaseAt`), so how long a move has stood still is known after a relaunch too. */
@@ -221,12 +224,16 @@ export function createOneHome(deps) {
     return true;
   }
 
-  /** The move fails here: a frozen server is lifted, and it all goes again later from the copy. A frozen pass waits an
-   * hour, unless the Admin only said "too many requests" (429), which it lifts within minutes. */
   async function failed(journal, error, frozen) {
     const said = sentence(error?.message) ?? "My Cloud did not answer.";
     log(`one home: ${journal.phase} failed (${said})`);
     const tries = (journal.tries ?? 0) + 1;
+    if (frozen && holdFrozen(journal)) {
+      write({ ...journal, tries, passes: 0, error: said, failingSince: journal.failingSince ?? now(),
+        failure: failureOf(error, journal.phase, journal.failure, now()), retryAt: now() + MINUTE });
+      later(MINUTE);
+      return null;
+    }
     const hourly = frozen && !rateLimited(error);
     const next = write({ ...journal, phase: "copy", passes: 0, tries, error: said, failingSince: journal.failingSince ?? now(), failure: failureOf(error, journal.phase, journal.failure, now()),
       retryAt: now() + (hourly ? FROZEN_RETRY_MS : COPY_RETRY_MS[Math.min(tries - 1, COPY_RETRY_MS.length - 1)]), hourly: hourly || undefined, ...(frozen ? { thaw: true } : {}) });
@@ -254,7 +261,7 @@ export function createOneHome(deps) {
     const quietFor = now() - (deps.lastInput?.() ?? 0);
     if (quietFor < QUIET_MS) { noted = "waiting_quiet"; later(QUIET_MS - quietFor); return null; }
     // The journal says "freeze" before the server is frozen: a crash in between resumes frozen, never forgotten.
-    return freeze(write({ ...journal, phase: "freeze" }));
+    return freeze(write({ ...journal, phase: "freeze", ...(deps.holdFrozen?.() ? { holdFrozen: true } : {}) }));
   }
 
   async function freeze(journal) {
@@ -296,8 +303,10 @@ export function createOneHome(deps) {
       const session = await deps.session();
       try { counts = arrivedCounts(await deps.local.json("/api/cloud-send/manifest"), (await session.call("GET", "/api/cloud-send/manifest")).body); }
       finally { await session.close().catch(() => {}); }
-    } catch {}
-    return write({ ...journal, phase: "switch", passes, checkedAt: now(), ...(counts ? { counts } : {}) });
+    } catch (error) {
+      if (holdFrozen(journal)) return failed({ ...journal, passes }, error, true);
+    }
+    return write({ ...journal, phase: "switch", passes, checkedAt: now(), ...(counts ? { counts } : {}), ...(holdFrozen(journal) ? { holdFrozen: true } : {}) });
   }
 
   /** The point of no return: My Cloud switches on what was on here, and keeps which computer its bots came from. What was
@@ -557,6 +566,10 @@ export function createOneHome(deps) {
     if (journal.thaw && !(await thaw(journal))) return;
     journal = read() ?? journal;
     if (journal.phase === "done") return void await steady(journal, cloud, waiting());
+    if (holdFrozen(journal)) {
+      if (waiting()) return void later(journal.retryAt - now());
+      if (!cloud?.ready || cloud.ended || !cloud.moves) return void await failed(journal, tagged("The selected server is unavailable.", "not_ready"), true);
+    }
     if (journal.phase === "home-again" || (journal.phase === "switch" || journal.phase === "keeping") && cloud?.ended) {
       if (journal.phase === "home-again" && waiting()) return void later(journal.retryAt - now());
       return void await ended(journal, cloud);
@@ -624,7 +637,7 @@ export function createOneHome(deps) {
     /** Try again, after a day of failing: now, not at the next hourly try. */
     retry() {
       const journal = read();
-      if (journal?.phase === "copy") write({ ...journal, retryAt: undefined, hourly: undefined });
+      if (journal?.phase === "copy" || holdFrozen(journal)) write({ ...journal, retryAt: undefined, hourly: undefined });
       return kick();
     },
     /** The done line, or the one about coming home, was closed. */

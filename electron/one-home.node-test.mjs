@@ -13,7 +13,7 @@ const reply = (status, body = {}) => ({ ok: status < 400, status, body });
  * the clock and its timers. `relaunch()` makes a new one-home over the same journal and server, as the app does after a
  * crash.
  */
-function world({ cloud = {}, switches = { "routine:r1": true, "routine:r2": false, "webhook:w1": true, "call:c1": true }, checks = [], moves = [], busy = [] } = {}) {
+function world({ cloud = {}, switches = { "routine:r1": true, "routine:r2": false, "webhook:w1": true, "call:c1": true }, checks = [], moves = [], busy = [], holdFrozen = false } = {}) {
   let journal = null, clock = 1_000_000, typedAt = 0;
   const timers = [];
   const w = {
@@ -35,6 +35,7 @@ function world({ cloud = {}, switches = { "routine:r1": true, "routine:r2": fals
       return createOneHome({
         journal: { read: () => structuredClone(journal), write: (value) => { journal = structuredClone(value); } },
         cloud: () => (w.cloud ? { ...w.cloud } : null),
+        holdFrozen: () => holdFrozen,
         send: {
           async move(options) {
             const kind = options?.final ? "final" : "copy";
@@ -223,6 +224,28 @@ test("a check that still fails after three passes lifts the freeze and tries aga
   failing.journal.retryAt = failing.now() + FROZEN_RETRY_MS;
   await failing.home.retry();
   assert.ok(failing.passes.length > 25, "Try again goes now, not at the next hourly try");
+});
+
+test("an interrupted handoff keeps its frozen stage and retry deadline across a restart and a forgotten server", async () => {
+  const w = world({ holdFrozen: true, moves: [null, new Error("worker unavailable")], switches: {} });
+  await w.home.kick();
+  assert.equal(w.journal.phase, "final");
+  assert.equal(w.journal.holdFrozen, true);
+  assert.equal(w.server.frozen, true);
+  assert.equal(w.home.away(), false);
+  await w.relaunch().kick();
+  assert.deepEqual(w.passes, ["copy", "final"]);
+  w.cloud.ended = true;
+  w.advance(60_000);
+  await w.tick();
+  assert.equal(w.journal.phase, "final");
+  assert.equal(w.server.unfreezes, 0);
+  assert.deepEqual(w.opened, []);
+  w.cloud.ended = false;
+  await w.home.retry();
+  assert.equal(w.journal.phase, "done");
+  assert.deepEqual(w.passes, ["copy", "final", "final"]);
+  assert.equal(w.server.unfreezes, 0);
 });
 
 test("a frozen pass the Admin refused for too many connections lifts the freeze and goes again in minutes, never an hour", async () => {

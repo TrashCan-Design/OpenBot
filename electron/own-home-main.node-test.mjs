@@ -22,17 +22,22 @@ function servers(answers) {
     if (!server) return new Response("", { status: 502 });
     if (pathname === "/api/auth/session") return Response.json(server.signedIn === false ? { error: "unauthorized" } : { kind: "session", scopes: ["admin"], ...(server.own ? { own: true } : {}) }, { status: server.signedIn === false ? 401 : 200 });
     if (pathname === "/.well-known/openmausbot/environment") return Response.json({ environmentId: server.environmentId ?? ID, capabilities: server.move === false ? {} : { move: 1 } });
+    if (pathname === "/api/config") return Response.json({ language: "", serverExecution: server.execution }, { status: server.configStatus ?? 200 });
+    if (pathname === "/api/execution") return Response.json({ revision: 1, primary: server.primary }, { status: server.executionStatus ?? 200 });
     return new Response("", { status: 404 });
   };
   return { fetch, asked };
 }
 
-function install({ answers, cloudJournal = null, journal = null, choice = null, now = () => 1_000 }) {
+function install({ answers, cloudJournal = null, journal = null, choice = null, now = () => 1_000, laptopReady, version,
+  localRequest = async () => new Response("", { status: 503 }) }) {
   const { fetch, asked } = servers(answers);
   const changes = [];
   const own = installOwnHome({
-    localRequest: async () => new Response("", { status: 503 }),
+    localRequest,
     fetch,
+    laptopReady,
+    version,
     environments: () => [garage, family, { id: "home", kind: "remote", name: "My Cloud", origin: "https://omb-u-1.fly.dev", home: true }],
     handoff: async () => null,
     journal: memory(journal),
@@ -118,6 +123,85 @@ test("each pass goes over the window's sign-in only to the server chosen, while 
   const { fetch, asked } = servers({ [garage.origin]: { own: true } });
   await (await openServerSession(chosen, fetch)).close();
   assert.ok(!asked.some((ask) => ask.path === "/api/auth/logout"), "the window's own sign-in stays");
+});
+
+test("an unavailable or malformed execution answer cannot authorize a personal move or a credential handoff", async () => {
+  for (const answer of [{ configStatus: 503 }, { execution: "yes" }, { execution: true, executionStatus: 403, primary: "online" }, { execution: true }]) {
+    const { own } = install({ answers: { [garage.origin]: { own: true, ...answer } } });
+    await assert.rejects(own.start(garage.id), { code: "execution_unverified" });
+    assert.equal(own.chosen(), null);
+    own.close();
+  }
+});
+
+test("the always-on move policy is pinned even when presence changes or the server restarts", async () => {
+  const server = { own: true, execution: true, primary: "unknown" };
+  const answers = { [garage.origin]: server };
+  for (const laptopReady of [undefined, async () => false]) {
+    const { own } = install({ answers, laptopReady });
+    await assert.rejects(own.start(garage.id), { code: "laptop_unavailable" });
+    assert.equal(own.chosen(), null);
+    own.close();
+  }
+  const { own } = install({ answers, laptopReady: async place => {
+    assert.deepEqual(place, { origin: garage.origin, environmentId: ID });
+    return true;
+  } });
+  const { fetch } = servers(answers);
+  await own.start(garage.id);
+  const choice = own.chosen();
+  assert.equal(choice.freshAuth, true);
+  own.close();
+  for (const primary of ["online", "offline", "unknown"]) {
+    server.primary = primary;
+    assert.equal((await openServerSession(choice, fetch)).freshAuth, true);
+  }
+  server.primary = "unconfigured";
+  await assert.rejects(openServerSession(choice, fetch), { code: "execution_changed" });
+  assert.equal((await openServerSession({ ...choice, freshAuth: undefined }, fetch)).freshAuth, false);
+  server.execution = false;
+  await assert.rejects(openServerSession(choice, fetch), { code: "execution_changed" });
+});
+
+test("a resumed always-on switch requires the original freeze and never opens or thaws an uncertain home", async () => {
+  const choice = { v: 1, id: "g", origin: garage.origin, environmentId: ID, name: garage.name, freshAuth: true };
+  const cloud = { origin: garage.origin, account: `own:${ID}`, machine: garage.origin, name: garage.name };
+  const answers = { [garage.origin]: { own: true, execution: true, primary: "online" } };
+  for (const freeze of [{ frozen: false }, { frozen: true, cloud: family.origin }, { frozen: true }]) {
+    const calls = [];
+    const { own, asked } = install({ answers, choice, journal: { v: 1, phase: "switch", holdFrozen: true, cloud },
+      laptopReady: async () => true,
+      localRequest: async (route, { method }) => {
+        calls.push(method);
+        return Response.json(route === "/api/move/freeze" ? freeze : { items: [], automations: [], connections: [], files: [], attachments: [] });
+      },
+    });
+    await own.kick();
+    assert.ok(calls.every(method => method === "GET"));
+    assert.match(own.journal().error, /freeze/u);
+    assert.equal(own.journal().phase, "switch");
+    assert.equal(own.home(), null);
+    assert.equal(own.away(), false);
+    assert.equal(own.origin(), null);
+    assert.equal(own.underWay().phase, "switch");
+    assert.ok(!asked.some(ask => ask.path === "/api/cloud-send/arrived"));
+    own.close();
+  }
+});
+
+test("updating the laptop after an always-on handoff never replays the original frozen workspace", async () => {
+  const choice = { v: 1, id: "g", origin: garage.origin, environmentId: ID, name: garage.name, freshAuth: true };
+  const cloud = { origin: garage.origin, account: `own:${ID}`, machine: garage.origin, name: garage.name };
+  const calls = [];
+  const { own, asked } = install({ answers: {}, choice, version: "new",
+    journal: { v: 1, phase: "done", holdFrozen: true, lent: true, phoneStopped: true, version: "old", cloud },
+    localRequest: async route => { calls.push(route); return Response.json({}); },
+  });
+  await own.kick();
+  assert.equal(own.journal().version, "new");
+  assert.deepEqual(asked, []);
+  assert.deepEqual(calls, []);
+  own.close();
 });
 
 test("while the move goes, this computer's screen names the server; once home is there, This computer is no place of its own", () => {
