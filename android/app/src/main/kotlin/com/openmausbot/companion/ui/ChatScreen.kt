@@ -1016,6 +1016,23 @@ private fun LoadedChat(
 
                 ChatHeader(
                     chat = chat,
+                    roomActions = {
+                        if (chat is Chat.RoomChat) RoomScheduleClock(
+                            session = session,
+                            connection = connection,
+                            room = chat.room,
+                            bots = state.bots,
+                            composer = composer,
+                            canUseDraft = attachments.isEmpty() && !sendingMessage && !preparingAttachments &&
+                                !dictationListening && !pendingApproval && composerQuestion == null && !hudOpen,
+                            onOpen = {
+                                dictation.stop()
+                                focusManager.clearFocus()
+                                showingPlus = false
+                            },
+                            onDraftChanged = { publishFrom(composer) },
+                        )
+                    },
                     face = remember(chat, rawTranscript) {
                         MausState.forChat(chat, rawTranscript.lastOrNull())
                     },
@@ -1291,6 +1308,7 @@ private val THREADS_CHIP_TEXT_SIZE = 14.sp
 @Composable
 private fun ChatHeader(
     chat: Chat,
+    roomActions: @Composable () -> Unit,
     face: MausState,
     unreadElsewhere: Int,
     onBack: () -> Unit,
@@ -1374,7 +1392,7 @@ private fun ChatHeader(
                     onClick = onWatchComputer,
                 )
             } else {
-                Spacer(Modifier.size(MIN_TOUCH_TARGET))
+                Box(Modifier.size(MIN_TOUCH_TARGET)) { roomActions() }
             }
         }
 

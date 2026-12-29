@@ -2190,6 +2190,16 @@ class Session(
         }
     }
 
+    suspend fun roomSchedules(connectionId: String, audience: RoomAudience): RoomSchedules? {
+        val activeClient = client ?: return null
+        return RoomSchedules.open(activeClient, audience) {
+            val snapshot = _state.value
+            val room = snapshot.chat(audience.target) as? Chat.RoomChat
+            _status.value == Status.Live && client === activeClient && _connection.value?.id == connectionId &&
+                room != null && RoomAudience.from(room.room, snapshot.bots) == audience
+        }
+    }
+
     suspend fun createTask(forRoom: Room, title: String?): Room? = mutateTask(null) { client ->
         client.createRoomTask(forRoom.id, title).also { updated ->
             _state.update { it.apply(Frame.Room(updated)) }

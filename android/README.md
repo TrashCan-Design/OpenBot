@@ -45,6 +45,32 @@ with uncertain delivery cannot transfer. Check the conversation before
 deciding whether to send it again. If the device list or schedules changed,
 refresh and review the selection again.
 
+### Scheduled room messages
+
+In a room, write a text message and tap the clock beside **Threads**. The
+clock appears for paired administrators connected to a server that supports
+one-time room sends. It also opens the list when the composer is empty.
+Scheduled messages support up to 20,000 characters and exclude attachments.
+Mention a bot in rooms that use automatic selection. Check the room,
+conversation, members and responders. **Change date and time** uses the
+phone’s time zone. Check the displayed time and zone before choosing
+**Confirm schedule**. Leave OpenBot running on the host. The phone can
+disconnect once the server accepts the schedule.
+
+Use **Refresh** to check changes. If a send needs review, verify the current
+members and time before reconfirming. Its original responders must remain
+available. To change the message itself, empty the composer and choose
+**Cancel and edit**. Once the host confirms cancellation, the text returns to
+the composer. Edit it and confirm a new schedule. The two operations are
+separate. A canceled message has no active schedule until you confirm a new one.
+
+If confirmation is interrupted, refresh the list and check the conversation
+before retrying. Android remembers a pending confirmation only while that
+draft remains unchanged in memory. If delivery is uncertain, you can dismiss
+the record after checking the conversation. Dismissal cannot recall a delivered
+message. Schedules from other linked devices stay read-only. You can transfer
+eligible pending messages during device removal.
+
 ### Coverage for the 0.1.161 server
 
 The [Android acceptance matrix](../docs/plans/always-on-openbot.md#android-acceptance-matrix)
@@ -58,7 +84,7 @@ native features available for testing from the remaining integration checks.
 | Tasks and routines | Creation, edits, run receipts, stop and approvals, sparse limits, explicit reset and draft restoration. See `RoutineClientTest`, `RoutineRunCardTest`, `ExecutionSettingsTest` and `ApprovalCardTest`. | Per-job executor, handoff reason, progress and recovery details. Verify AGY messages and attachments with the real service. |
 | Room collaboration | Existing group chats and thread navigation. See `SessionTaskCrudTest` and `TaskRulesTest`. | Plan revisions, manual acceptance, one-time sharing and room thread close/reopen. |
 | Private content | No cross-device note or temporary side-question editor yet. | Linked notes, conflicts, explicit sharing, draft insertion, expiry and account-switch isolation. |
-| Scheduled room messages | Immediate sends and queued sends have receipts. Selected messages can transfer from another linked device. See `QueuedSendTest` and `OwnerDevicesTest`. | Scheduled send creation, recipient review, edits and cancellation from room chat. |
+| Scheduled room messages | Create, review members and responders, reconfirm, cancel, return canceled text to the composer, and view or transfer linked sends. See `RoomSchedulesTest`, `RoomScheduleWiringTest` and `OwnerDevicesTest`. | Verify time pickers, sleep, reconnection and delivery on a phone paired to the host. |
 | Navigation | Thread switching, history, pins, Inbox, drafts, commands and queued send cancellation. See `ThreadNavigationTest`, `AttentionInboxTest`, `ChatDraftHolderTest` and `SlashCommandTest`. | Queue reordering, individual reply export, completed room threads and delegation status. |
 | Files and data | Uploads, downloads, attachment display, tables and model choice. See `FileDownloadClientTest`, `TableReadingOrderTest` and `BotModelClientTest`. | Shared-file search and exact edits, saved Data charts, skills, Library review, usage and recovery controls. |
 | Computer access | Viewer, control leases and browser input. See `ViewerHandleTest` and `BrowserControlWiringTest`. | Verify takeover and target changes during a laptop handoff. Windows worker installation and host provisioning stay on Windows. |

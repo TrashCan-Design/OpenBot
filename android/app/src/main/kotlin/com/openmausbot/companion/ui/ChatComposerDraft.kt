@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import com.openmausbot.companion.core.Dictation
 import com.openmausbot.companion.core.DraftProvenance
+import java.util.UUID
 
 /**
  * Composer draft mutations for one conversation — the path [ChatScreen] /
@@ -26,6 +27,24 @@ class ChatComposerDraft(
     private val holder: ChatDraftHolder,
     initialSaveable: String,
 ) {
+    internal var scheduleId: String? = null
+        private set
+
+    internal fun claimSchedule(): String = scheduleId ?: UUID.randomUUID().toString().also { scheduleId = it }
+
+    internal fun clearScheduled(id: String): Boolean {
+        if (scheduleId != id) return false
+        onSend()
+        return true
+    }
+
+    internal fun editCanceledSchedule(message: String): Boolean {
+        val attachments = holder.attachments(chatId)
+        if (text.isNotEmpty() || attachments.items.isNotEmpty() || attachments.sending.value || attachments.preparing.value) return false
+        onTypedChange(message)
+        return true
+    }
+
     /** Volatile field text — may contain speech. Never what the saver persists. */
     var text: String by mutableStateOf("")
         private set
@@ -60,6 +79,7 @@ class ChatComposerDraft(
     }
 
     fun publish(next: String, nextProvenance: DraftProvenance) {
+        scheduleId = null
         text = next
         saveableValue = nextProvenance.typedSnapshot
         contaminated = nextProvenance.contaminated

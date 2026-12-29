@@ -377,6 +377,7 @@ data class BotTask(
      */
     val snoozedUntil: Double? = null,
     val surface: String? = null,
+    val closedAt: Double? = null,
 )
 
 /** The time the thread list sorts and stamps by. */
@@ -536,6 +537,7 @@ data class Room(
     val tasks: List<BotTask>? = null,
     val messages: List<Message>? = null,
     val hasMore: Boolean? = null,
+    val holds: Map<String, JsonObject>? = null,
 )
 
 @Serializable(with = FleetSerializer::class)

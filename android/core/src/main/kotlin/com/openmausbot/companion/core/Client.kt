@@ -937,6 +937,18 @@ class CompanionClient(
         makeRequest("DELETE", "/api/bots/${segment(botId)}/tasks/${segment(threadId)}"),
     ).bot
 
+    private fun roomScheduleRequest(target: ChatTarget.Room, body: JsonObject): Request {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        val path = "/api/groups/${segment(target.roomId)}/tasks/${segment(target.threadId)}/schedules"
+        return makeRequest("POST", path, body = body)
+    }
+
+    internal suspend fun roomScheduleStatus(target: ChatTarget.Room): Boolean =
+        send<RoomScheduleStatus>(roomScheduleRequest(target, jsonBody("action" to "status"))).review
+
+    internal suspend fun roomScheduleList(target: ChatTarget.Room, body: JsonObject): List<RoomSchedule> =
+        send<RoomScheduleResponse>(roomScheduleRequest(target, body)).checked()
+
     suspend fun createRoomTask(groupId: String, title: String? = null): Room {
         val body = buildJsonObject {
             title?.takeIf(String::isNotEmpty)?.let { put("title", it) }
