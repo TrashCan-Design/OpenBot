@@ -978,7 +978,13 @@
     <string name="mobile_room_schedule_hint">Write a text message in the room first. Mention a bot to choose who responds.</string>
     <string name="mobile_room_schedule_blocked">Finish any pending reply or upload first. You can schedule text messages without attachments.</string>
     <string name="mobile_room_schedule_closed">Reopen this conversation before scheduling a message.</string>
-    <string name="mobile_room_schedule_unavailable">The original responders must still be available. Cancel the schedule to choose different responders.</string>
+    <string name="mobile_room_schedule_modify">Edit schedule</string>
+    <string name="mobile_room_schedule_message">Scheduled message</string>
+    <string name="mobile_room_schedule_active">The original schedule stays active until the server accepts your changes.</string>
+    <string name="mobile_room_schedule_save">Confirm changes</string>
+    <string name="mobile_room_schedule_mention">Mention a bot to choose who responds.</string>
+    <string name="mobile_room_schedule_stale">The schedule changed or is unavailable. Copy your text if needed, then cancel this edit and check the list.</string>
+    <string name="mobile_room_schedule_unavailable">The original responders must still be available to reconfirm.</string>
     <string name="mobile_room_schedule_review">Review and reconfirm</string>
     <string name="mobile_room_schedule_changed">Room members have changed. Review the current list before confirming.</string>
     <string name="mobile_room_schedule_readonly">Managed on another linked device</string>

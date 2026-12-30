@@ -977,7 +977,13 @@
     <string name="mobile_room_schedule_hint">請先在聊天室中輸入文字訊息。提及機器人即可選擇回覆者。</string>
     <string name="mobile_room_schedule_blocked">只能排程傳送純文字。請先完成待處理的回覆或上傳。</string>
     <string name="mobile_room_schedule_closed">請重新開啟此對話後再排程傳送訊息。</string>
-    <string name="mobile_room_schedule_unavailable">原回覆者必須仍然可用。如需更換回覆者，請取消排程。</string>
+    <string name="mobile_room_schedule_modify">編輯排程</string>
+    <string name="mobile_room_schedule_message">排程訊息</string>
+    <string name="mobile_room_schedule_active">伺服器接受變更前，原排程仍然有效。</string>
+    <string name="mobile_room_schedule_save">確認變更</string>
+    <string name="mobile_room_schedule_mention">提及機器人即可選擇回覆者。</string>
+    <string name="mobile_room_schedule_stale">排程已變更或無法使用。如有需要，請複製文字，然後取消此次編輯並檢查清單。</string>
+    <string name="mobile_room_schedule_unavailable">若要重新確認，原回覆者必須仍然可用。</string>
     <string name="mobile_room_schedule_review">檢視並重新確認</string>
     <string name="mobile_room_schedule_changed">聊天室成員已變更。請先檢視目前清單再確認。</string>
     <string name="mobile_room_schedule_readonly">由另一部已連結的裝置管理</string>

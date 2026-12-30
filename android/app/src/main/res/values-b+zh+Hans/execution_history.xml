@@ -1,0 +1,30 @@
+<resources>
+    <string name="history_show">执行历史记录</string>
+    <string name="history_hide">隐藏执行历史记录</string>
+    <string name="history_empty">暂无执行历史记录。</string>
+    <string name="history_newer">较新记录</string>
+    <string name="history_older">较早记录</string>
+    <string name="history_parked">等待中</string>
+    <string name="history_completed">已完成</string>
+    <string name="history_cancelled">已取消</string>
+    <string name="history_expired">已过期</string>
+    <string name="history_failed">失败</string>
+    <string name="history_ready">排队时间 · %1$s</string>
+    <string name="history_ended">结束时间 · %1$s</string>
+    <string name="history_attempt">第 %1$d 次尝试</string>
+    <string name="history_active">执行用时 · %1$d 毫秒</string>
+    <string name="history_check_title">检查 GitHub 公开分支</string>
+    <string name="history_check">在 GitHub 上检查</string>
+    <string name="history_notice">检查时，仓库和分支名称会发送到 GitHub。OpenBot 在本轮对话中保留最近五次检查记录。匹配仅表示该分支在检查时指向预期提交，无法确认推送者或任务是否已停止。</string>
+    <string name="history_repo_example">所有者/仓库</string>
+    <string name="history_repo">公开仓库</string>
+    <string name="history_branch">分支</string>
+    <string name="history_commit">预期提交（40 个字符）</string>
+    <string name="history_invalid">请输入所有者/仓库、有效的分支名称和完整的十六进制提交 ID。</string>
+    <string name="history_check_error">无法确认检查结果。请重新打开历史记录查看最新结果。</string>
+    <string name="history_match">分支与预期提交匹配</string>
+    <string name="history_different">分支指向另一个提交</string>
+    <string name="history_unverified">无法验证分支</string>
+    <string name="history_expected">预期提交 · %1$s</string>
+    <string name="history_observed">实际提交 · %1$s</string>
+</resources>

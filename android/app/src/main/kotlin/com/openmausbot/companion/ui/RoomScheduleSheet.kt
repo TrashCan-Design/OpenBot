@@ -19,6 +19,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -120,6 +121,7 @@ private fun RoomScheduleSheet(
     val audience = initial.audience
     var control by remember { mutableStateOf(initial) }
     var selected by remember { mutableStateOf<RoomSchedule?>(null) }
+    var editText by remember { mutableStateOf<String?>(null) }
     var cancellation by remember { mutableStateOf<Cancellation?>(null) }
     var canceledText by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf(false) }
@@ -127,18 +129,27 @@ private fun RoomScheduleSheet(
     var draftTime by remember { mutableLongStateOf(nextHour()) }
     var reviewTime by remember { mutableLongStateOf(0L) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val mayEdit by rememberUpdatedState(canUseDraft && composer.text.isEmpty())
+    val mayMoveToComposer by rememberUpdatedState(canUseDraft && composer.text.isEmpty())
     val rows = control.rows
     val ready = !pending && !error && rows != null
     val review = selected
+    val editing = editText != null && review != null
+    val stale = editing && !control.canEdit(review)
     val at = if (review == null) draftTime else reviewTime
-    val content = review?.text ?: composer.text.trim().takeIf { canUseDraft }.orEmpty()
+    val content = editText?.trim() ?: review?.text ?: composer.text.trim().takeIf { canUseDraft }.orEmpty()
     val responders = remember(content, audience) { audience.responders(content) }
     val accepted = review == null && rows?.any { it.id == composer.scheduleId } == true
-    val eligible = remember(content, review, audience) { audience.eligible(content, review) }
+    val eligible = remember(content, review, editing, audience) { audience.eligible(content, if (editing) null else review) }
     val memberNames = audience.members.associate { it.id to it.name }
 
-    fun request(operation: suspend () -> RoomSchedules) {
+    fun select(row: RoomSchedule, edit: Boolean) {
+        selected = row
+        editText = if (edit) row.text else null
+        reviewTime = row.at.takeIf { it > System.currentTimeMillis() } ?: nextHour()
+        scope.launch { scroll.scrollToItem(0) }
+    }
+
+    fun request(refresh: Boolean = false, operation: suspend () -> RoomSchedules) {
         if (pending) return
         pending = true
         error = false
@@ -146,7 +157,12 @@ private fun RoomScheduleSheet(
         scope.launch {
             try {
                 control = operation()
-                selected = null
+                if (refresh && editing) {
+                    selected = control.rows?.find { it.id == review.id && it.revision == review.revision } ?: review
+                } else {
+                    selected = null
+                    editText = null
+                }
             } catch (failure: APIError) {
                 if ((failure as? APIError.Status)?.code in listOf(401, 403, 404)) dismiss()
                 else error = true
@@ -183,14 +199,26 @@ private fun RoomScheduleSheet(
             item {
                 Row {
                     TextButton(enabled = !pending, onClick = dismiss) { Text(stringResource(R.string.mobile_a11y_close)) }
-                    TextButton(enabled = !pending, onClick = { request { control.list() } }) {
+                    TextButton(enabled = !pending, onClick = { request(refresh = true) { control.list() } }) {
                         Text(stringResource(R.string.mobile_refresh_56e3badc))
                     }
                 }
                 if (pending) CircularProgressIndicator()
                 if (error) Text(stringResource(R.string.mobile_room_schedule_failed), color = MaterialTheme.colorScheme.error)
             }
-            if (content.isNotEmpty()) item { Text(content) }
+            if (editing) item {
+                OutlinedTextField(
+                    value = editText.orEmpty(),
+                    onValueChange = { editText = it },
+                    label = { Text(stringResource(R.string.mobile_room_schedule_message)) },
+                    readOnly = pending || error || stale,
+                    minLines = 2,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth().testTag("room-schedule-edit"),
+                )
+                if (stale) Text(stringResource(R.string.mobile_room_schedule_stale), color = MaterialTheme.colorScheme.error)
+                else if (review?.status == "pending") Text(stringResource(R.string.mobile_room_schedule_active))
+            } else if (content.isNotEmpty()) item { Text(content) }
             if (review != null) item {
                 if (review.memberIds != memberNames.keys.toList()) {
                     Text(stringResource(R.string.mobile_room_schedule_changed), color = MaterialTheme.colorScheme.error)
@@ -199,19 +227,21 @@ private fun RoomScheduleSheet(
                     Text(stringResource(R.string.mobile_room_schedule_scheduled, localTime(review.at, zone)))
                     Text(stringResource(R.string.mobile_room_schedule_waiting), color = MaterialTheme.colorScheme.error)
                 }
-                TextButton(enabled = !pending, onClick = { selected = null }) {
+                TextButton(enabled = !pending, onClick = { selected = null; editText = null }) {
                     Text(stringResource(R.string.mobile_cancel_77dfd213))
                 }
             }
             when {
+                stale -> Unit
                 audience.closed -> item { Text(stringResource(R.string.mobile_room_schedule_closed)) }
                 accepted -> item { Text(stringResource(R.string.mobile_room_schedule_existing)) }
                 !eligible -> item {
                     val hint = when {
-                        review != null -> R.string.mobile_room_schedule_unavailable
-                        !canUseDraft -> R.string.mobile_room_schedule_blocked
+                        review != null && !editing -> R.string.mobile_room_schedule_unavailable
+                        !editing && !canUseDraft -> R.string.mobile_room_schedule_blocked
                         content.length > 20_000 -> R.string.mobile_room_schedule_long
                         responders.any { it.held } -> R.string.mobile_room_schedule_held
+                        editing -> R.string.mobile_room_schedule_mention
                         else -> R.string.mobile_room_schedule_hint
                     }
                     Text(stringResource(hint))
@@ -227,6 +257,10 @@ private fun RoomScheduleSheet(
                     Button(enabled = ready && at > now, onClick = {
                         now = System.currentTimeMillis()
                         if (ready && at > now && (review != null || content == composer.text.trim())) {
+                            if (editing) {
+                                request { control.edit(review, content, at, confirmed = true) }
+                                return@Button
+                            }
                             val id = review?.id ?: composer.claimSchedule()
                             request {
                                 val result = control.schedule(id, content, at, confirmed = true, review = review)
@@ -237,7 +271,7 @@ private fun RoomScheduleSheet(
                                 result
                             }
                         }
-                    }) { Text(stringResource(R.string.mobile_room_schedule_confirm)) }
+                    }) { Text(stringResource(if (editing) R.string.mobile_room_schedule_save else R.string.mobile_room_schedule_confirm)) }
                 }
             }
             items(rows.orEmpty(), key = { it.id }) { row ->
@@ -259,15 +293,18 @@ private fun RoomScheduleSheet(
                         Text(stringResource(R.string.mobile_room_schedule_waiting), color = MaterialTheme.colorScheme.error)
                     }
                     if (row.readOnly) Text(stringResource(R.string.mobile_room_schedule_readonly))
-                    else {
+                    else if (!editing) {
                         if (row.canConfirm && !audience.closed) {
-                            TextButton(enabled = ready, onClick = {
-                                selected = row
-                                reviewTime = row.at.takeIf { it > System.currentTimeMillis() } ?: nextHour()
-                                scope.launch { scroll.scrollToItem(0) }
-                            }) { Text(stringResource(R.string.mobile_room_schedule_review)) }
+                            TextButton(enabled = ready, onClick = { select(row, edit = false) }) {
+                                Text(stringResource(R.string.mobile_room_schedule_review))
+                            }
                         }
-                        if (!row.uncertain && !audience.closed && mayEdit) {
+                        if (control.canEdit(row)) {
+                            TextButton(enabled = ready, onClick = { select(row, edit = true) }) {
+                                Text(stringResource(R.string.mobile_room_schedule_modify))
+                            }
+                        }
+                        if (!row.uncertain && !audience.closed && mayMoveToComposer) {
                             TextButton(enabled = ready, onClick = { cancellation = Cancellation(row, edit = true) }) {
                                 Text(stringResource(R.string.mobile_room_schedule_edit))
                             }
@@ -295,11 +332,11 @@ private fun RoomScheduleSheet(
                 TextButton(onClick = { cancellation = null }) { Text(stringResource(R.string.mobile_cancel_77dfd213)) }
             },
             confirmButton = {
-                Button(enabled = ready && (!action.edit || mayEdit), onClick = {
+                Button(enabled = ready && (!action.edit || mayMoveToComposer), onClick = {
                     request {
                         val next = control.cancel(action.row)
                         if (action.edit) {
-                            if (mayEdit && composer.editCanceledSchedule(action.row.text)) {
+                            if (mayMoveToComposer && composer.editCanceledSchedule(action.row.text)) {
                                 onDraftChanged()
                                 dismiss()
                             } else {

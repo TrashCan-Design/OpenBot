@@ -46,12 +46,12 @@ class RoomSchedule(
 }
 
 @Serializable
-internal class RoomScheduleResponse(val schedules: List<RoomSchedule>) {
-    fun checked(): List<RoomSchedule> {
+internal class RoomScheduleResponse(val schedules: List<RoomSchedule>, val canEdit: Boolean = false) {
+    fun checked(): RoomScheduleResponse {
         if (schedules.size > 128 || schedules.distinctBy { it.id }.size != schedules.size ||
             schedules.any { !it.valid() }
         ) invalidSchedules()
-        return schedules
+        return this
     }
 }
 
@@ -121,8 +121,17 @@ class RoomSchedules private constructor(
     private val current: () -> Boolean,
     val needsReview: Boolean,
     val rows: List<RoomSchedule>?,
+    private val editsSupported: Boolean = false,
 ) {
     suspend fun list() = request(buildJsonObject { put("action", "list") })
+
+    fun canEdit(row: RoomSchedule): Boolean = editsSupported && !audience.closed && !row.readOnly &&
+        (row.status == "pending" || row.status == "review") && rows?.contains(row) == true
+
+    suspend fun edit(row: RoomSchedule, text: String, at: Long, confirmed: Boolean): RoomSchedules {
+        require(canEdit(row))
+        return save(row.id, row, text.trim(), at, confirmed, editing = true)
+    }
 
     suspend fun cancel(row: RoomSchedule): RoomSchedules {
         require(!row.readOnly && rows?.contains(row) == true)
@@ -142,15 +151,30 @@ class RoomSchedules private constructor(
         confirmed: Boolean,
         review: RoomSchedule? = null,
     ): RoomSchedules {
-        val content = text.trim()
-        val previous = rows?.firstOrNull { it.id == id }
+        require(rows?.firstOrNull { it.id == id } === review)
+        return save(id, review, text.trim(), at, confirmed, editing = false)
+    }
+
+    private suspend fun save(
+        id: String,
+        previous: RoomSchedule?,
+        content: String,
+        at: Long,
+        confirmed: Boolean,
+        editing: Boolean,
+    ): RoomSchedules {
         require(rows != null && uuid(id) && confirmed && at > System.currentTimeMillis() && at <= MAX_AT)
-        require(previous === review && audience.eligible(content, review))
+        require(audience.eligible(content, if (editing) null else previous))
         val members = audience.members.map { it.id }
         val responders = audience.responders(content).map { it.id }
+        val action = when {
+            editing -> "edit"
+            previous != null -> "confirm"
+            else -> "schedule"
+        }
         val result = request(buildJsonObject {
-            put("action", if (review == null) "schedule" else "confirm")
-            if (review != null) put("revision", review.revision)
+            put("action", action)
+            if (previous != null) put("revision", previous.revision)
             put("id", id)
             put("at", at)
             put("text", content)
@@ -160,16 +184,17 @@ class RoomSchedules private constructor(
         })
         val saved = result.rows?.singleOrNull { it.id == id } ?: invalidSchedules()
         if (saved.readOnly || saved.status != "pending" || saved.at != at || saved.text != content ||
-            saved.memberIds != members || saved.responderIds != responders || saved.revision == review?.revision
+            saved.memberIds != members || saved.responderIds != responders || saved.revision == previous?.revision
         ) invalidSchedules()
         return result
     }
 
     private suspend fun request(body: JsonObject): RoomSchedules {
         checkCurrent()
-        val items = client.roomScheduleList(audience.target, body)
+        val response = client.roomScheduleList(audience.target, body)
         checkCurrent()
-        return RoomSchedules(client, audience, current, items.any { it.status != "pending" }, items)
+        val items = response.schedules
+        return RoomSchedules(client, audience, current, items.any { it.status != "pending" }, items, response.canEdit)
     }
 
     private suspend fun checkCurrent() {

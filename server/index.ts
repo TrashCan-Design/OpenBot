@@ -12383,7 +12383,7 @@ ROUTES.push(createSideQuestionRoutes({
   allowedHere: () => !CLOUD_HOME && !HOSTED_WORKSPACE,
 }));
 if (mainExecution) ROUTES.push(createExecutionRoutes(mainExecution.admission, auth =>
-  ownHome.owner(auth) && sessions.isLive(auth.session.id)));
+  ownHome.owner(auth) && sessions.isLive(auth.session.id), () => !companyShutdown && !moveFreeze.frozen() && !workspaceMaintenance.active));
 if (mainExecution?.worker) ROUTES.push(mainExecution.worker.route(ENVIRONMENT_ID, auth =>
   ownHome.owner(auth) && sessions.isLive(auth.session.id) && !companyShutdown && !moveFreeze.frozen() && !workspaceMaintenance.active));
 const agy = mainExecution && agyConfigured

@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.openmausbot.companion.R
 import com.openmausbot.companion.core.APIError
 import com.openmausbot.companion.core.CompanionState
+import com.openmausbot.companion.core.DesktopAction
 import com.openmausbot.companion.core.ExecutionControl
 import com.openmausbot.companion.core.ExecutionLimit
 import com.openmausbot.companion.core.ExecutionPolicy
@@ -130,7 +131,7 @@ internal fun ExecutionFields(
 
 @Composable
 internal fun ExecutionSettings(session: Session, connectionId: String, name: String) {
-    key(connectionId) {
+    key(session, connectionId) {
         var control by remember { mutableStateOf<ExecutionControl?>(null) }
         LaunchedEffect(session) { control = session.executionControl(connectionId) }
         val current = control
@@ -139,7 +140,8 @@ internal fun ExecutionSettings(session: Session, connectionId: String, name: Str
                 val state by session.state.collectAsState()
                 ExecutionPanel(current, state, onChanged = { control = it })
                 key(current) {
-                    OwnerDeviceSettings(current)
+                    ExecutionHistoryPanel(current) { control = null }
+                    OwnerDeviceSettings(current) { control = null }
                 }
             }
         }
@@ -307,21 +309,20 @@ private fun ExecutionPanel(control: ExecutionControl, snapshot: CompanionState, 
 }
 
 @Composable
-private fun StepDetails(step: ExecutionStep, snapshot: CompanionState) {
-    val activity = remember(step, snapshot) { step.activity(snapshot) }
-    val kind = when (step.kind) {
+internal fun ExecutionHeading(kindName: String, executorName: String, stateName: String) {
+    val kind = when (kindName) {
         "turn" -> R.string.mobile_step_turn
         "helper" -> R.string.mobile_step_helper
         "agy" -> R.string.mobile_step_agy
         else -> R.string.mobile_step_unknown
     }
-    val executor = when (step.executor) {
+    val executor = when (executorName) {
         "main" -> R.string.mobile_step_main
         "second" -> R.string.mobile_step_second
         "laptop" -> R.string.mobile_step_laptop
         else -> R.string.mobile_step_unknown
     }
-    val state = when (step.state) {
+    val state = when (stateName) {
         "queued" -> R.string.mobile_step_queued
         "paused" -> R.string.mobile_step_paused
         "blocked" -> R.string.mobile_step_reconcile
@@ -329,13 +330,24 @@ private fun StepDetails(step: ExecutionStep, snapshot: CompanionState) {
         "approval" -> R.string.mobile_step_approval
         "running" -> R.string.mobile_step_running
         "uncertain" -> R.string.mobile_step_uncertain
+        "parked" -> R.string.history_parked
+        "completed" -> R.string.history_completed
+        "cancelled" -> R.string.history_cancelled
+        "expired" -> R.string.history_expired
+        "failed" -> R.string.history_failed
         else -> R.string.mobile_step_unknown
     }
+    Text("${stringResource(kind)} · ${stringResource(executor)}", style = MaterialTheme.typography.titleSmall)
+    Text(stringResource(state))
+}
+
+@Composable
+private fun StepDetails(step: ExecutionStep, snapshot: CompanionState) {
+    val activity = remember(step, snapshot) { step.activity(snapshot) }
     val formatter = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.LONG)
         .withZone(ZoneId.systemDefault())
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("${stringResource(kind)} · ${stringResource(executor)}", style = MaterialTheme.typography.titleSmall)
-        Text(stringResource(state))
+        ExecutionHeading(step.kind, step.executor, step.state)
         step.started?.let { Text(stringResource(R.string.mobile_step_started, formatter.format(Instant.ofEpochMilli(it)))) }
         step.deadline?.let { Text(stringResource(R.string.mobile_step_deadline, formatter.format(Instant.ofEpochMilli(it)))) }
         step.threadId?.let { id ->
@@ -345,19 +357,27 @@ private fun StepDetails(step: ExecutionStep, snapshot: CompanionState) {
         step.runId?.let { id ->
             Text(stringResource(R.string.mobile_step_run, activity.routineName?.let { "$it · $id" } ?: id))
         }
-        if (step.desktopActions.isNotEmpty()) {
-            Text(stringResource(R.string.mobile_execution_recent_actions), style = MaterialTheme.typography.titleSmall)
-            step.desktopActions.forEach { action ->
-                val outcome = when (action.result) {
-                    "completed" -> R.string.mobile_execution_action_completed
-                    "failed" -> R.string.mobile_execution_action_failed
-                    else -> R.string.mobile_execution_action_unverified
-                }
-                Text(stringResource(R.string.mobile_execution_action_row, action.tool,
-                    formatter.format(Instant.ofEpochMilli(action.authorizedAt)), stringResource(outcome)))
-            }
-            Text(stringResource(R.string.mobile_execution_action_warning), style = MaterialTheme.typography.bodySmall)
-        }
+        DesktopActions(step.desktopActions, formatter)
         Text(step.id, style = MaterialTheme.typography.bodySmall)
     }
+}
+
+@Composable
+internal fun DesktopActions(
+    actions: List<DesktopAction>,
+    formatter: DateTimeFormatter = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.LONG)
+        .withZone(ZoneId.systemDefault()),
+) {
+    if (actions.isEmpty()) return
+    Text(stringResource(R.string.mobile_execution_recent_actions), style = MaterialTheme.typography.titleSmall)
+    actions.forEach { action ->
+        val outcome = when (action.result) {
+            "completed" -> R.string.mobile_execution_action_completed
+            "failed" -> R.string.mobile_execution_action_failed
+            else -> R.string.mobile_execution_action_unverified
+        }
+        Text(stringResource(R.string.mobile_execution_action_row, action.tool,
+            formatter.format(Instant.ofEpochMilli(action.authorizedAt)), stringResource(outcome)))
+    }
+    Text(stringResource(R.string.mobile_execution_action_warning), style = MaterialTheme.typography.bodySmall)
 }

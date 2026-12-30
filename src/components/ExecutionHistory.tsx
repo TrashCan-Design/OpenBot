@@ -1,14 +1,32 @@
 import { useState } from "react";
-import type { ExecutionHistory, ExecutionHistoryEntry } from "../../shared/execution-policy";
+import type { DesktopAction, ExecutionHistory, ExecutionHistoryEntry } from "../../shared/execution-policy";
+import { accessRefused } from "@/lib/admin-scope";
 import { activeLocale, t } from "@/lib/i18n";
 import { api } from "@/state/store";
+import { BranchChecks } from "./BranchChecks";
 
 const state = {
   queued: "task.queued", parked: "task.waiting", running: "inspector.run.running", uncertain: "execution.step.uncertain",
   expired: "chat.callRecord.expired", completed: "toolDetail.completed", failed: "toolDetail.failed", cancelled: "approval.status.cancelled",
 } as const;
 
-function Entry({ entry }: { entry: ExecutionHistoryEntry }) {
+export function DesktopActions({ actions }: { actions?: DesktopAction[] }) {
+  if (!actions?.length) return null;
+  const time = (at: number) => new Date(at).toLocaleString(activeLocale(), { dateStyle: "medium", timeStyle: "short" });
+  return (
+    <ol className="mt-1 space-y-1 text-ink-secondary">
+      {actions.map(({ operation, tool, authorizedAt, result }) => (
+        <li key={operation} className="break-words">
+          <code>VPS · {tool}</code> · {time(authorizedAt)} · <span className={result === "unverified" ? "font-medium text-ink" : undefined}>
+            {t(`toolDetail.${result}`)}
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Entry({ entry, onRefused }: { entry: ExecutionHistoryEntry; onRefused: () => void }) {
   const { id, executor, kind, handoff, ready, started, ended } = entry;
   const machine = { main: "Main", second: "Second", laptop: t("execution.step.laptop"), unknown: "" };
   const time = (at: number) => new Date(at).toLocaleString(activeLocale());
@@ -29,11 +47,13 @@ function Entry({ entry }: { entry: ExecutionHistoryEntry }) {
         {" · #"}{handoff.attempt}
         {handoff.activeMs !== undefined && <> · {handoff.activeMs.toLocaleString(activeLocale())} ms</>}
       </div>}
+      <DesktopActions actions={entry.desktopActions} />
+      {entry.branchChecks && <BranchChecks id={id} initial={entry.branchChecks} onRefused={onRefused} />}
     </li>
   );
 }
 
-export function ExecutionHistoryPanel() {
+export function ExecutionHistoryPanel({ onRefused }: { onRefused: () => void }) {
   const [history, setHistory] = useState<ExecutionHistory>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
@@ -44,7 +64,8 @@ export function ExecutionHistoryPanel() {
     try {
       const page = await api<ExecutionHistory>("/api/execution/history" + (before ? "?before=" + before : ""));
       setHistory({ ...page, entries: [...(before && history ? history.entries : []), ...page.entries] });
-    } catch {
+    } catch (cause) {
+      if (accessRefused(cause)) onRefused();
       setHistory(undefined);
       setError(true);
     } finally {
@@ -60,7 +81,7 @@ export function ExecutionHistoryPanel() {
       {history && <div className="max-h-72 overflow-y-auto">
         {!history.entries.length && <p>{t("history.empty")}</p>}
         <ol className="divide-y divide-hairline/50">
-          {history.entries.map(entry => <Entry key={entry.id} entry={entry} />)}
+          {history.entries.map(entry => <Entry key={entry.id} entry={entry} onRefused={onRefused} />)}
         </ol>
         {history.before && <button type="button" className="cursor-pointer py-2 text-ink" disabled={pending}
           onClick={() => void load(history.before)}>{t("chat.more")}</button>}

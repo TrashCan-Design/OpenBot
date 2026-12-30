@@ -39,11 +39,28 @@ it.skipIf(process.platform !== "linux")("a paired owner controls the server queu
     const history = (await request("GET", "/api/execution/history")).body;
     expect(history.entries).toContainEqual(expect.objectContaining({ id: steps[0].id, state: "queued" }));
     expect(JSON.stringify(history)).not.toContain(threadId);
+    const check = { action: "checkGitHubBranch", id: steps[0].id, confirmed: true,
+      repository: "tester/example", branch: "main", expected: "a".repeat(40) };
+    expect((await fetch(base + "/api/execution/history", { method: "POST", body: JSON.stringify(check) })).status).toBe(403);
+    expect((await request("POST", "/api/execution/history", { ...check, confirmed: false })).status).toBe(400);
+    expect((await request("POST", "/api/execution/history", check)).status).toBe(409);
     const transcript = async () => (await request("GET", "/api/threads/" + threadId + "/messages?limit=20")).body.messages;
     expect(JSON.stringify(await transcript())).not.toContain("hello from fake claude");
     expect((await update(2, false)).status).toBe(200);
     await expect.poll(async () => JSON.stringify(await transcript()), poll).toContain("hello from fake claude");
     await expect.poll(status, poll).toMatchObject({ revision: 3, queued: 0, active: false, uncertain: [] });
+    expect((await request("GET", "/api/execution/history")).body.entries).toContainEqual(
+      expect.objectContaining({ id: check.id, state: "completed", branchChecks: [] }));
+    const offline = await request("POST", "/api/execution/history", check);
+    expect(offline.status).toBe(200);
+    expect(offline.body.branchChecks).toEqual([{
+      repository: check.repository, branch: check.branch, expected: check.expected,
+      observed: null, checkedAt: expect.any(Number),
+    }]);
+    const refreshed = await request("GET", "/api/execution/history");
+    expect(refreshed.body.entries).toContainEqual(
+      expect.objectContaining({ id: check.id, state: "completed", branchChecks: offline.body.branchChecks }));
+    expect(JSON.stringify(refreshed.body)).not.toContain(threadId);
   } finally {
     await fixture.close();
   }

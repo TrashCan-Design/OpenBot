@@ -34,7 +34,7 @@ private fun deviceTime(at: Long) = DateFormat.getDateTimeInstance(DateFormat.MED
 private fun OwnerDevice.displayLabel() = "$label · ${id.take(8)}"
 
 @Composable
-internal fun OwnerDeviceSettings(control: ExecutionControl) {
+internal fun OwnerDeviceSettings(control: ExecutionControl, onRefused: () -> Unit) {
     val scope = rememberCoroutineScope()
     var unavailable by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
@@ -56,7 +56,8 @@ internal fun OwnerDeviceSettings(control: ExecutionControl) {
                 operation()
             } catch (failure: APIError) {
                 when ((failure as? APIError.Status)?.code) {
-                    401, 403, 404 -> unavailable = true
+                    401, 403 -> onRefused()
+                    404 -> unavailable = true
                     409 -> error = R.string.mobile_linked_changed
                     else -> error = R.string.mobile_execution_error
                 }

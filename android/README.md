@@ -32,6 +32,19 @@ destination and expiry. Approval deadlines apply to the pending decision.
 Review the executor and start time again before releasing an interrupted
 step in Settings. Older servers may supply only IDs for interrupted work.
 
+Open **Execution history** for recent and earlier turns, dependencies,
+attempts and active time. **Older** and **Newer** move between pages.
+Laptop turns can show the five most recent shared desktop actions and
+their reported outcomes. Check the destination if an outcome is missing.
+For a finished or interrupted conversation turn on a compatible host,
+choose **Check a public GitHub branch** and enter the public repository,
+branch and full expected commit ID. **Check on GitHub** sends the repository
+and branch names to GitHub through the server. The five latest checks stay
+with the turn. A match records the observed branch tip at that time.
+It cannot establish who pushed, authorize a retry or release a held task.
+If the connection drops during a check, reopen history to see whether
+the server saved the result. The app will not repeat the request on its own.
+
 In a routine, open **Advanced**. An empty field uses the server default.
 You can override active time, queue wait, approval wait, additional grace
 and AGY result retention. The laptop disconnect delay is workspace-wide.
@@ -186,10 +199,18 @@ disconnect once the server accepts the schedule.
 
 Use **Refresh** to check changes. If a send needs review, verify the current
 members and time before reconfirming. Its original responders must remain
-available. To change the message itself, empty the composer and choose
-**Cancel and edit**. Once the host confirms cancellation, the text returns to
-the composer. Edit it and confirm a new schedule. The two operations are
-separate. A canceled message has no active schedule until you confirm a new one.
+available.
+
+On a host that supports **Edit schedule**, you can change the text, mentions
+and time in place. Review the current members, responders and time, then
+choose **Confirm changes**. Your chat draft stays untouched. A pending message
+can still go out at its original time until the host accepts the changes.
+If the schedule changed elsewhere, refresh and check the latest version.
+You can copy the unsaved text before leaving the editor.
+
+To move the text to an empty composer, choose **Cancel and edit** and
+confirm cancellation. This also works on older hosts. A canceled message has
+no active schedule until you confirm a new one.
 
 If confirmation is interrupted, refresh the list and check the conversation
 before retrying. Android remembers a pending confirmation only while that
@@ -206,13 +227,13 @@ native features available for testing from the remaining integration checks.
 
 | Surface | Current coverage | Remaining work |
 | --- | --- | --- |
-| Owner settings | Capability check, server identity, laptop status, revision conflict, pause, AGY switch, all limits, refresh and confirmed release. See `ExecutionClientTest` and `ExecutionSettingsWiringTest`. | Verify real server pairing, reconnect, and owner revocation during a request. |
+| Owner settings | Capability check, server identity, laptop status, revision conflict, pause, AGY switch, all limits, refresh, confirmed release, paged execution history, shared desktop actions and public GitHub branch checks. See `ExecutionClientTest`, `ExecutionSettingsWiringTest`, `ExecutionHistoryTest` and `ExecutionHistoryWiringTest`. | Verify real server pairing, reconnect, and owner revocation during a request. |
 | Owner devices | Code approval, device expiry, removal and selective schedule transfer. See `OwnerDevicesTest` and `ExecutionSettingsWiringTest`. | Exercise replacement pairing, lost responses and revocation with real devices. |
 | AGY in direct chat | Inspect a saved message, confirm a summary or question, include attachments, view status, stop or check an uncertain result. See `AgyTest` and `AgyWiringTest`. | Verify a real paired phone receiving replies and attachments from Second. |
 | Tasks and routines | Creation, edits, run receipts, stop and approvals, sparse limits, explicit reset, draft restoration, executor, queue holds, deadlines, interrupted step details and owner-only conversation and routine links. See `RoutineClientTest`, `RoutineRunCardTest`, `ExecutionSettingsWiringTest` and `ApprovalCardTest`. | Verify step associations, messages and attachments with the real service. |
 | Room collaboration | Group chats, confirmed close and reopen, completed history, member queue status, room plan revisions, manual approval and insertion into an unsent draft. See `ConversationDialogsTest`, `SessionTaskCrudTest` and `TaskRulesTest`. | Verify history and reopen on two paired phones. |
 | Private content | Linked notes, revision checks, confirmed device note import, explicit one-shot sharing, temporary side questions with optional quotes, draft insertion and new chat saves. See `ConversationAccessTest` and `ConversationDialogsTest`. | Verify real account switching, background expiry and offline revocation on a phone. |
-| Scheduled room messages | Create, review members and responders, reconfirm, cancel, return canceled text to the composer, and view or transfer linked sends. See `RoomSchedulesTest`, `RoomScheduleWiringTest` and `OwnerDevicesTest`. | Verify time pickers, sleep, reconnection and delivery on a phone paired to the host. |
+| Scheduled room messages | Create, edit by revision, review members and responders, reconfirm, cancel, return canceled text to the composer, and view or transfer linked sends. See `RoomSchedulesTest`, `RoomScheduleWiringTest` and `OwnerDevicesTest`. | Verify time pickers, sleep, reconnection and delivery on a phone paired to the host. |
 | Navigation | Thread switching, history, pins, Inbox, drafts, commands, single-reply Markdown export, delegation status, completed work, queued send cancellation and reordering. See `ConversationActivityTest`, `ThreadNavigationTest`, `AttentionInboxTest`, `ChatDraftHolderTest`, `ReplyExportTest` and `SlashCommandTest`. | Check concurrent queue changes and member handoffs on paired devices. |
 | Files and data | Uploads, downloads, attachment display, tables, model choice, owner usage report, saved Data chart images, organization Library package review, Skills Library catalog and per-bot assignments, shared-folder search, and hash-checked exact edits on an atomic-capable writable desktop. A saved edit receipt can be checked after a lost response. See `FileDownloadClientTest`, `TableReadingOrderTest`, `BotModelClientTest`, `UsageClientTest`, `OwnerReadViewsTest`, `SharedFileSearchTest` and `SharedFileEditTest`. | Verify the edit outcome on a disposable Windows desktop. Skill import, enablement and deletion require separate approval and remain desktop actions. |
 | Computer access | Viewer, control leases and browser input. See `ViewerHandleTest` and `BrowserControlWiringTest`. | Verify takeover and target changes during a laptop handoff. Windows worker installation and host provisioning stay on Windows. |

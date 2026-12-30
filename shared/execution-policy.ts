@@ -42,7 +42,31 @@ export interface ExecutionStep {
   desktopActions?: DesktopAction[];
 }
 
+export interface BranchTarget {
+  repository: string;
+  branch: string;
+  expected: string;
+}
+
+export function validBranchTarget({ repository, branch, expected }: BranchTarget) {
+  return /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/.test(repository) &&
+    !repository.endsWith("/.") && !repository.endsWith("/..") &&
+    /^[A-Za-z0-9_][A-Za-z0-9_./-]{0,239}$/.test(branch) && !branch.includes("..") &&
+    branch.split("/").every(part => !!part && !part.startsWith(".") && !part.endsWith(".") && !part.endsWith(".lock")) &&
+    /^[a-f0-9]{40}$/.test(expected);
+}
+
+/** A point-in-time public GitHub observation. A match cannot identify the pusher or establish process cleanup. */
+export interface BranchCheck extends BranchTarget {
+  observed: string | null;
+  checkedAt: number;
+}
+
 export interface ExecutionHistoryEntry {
+  /** Up to five recent VPS actions, newest first. Releasing a hold cannot confirm a missing result. */
+  desktopActions?: DesktopAction[];
+  /** Present only on turns eligible for an owner-requested check. Newest first. */
+  branchChecks?: BranchCheck[];
   id: string;
   kind: ExecutionStep["kind"];
   executor: ExecutionStep["executor"];

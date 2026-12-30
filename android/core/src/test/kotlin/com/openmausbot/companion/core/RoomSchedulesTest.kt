@@ -66,12 +66,13 @@ class RoomSchedulesTest {
         }
     }
 
-    private suspend fun open(vararg rows: String): RoomSchedules {
+    private suspend fun open(vararg rows: String, canEdit: Boolean = false): RoomSchedules {
         enqueue("""{"review":true}""")
         val status = assertNotNull(RoomSchedules.open(client, audience) { current })
         assertTrue(status.needsReview)
         assertEquals(setOf("action"), take("status").keys)
-        enqueue("""{"schedules":[${rows.joinToString(",")}]}""")
+        val capability = if (canEdit) ""","canEdit":true""" else ""
+        enqueue("""{"schedules":[${rows.joinToString(",")}]$capability}""")
         return status.list().also { assertEquals(setOf("action"), take("list").keys) }
     }
 
@@ -122,6 +123,67 @@ class RoomSchedulesTest {
         assertTrue(assertNotNull(result.cancel(row).rows).isEmpty())
         assertEquals(CompanionJson.parseToJsonElement("""{"action":"cancel","id":"$id","revision":"$revision"}"""), take("cancel"))
         assertEquals(10, server.requestCount)
+    }
+
+    @Test
+    fun editingPendingOrReviewReplacesTheSameRevisionWithFreshTextTimeAndAudience() = runBlocking {
+        for (original in listOf(saved, saved.replace("pending", "review").replace("""["a","b"]""", """["b"]"""))) {
+            val control = open(original, canEdit = true)
+            val row = assertNotNull(control.rows).single()
+            assertTrue(control.canEdit(row))
+            val changed = saved.replace(text, "@Ann revised").replace(at.toString(), (at + 1).toString())
+                .replace("""["b"]""", """["a"]""").replace(revision, UUID.randomUUID().toString())
+            enqueue("""{"schedules":[$changed],"canEdit":true}""")
+            val result = control.edit(row, " @Ann revised ", at + 1, true)
+            assertEquals(
+                CompanionJson.parseToJsonElement("""{"action":"edit","id":"$id","revision":"$revision","at":${at + 1},"text":"@Ann revised","memberIds":["a","b"],"responderIds":["a"],"confirmed":true}"""),
+                take("edit"),
+            )
+            assertTrue(result.canEdit(assertNotNull(result.rows).single()))
+            assertFalse(result.canEdit(row))
+            assertFailsWith<IllegalArgumentException> { result.edit(row, text, at, true) }
+        }
+        assertEquals(12, server.requestCount)
+    }
+
+    @Test
+    fun editsNeedTheCapabilityWritableRowFreshSessionAndCheckedReceiptWithoutRetries() = runBlocking {
+        for (control in listOf(
+            open(saved),
+            open(saved.replace("pending", "uncertain"), canEdit = true),
+            open(saved.dropLast(1) + ""","readOnly":true}""", canEdit = true),
+        )) {
+            val row = assertNotNull(control.rows).single()
+            assertFalse(control.canEdit(row))
+            assertFailsWith<IllegalArgumentException> { control.edit(row, text, at, true) }
+        }
+        val control = open(saved, canEdit = true)
+        val row = assertNotNull(control.rows).single()
+        assertFailsWith<IllegalArgumentException> { control.edit(row, text, at, false) }
+        assertFailsWith<IllegalArgumentException> { control.edit(row, text, 1, true) }
+        assertFailsWith<IllegalArgumentException> { control.edit(row, "no responder", at, true) }
+        enqueue("{}", 409)
+        assertEquals(409, assertFailsWith<APIError.Status> { control.edit(row, text, at, true) }.code)
+        take("edit")
+        for (receipt in listOf(saved, saved.replace(revision, UUID.randomUUID().toString()).replace(text, "$text wrong"))) {
+            enqueue("""{"schedules":[$receipt]}""")
+            assertFailsWith<APIError.Transport> { control.edit(row, text, at, true) }
+            take("edit")
+        }
+        current = false
+        assertFailsWith<APIError.Status> { control.edit(row, text, at, true) }
+        assertEquals(22, server.requestCount)
+    }
+
+    @Test
+    fun timeoutNeverReplaysTheEdit() = runBlocking {
+        val control = open(saved, canEdit = true)
+        val row = assertNotNull(control.rows).single()
+        enqueue("{}", 408)
+        server.enqueue(MockResponse().setResponseCode(409))
+        assertEquals(408, assertFailsWith<APIError.Status> { control.edit(row, text, at, true) }.code)
+        take("edit")
+        assertEquals(6, server.requestCount)
     }
 
     @Test

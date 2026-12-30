@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import { liveCardKind } from "../../shared/live-approval.ts";
 import type { OwnerDevicePreview, SelectedSend } from "../../shared/owner-devices.ts";
-import type { RoomSchedule } from "../../shared/room-schedule.ts";
+import type { RoomSchedule, RoomScheduleList } from "../../shared/room-schedule.ts";
 import { writeFileAtomic } from "../atomic.ts";
 import type { VisibleSet } from "../bot-visibility.ts";
 import { channelDeliveryPending } from "../channel-queue.ts";
@@ -59,6 +59,7 @@ const request = z.discriminatedUnion("action", [
   z.object({ action: z.literal("list") }).strict(),
   z.object({ action: z.literal("schedule"), ...confirmed }).strict(),
   z.object({ action: z.literal("confirm"), ...confirmed, revision: uuid }).strict(),
+  z.object({ action: z.literal("edit"), ...confirmed, revision: uuid }).strict(),
   z.object({ action: z.literal("cancel"), id: uuid, revision: uuid }).strict(),
 ]);
 const record = z.object({
@@ -252,8 +253,10 @@ export function createRoomSchedules(deps: RoomScheduleDeps) {
       const origin = owner(row.session);
       return !!origin && canSeeDestination(origin, group, threadId);
     };
-    const list = () => json(res, 200, { schedules: rows.filter(readable).map(row =>
-      here(row) ? publicSchedule(row) : { ...publicSchedule(row), readOnly: true }) });
+    const list = () => json(res, 200, {
+      canEdit: true,
+      schedules: rows.filter(readable).map(row => here(row) ? publicSchedule(row) : { ...publicSchedule(row), readOnly: true }),
+    } satisfies RoomScheduleList);
     if (input.action === "status") return json(res, 200, { review: rows.some(row => readable(row) && row.status !== "pending") });
     if (input.action === "list") return list();
     const previous = rows.find(row => row.id === input.id);
@@ -263,10 +266,15 @@ export function createRoomSchedules(deps: RoomScheduleDeps) {
     } else {
       if (!previous || !here(previous) || !readable(previous) || previous.revision !== input.revision) return conflict();
       if (input.action === "cancel") return update(previous) ? list() : failed();
-      if (previous.status !== "review" || previous.text !== input.text || !sameIds(previous.responderIds, input.responderIds)) return conflict();
+      if (previous.status === "uncertain") return conflict();
+      if (input.action === "confirm" && (previous.status !== "review" ||
+          previous.text !== input.text || !sameIds(previous.responderIds, input.responderIds))) return conflict();
     }
     const audience = target(group, threadId, input);
     if (!audience || input.at <= Date.now() || store.messagesFor(threadId).some(m => m.sendId === "scheduled-" + input.id)) return conflict();
+    if (previous?.status === "pending" && previous.audience !== audience) {
+      return update(previous, review(previous)) ? conflict() : failed();
+    }
     const { id, text, memberIds, responderIds, at } = input;
     const entry: Entry = { id, text, memberIds, responderIds, at, session, audience, groupId, threadId, status: "pending", revision: randomUUID(),
       ...(previous?.transferred && { transferred: previous.transferred }) };

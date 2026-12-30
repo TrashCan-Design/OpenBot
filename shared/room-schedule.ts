@@ -9,3 +9,9 @@ export interface RoomSchedule {
   status: "pending" | "review" | "uncertain";
   readOnly?: true;
 }
+
+/** Only servers advertising canEdit accept confirmed edits of writable pending or review rows. */
+export interface RoomScheduleList {
+  schedules: RoomSchedule[];
+  canEdit?: true;
+}

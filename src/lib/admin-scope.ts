@@ -1,5 +1,9 @@
 const refused = new Set<string>();
 
+export function accessRefused(cause: unknown): boolean {
+  return !!cause && typeof cause === "object" && "status" in cause && (cause.status === 401 || cause.status === 403);
+}
+
 export function lacksAdminScope(cause: unknown): boolean {
   const error = Object(cause) as { status?: unknown; message?: unknown };
   return error.status === 403 && typeof error.message === "string" && error.message.includes("lacks the admin scope");

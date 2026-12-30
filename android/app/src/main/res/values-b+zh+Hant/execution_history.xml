@@ -1,0 +1,30 @@
+<resources>
+    <string name="history_show">執行歷程</string>
+    <string name="history_hide">隱藏執行歷程</string>
+    <string name="history_empty">尚無執行歷程。</string>
+    <string name="history_newer">較新紀錄</string>
+    <string name="history_older">較舊紀錄</string>
+    <string name="history_parked">等待中</string>
+    <string name="history_completed">已完成</string>
+    <string name="history_cancelled">已取消</string>
+    <string name="history_expired">已過期</string>
+    <string name="history_failed">失敗</string>
+    <string name="history_ready">排隊時間 · %1$s</string>
+    <string name="history_ended">結束時間 · %1$s</string>
+    <string name="history_attempt">第 %1$d 次嘗試</string>
+    <string name="history_active">執行時間 · %1$d 毫秒</string>
+    <string name="history_check_title">檢查 GitHub 公開分支</string>
+    <string name="history_check">在 GitHub 上檢查</string>
+    <string name="history_notice">檢查時，儲存庫和分支名稱會傳送至 GitHub。OpenBot 在這一輪對話中保留最近五次檢查紀錄。相符僅表示該分支在檢查時指向預期提交，無法確認推送者或任務是否已停止。</string>
+    <string name="history_repo_example">擁有者/儲存庫</string>
+    <string name="history_repo">公開儲存庫</string>
+    <string name="history_branch">分支</string>
+    <string name="history_commit">預期提交（40 個字元）</string>
+    <string name="history_invalid">請輸入擁有者/儲存庫、有效的分支名稱和完整的十六進位提交 ID。</string>
+    <string name="history_check_error">無法確認檢查結果。請重新開啟歷程查看最新結果。</string>
+    <string name="history_match">分支與預期提交相符</string>
+    <string name="history_different">分支指向另一個提交</string>
+    <string name="history_unverified">無法驗證分支</string>
+    <string name="history_expected">預期提交 · %1$s</string>
+    <string name="history_observed">實際提交 · %1$s</string>
+</resources>

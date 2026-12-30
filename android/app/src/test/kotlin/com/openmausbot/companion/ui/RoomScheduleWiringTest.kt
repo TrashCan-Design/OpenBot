@@ -21,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import com.openmausbot.companion.core.Bot
 import com.openmausbot.companion.core.BotTask
 import com.openmausbot.companion.core.ChatTarget
@@ -80,7 +81,13 @@ class RoomScheduleWiringTest {
         server.shutdown()
     }
 
-    private fun show(initial: String = "", review: Boolean = false, message: String? = null) {
+    private fun show(
+        initial: String = "",
+        review: Boolean = false,
+        message: String? = null,
+        canEdit: Boolean = false,
+        conflict: Boolean = false,
+    ) {
         val room = Room(
             "room", "thread", "Team", listOf("a", "b"), GroupResponder("auto"), "", false, 0.0,
             tasks = listOf(BotTask("thread", "Project", 1.0)),
@@ -98,7 +105,10 @@ class RoomScheduleWiringTest {
                     val body = CompanionJson.parseToJsonElement(request.body.readUtf8()).jsonObject
                     when (body.getValue("action").jsonPrimitive.content) {
                         "status" -> json("""{"review":$review}""")
-                        "list" -> json("""{"schedules":[$initial]}""")
+                        "list" -> {
+                            val saved = if (conflict && mutations.isNotEmpty()) initial.replace(revision, UUID.randomUUID().toString()) else initial
+                            json("""{"schedules":[$saved],"canEdit":$canEdit}""")
+                        }
                         "cancel" -> {
                             mutations.add(body)
                             json("""{"schedules":[]}""")
@@ -106,7 +116,8 @@ class RoomScheduleWiringTest {
                         else -> {
                             mutations.add(body)
                             val row = JsonObject(body + mapOf("status" to JsonPrimitive("pending"), "revision" to JsonPrimitive(UUID.randomUUID().toString())))
-                            json("""{"schedules":[$row]}""")
+                            if (conflict) MockResponse().setResponseCode(409)
+                            else json("""{"schedules":[$row],"canEdit":$canEdit}""")
                         }
                     }
                 }
@@ -214,11 +225,49 @@ class RoomScheduleWiringTest {
     }
 
     @Test
+    fun inPlaceEditShowsTheNewResponderBeforeSavingAndLeavesTheComposerAlone() {
+        show(pending, message = "@Ada other draft", canEdit = true)
+        await("Edit schedule")
+        tap("Edit schedule")
+        await("The original schedule stays active until the server accepts your changes.")
+        compose.onNodeWithTag("room-schedule-edit").performTextReplacement("@Bea revised")
+        await("Responders · Bea")
+        assertTrue(mutations.isEmpty())
+        tap("Confirm changes")
+        await("Edit schedule")
+        val sent = mutations.single()
+        assertEquals("edit", sent.getValue("action").jsonPrimitive.content)
+        assertEquals(id, sent.getValue("id").jsonPrimitive.content)
+        assertEquals(revision, sent.getValue("revision").jsonPrimitive.content)
+        assertEquals("@Bea revised", sent.getValue("text").jsonPrimitive.content)
+        assertEquals("""["b"]""", sent["responderIds"].toString())
+        assertEquals(pendingAt.toString(), sent["at"].toString())
+        assertEquals("@Ada other draft", draft.text)
+    }
+
+    @Test
+    fun staleEditKeepsItsTextWithoutRebasingOrRetrying() {
+        show(pending, canEdit = true, conflict = true)
+        await("Edit schedule")
+        tap("Edit schedule")
+        await("The original schedule stays active until the server accepts your changes.")
+        compose.onNodeWithTag("room-schedule-edit").performTextReplacement("@Bea changed")
+        await("Responders · Bea")
+        tap("Confirm changes")
+        await("Refresh the schedule and check the conversation before trying again.")
+        tap("Refresh")
+        await("The schedule changed or is unavailable. Copy your text if needed, then cancel this edit and check the list.")
+        compose.onNodeWithText("Confirm changes").assertDoesNotExist()
+        await("@Bea changed")
+        assertEquals(1, mutations.size)
+    }
+
+    @Test
     fun linkedUncertainRowsHaveWarningsAndNoMutationButtons() {
-        show(pending.replace("pending", "uncertain").dropLast(1) + ""","readOnly":true}""", review = true)
+        show(pending.replace("pending", "uncertain").dropLast(1) + ""","readOnly":true}""", review = true, canEdit = true)
         await("Managed on another linked device")
         await("Delivery is uncertain. Check the conversation before sending again.")
-        for (label in listOf("Review and reconfirm", "Cancel and edit", "Dismiss", "Cancel scheduled message")) {
+        for (label in listOf("Review and reconfirm", "Edit schedule", "Cancel and edit", "Dismiss", "Cancel scheduled message")) {
             compose.onNodeWithText(label).assertDoesNotExist()
         }
         assertTrue(mutations.isEmpty())
@@ -245,6 +294,7 @@ class RoomScheduleWiringTest {
     fun editingRequiresExplicitCancellationBeforeReturningTextToAnEmptyComposer() {
         show(pending)
         await("Cancel and edit")
+        compose.onNodeWithText("Edit schedule").assertDoesNotExist()
         tap("Cancel and edit")
         assertTrue(mutations.isEmpty())
         compose.onNodeWithText("OK").performClick()

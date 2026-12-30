@@ -47,6 +47,7 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okio.BufferedSink
 
 internal data class ConnectionEndpoint(val baseUrl: HttpUrl, val dns: Dns)
 
@@ -553,7 +554,20 @@ class CompanionClient(
         return decode<SharedFileEditReceipt>(raw).checked(operationId, allowReviewed = raw.code == 200)
     }
 
-    private val singleAttemptClient by lazy { actionClient.newBuilder().retryOnConnectionFailure(false).build() }
+    private val singleAttemptClient by lazy {
+        actionClient.newBuilder().retryOnConnectionFailure(false).addInterceptor { chain ->
+            val request = chain.request()
+            val body = request.body ?: return@addInterceptor chain.proceed(request)
+            // OkHttp 4.12 retries a 503 with Retry-After: 0 even when connection retries are disabled.
+            val once = object : RequestBody() {
+                override fun isOneShot() = true
+                override fun contentType() = body.contentType()
+                override fun contentLength() = body.contentLength()
+                override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+            }
+            chain.proceed(request.newBuilder().method(request.method, once).build())
+        }.build()
+    }
 
     internal suspend fun agy(body: JsonObject): AgyResponse =
         send(makeRequest("POST", "/api/agy", body = body), singleAttemptClient)
@@ -609,6 +623,17 @@ class CompanionClient(
 
     internal suspend fun executionStatus(): ExecutionStatus =
         send<ExecutionStatus>(makeRequest("GET", "/api/execution", query = listOf("links" to "1"))).checked()
+
+    internal suspend fun executionHistory(before: Long? = null): ExecutionHistoryPage {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        val query = before?.let { listOf("before" to it.toString()) }.orEmpty()
+        return send<ExecutionHistoryPage>(makeRequest("GET", "/api/execution/history", query)).checked(before)
+    }
+
+    internal suspend fun checkExecutionBranch(body: JsonObject): ExecutionBranchResponse {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        return send(makeRequest("POST", "/api/execution/history", body = body), singleAttemptClient)
+    }
 
     private fun ownerDeviceRequest(body: JsonObject): Request {
         if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
@@ -1119,8 +1144,8 @@ class CompanionClient(
     internal suspend fun roomScheduleStatus(target: ChatTarget.Room): Boolean =
         send<RoomScheduleStatus>(roomScheduleRequest(target, jsonBody("action" to "status"))).review
 
-    internal suspend fun roomScheduleList(target: ChatTarget.Room, body: JsonObject): List<RoomSchedule> =
-        send<RoomScheduleResponse>(roomScheduleRequest(target, body)).checked()
+    internal suspend fun roomScheduleList(target: ChatTarget.Room, body: JsonObject): RoomScheduleResponse =
+        send<RoomScheduleResponse>(roomScheduleRequest(target, body), singleAttemptClient).checked()
 
     suspend fun createRoomTask(groupId: String, title: String? = null): Room {
         val body = buildJsonObject {

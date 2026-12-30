@@ -78,6 +78,10 @@ data class DesktopAction(
         authorizedAt in 0..8_640_000_000_000_000L && result in setOf("unverified", "completed", "failed")
 }
 
+internal fun List<DesktopAction>.validFor(kind: String, executor: String, started: Long?): Boolean =
+    isEmpty() || (kind == "turn" && executor == "laptop" && started != null &&
+        size <= 5 && all { it.valid } && distinctBy { it.operation }.size == size)
+
 @Serializable
 data class ExecutionStep(
     val id: String,
@@ -108,9 +112,7 @@ data class ExecutionStep(
     internal val valid: Boolean get() = ExecutionStatus.stepId.matches(id) &&
         listOfNotNull(threadId, runId).all { linkId.matches(it) } &&
         listOfNotNull(started, deadline).all { it in 0..8_640_000_000_000_000L } &&
-        desktopActions.size <= 5 && desktopActions.all { it.valid } &&
-        desktopActions.distinctBy { it.operation }.size == desktopActions.size &&
-        (desktopActions.isEmpty() || (kind == "turn" && executor == "laptop" && started != null))
+        desktopActions.validFor(kind, executor, started)
 }
 
 data class ExecutionActivity(val conversation: Pair<String, String>?, val routineName: String?)
@@ -158,6 +160,8 @@ class ExecutionControl internal constructor(
     private val current: () -> Boolean,
 ) {
     suspend fun ownerDevices(): OwnerDevices = OwnerDevices(this, checked { ownerDeviceStatus() })
+
+    suspend fun history(): ExecutionHistory = ExecutionHistory(this, checked { executionHistory() })
 
     suspend fun refresh(): ExecutionControl = request { executionStatus() }
 

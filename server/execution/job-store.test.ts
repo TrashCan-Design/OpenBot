@@ -89,7 +89,10 @@ it("preserves bounded VPS receipts across restarts without changing an action's 
     { operation: "5", tool: "click", authorizedAt: 201, result: "failed" },
     ...["4", "3", "2"].map(operation => ({ operation, tool: "click", authorizedAt: 201, result: "completed" })),
   ]);
+  const receipts = next.recentDesktopActions("turn");
+  expect(next.history().entries[0]).toMatchObject({ state: "uncertain", desktopActions: receipts });
   expect(next.reconcile("turn", 1_600)).toBe(true);
+  expect(next.history().entries[0]).toMatchObject({ state: "failed", desktopActions: receipts });
   next.recover(32 * 86400_000);
   expect(next.recentDesktopActions("turn")).toEqual([]);
   next.close();
@@ -227,9 +230,29 @@ it("pages through retained steps and preserves handoff ancestry after the assign
   expect(page.before).toBeDefined();
   store.queue("new", "helper", 300, 1000);
   expect(store.history(page.before)).toEqual({ entries: [{
-    id: "step", kind: "turn", ready: 100, started: 123, ended: 200, state: "completed", executor: "laptop",
+    id: "step", kind: "turn", ready: 100, started: 123, ended: 200, state: "completed", executor: "laptop", branchChecks: [],
     handoff: { root: "root", parent: "parent", assignment: "child", attempt: 2, activeMs: 62 },
   }] });
   expect(store.links("step")).toEqual({ runId: "private-run", threadId: "private-thread" });
   store.close();
+});
+
+it("retains public branch observations with the original step across restart and expiry", () => {
+  const path = database();
+  const store = new ExecutionStore(path);
+  const check = { repository: "test/example", branch: "main", expected: "a".repeat(40), observed: null, checkedAt: 300 };
+  store.queue("turn", "turn", 100, 1_000);
+  expect(store.claim("turn", 150)).toBe(true);
+  expect(store.recordBranchCheck("turn", check)).toBeUndefined();
+  store.finish("turn", "completed", 200);
+  for (let i = 0; i < 6; i++) store.recordBranchCheck("turn", { ...check, checkedAt: 300 + i });
+  store.close();
+  const reloaded = new ExecutionStore(path);
+  reloaded.recover(1_000);
+  expect(reloaded.history().entries[0]!.branchChecks?.map(item => item.checkedAt)).toEqual([305, 304, 303, 302, 301]);
+  reloaded.recover(32 * 86400_000);
+  const db = new DatabaseSync(path);
+  expect(db.prepare("SELECT * FROM execution_branch_checks").all()).toEqual([]);
+  db.close();
+  reloaded.close();
 });

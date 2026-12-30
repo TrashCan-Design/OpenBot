@@ -1,0 +1,30 @@
+<resources>
+    <string name="history_show">Execution history</string>
+    <string name="history_hide">Hide execution history</string>
+    <string name="history_empty">No execution history yet.</string>
+    <string name="history_newer">Newer</string>
+    <string name="history_older">Older</string>
+    <string name="history_parked">Waiting</string>
+    <string name="history_completed">Completed</string>
+    <string name="history_cancelled">Canceled</string>
+    <string name="history_expired">Expired</string>
+    <string name="history_failed">Failed</string>
+    <string name="history_ready">Queued · %1$s</string>
+    <string name="history_ended">Ended · %1$s</string>
+    <string name="history_attempt">Attempt %1$d</string>
+    <string name="history_active">Active time · %1$d ms</string>
+    <string name="history_check_title">Check a public GitHub branch</string>
+    <string name="history_check">Check on GitHub</string>
+    <string name="history_notice">Checking sends the repository and branch names to GitHub. OpenBot saves the last five checks with this turn. A match shows where the branch pointed at that moment. It cannot confirm who pushed or whether a task stopped.</string>
+    <string name="history_repo_example">owner/repository</string>
+    <string name="history_repo">Public repository</string>
+    <string name="history_branch">Branch</string>
+    <string name="history_commit">Expected commit (40 characters)</string>
+    <string name="history_invalid">Enter owner/repository, a valid branch name and a full hexadecimal commit ID.</string>
+    <string name="history_check_error">Could not confirm the check. Reopen history to see the latest results.</string>
+    <string name="history_match">Branch matched</string>
+    <string name="history_different">Branch pointed to another commit</string>
+    <string name="history_unverified">Could not verify the branch</string>
+    <string name="history_expected">Expected · %1$s</string>
+    <string name="history_observed">Observed · %1$s</string>
+</resources>

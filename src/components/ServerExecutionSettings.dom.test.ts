@@ -257,3 +257,88 @@ it("loads owner history on demand and appends older dependencies", async () => {
   await click(button("History"));
   expect(container.textContent).not.toContain("older");
 });
+
+it("checks only a complete owner-selected public branch and keeps the existing recovery hold", async () => {
+  await show();
+  const turn = { id, kind: "turn", ready: 100, started: 123, executor: "laptop", state: "uncertain" };
+  fixture.api.mockResolvedValueOnce({ entries: [{ ...turn, branchChecks: [] }] });
+  await click(button("History"));
+  await click(button("Check a public GitHub branch"));
+  const check = () => button("Check on GitHub");
+  const target = { repository: "example/project", branch: "release/1", expected: "a".repeat(40) };
+  expect(check().disabled).toBe(true);
+  await fill(field("Public repository"), target.repository);
+  await fill(field("Branch"), "../invalid");
+  await fill(field("Expected commit"), target.expected.toUpperCase());
+  expect(check().disabled).toBe(true);
+  await fill(field("Branch"), target.branch);
+  expect(check().disabled).toBe(false);
+  expect(fixture.api).toHaveBeenCalledTimes(2);
+  const matched = { ...target, checkedAt: 200, observed: target.expected };
+  fixture.api.mockResolvedValueOnce({ branchChecks: [matched] });
+  await click(check());
+  expect(fixture.api.mock.lastCall![0]).toBe("/api/execution/history");
+  expect(fixture.api.mock.lastCall![1].method).toBe("POST");
+  expect(JSON.parse(fixture.api.mock.lastCall![1].body)).toEqual({ action: "checkGitHubBranch", confirmed: true, id, ...target });
+  expect(container.textContent).toContain("Branch matched");
+  expect(button("Release this slot").disabled).toBe(true);
+  fixture.api.mockResolvedValueOnce({ branchChecks: [
+    { ...matched, observed: null }, { ...matched, observed: "b".repeat(40) }, matched,
+  ] });
+  await click(check());
+  expect(container.textContent).toContain("Could not verify the branch");
+  expect(container.textContent).toContain("Branch pointed to another commit");
+  expect(container.textContent).toContain("b".repeat(40));
+  fixture.api.mockResolvedValueOnce({ branchChecks: [{ ...matched, branch: "wrong" }] });
+  await click(check());
+  expect(container.textContent).toContain("Could not save the check");
+  expect(container.textContent).not.toContain("wrong");
+  fixture.api.mockRejectedValueOnce(new Error("private diagnostic"));
+  await click(check());
+  expect(container.textContent).toContain("Could not save the check");
+  expect(container.textContent).not.toContain("private diagnostic");
+  await click(button("Check a public GitHub branch"));
+  expect(container.textContent).toContain("Could not save the check");
+  expect(container.textContent).not.toContain("Could not verify the branch");
+  expect(button("Release this slot").disabled).toBe(true);
+  await click(button("History"));
+  fixture.api.mockResolvedValueOnce({ entries: [turn] });
+  await click(button("History"));
+  expect(check()).toBeUndefined();
+});
+
+it("shows recent laptop VPS receipts in history after the step ends", async () => {
+  await show();
+  fixture.api.mockResolvedValueOnce({ entries: [{
+    id, kind: "turn", ready: 100, started: 123, ended: 300, executor: "laptop", state: "failed",
+    desktopActions: [
+      { operation: "two", tool: "click", authorizedAt: 200, result: "unverified" },
+      { operation: "one", tool: "type_text", authorizedAt: 150, result: "completed" },
+    ],
+  }] });
+  await click(button("History"));
+  const receipts = [...container.querySelectorAll("li li")].map(row => row.textContent);
+  expect(receipts).toHaveLength(2);
+  expect(receipts[0]).toMatch(/VPS · click.*No result/);
+  expect(receipts[1]).toMatch(/VPS · type_text.*Completed/);
+  expect(button("Release this slot").disabled).toBe(true);
+});
+
+it.each([401, 403])("clears all owner settings on branch check refusal (%i) despite a late refresh", async statusCode => {
+  await show();
+  const matched = { repository: "example/project", branch: "main", expected: "a".repeat(40), observed: "a".repeat(40), checkedAt: 200 };
+  fixture.api.mockResolvedValueOnce({ entries: [{
+    id, kind: "turn", ready: 100, started: 123, executor: "laptop", state: "uncertain", branchChecks: [matched],
+  }] });
+  await click(button("History"));
+  expect(container.textContent).toContain("Branch matched");
+  await click(button("Check a public GitHub branch"));
+  let finish = () => {};
+  fixture.api.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(status); }));
+  await click(button("Refresh"));
+  fixture.api.mockRejectedValueOnce({ status: statusCode });
+  await click(button("Check on GitHub"));
+  expect(container.textContent).toBe("");
+  await act(async () => finish());
+  expect(container.textContent).toBe("");
+});

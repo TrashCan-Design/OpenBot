@@ -1,6 +1,6 @@
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { chmodSync, closeSync, openSync } from "node:fs";
-import { DEFAULT_EXECUTION_POLICY, type DesktopAction, type ExecutionHistory, type ExecutionHistoryEntry, type ExecutionPolicy } from "../../shared/execution-policy.ts";
+import { DEFAULT_EXECUTION_POLICY, type BranchCheck, type DesktopAction, type ExecutionHistory, type ExecutionHistoryEntry, type ExecutionPolicy } from "../../shared/execution-policy.ts";
 import { parseExecutionPolicy } from "./policy.ts";
 import type { HandoffClaim } from "./handoff.ts";
 
@@ -8,8 +8,11 @@ export type ExecutionState = "laptop" | "parked" | "queued" | "running" | "compl
 export type ExecutionKind = "turn" | "helper" | "agy";
 type Executor = "main" | "second" | "laptop" | "unknown";
 
+const branchEligible = `s.kind='turn' AND s.started IS NOT NULL AND s.state IN ('completed','failed','cancelled','expired','uncertain')`;
+
 export class ExecutionStore {
   private readonly db: DatabaseSync;
+  private readonly desktopHistory: StatementSync;
   constructor(path: string) {
     if (path !== ":memory:") {
       closeSync(openSync(path, "a", 0o600));
@@ -41,6 +44,11 @@ export class ExecutionStore {
         result TEXT CHECK(result IN ('completed','failed'))
       );
       CREATE INDEX IF NOT EXISTS execution_desktop_step_idx ON execution_desktop_actions(step);
+      CREATE TABLE IF NOT EXISTS execution_branch_checks (
+        step TEXT NOT NULL, repository TEXT NOT NULL, branch TEXT NOT NULL,
+        expected TEXT NOT NULL, observed TEXT, checked_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS execution_branch_step_idx ON execution_branch_checks(step);
       CREATE UNIQUE INDEX IF NOT EXISTS execution_single_step ON execution_steps((1)) WHERE state='running';
     `);
     if (!db.prepare("SELECT 1 FROM pragma_table_info('execution_steps') WHERE name='executor'").get()) {
@@ -55,6 +63,8 @@ export class ExecutionStore {
     if (!db.prepare("SELECT 1 FROM pragma_table_info('execution_handoffs') WHERE name='parent_id'").get()) {
       db.exec("ALTER TABLE execution_handoffs ADD COLUMN parent_id TEXT");
     }
+    this.desktopHistory = db.prepare(`SELECT operation, tool, authorized_at, COALESCE(result,'unverified') AS result
+      FROM execution_desktop_actions WHERE step=? ORDER BY rowid DESC LIMIT 5`);
     db.prepare("INSERT OR IGNORE INTO execution_settings VALUES(1,1,?)").run(JSON.stringify(DEFAULT_EXECUTION_POLICY));
     this.settings();
   }
@@ -74,6 +84,7 @@ export class ExecutionStore {
     this.db.prepare(`DELETE FROM execution_steps WHERE ended IS NOT NULL AND ended<? AND state!='uncertain' ${preserve}`).run(now - 30 * 86400_000);
     this.db.exec("DELETE FROM execution_routines WHERE NOT EXISTS (SELECT 1 FROM execution_steps WHERE id=step)");
     this.db.exec("DELETE FROM execution_handoffs WHERE NOT EXISTS (SELECT 1 FROM execution_steps WHERE id=step)");
+    this.db.exec("DELETE FROM execution_branch_checks WHERE NOT EXISTS (SELECT 1 FROM execution_steps WHERE id=step)");
     this.db.exec("DELETE FROM execution_desktop_actions WHERE NOT EXISTS (SELECT 1 FROM execution_steps WHERE id=step)");
   }
 
@@ -206,11 +217,40 @@ export class ExecutionStore {
   }
 
   recentDesktopActions(id: string): DesktopAction[] {
-    return this.db.prepare(`SELECT operation, tool, authorized_at, COALESCE(result,'unverified') AS result
-      FROM execution_desktop_actions WHERE step=? ORDER BY rowid DESC LIMIT 5`).all(id).map(row => ({
+    return this.desktopHistory.all(id).map(row => ({
       operation: String(row.operation), tool: String(row.tool), authorizedAt: Number(row.authorized_at),
       result: row.result as DesktopAction["result"],
     }));
+  }
+
+  canCheckBranch(id: string) {
+    return !!this.db.prepare(`SELECT 1 FROM execution_steps s WHERE s.id=? AND ${branchEligible}`).get(id);
+  }
+
+  private branchChecks(ids: string[]) {
+    const checks = new Map<string, BranchCheck[]>(ids.map(id => [id, []]));
+    if (!ids.length) return checks;
+    const rows = this.db.prepare(`SELECT step, repository, branch, expected, observed, checked_at
+      FROM execution_branch_checks WHERE step IN (SELECT value FROM json_each(?)) ORDER BY rowid DESC`).all(JSON.stringify(ids));
+    for (const row of rows) {
+      checks.get(String(row.step))!.push({
+        repository: String(row.repository), branch: String(row.branch), expected: String(row.expected),
+        observed: row.observed === null ? null : String(row.observed), checkedAt: Number(row.checked_at),
+      });
+    }
+    return checks;
+  }
+
+  recordBranchCheck(id: string, check: BranchCheck) {
+    return this.transaction(() => {
+      if (!this.canCheckBranch(id)) return;
+      this.db.prepare("INSERT INTO execution_branch_checks VALUES(?,?,?,?,?,?)")
+        .run(id, check.repository, check.branch, check.expected, check.observed, check.checkedAt);
+      this.db.prepare(`DELETE FROM execution_branch_checks WHERE step=? AND rowid NOT IN (
+        SELECT rowid FROM execution_branch_checks WHERE step=? ORDER BY rowid DESC LIMIT 5
+      )`).run(id, id);
+      return this.branchChecks([id]).get(id);
+    });
   }
 
   uncertain(): string[] {
@@ -233,21 +273,30 @@ export class ExecutionStore {
   history(before = Number.MAX_SAFE_INTEGER): ExecutionHistory {
     const assignments = this.hasAssignments();
     const rows = this.db.prepare(`SELECT s.rowid AS cursor, s.id, s.kind, s.state, s.executor, s.ready, s.started, s.ended,
+        (${branchEligible}) AS check_branch,
         h.root_id, h.assignment_id, h.attempt, h.active_ms, ${assignments ? "COALESCE(h.parent_id, a.parent_id)" : "h.parent_id"} AS parent
       FROM execution_steps s LEFT JOIN execution_handoffs h ON h.step=s.id
       ${assignments ? "LEFT JOIN assignments a ON a.id=h.assignment_id AND a.root_id=h.root_id" : ""}
       WHERE s.rowid < ? ORDER BY s.rowid DESC LIMIT 51`).all(before);
-    const entries = rows.slice(0, 50).map((row): ExecutionHistoryEntry => ({
+    const page = rows.slice(0, 50);
+    const checks = this.branchChecks(page.filter(row => row.check_branch).map(row => String(row.id)));
+    const entries = page.map((row): ExecutionHistoryEntry => ({
       id: String(row.id), kind: row.kind as ExecutionKind, executor: (row.executor ?? "unknown") as Executor,
       state: row.state === "laptop" ? "running" : row.state as ExecutionHistoryEntry["state"], ready: Number(row.ready),
       ...(row.started != null ? { started: Number(row.started) } : {}),
       ...(row.ended != null ? { ended: Number(row.ended) } : {}),
+      ...(row.check_branch ? { branchChecks: checks.get(String(row.id)) } : {}),
       ...(row.assignment_id ? { handoff: {
         root: String(row.root_id), assignment: String(row.assignment_id), attempt: Number(row.attempt),
         ...(row.parent ? { parent: String(row.parent) } : {}),
         ...(row.active_ms != null ? { activeMs: Number(row.active_ms) } : {}),
       } } : {}),
     }));
+    for (const entry of entries) {
+      if (entry.executor !== "laptop" || entry.kind !== "turn") continue;
+      const actions = this.recentDesktopActions(entry.id);
+      if (actions.length) entry.desktopActions = actions;
+    }
     return { entries, ...(rows.length > 50 ? { before: Number(rows[49]!.cursor) } : {}) };
   }
 

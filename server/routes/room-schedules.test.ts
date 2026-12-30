@@ -139,6 +139,137 @@ it("pauses on any roster change, even when reversed, and checks the actual recip
   expect(f.dispatch).toHaveBeenCalledOnce();
 });
 
+it("replaces a pending send in place, rotating its revision and dispatching only the edited message after restart", async () => {
+  const f = fixture();
+  const [before] = (await f.send(f.create, f.paired)).entries;
+  const edit = {
+    ...f.create, action: "edit", revision: before.revision, text: "@Writer review", responderIds: ["other"], at: before.at + 60_000,
+  };
+  expect((await f.send({ ...edit, action: "confirm" }, f.paired)).status).toBe(409);
+  const changed = await f.send(edit, f.paired);
+  expect(changed.status).toBe(200);
+  expect(changed.entries).toEqual([{ ...before, revision: expect.any(String), text: edit.text, responderIds: ["other"], at: edit.at }]);
+  expect(changed.entries[0].revision).not.toBe(before.revision);
+  expect((await f.send(edit, f.paired)).status).toBe(409);
+  expect((await f.send({ action: "cancel", id: before.id, revision: before.revision }, f.paired)).status).toBe(409);
+  f.restart();
+  expect((await f.send({ action: "list" }, f.paired)).entries).toEqual(changed.entries);
+  f.tick();
+  expect(f.dispatch).not.toHaveBeenCalled();
+  f.tick(edit.at);
+  f.restart();
+  f.tick(edit.at);
+  expect(f.dispatch).toHaveBeenCalledOnce();
+  expect(f.dispatch).toHaveBeenCalledWith("team", edit.text, undefined, "scheduled-" + before.id, "chat", undefined,
+    expect.objectContaining({ threadId: "thread", sender: { id: personKey(f.paired.session), name: f.paired.session.label } }));
+  expect((await f.send({ ...edit, revision: changed.entries[0].revision }, f.paired)).status).toBe(409);
+});
+
+it("requires fresh review of a changed room and responder even for a previously approved post", async () => {
+  const f = fixture();
+  const [before] = (await f.send(f.create)).entries;
+  f.room.memberIds.push("new");
+  f.change();
+  const [paused] = (await f.send({ action: "list" })).entries;
+  const edit = { ...f.create, action: "edit", text: "@New check this", responderIds: ["new"], memberIds: f.room.memberIds, revision: paused.revision };
+  expect((await f.send({ ...edit, revision: before.revision })).status).toBe(409);
+  expect((await f.send({ ...edit, memberIds: before.memberIds })).status).toBe(409);
+  expect((await f.send({ ...edit, responderIds: before.responderIds })).status).toBe(409);
+  expect((await f.send({ ...edit, action: "confirm" })).status).toBe(409);
+  expect((await f.send(edit)).entries).toMatchObject([{ id: before.id, status: "pending", text: edit.text, responderIds: ["new"] }]);
+  f.tick();
+  expect(f.dispatch).toHaveBeenCalledOnce();
+  expect(f.dispatch.mock.calls[0]![1]).toBe(edit.text);
+});
+
+it("rejects an in-flight edit if delivery wins the race", async () => {
+  const f = fixture();
+  const [before] = (await f.send(f.create)).entries;
+  const edit = f.send({ ...f.create, action: "edit", revision: before.revision, text: "@Dev changed", at: before.at + 60_000 });
+  f.tick();
+  expect((await edit).status).toBe(409);
+  f.restart();
+  f.tick(before.at + 60_000);
+  expect(f.dispatch).toHaveBeenCalledOnce();
+  expect(f.dispatch.mock.calls[0]![1]).toBe(before.text);
+  expect(f.pending).toBe(false);
+});
+
+it("requires a new review if an edit would silently accept different bot permissions", async () => {
+  const f = fixture();
+  const [before] = (await f.send(f.create)).entries;
+  const edit = { ...f.create, action: "edit", revision: before.revision, text: "@Dev changed" };
+  Object.assign(f.members[0]!, { approvalMode: "full" });
+  expect((await f.send(edit)).status).toBe(409);
+  f.restart();
+  f.tick();
+  expect(f.dispatch).not.toHaveBeenCalled();
+  const [held] = (await f.send({ action: "list" })).entries;
+  expect(held).toEqual({ ...before, status: "review", revision: expect.any(String) });
+  expect(held.revision).not.toBe(before.revision);
+  expect((await f.send(edit)).status).toBe(409);
+  expect((await f.send({ ...edit, revision: held.revision })).status).toBe(200);
+  f.tick();
+  expect(f.dispatch).toHaveBeenCalledOnce();
+  expect(f.dispatch.mock.calls[0]![1]).toBe(edit.text);
+});
+
+it("retains the original schedule when an edit cannot be approved or saved", async () => {
+  const f = fixture();
+  const [before] = (await f.send(f.create, f.paired)).entries;
+  const edit = { ...f.create, action: "edit", text: "@Dev revised", revision: before.revision };
+  for (const patch of [{ confirmed: false }, { text: "" }, { revision: undefined }, { readOnly: false }]) {
+    expect((await f.send({ ...edit, ...patch }, f.paired)).status).toBe(400);
+  }
+  for (const patch of [{ at: Date.now() - 1 }, { text: "stop @Dev" }, { memberIds: ["bot"] }, { responderIds: ["other"] }]) {
+    expect((await f.send({ ...edit, ...patch }, f.paired)).status).toBe(409);
+  }
+  f.live.session = false;
+  expect((await f.send(edit, f.paired)).status).toBe(403);
+  f.live.session = true;
+  f.thread.closedAt = Date.now();
+  expect((await f.send(edit, f.paired)).status).toBe(409);
+  f.thread.closedAt = undefined;
+  f.live.hidden = "other";
+  expect((await f.send(edit, f.paired)).status).toBe(404);
+  f.live.hidden = "";
+  f.messages.push({ sendId: "scheduled-" + before.id });
+  expect((await f.send(edit, f.paired)).status).toBe(409);
+  f.messages.pop();
+  rmSync(f.file);
+  mkdirSync(f.file);
+  expect((await f.send(edit, f.paired)).status).toBe(503);
+  expect((await f.send({ action: "list" }, f.paired)).entries).toEqual([before]);
+});
+
+it("limits editing to the current authority and invalidates transfer previews when a send changes", async () => {
+  const f = fixture(), devices = f.link();
+  const from = f.paired.session, to = f.replacement.session.id, key = devices.key(f.paired)!;
+  const [before] = (await f.send(f.create, f.paired)).entries;
+  const preview = f.schedules.previewTransfer(from.id, to)!;
+  const edit = { ...f.create, action: "edit", text: "@Dev revised", revision: before.revision };
+  expect((await f.send({ action: "list" }, f.replacement)).entries).toEqual([{ ...before, readOnly: true }]);
+  expect((await f.send(edit, f.replacement)).status).toBe(409);
+  const [updated] = (await f.send(edit, f.paired)).entries;
+  expect(f.schedules.previewTransfer(from.id, to)!.scheduleRevision).not.toBe(preview.scheduleRevision);
+  const begin = () => devices.beginRetirement(from.id);
+  expect(f.schedules.transfer(from.id, to, key, [before], begin)).toBe("conflict");
+  expect(f.schedules.transfer(from.id, to, key, [updated], begin)).toBe("ok");
+  f.restart();
+  const [transferred] = (await f.send({ action: "list" }, f.replacement)).entries;
+  const next = { ...edit, text: "@Dev final", revision: transferred.revision };
+  expect((await f.send({ ...next, revision: updated.revision }, f.replacement)).status).toBe(409);
+  f.live.shared = true;
+  expect((await f.send(next, f.replacement)).status).toBe(409);
+  f.live.shared = false;
+  expect((await f.send(next, f.replacement)).status).toBe(200);
+  f.restart();
+  f.tick();
+  expect(f.dispatch).toHaveBeenCalledOnce();
+  expect(f.dispatch.mock.calls[0]![1]).toBe(next.text);
+  expect(f.dispatch.mock.calls[0]![6].sender).toEqual({ id: personKey(from), name: from.label });
+});
+
 it("rechecks recipient permissions and waits for an owner decision if a grant changed", async () => {
   const f = fixture();
   await f.send(f.create);
@@ -194,6 +325,9 @@ it("records uncertainty before dispatch, never retries an uncertain send and ref
   const [uncertain] = (await f.send({ action: "list" })).entries;
   expect(uncertain.status).toBe("uncertain");
   expect((await f.send({ ...f.create, action: "confirm", revision: uncertain.revision })).status).toBe(409);
+  expect((await f.send({ ...f.create, action: "edit", text: "@Dev retry", revision: uncertain.revision })).status).toBe(409);
+  f.tick();
+  expect(f.dispatch).toHaveBeenCalledOnce();
 });
 
 it("blocks a closed or hidden destination and never lets unauthenticated scripts or another owner access the schedule", async () => {
@@ -289,7 +423,9 @@ it("keeps an unresolved receipt visible and never authorizes it again on a repla
   expect(f.dispatch).toHaveBeenCalledOnce();
   const { id, revision } = uncertain;
   expect((await f.send({ action: "list" }, f.replacement)).entries).toMatchObject([{ id, status: "uncertain" }]);
+  expect((await f.send({ ...f.create, action: "edit", revision }, f.replacement)).status).toBe(409);
   expect((await f.send({ action: "cancel", id, revision }, f.replacement)).entries).toEqual([]);
+  expect((await f.send({ ...f.create, action: "edit", revision }, f.replacement)).status).toBe(409);
 });
 
 it("pauses a transferred message if linked access ends before its scheduled time", async () => {

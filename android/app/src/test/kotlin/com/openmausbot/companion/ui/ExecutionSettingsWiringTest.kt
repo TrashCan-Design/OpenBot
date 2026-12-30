@@ -63,6 +63,21 @@ class ExecutionSettingsWiringTest {
     }
 
     @Test
+    fun historyRefusalClearsOwnerSettingsIncludingOpenStepDetails() {
+        MockWebServer().use { server ->
+            mount(server, status)
+            tap("Settings")
+            awaitText("Release this slot")
+            server.enqueue(MockResponse().setBody("""{"environmentId":"test-server","label":"Main"}"""))
+            server.enqueue(MockResponse().setResponseCode(403))
+            tap("Execution history")
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("Primary laptop online").fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithText("Release this slot").assertDoesNotExist()
+            assertEquals(6, server.requestCount)
+        }
+    }
+
+    @Test
     fun pairedOwnerCanPauseNewTasksAndMustConfirmBeforeReleasingAnInterruptedStep() {
         MockWebServer().use { server ->
             val paused = status.replace("\"paused\":false", "\"paused\":true").replace("\"revision\":7", "\"revision\":8")

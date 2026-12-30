@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { ExecutionPolicy, ExecutionStatus, ExecutionStep } from "../../shared/execution-policy";
+import { accessRefused } from "@/lib/admin-scope";
 import { activeLocale, t } from "@/lib/i18n";
 import { api, useStore } from "@/state/store";
 import { LimitFields, useExecutionStatus, validLimits } from "./ExecutionLimits";
-import { ExecutionHistoryPanel } from "./ExecutionHistory";
+import { DesktopActions, ExecutionHistoryPanel } from "./ExecutionHistory";
 import { OwnerFileReviews } from "./OwnerFileReviews";
 import { OwnerDevices } from "./OwnerDevices";
 import { Card, Switch } from "./SettingsPrimitives";
@@ -33,17 +34,7 @@ function StepDetails({ step }: { step: ExecutionStep }) {
         {[step.started ? t("execution.step.started", { time: time(step.started) }) : "",
           step.deadline ? t("ownerDevices.expires", { time: time(step.deadline) }) : ""].filter(Boolean).join(" · ")}
       </div>
-      {!!step.desktopActions?.length && (
-        <ol className="mt-1 space-y-1 text-ink-secondary">
-          {step.desktopActions.map(({ operation, tool, authorizedAt, result }) => (
-            <li key={operation} className="break-words">
-              <code>VPS · {tool}</code> · {time(authorizedAt)} · <span className={result === "unverified" ? "font-medium text-ink" : undefined}>
-                {t(`toolDetail.${result}`)}
-              </span>
-            </li>
-          ))}
-        </ol>
-      )}
+      <DesktopActions actions={step.desktopActions} />
     </div>
   );
 }
@@ -67,10 +58,10 @@ function ExecutionCard({ initial }: { initial: ExecutionStatus }) {
       refreshing = true;
       try {
         const next = await api<ExecutionStatus>("/api/execution", { signal });
-        if (!signal.aborted && !locked.current) setStatus(next);
+        if (!signal.aborted && !locked.current) setStatus(current => current && next);
       } catch (cause) {
         if (signal.aborted || locked.current) return;
-        if (cause && typeof cause === "object" && "status" in cause && (cause.status === 401 || cause.status === 403)) setStatus(null);
+        if (accessRefused(cause)) setStatus(null);
         else setError(true);
       } finally {
         refreshing = false;
@@ -108,12 +99,12 @@ function ExecutionCard({ initial }: { initial: ExecutionStatus }) {
         : await api<ExecutionStatus>("/api/execution", operation === "save"
           ? { method: "PUT", body: JSON.stringify({ revision: status.revision, policy }) }
           : undefined);
-      setStatus(next);
+      setStatus(current => current && next);
       setDraft(undefined);
       setError(false);
       setSaved(operation === "save");
     } catch (cause) {
-      if (cause && typeof cause === "object" && "status" in cause && (cause.status === 401 || cause.status === 403)) setStatus(null);
+      if (accessRefused(cause)) setStatus(null);
       else setError(true);
     } finally {
       locked.current = false;
@@ -138,7 +129,7 @@ function ExecutionCard({ initial }: { initial: ExecutionStatus }) {
           ))}
         </ol>
       )}
-      <ExecutionHistoryPanel />
+      <ExecutionHistoryPanel onRefused={() => setStatus(null)} />
       {error && <p role="alert" className="mt-2 text-[12px] text-danger">{t("execution.error")}</p>}
       <fieldset disabled={pending || error} className="mt-3 flex min-w-0 flex-col gap-3">
         {(["paused", "agyEnabled"] as const).map(key => (

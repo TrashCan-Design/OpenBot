@@ -3,7 +3,7 @@ import type { DataPreviewChoice } from "../../shared/data-preview.ts";
 import type { WorkerImage, LaptopInput, WorkerModel, WorkerResult } from "../../shared/execution-worker.ts";
 import { randomUUID } from "node:crypto";
 import { UnverifiedStopError } from "../contracts.ts";
-import type { ExecutionPolicy, ExecutionStatus, ExecutionStep, LaptopState, PrimaryState, RoutineExecution } from "../../shared/execution-policy.ts";
+import type { BranchCheck, ExecutionPolicy, ExecutionStatus, ExecutionStep, LaptopState, PrimaryState, RoutineExecution } from "../../shared/execution-policy.ts";
 import { effectivePolicy } from "./policy.ts";
 import type { ExecutionKind, ExecutionState, ExecutionStore } from "./job-store.ts";
 import type { HandoffBudget, HandoffClaim } from "./handoff.ts";
@@ -113,6 +113,14 @@ export class ExecutionAdmission {
     if (this.selected && approval(this.selected)) return true;
     for (const ticket of this.laptops) if (approval(ticket)) return true;
     return false;
+  }
+
+  canCheckBranch(id: string) {
+    return !this.closed && this.store.canCheckBranch(id);
+  }
+
+  recordBranchCheck(id: string, check: BranchCheck) {
+    if (!this.closed) return this.store.recordBranchCheck(id, check);
   }
 
   history(before?: number) {
