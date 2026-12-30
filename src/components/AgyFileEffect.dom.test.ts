@@ -70,6 +70,15 @@ it("reopens a saved uncertain action for verification without another commit", a
   expect(api).toHaveBeenCalledTimes(2);
 });
 
+it("shows a closed review without offering to verify or repeat the write", async () => {
+  api.mockResolvedValueOnce({ status: "reviewed", jobId });
+  await act(async () => root.render(createElement(AgyFileEffect, { jobId, onClose: vi.fn() })));
+  expect(dialog().textContent).toContain("original write remains unconfirmed");
+  expect(button("Check file result")).toBeUndefined();
+  expect(button("Replace the file with this output")).toBeUndefined();
+  expect(api).toHaveBeenCalledTimes(1);
+});
+
 it("returns to review when a changed destination was refused before dispatch", async () => {
   api.mockRejectedValueOnce(new ApiError("missing", 404))
     .mockResolvedValueOnce({ effectReady: true })

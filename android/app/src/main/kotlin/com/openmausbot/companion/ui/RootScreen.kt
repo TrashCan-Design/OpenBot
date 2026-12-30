@@ -73,6 +73,7 @@ fun CompanionRoot(
 
     val status by session.status.collectAsState()
     val connection by session.connection.collectAsState()
+    val selectedConnectionId = connection?.id
     val connections by session.connections.collectAsState()
     val pairingRequested by session.pairingRequested.collectAsState()
     val invite by session.pairingInvite.collectAsState()
@@ -286,10 +287,10 @@ fun CompanionRoot(
 
                         OnboardingRoute.REVOKED -> UnpairedScreen(
                             onPairAgain = {
-                                session.pairAgain()
+                                session.pairAgain(selectedConnectionId)
                                 startPairing()
                             },
-                            onChooseAnother = connections.firstOrNull { it.id != connection?.id }
+                            onChooseAnother = connections.firstOrNull { it.id != selectedConnectionId }
                                 ?.let { other -> { session.switchComputer(other.id) } },
                         )
                     }

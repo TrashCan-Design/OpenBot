@@ -273,6 +273,174 @@ async fn request_validation_limits_files_paths_and_execution() {
     assert!(!f.record("job1").exists());
 }
 
+async fn incomplete_upload(
+    f: &Fixture,
+    job: &Value,
+) -> (
+    tokio::io::DuplexStream,
+    tokio::task::JoinHandle<axum::response::Response>,
+) {
+    use tokio::io::AsyncWriteExt;
+    let (mut writer, reader) = tokio::io::duplex(8192);
+    let mut request = query(
+        "POST",
+        "/jobs",
+        String::new(),
+        "multipart/form-data; boundary=boundary",
+    );
+    *request.body_mut() = Body::from_stream(tokio_util::io::ReaderStream::new(reader));
+    let service = router(f.service.clone());
+    let upload = tokio::spawn(async move { service.oneshot(request).await.unwrap() });
+    let first = format!(
+        "--boundary\r\nContent-Disposition: form-data; name=\"manifest\"\r\n\r\n{job}\r\n--boundary\r\nContent-Disposition: form-data; name=\"part\"\r\n\r\na"
+    );
+    writer.write_all(first.as_bytes()).await.unwrap();
+    let uploads = f.service.config.state.join("uploads");
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !fs::read_dir(&uploads)
+            .unwrap()
+            .any(|entry| entry.unwrap().path().join("work/inputs/sub/a.txt").exists())
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    (writer, upload)
+}
+
+#[tokio::test]
+async fn a_disconnected_upload_releases_the_slot_without_publishing_a_receipt() {
+    let f = Fixture::new(SUCCESS);
+    let job = with_input();
+    let (_writer, upload) = incomplete_upload(&f, &job).await;
+    upload.abort();
+    assert!(upload.await.unwrap_err().is_cancelled());
+    assert_eq!(
+        f.service.cancel("job1").await.err().unwrap().0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(f.upload(&job, "abc", 202).await["status"], "staged");
+}
+
+#[tokio::test]
+async fn cancelling_an_upload_persists_only_the_cancelled_receipt() {
+    use tokio::io::AsyncWriteExt;
+    let mut f = Fixture::new(SUCCESS);
+    let job = with_input();
+    let (mut writer, upload) = incomplete_upload(&f, &job).await;
+    assert_eq!(
+        f.service.cancel("other").await.err().unwrap().0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, bytes) = f
+        .call(query(
+            "POST",
+            "/jobs/job1/cancel",
+            String::new(),
+            "application/json",
+        ))
+        .await;
+    assert_eq!(status, 200);
+    let receipt: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(receipt["status"], "cancelled");
+    assert!(receipt.get("challenge").is_none());
+    let response = tokio::time::timeout(Duration::from_secs(3), upload)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), receipt);
+    assert!(writer.write_all(b"bc\r\n--boundary--\r\n").await.is_err());
+    assert_eq!(
+        fs::read_dir(f.service.config.state.join("uploads"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert!(!f.record("job1").join("work").exists());
+    let mut next = task();
+    next["job_id"] = json!("next");
+    let staged = f.send(next, 202).await;
+    f.send(launch(&staged), 202).await;
+    f.service.drained().await;
+    assert_eq!(
+        f.service.get("next").await.unwrap().status,
+        Status::Completed
+    );
+    f.reopen();
+    assert_eq!(f.upload(&job, "abc", 202).await, receipt);
+}
+
+#[tokio::test]
+async fn withdrawal_before_the_manifest_stops_a_delayed_upload_across_restart() {
+    let mut f = Fixture::new(SUCCESS);
+    let job = with_input();
+    let request = withdraw(&job);
+    let receipt = f.send(request.clone(), 200).await;
+    assert_eq!(receipt["status"], "cancelled");
+    assert!(receipt.get("challenge").is_none());
+    f.reopen();
+    assert_eq!(f.upload(&job, "abc", 202).await, receipt);
+    assert_eq!(f.send(request, 200).await, receipt);
+    assert!(!f.record("job1").join("work").exists());
+    let mut different = job;
+    different["instructions"] = json!("another request");
+    f.upload(&different, "abc", 409).await;
+}
+
+fn withdraw(job: &Value) -> Value {
+    let mut fields = job.clone();
+    fields.as_object_mut().unwrap().remove("op");
+    let create: Create = serde_json::from_value(fields).unwrap();
+    json!({"version":1, "op":"withdraw", "job_id":create.job_id, "generation":create.generation,
+        "digest":digest(&create), "expires_at_ms":create.expires_at_ms})
+}
+
+#[tokio::test]
+async fn withdrawal_matches_the_pending_upload_and_never_overwrites_a_launched_job() {
+    let f = Fixture::new(SUCCESS);
+    let job = with_input();
+    let (_writer, upload) = incomplete_upload(&f, &job).await;
+    let request = withdraw(&job);
+    let mut wrong = request.clone();
+    wrong["generation"] = json!(8);
+    f.send(wrong, 409).await;
+    let receipt = f.send(request, 200).await;
+    assert_eq!(receipt["status"], "cancelled");
+    let response = tokio::time::timeout(Duration::from_secs(3), upload)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(f.get().await, receipt);
+    let mut next = task();
+    next["job_id"] = json!("next");
+    let staged = f.send(next.clone(), 202).await;
+    f.send(launch(&staged), 202).await;
+    f.send(withdraw(&next), 409).await;
+    f.service.drained().await;
+    assert_eq!(
+        f.service.get("next").await.unwrap().status,
+        Status::Completed
+    );
+}
+
+#[tokio::test]
+async fn creation_releases_an_expired_staged_slot_without_a_sweep() {
+    let f = Fixture::new(SUCCESS);
+    let mut staged = f.upload(&with_input(), "abc", 202).await;
+    staged["expires_at_ms"] = json!(now() - 1);
+    fs::write(f.record("job1").join("record.json"), staged.to_string()).unwrap();
+    let mut next = task();
+    next["job_id"] = json!("next");
+    assert_eq!(f.send(next, 202).await["status"], "staged");
+    assert!(!f.record("job1").join("work").exists());
+    assert_eq!(f.get().await["status"], "expired");
+    assert_eq!(f.send(launch(&staged), 202).await["status"], "expired");
+}
+
 #[tokio::test]
 async fn multipart_checks_inputs_and_streams_only_requested_outputs() {
     let cli = format!(
@@ -443,6 +611,59 @@ async fn cancel_and_ack_enforce_retention_even_before_the_next_sweep() {
 }
 
 #[tokio::test]
+async fn reconcile_requires_the_exact_expired_receipt_and_survives_a_lost_reply() {
+    for partial in [false, true] {
+        let mut f = Fixture::new(SUCCESS);
+        let mut job = task();
+        if partial {
+            job["outputs"] = json!([{"id":"missing","path":"missing.txt"}]);
+        }
+        let mut done = f.run(job).await;
+        let revision = done["revision"].as_u64().unwrap();
+        let mut request = json!({
+            "version":1, "op":"reconcile", "job_id":"job1", "generation":7,
+            "digest":done["digest"], "status":done["status"], "result_digest":done["result_digest"],
+            "revision":revision
+        });
+        f.send(request.clone(), 409).await;
+        assert_eq!(f.get().await, done);
+        done["updated_at_ms"] = json!(now() - DAY);
+        fs::write(f.record("job1").join("record.json"), done.to_string()).unwrap();
+        let expired = f.get().await;
+        assert_eq!(expired["revision"], revision + 1);
+        assert_eq!(expired["acknowledged"], false);
+        request["revision"] = json!(revision + 1);
+        for (field, value) in [
+            ("digest", json!("0".repeat(64))),
+            ("generation", json!(6)),
+            ("result_digest", json!("0".repeat(64))),
+            ("revision", json!(revision)),
+            ("revision", json!(revision + 2)),
+            (
+                "status",
+                json!(if partial { "completed" } else { "partial" }),
+            ),
+        ] {
+            let mut wrong = request.clone();
+            wrong[field] = value;
+            f.send(wrong, 409).await;
+        }
+        f.send(ack(&expired), 409).await;
+        assert_eq!(f.get().await, expired);
+        let reconciled = f.send(request.clone(), 200).await;
+        assert_eq!(reconciled["revision"], revision + 2);
+        assert_eq!(reconciled["acknowledged"], true);
+        assert_eq!(reconciled["reconciled"], true);
+        assert_eq!(reconciled["result_digest"], done["result_digest"]);
+        assert_eq!(reconciled["status"], done["status"]);
+        assert!(reconciled.get("result").is_none());
+        f.reopen();
+        assert_eq!(f.send(request, 200).await, reconciled);
+        f.send(ack(&expired), 409).await;
+    }
+}
+
+#[tokio::test]
 async fn restart_rotates_staged_grants_and_quarantines_unresolved_workers() {
     let mut f = Fixture::new(SUCCESS);
     let first = f.send(task(), 202).await;
@@ -571,10 +792,30 @@ async fn hard_deadline_and_output_limits_are_conservative() {
 }
 
 #[tokio::test]
+async fn remaining_quota_diagnostics_preserve_successful_outputs() {
+    let f = Fixture::new(&format!(
+        "echo 'Rate limit remaining: 120' >&2\nprintf 'data' >outputs/report.txt\n{SUCCESS}"
+    ));
+    let mut job = task();
+    job["outputs"] = json!([{"id":"file","path":"report.txt"}]);
+    let done = f.run(job).await;
+    assert_eq!(done["status"], "completed", "{done}");
+    let part = query(
+        "GET",
+        "/jobs/job1?part=file",
+        String::new(),
+        "application/json",
+    );
+    assert_eq!(f.call(part).await, (200, b"data".to_vec()));
+}
+
+#[tokio::test]
 async fn diagnostics_do_not_leak_and_skipped_writes_are_partial() {
     let skipped = format!("echo 'permission denied for private operation' >&2\n{SUCCESS}");
+    let exhausted = format!("echo 'Rate limit exceeded' >&2\n{SUCCESS}");
     for (script, status, code) in [
         (skipped.as_str(), "partial", "permission_denied"),
+        (exhausted.as_str(), "failed", "rate_limited"),
         (
             "echo 'authentication required: private diagnostic' >&2; exit 1",
             "failed",
@@ -646,12 +887,22 @@ if test -f inputs/question.txt; then
     grep -q '/work/inputs/question.txt' brief.json
     if grep -q 'Which words' brief.json; then exit 1; fi
     case "$2" in *"Which words"*) exit 1;; esac
-else
-    test -f inputs/project/image.bin
+elif test -f inputs/project/image.bin; then
     cp inputs/project/image.bin outputs/result.bin
+else
+    grep -q 'private instructions' brief.json
 fi
 {SUCCESS}"#
     ));
+    let job = task();
+    let mut done = fixture.run(job.clone()).await;
+    assert_eq!(done["status"], "completed");
+    let expired_ref = json!({
+        "id":job["job_id"], "generation":job["generation"], "digest":done["digest"],
+        "expires":job["expires_at_ms"], "executionMs":job["timeout_ms"], "inputs":[], "outputs":[]
+    });
+    done["updated_at_ms"] = json!(now() - DAY);
+    fs::write(fixture.record("job1").join("record.json"), done.to_string()).unwrap();
     let socket = fixture.dir.path().join("integration.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let router = router(fixture.service.clone()).layer(axum::Extension(ConnectInfo(
@@ -669,6 +920,7 @@ fi
             "Main and Second",
         ])
         .env("OPENBOT_TEST_AGY_SOCKET", &socket)
+        .env("OPENBOT_TEST_AGY_EXPIRED_REF", expired_ref.to_string())
         .status()
         .await
         .unwrap();
@@ -678,4 +930,6 @@ fi
         let record = fixture.service.get(id).await.unwrap();
         assert!(record.acknowledged && record.result.is_none());
     }
+    let record = fixture.service.get("job1").await.unwrap();
+    assert!(record.reconciled && record.acknowledged && record.result.is_none());
 }

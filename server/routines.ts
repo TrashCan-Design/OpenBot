@@ -274,6 +274,8 @@ export interface RoutineManagerOptions {
 
 const CATCH_UP_MS = 12 * 60 * 60_000;
 const WAKE_HORIZON_MS = 60 * 60_000;
+const checkDue = (routine: Routine, now: number) =>
+  routine.enabled && [routine.nextRunAt, routine.wakeAt].some(at => at != null && at <= now);
 
 export const ROUTINE_RESTARTED = "OpenBot restarted while this routine was running";
 const MAX_RUNS = 2_000;
@@ -999,27 +1001,20 @@ export class RoutineManager {
       }
       const isDue = (routine: Routine) => !this.closing && routine.enabled && this.targetState(routine) !== "missing" && (!routine.checks
         ? routine.nextRunAt != null && routine.nextRunAt <= now
-        : now >= this.bootedAt + CHECK_BOOT_HOLD_MS && [routine.nextRunAt, routine.wakeAt].some((at) => at != null && at <= now));
+        : now >= this.bootedAt + CHECK_BOOT_HOLD_MS && checkDue(routine, now));
       // An unanswered wait gives way to its routine's next occurrence, which would otherwise be skipped behind it.
       for (const routine of this.routines.filter(isDue)) {
         if (routine.checks || runsOnce(routine.schedule) || now - routine.nextRunAt! > CATCH_UP_MS) continue;
         const stale = this.runs.filter((run) => run.routineId === routine.id && supersededBy(routine.nextRunAt!, run, this.options.handedOffWorkLive));
         for (const run of stale) await this.cancelRun(run.id, ROUTINE_SUPERSEDED);
       }
-      const dueRoutines = this.routines.filter(isDue);
+      const due = this.routines.filter(isDue);
+      const dueRoutines = due.filter(routine => !routine.checks);
       const scheduledRuns: RoutineRun[] = [];
       const allocations: ResultsThreadAllocation[] = [];
-      const checks: Array<{ id: string; hold?: CheckHold }> = [];
       if (dueRoutines.length > 0) {
         this.commitMutation(() => {
           for (const routine of dueRoutines) {
-            // A routine with checks never misses: however late, one check reads everything since the last.
-            if (routine.checks) {
-              if (!this.checking.has(routine.id)) checks.push({ id: routine.id, hold: checkHold(this.runs, routine.id, now) });
-              if (routine.nextRunAt != null && routine.nextRunAt <= now) this.advancePastOccurrence(routine, now, routine.nextRunAt);
-              delete routine.wakeAt;
-              continue;
-            }
             const pendingAt = routine.nextRunAt!;
             const late = now - pendingAt;
             const scheduledFor = routine.schedule.type === "interval" && late <= CATCH_UP_MS
@@ -1062,7 +1057,10 @@ export class RoutineManager {
       for (const run of scheduledRuns) {
         if (run.status === "missed") this.options.onRunFailed?.(cloneRun(run));
       }
-      for (const { id, hold } of checks) this.runChecks(id, hold).catch((error) => console.error(`routines: the checks of ${id} failed`, error));
+      for (const { id, checks } of due) {
+        if (!checks || this.checking.has(id)) continue;
+        this.runChecks(id, checkHold(this.runs, id, now)).catch(error => console.error(`routines: the checks of ${id} failed`, error));
+      }
 
       // Oldest first, by id: a rollback across awaits can replace the run objects.
       for (const id of this.runs.map((run) => run.id)) {
@@ -1182,7 +1180,9 @@ export class RoutineManager {
    * Nothing new leaves no run behind a scheduled check, and a quiet completed one behind a manual check. */
   private async runChecks(routineId: string, hold: CheckHold | undefined, manual?: string): Promise<void> {
     const hook = this.options.checks, key = manual ?? routineId, routine = this.routines.find((candidate) => candidate.id === routineId);
-    if (this.closing || !hook || !routine || this.checking.has(key)) return;
+    if (this.closing || !hook || !routine?.checks || this.checking.has(key)) return;
+    const startedAt = this.now();
+    if (manual === undefined && !checkDue(routine, startedAt)) return;
     const revision = routine.updatedAt;
     this.checking.add(key);
     let result: RoutineCheckResult;
@@ -1208,8 +1208,11 @@ export class RoutineManager {
     let run: RoutineRun | undefined;
     try {
       this.commitMutation(() => {
+        if (manual === undefined && current.nextRunAt != null && current.nextRunAt <= startedAt) {
+          this.advancePastOccurrence(current, startedAt, current.nextRunAt);
+        }
         for (const field of ["wakeAt", "checkTrouble"] as const) delete current[field];
-        Object.assign(current, result.wakeAt === undefined ? {} : { wakeAt: result.wakeAt }, result.trouble ? { checkTrouble: result.trouble.slice(0, 300) } : {},
+        Object.assign(current, result.wakeAt === undefined || !current.enabled ? {} : { wakeAt: result.wakeAt }, result.trouble ? { checkTrouble: result.trouble.slice(0, 300) } : {},
           result.trouble || result.run ? {} : { checkedAt: this.now() });
         if (result.run) {
           run = queued ?? this.newRun(current, this.now(), false, allocations);
@@ -1385,13 +1388,9 @@ export class RoutineManager {
 
   private advancePastOccurrence(routine: Routine, now: number, occurrence: number) {
     if (routine.schedule.type === "limit_reset" && routine.schedule.repeat === "every_reset") routine.schedule = this.timedSchedule(routine.schedule, routine.id, occurrence);
-    routine.nextRunAt =
-      runsOnce(routine.schedule) ? null : nextOccurrence(routine.schedule, Math.max(now, occurrence));
-    // Not a definition edit: bumping updatedAt here would stale a pending confirmation card.
-    if (runsOnce(routine.schedule)) {
-      routine.enabled = false;
-      routine.updatedAt = Math.max(now, routine.updatedAt + 1);
-    } else if (routine.schedule.type === "interval" && routine.nextRunAt === null) {
+    const once = runsOnce(routine.schedule);
+    routine.nextRunAt = once ? null : nextOccurrence(routine.schedule, Math.max(now, occurrence));
+    if (once || (routine.schedule.type === "interval" && routine.nextRunAt === null)) {
       routine.enabled = false;
       routine.updatedAt = Math.max(now, routine.updatedAt + 1);
     }

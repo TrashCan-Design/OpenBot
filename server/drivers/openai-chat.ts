@@ -14,11 +14,11 @@ import { ASK_USER_TOOL, ASK_USER_TOOL_DEFINITION, askQuestionSummary, parseAskQu
 import { allowsTool, parseToolScope } from "../../shared/tool-scope.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { toolDetailPreview } from "../tool-summary.ts";
-import { ChatToolSessionError, mountChatTools, trimmedToolsNotice, type ChatToolDefinition, type ChatToolSession, type ChatToolResult } from "./chat-mcp-tools.ts";
+import { ChatToolSessionError, UnverifiedChatStopError, mountChatTools, trimmedToolsNotice, type ChatToolDefinition, type ChatToolSession, type ChatToolResult } from "./chat-mcp-tools.ts";
 import { assertImageTransport, chatImageBudget, chatToolImages, chatUserContent, workerChatContent, type ChatContentPart } from "./chat-images.ts";
 import { promptHalves, volatileContextNote, withContextNote } from "./prompt-split.ts";
 import { createChatToolApproval, refusal } from "./chat-tool-approval.ts";
-import { ChatProtocolError, ChatReasoningDetails, ChatToolCalls, httpErrorDetail, object, providerError, type ChatToolCall, type CompletionJson } from "./openai-chat-protocol.ts";
+import { ChatProtocolError, ChatReasoningDetails, ChatToolCalls, completionUsage, httpErrorDetail, object, providerError, requireFinishedText, type ChatToolCall, type CompletionJson } from "./openai-chat-protocol.ts";
 import { announcesAction, WorkingObservations, unperformedToolResult } from "./openai-chat-turn.ts";
 import { appendNative } from "./native.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS } from "./retry.ts";
@@ -115,8 +115,6 @@ function usageFrom(usage: CompletionJson["usage"]): Usage | null {
   const known = typeof cached === "number" && Number.isSafeInteger(cached) && cached >= 0 && cached <= input;
   return { input, output: usage.completion_tokens ?? 0, ...(known ? { cachedInput: cached } : {}) };
 }
-
-const completionUsage = (json: CompletionJson) => json.usage ?? json.x_groq?.usage;
 
 const asError = (value: unknown): Error =>
   value instanceof Error ? value : new Error(String(value));
@@ -355,13 +353,15 @@ function createRuntime<Config>(options: RuntimeOptions<Config>, workerComputer?:
         const reasoning = message.reasoning_content ?? message.reasoning;
         const finishReason = json.choices?.[0]?.finish_reason ?? null;
         activeSignal.throwIfAborted();
+        const toolCalls = calls.finish(finishReason, false);
+        if (!stream && !toolCalls.length) requireFinishedText(finishReason);
         return {
           text: options.contentText ? options.contentText(message?.content) : typeof message?.content === "string" ? message.content : "",
           reasoning: options.reasoning && typeof reasoning === "string"
             ? reasoning
             : "",
           usage: usageFrom(tokenUsage),
-          toolCalls: calls.finish(finishReason, false),
+          toolCalls,
           finishReason,
           protocolReasoning: typeof reasoning === "string" ? reasoning : "",
           protocolReasoningDetails: details.blocks,
@@ -582,6 +582,7 @@ function createRuntime<Config>(options: RuntimeOptions<Config>, workerComputer?:
       let cacheKnown = true;
       let ok = false;
       let stopReason: string | null = null;
+      let stopUnverified = false;
       let failure: string | undefined;
       let toolFailed = false, unperformed: string | undefined;
       let correctiveRounds = 0;
@@ -725,9 +726,7 @@ function createRuntime<Config>(options: RuntimeOptions<Config>, workerComputer?:
           abort.signal.throwIfAborted();
           if (!completion.toolCalls.length) {
             if (!reply.trim()) throw new ChatProtocolError("provider returned an empty response");
-            if (completion.finishReason && completion.finishReason !== "stop") {
-              throw new ChatProtocolError(`provider did not finish the response (${completion.finishReason})`);
-            }
+            requireFinishedText(completion.finishReason);
             if (unperformed) { toolFailed = true; failedCalls.push(unperformed); }
             if (toolFailed) {
               // A person's "no" is never answered with another attempt; a failure may first get the configured corrective rounds.
@@ -865,22 +864,22 @@ function createRuntime<Config>(options: RuntimeOptions<Config>, workerComputer?:
         }
         if (!ok) throw new ChatProtocolError(stoppedAfter(`${MAX_CHAT_ROUNDS} steps`));
       } catch (value) {
+        stopUnverified = value instanceof UnverifiedChatStopError;
         stopReason = abort.signal.aborted ? "interrupted" : stopReason ?? "error";
         failure = safeText(asError(value).message).slice(0, 2_000);
       } finally {
         turnEntry.ending = true;
         approval.close();
-        let cleanupFailed = false;
         try { await tools?.close(); }
-        catch {
+        catch { stopUnverified = true; }
+        if (stopUnverified) {
           ok = false;
           stopReason = "error";
-          cleanupFailed = true;
           failure = "Tool processes could not be stopped; their execution state is uncertain.";
         }
         if (abort.signal.aborted) { ok = false; stopReason = "interrupted"; }
         if (!ok && (unread.length || turnEntry.asides.length)) emit({ ...base(turn.threadId, turnId), type: "runtime.notice", message: "This turn ended before the model read a message sent while it ran. Send that message again." });
-        if (failure && (!abort.signal.aborted || cleanupFailed)) {
+        if (failure && (!abort.signal.aborted || stopUnverified)) {
           // "upstream" (an OpenAI-compatible URL) names no provider, and the Cloud trial credit reads its raw line.
           const message = options.httpErrorLabel === "upstream" ? failure : plainFailureMessage(options.httpErrorLabel, failure);
           emit({ ...base(turn.threadId, turnId), type: "runtime.error", message, terminal: !abort.signal.aborted });
@@ -903,6 +902,7 @@ function createRuntime<Config>(options: RuntimeOptions<Config>, workerComputer?:
         }
         active.delete(turn.threadId);
         emit({ ...base(turn.threadId, turnId), type: "turn.completed", ok, stopReason, cost: null,
+          ...(stopUnverified ? { stopUnverified: true } : {}),
           ...(hasUsage && (options.includeUsageInCompleted || seenCalls.size) ? { usage } : {}),
           ...(denials.length ? { denials } : {}),
         });

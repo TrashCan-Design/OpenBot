@@ -7,13 +7,31 @@ export class SharedFileTargetHeld extends Error {}
 
 type HoldScope = "folder" | "computer";
 
+export type FileReceiptTable = "agy_file_effects" | "owner_shared_text_edits";
+
+export function prepareFileReceipts(db: DatabaseSync, table: FileReceiptTable) {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+  for (const definition of ["reported INTEGER NOT NULL DEFAULT 0", "desktop_key TEXT", "reviewed_at INTEGER", "reviewed_sha TEXT"]) {
+    if (!columns.some(column => column.name === definition.split(" ")[0])) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${definition}`);
+    }
+  }
+}
+
+export function fileReceiptReviewed(row: Record<string, unknown>): boolean {
+  return typeof row.reviewed_at === "number" && Number.isSafeInteger(row.reviewed_at) && row.reviewed_at > 0 &&
+    typeof row.reviewed_sha === "string" && /^[a-f0-9]{64}$/.test(row.reviewed_sha);
+}
+
 function targetHeld(db: DatabaseSync, target: Target, scope: HoldScope): boolean {
   for (const table of ["agy_file_effects", "owner_shared_text_edits"] as const) {
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) continue;
-    for (const row of db.prepare(`SELECT target FROM ${table} WHERE status='uncertain'`).all()) {
+    for (const row of db.prepare(`SELECT * FROM ${table} WHERE status='uncertain'`).iterate()) {
+      if (fileReceiptReviewed(row)) continue;
       const held: unknown = JSON.parse(String(row.target));
       if (!held || typeof held !== "object" || Array.isArray(held)) throw new SharedFileTargetHeld("Shared file action needs review");
       const value = held as Record<string, unknown>;
+      if (!value.computerId || !value.folderId || typeof value.path !== "string") throw new SharedFileTargetHeld("Invalid shared file receipt");
       if (value.computerId === target.computerId && (scope === "computer" || value.folderId === target.folderId)) {
         return true;
       }

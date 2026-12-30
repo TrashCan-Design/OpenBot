@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { z } from "zod";
 import { visibleTextPath } from "../../electron/shared-text-rules.mjs";
 import type { RequestAuth } from "../request-auth.ts";
-import { sharedComputerNeverLeased, type SharedComputers } from "../shared-computers.ts";
-import { claimSharedFileTarget, SharedFileTargetHeld } from "../shared-file-effect-claims.ts";
+import { sharedComputerNeverLeased } from "../shared-computers.ts";
+import { selectOwnerFolder, type OwnerFileAccess } from "../owner/folder-grants.ts";
+import { claimSharedFileTarget, fileReceiptReviewed, prepareFileReceipts, SharedFileTargetHeld } from "../shared-file-effect-claims.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 const sha = z.string().regex(/^[a-f0-9]{64}$/);
@@ -29,12 +30,7 @@ function resultData(result: unknown): Record<string, unknown> {
   return data as Record<string, unknown>;
 }
 
-export function createOwnerSharedTextEditRoutes(deps: {
-  dataDir: string;
-  computers: SharedComputers;
-  principal(auth: RequestAuth): string | null;
-  current(auth: RequestAuth): boolean;
-}): RouteHandler {
+export function createOwnerSharedTextEditRoutes(deps: OwnerFileAccess & { dataDir: string }): RouteHandler {
   const database = join(deps.dataDir, "runtime.db");
   const withDb = <T>(work: (db: DatabaseSync) => T): T => {
     const db = new DatabaseSync(database);
@@ -45,30 +41,21 @@ export function createOwnerSharedTextEditRoutes(deps: {
     operation_id TEXT PRIMARY KEY, owner_hash TEXT NOT NULL, target TEXT NOT NULL,
     desired_sha TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('uncertain','confirmed')),
     checked_at INTEGER NOT NULL, reported INTEGER NOT NULL DEFAULT 0
-  ); CREATE UNIQUE INDEX IF NOT EXISTS owner_shared_text_edits_target
-    ON owner_shared_text_edits(owner_hash,target) WHERE status='uncertain'`));
+  )`));
   withDb(db => {
-    if (!db.prepare("PRAGMA table_info(owner_shared_text_edits)").all().some(column => column.name === "reported")) {
-      db.exec("ALTER TABLE owner_shared_text_edits ADD COLUMN reported INTEGER NOT NULL DEFAULT 0");
-    }
+    prepareFileReceipts(db, "owner_shared_text_edits");
+    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS owner_shared_text_edits_pending
+      ON owner_shared_text_edits(owner_hash,target) WHERE status='uncertain' AND reviewed_at IS NULL;
+      DROP INDEX IF EXISTS owner_shared_text_edits_target`);
   });
-  const selected = (auth: RequestAuth, value: Target, write: boolean) => {
-    if (!deps.current(auth)) throw new Error("A paired owner is required");
-    const principal = deps.principal(auth);
-    const computer = principal ? deps.computers.list(principal).find(entry => entry.id === value.computerId) : undefined;
-    const folder = computer?.folders.find(entry => entry.id === value.folderId);
-    if (!principal || !computer?.atomicFileReplace || !folder?.fileText || write && !folder.write) {
-      throw new Error("Shared text folder unavailable");
-    }
-    return principal;
-  };
   const read = async (auth: RequestAuth, value: Target, whole: boolean) => {
-    const principal = selected(auth, value, whole);
+    const access = selectOwnerFolder(deps, auth, value, true);
+    if (!access) throw new Error("Shared text folder unavailable");
     const result = resultData(await deps.computers.requestOnline({
       computer_id: value.computerId, folder_id: value.folderId, action: "read_file", path: value.path,
       start_line: whole ? 1 : Number.MAX_SAFE_INTEGER, end_line: whole ? 200 : Number.MAX_SAFE_INTEGER,
-    }, principal, () => deps.current(auth)));
-    if (!deps.current(auth) || !sha.safeParse(result.sha256).success) throw new Error("Shared file unavailable");
+    }, access.principal, access.active));
+    if (!access.active() || !sha.safeParse(result.sha256).success) throw new Error("Shared file unavailable");
     if (!whole) return { sha256: result.sha256 as string, content: "" };
     if (typeof result.content !== "string" || result.truncated !== false) {
       throw new Error("Shared file exceeds the edit preview limit");
@@ -80,19 +67,22 @@ export function createOwnerSharedTextEditRoutes(deps: {
     return { sha256: result.sha256 as string, content };
   };
   const saved = (operationId: string, ownerHash: string) => withDb(db => db.prepare(
-    "SELECT target,desired_sha,status,reported FROM owner_shared_text_edits WHERE operation_id=? AND owner_hash=?"
+    "SELECT * FROM owner_shared_text_edits WHERE operation_id=? AND owner_hash=?"
   ).get(operationId, ownerHash));
   const verify = async (auth: RequestAuth, operationId: string, ownerHash: string) => {
     const row = saved(operationId, ownerHash);
     if (!row) return null;
     if (row.status === "confirmed") return "confirmed";
+    if (fileReceiptReviewed(row)) return "reviewed";
     if (row.reported !== 1) return "uncertain";
     try {
       const value = target.parse(JSON.parse(String(row.target)));
+      const access = selectOwnerFolder(deps, auth, value, true);
+      if (!access || row.desktop_key !== null && row.desktop_key !== deps.computers.fileDesktopKey(value.computerId, access.principal)) return "uncertain";
       if ((await read(auth, value, false)).sha256 === row.desired_sha) {
-        withDb(db => db.prepare("UPDATE owner_shared_text_edits SET status='confirmed',target='',desired_sha='',checked_at=? WHERE operation_id=? AND owner_hash=? AND status='uncertain' AND reported=1")
-          .run(Date.now(), operationId, ownerHash));
-        return "confirmed";
+        const changed = withDb(db => db.prepare("UPDATE owner_shared_text_edits SET status='confirmed',target='',desired_sha='',checked_at=? WHERE operation_id=? AND owner_hash=? AND status='uncertain' AND reported=1 AND reviewed_at IS NULL")
+          .run(Date.now(), operationId, ownerHash).changes);
+        if (changed) return "confirmed";
       }
     } catch {}
     return "uncertain";
@@ -102,7 +92,8 @@ export function createOwnerSharedTextEditRoutes(deps: {
     res.setHeader("Cache-Control", "private, no-store");
     if (method !== "POST") return json(res, 405, { error: "Method not allowed" });
     if (!deps.current(auth)) return json(res, 403, { error: "A paired owner is required" });
-    const parsed = request.safeParse(await readBody(req, 150_000));
+    // JSON may encode each UTF-16 code unit of both 64 KiB passages as a six-byte escape.
+    const parsed = request.safeParse(await readBody(req, 2 * 64 * 1024 * 6 + 16 * 1024));
     if (!parsed.success) return json(res, 400, { error: "Invalid shared text edit" });
     const input = parsed.data;
     const principal = deps.principal(auth);
@@ -113,7 +104,7 @@ export function createOwnerSharedTextEditRoutes(deps: {
       if (!status && withDb(db => Boolean(db.prepare("SELECT 1 FROM owner_shared_text_edits WHERE operation_id=?").get(input.operationId)))) {
         return json(res, 403, { error: "Shared text edit belongs to another owner" });
       }
-      return status ? json(res, status === "confirmed" ? 200 : 202, { operationId: input.operationId, status })
+      return status ? json(res, status === "uncertain" ? 202 : 200, { operationId: input.operationId, status })
         : json(res, 404, { error: "Shared text edit unavailable" });
     }
     if (input.action === "inspect") {
@@ -121,6 +112,7 @@ export function createOwnerSharedTextEditRoutes(deps: {
       catch { return json(res, 409, { error: "Shared text file unavailable or too large to edit" }); }
     }
     if (saved(input.operationId, ownerHash)) return json(res, 409, { error: "Shared text edit already dispatched" });
+    const neverLeased = (error: string) => json(res, 409, { error, code: "never_leased" });
     if (Buffer.from(input.oldText, "utf8").toString("utf8") !== input.oldText ||
         Buffer.from(input.newText, "utf8").toString("utf8") !== input.newText ||
         input.oldText.includes("\0") || input.newText.includes("\0")) {
@@ -128,36 +120,41 @@ export function createOwnerSharedTextEditRoutes(deps: {
     }
     let content: string;
     let desired: string;
+    const access = selectOwnerFolder(deps, auth, input.target, true);
+    if (!access) return neverLeased("Shared text folder unavailable");
     try {
       const file = await read(auth, input.target, true);
-      if (file.sha256 !== input.baseSha256) throw new Error("Shared text file changed");
+      if (!access.active() || file.sha256 !== input.baseSha256) throw new Error("Shared text file changed");
       const at = file.content.indexOf(input.oldText);
       if (at < 0 || file.content.indexOf(input.oldText, at + 1) >= 0) throw new Error("Select a unique exact passage");
       content = file.content.slice(0, at) + input.newText + file.content.slice(at + input.oldText.length);
       if (Buffer.byteLength(content) > 256 * 1024) throw new Error("Shared text edit is too large");
       desired = hash(content);
-    } catch { return json(res, 409, { error: "Shared text file changed or exact passage unavailable" }); }
+    } catch { return neverLeased("Shared text file changed or exact passage unavailable"); }
     try {
+      const desktop = deps.computers.fileDesktopKey(input.target.computerId, access.principal);
       withDb(db => claimSharedFileTarget(db, input.target, () => db.prepare(`INSERT INTO owner_shared_text_edits
-        (operation_id,owner_hash,target,desired_sha,status,checked_at) VALUES(?,?,?,?,'uncertain',?)`)
-        .run(input.operationId, ownerHash, JSON.stringify(input.target), desired, Date.now())));
-    } catch (error) { return json(res, 409, { error: error instanceof SharedFileTargetHeld
-      ? "Shared file action needs review before another edit" : "Shared text edit already dispatched" }); }
+        (operation_id,owner_hash,target,desired_sha,status,checked_at,desktop_key) VALUES(?,?,?,?,'uncertain',?,?)`)
+        .run(input.operationId, ownerHash, JSON.stringify(input.target), desired, Date.now(), desktop)));
+    } catch (error) {
+      if (error instanceof SharedFileTargetHeld) return neverLeased("Shared file action needs review before another edit");
+      return json(res, 409, { error: "Shared text edit already dispatched" });
+    }
     try {
       const result = resultData(await deps.computers.requestOnline({
         computer_id: input.target.computerId, folder_id: input.target.folderId, action: "write_file", path: input.target.path,
         content, expected_sha256: input.baseSha256, atomic_required: true,
-      }, principal, () => deps.current(auth)));
+      }, access.principal, access.active));
       if (result.written !== true || result.sha256 !== desired) throw new Error("Shared text edit unconfirmed");
-      withDb(db => db.prepare("UPDATE owner_shared_text_edits SET reported=1 WHERE operation_id=? AND owner_hash=? AND status='uncertain'")
+      withDb(db => db.prepare("UPDATE owner_shared_text_edits SET reported=1 WHERE operation_id=? AND owner_hash=? AND status='uncertain' AND reviewed_at IS NULL")
         .run(input.operationId, ownerHash));
     } catch (error) {
       if (sharedComputerNeverLeased(error)) {
         try {
           const removed = withDb(db => db.prepare(`DELETE FROM owner_shared_text_edits
-            WHERE operation_id=? AND owner_hash=? AND status='uncertain' AND reported=0`)
+            WHERE operation_id=? AND owner_hash=? AND status='uncertain' AND reported=0 AND reviewed_at IS NULL`)
             .run(input.operationId, ownerHash).changes);
-          if (removed) return json(res, 409, { error: "Shared text edit did not start; review and retry", code: "never_leased" });
+          if (removed) return neverLeased("Shared text edit did not start; review and retry");
         } catch {}
       }
     }

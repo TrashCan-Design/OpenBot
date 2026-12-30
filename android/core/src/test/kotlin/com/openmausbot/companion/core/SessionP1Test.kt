@@ -6,6 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -50,6 +51,34 @@ class SessionP1Test {
         assertEquals(first, body(server.takeRequest()))
         assertTrue(!first["sendId"].isNullOrEmpty())
         assertEquals("retry me", session.state.value.pendingQueued["task-a"]?.single()?.text)
+    }
+
+    @Test
+    fun editQueuedRoomMessageKeepsUploadedFileAndAnExistingDraft() = runTest {
+        val session = session()
+        val chat = Chat.RoomChat(room("room-1", "room-thread"))
+        val attachment = PendingMessageAttachment(
+            data = byteArrayOf(1),
+            name = "notes.txt",
+            mime = "text/plain",
+            kind = PendingMessageAttachment.Kind.FILE,
+        )
+        server.enqueue(json("""{"path":"/files/id.txt","name":"notes.txt","mime":"text/plain","bytes":1}""", 201))
+        server.enqueue(json("""{"queued":true,"queueId":"q","threadId":"room-thread"}""", 202))
+        assertTrue(session.send("read this", listOf(attachment), chat))
+        server.takeRequest()
+        val sent = assertNotNull(body(server.takeRequest())["text"])
+        assertTrue(sent.contains("""<attached-file path="/files/id.txt" name="notes.txt" />"""))
+        val queued = session.state.value.pendingQueued.getValue(chat.threadId).single()
+        assertEquals("read this", queued.text)
+        server.enqueue(json("{}"))
+        assertTrue(session.cancelQueued(queued, chat))
+        server.takeRequest()
+        val edited = queued.editDraft(keeping = "also check spelling")
+        assertEquals("$sent\n\nalso check spelling", edited)
+        server.enqueue(json("{}"))
+        assertTrue(session.send(edited, chat))
+        assertEquals(edited, body(server.takeRequest())["text"])
     }
 
     @Test

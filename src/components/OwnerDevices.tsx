@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   OWNER_DEVICES_PATH, type OwnerDeviceChallenge, type OwnerDevicePreview,
-  type OwnerDeviceRequest, type OwnerDeviceStatus,
+  type OwnerDeviceRequest, type OwnerDeviceStatus, type OwnerFolderPermission,
 } from "../../shared/owner-devices";
 import { activeLocale, t } from "@/lib/i18n";
 import { api } from "@/state/store";
@@ -112,6 +112,26 @@ export function OwnerDevices() {
               <button type="button" className={button} onClick={() => void send({ action: "preview", ...binding, deviceId: device.id })}>
                 {t("ownerDevices.review")}
               </button>}
+            {!device.current && device.folderChoices && <details className="w-full">
+              <summary className="cursor-pointer break-words">{t("ownerDevices.folders", { computer: device.folderChoices.computer })}</summary>
+              <p className="my-2 text-ink-secondary">{t("ownerDevices.folderScope")}</p>
+              {device.folderChoices.folders.map(folder => {
+                const change = (permission: OwnerFolderPermission) => void send({
+                  action: "folder", ...binding, deviceId: device.id, folderId: folder.id,
+                  folderRevision: device.folderChoices!.revision, permission, confirmed: true,
+                });
+                return <div key={folder.id} className="flex flex-wrap items-center gap-2 py-1">
+                  <bdi className="w-full break-words">{folder.name} · {folder.permission === "edit" ? t("ownerDevices.editAllowed") :
+                    folder.permission === "search" ? t("ownerDevices.searchAllowed") : t("ownerDevices.noAccess")}</bdi>
+                  {folder.permission !== "search" && <button type="button" className={button}
+                    onClick={() => change("search")}>{t("ownerDevices.allowSearch")}</button>}
+                  {folder.editable && folder.permission !== "edit" && <button type="button" className={button}
+                    onClick={() => change("edit")}>{t("ownerDevices.allowEdit")}</button>}
+                  {folder.permission !== "none" && <button type="button" className={button}
+                    onClick={() => change("none")}>{t("ownerDevices.stopSharing")}</button>}
+                </div>;
+              })}
+            </details>}
           </li>)}
         </ul>
         <label className="block">

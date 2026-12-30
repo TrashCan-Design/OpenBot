@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { Laptop } from "lucide-react";
 import { dataPreviewResult, type DataPreviewResult } from "../../../shared/data-preview";
 import { DATA_ROUTES } from "../../../shared/data-surface";
 import { api } from "@/state/store";
@@ -15,6 +15,8 @@ export function LaptopDataPreview({ botId, choices, connected }: { botId: string
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const pending = useRef<AbortController | null>(null);
+  const trigger = useRef<HTMLElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
 
   const close = () => {
     pending.current?.abort();
@@ -27,10 +29,14 @@ export function LaptopDataPreview({ botId, choices, connected }: { botId: string
   };
   useEffect(() => () => pending.current?.abort(), []);
   useEffect(() => {
-    if (!selected) return;
-    const dismiss = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
-    window.addEventListener("keydown", dismiss);
-    return () => window.removeEventListener("keydown", dismiss);
+    const modal = dialog.current;
+    const opener = trigger.current;
+    if (!selected || !modal) return;
+    modal.showModal();
+    return () => {
+      modal.close();
+      if (opener?.isConnected) opener.focus();
+    };
   }, [selected]);
   useEffect(() => {
     if (selected && (!connected || !choices.some(choice => choice.target === selected.target))) close();
@@ -63,15 +69,19 @@ export function LaptopDataPreview({ botId, choices, connected }: { botId: string
 
   if (!choices.length || !connected || (selected && !choices.some(choice => choice.target === selected.target))) return null;
   return <>
-    <details className="relative" data-testid="laptop-data-choices">
-      <summary role="button" className="cursor-pointer list-none rounded-lg px-2.5 py-1.5 text-[12px] text-ink-secondary hover:bg-inset hover:text-ink">{t("data.laptopPreview")}</summary>
-      <div role="menu" className="absolute right-0 bottom-full z-30 mb-1 min-w-48 rounded-xl border border-hairline/50 bg-menu p-1.5 shadow-xl">
-        {choices.map(choice => <button key={choice.target} type="button" role="menuitem" className="block w-full rounded-lg px-2 py-1.5 text-left text-[12px] hover:bg-inset"
+    <details data-testid="laptop-data-choices">
+      <summary ref={trigger} role="button" aria-label={t("data.laptopPreview")} title={t("data.laptopPreview")}
+        className="flex cursor-pointer list-none items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] text-ink-secondary hover:bg-inset hover:text-ink">
+        <Laptop size={14} aria-hidden="true" /><span className="hidden @min-[640px]/data:inline">{t("data.laptopPreview")}</span>
+      </summary>
+      <div role="menu" className="absolute right-2 bottom-full z-30 mb-1 max-h-[min(20rem,calc(100cqh-3rem))] w-72 max-w-[calc(100%-1rem)] overflow-y-auto rounded-xl border border-hairline/50 bg-menu p-1.5 shadow-xl">
+        {choices.map(choice => <button key={choice.target} type="button" role="menuitem" className="block w-full rounded-lg px-2 py-1.5 text-left text-[12px] break-words hover:bg-inset"
           onClick={event => { event.currentTarget.closest("details")?.removeAttribute("open"); void load(choice, null); }}>{choice.label}</button>)}
       </div>
     </details>
-    {selected && createPortal(<div role="dialog" aria-modal="true" aria-label={t("data.laptopPreview")} data-testid="laptop-data-preview"
-      className="fixed inset-0 z-[100] flex flex-col gap-3 overflow-hidden bg-card p-4 text-ink shadow-xl">
+    {selected && <dialog ref={dialog} role="dialog" aria-modal="true" aria-label={t("data.laptopPreview")} data-testid="laptop-data-preview"
+      onCancel={close} onKeyDown={event => { if (event.key === "Escape") event.stopPropagation(); }}
+      className="fixed inset-0 m-0 flex h-dvh max-h-none w-dvw max-w-none flex-col gap-3 overflow-hidden border-0 bg-card p-4 text-ink shadow-xl">
       <div className="flex items-center justify-between gap-3">
         <strong className="truncate text-[14px]">{selected.label}</strong>
         <button type="button" autoFocus onClick={close} className="rounded-lg px-2 py-1 text-[12px] hover:bg-inset">{t("common.close")}</button>
@@ -99,6 +109,6 @@ export function LaptopDataPreview({ botId, choices, connected }: { botId: string
           </>}
         </div>
       </div>}
-    </div>, document.body)}
+    </dialog>}
   </>;
 }

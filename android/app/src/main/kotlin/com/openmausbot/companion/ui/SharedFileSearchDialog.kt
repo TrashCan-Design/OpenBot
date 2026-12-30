@@ -41,6 +41,7 @@ internal fun SharedFileSearchDialog(session: Session, connectionId: String, dism
     var journalReady by remember(connectionId) { mutableStateOf(false) }
     var journalFailed by remember(connectionId) { mutableStateOf(false) }
     var pendingOperation by remember(connectionId) { mutableStateOf<String?>(null) }
+    var editNotice by remember(connectionId) { mutableStateOf<Int?>(null) }
     var editTarget by remember(connectionId) { mutableStateOf<SharedFileTarget?>(null) }
     var computers by remember(connectionId) { mutableStateOf<List<SharedTextComputer>?>(null) }
     var computerId by remember(connectionId) { mutableStateOf<String?>(null) }
@@ -110,7 +111,11 @@ internal fun SharedFileSearchDialog(session: Session, connectionId: String, dism
     }
     pendingOperation?.let { operationId ->
         SharedFileEditReceiptDialog(session, connectionId, operationId, journal,
-            onCleared = { pendingOperation = null }, dismiss = dismiss)
+            onCleared = { notice ->
+                editNotice = notice
+                result = null
+                pendingOperation = null
+            }, dismiss = dismiss)
         return
     }
     editTarget?.let { target ->
@@ -128,6 +133,7 @@ internal fun SharedFileSearchDialog(session: Session, connectionId: String, dism
         title = { Text(stringResource(R.string.mobile_shared_search_title)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                editNotice?.let { Text(stringResource(it)) }
                 TextButton(onClick = { revision++ }, enabled = !loading) {
                     Text(stringResource(R.string.mobile_shared_search_refresh))
                 }
@@ -168,6 +174,7 @@ internal fun SharedFileSearchDialog(session: Session, connectionId: String, dism
                             val requestedComputer = choice.first.id
                             val requestedFolder = choice.second.id
                             val requestedPattern = pattern
+                            editNotice = null
                             loading = true
                             result = null
                             error = null

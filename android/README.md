@@ -5,7 +5,7 @@ running OpenBot, then read and answer from the phone.
 
 - `applicationId` — `com.openmausbot.companion`
 - `minSdk` 26 (Android 8.0), `targetSdk` / `compileSdk` 37
-- Deep-link scheme — `openmausbot`
+- Pairing links use `openbot` and the legacy `openmausbot` scheme.
 - Two modules: `:core` (protocol, ported from `ios/Sources/CompanionCore`) and
   `:app` (Compose UI, Android platform)
 
@@ -84,6 +84,11 @@ queued messages. The server determines which pairs the paired owner can
 move. The list updates from the server, and a queue change during the move
 requires a fresh check.
 
+To change a queued room message, tap **Edit this queued message**. Once the
+server confirms cancellation, the composer restores the message and its
+uploaded file references above your current draft. Keep those references in
+the draft to include the same files when you send it again.
+
 ### Owner usage and skills review
 
 On a paired owner device, **Settings → Usage this month** shows the server's
@@ -150,6 +155,23 @@ with uncertain delivery cannot transfer. Check the conversation before
 deciding whether to send it again. If the device list or schedules changed,
 refresh and review the selection again.
 
+### Shared text folders
+
+On the connected desktop, open **Linked devices** and choose **Allow search
+only** or **Allow search and edits** for this phone and folder. Linking
+devices alone grants no folder access. The desktop must grant access again
+after reconnecting.
+
+On the paired phone, open **Settings → Search shared text folders**. Select a
+folder and search for the passage. For an editable file, tap the matching
+line, specify one exact passage and its replacement, then review the edit.
+Close other editors and back up the file before choosing **Replace text once**.
+
+If the result is uncertain, choose **Check result**. This checks the saved
+receipt without repeating the write. The desktop owner can inspect the file
+and backup and close the review. A reviewed edit still has an unconfirmed
+outcome. Search again and inspect the current file before starting a new edit.
+
 ### Scheduled room messages
 
 In a room, write a text message and tap the clock beside **Threads**. The
@@ -206,12 +228,11 @@ cd android
 ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
 ```
 
-CI also builds the preview APK described below (`.github/workflows/ci.yml`).
-Gradle caches aggressively — a suspiciously fast `BUILD SUCCESSFUL` usually means nothing ran.
-Prefix `cleanTest` when a test count matters:
+Gradle can reuse previous test results. To run both suites again and build
+the debug and preview APKs, use the following command.
 
 ```sh
-./gradlew cleanTest :core:test :app:testDebugUnitTest :app:assembleDebug
+./gradlew :core:test --rerun :app:testDebugUnitTest --rerun :app:assembleDebug :app:assemblePreview
 ```
 
 ## Installable threads preview
@@ -222,19 +243,20 @@ cd android
 ```
 
 Install `app/build/outputs/apk/preview/app-preview.apk`. Its launcher name is
-**OpenMausBot Preview**, its application ID is `com.openmausbot.companion.preview`,
+**OpenBot Preview**, its application ID is `com.openmausbot.companion.preview`,
 and its version ends in `-threads-preview`. Gradle signs it with the local debug
 key, so no release signing material is needed. It installs beside the released
 app with separate pairing, preferences and messages; it does not update that app.
 
 Open Preview and pair using its QR scanner or manual address form. Preview does
-not register the release's `openmausbot://` pairing links or system share targets.
+not register the release’s `openbot://` or `openmausbot://` pairing links or system share targets.
 Its file-sharing provider uses the preview application ID too.
 
-Pull-request CI runs the core and debug UI unit tests, builds both APK variants,
-and uploads `android-threads-preview-<tested-commit>-<attempt>` for 14 days. Download
-and extract that run's artifact to get the same installable preview APK. Debug
-keys can differ between local builds and CI runners; Android requires the same
+The [Android test workflow](../.github/workflows/android-test.yml) runs the
+core and debug app tests, compiles the preview APK and runs emulator tests
+on the configured release branches. The [packaging workflow](../.github/workflows/package-win.yml)
+publishes the preview APK in the `android-apk` workflow artifact for 14 days.
+Debug keys can differ between local builds and CI runners. Android requires the same
 key to update an existing preview installation. A fresh installation after
 removing a differently signed preview loses only that preview's local data.
 
@@ -313,15 +335,15 @@ keyPassword=…
 or the environment, for CI secrets:
 
 ```
-OPENMAUSBOT_KEYSTORE_FILE
-OPENMAUSBOT_KEYSTORE_PASSWORD
-OPENMAUSBOT_KEY_ALIAS
-OPENMAUSBOT_KEY_PASSWORD   # optional; PKCS12 reuses the store password
+OPENBOT_KEYSTORE_FILE
+OPENBOT_KEYSTORE_PASSWORD
+OPENBOT_KEY_ALIAS
+OPENBOT_KEY_PASSWORD   # optional; PKCS12 reuses the store password
 ```
 
-Supply all of it or none of it. A build handed only part of the material stops
-and names what is missing, rather than quietly producing an unsigned APK that
-looks finished and cannot be published.
+Gradle also accepts the legacy `OPENMAUSBOT_` prefix. For each setting it
+checks `OPENBOT_` first. A partial signing configuration stops the build
+and names the missing settings.
 
 Both paths declare v2 and v3 signature schemes. v3 is what makes the key
 rotatable later: without a v3 block there is no signing lineage for a new key to
@@ -336,10 +358,9 @@ There is one line to edit per release, in `app/build.gradle.kts`:
 private val appVersionName = "1.0.0"
 ```
 
-`versionCode` is derived from it as `MAJOR * 10000 + MINOR * 100 + PATCH`, so
-`1.0.0` is `10000`, `1.0.1` is `10001`, `2.0.0` is `20000`. Each part must be in
-`0..99`; a name outside `X.Y.Z` fails the build rather than resolving to a number
-nobody chose. There is no second number to remember to bump.
+Gradle derives `versionCode` as `MAJOR * 1000000 + MINOR * 1000 + PATCH`.
+For example, `1.0.0` gives `1000000`, `1.0.1` gives `1000001`, and `2.0.0`
+gives `2000000`. The build requires three integer components in `0..999`.
 
 Play orders uploads by `versionCode` alone and refuses one it has already
 accepted, so the code has to rise whenever the name does.

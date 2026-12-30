@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { ProviderInstance, RuntimeEvent, RuntimeEventListener, SendTurnInput } from "../contracts.ts";
+import { UnverifiedStopError, type ProviderInstance, type RuntimeEvent, type RuntimeEventListener, type SendTurnInput } from "../contracts.ts";
 import { DEFAULT_EXECUTION_POLICY as defaults } from "../../shared/execution-policy.ts";
 import { ExecutionAdmission } from "./admission.ts";
 import { ExecutionStore } from "./job-store.ts";
@@ -12,13 +12,14 @@ function setup(queue = new ExecutionAdmission(new ExecutionStore(":memory:")), d
   const notify = vi.fn();
   const sendTurn = vi.fn(async ({ threadId }: SendTurnInput) => ({ turnId: threadId + "-turn" }));
   const stop = vi.fn(async () => {});
+  const hasSession = vi.fn(() => true);
   const respond = vi.fn(async () => "sent");
   const generate = vi.fn(async () => "text");
   const instance = withExecution({
     driverKind, generateText: generate, dispose: async () => {},
     models: { default: "fixture", options: [{ id: "fixture", label: "Fixture" }] },
     adapter: {
-      sendTurn, interruptTurn: stop, respondToRequest: respond, hasSession: () => true,
+      sendTurn, interruptTurn: stop, respondToRequest: respond, hasSession,
       onEvent(listener: RuntimeEventListener) {
         listeners.add(listener);
         return () => listeners.delete(listener);
@@ -30,7 +31,7 @@ function setup(queue = new ExecutionAdmission(new ExecutionStore(":memory:")), d
     for (const listener of listeners) listener(event);
   };
   const start = (threadId: string, botId?: string) => instance.adapter.sendTurn({ threadId, botId } as SendTurnInput);
-  return { queue, sendTurn, instance, start, fire, stop, respond, generate, notify };
+  return { queue, sendTurn, instance, start, fire, stop, respond, generate, notify, hasSession };
 }
 afterEach(() => { vi.useRealTimers(); });
 
@@ -183,5 +184,56 @@ it("quarantines a Codex process that reports completion while its child is still
   await a.start("one");
   a.fire("one", "turn.completed");
   expect(a.queue.status().uncertain).toHaveLength(1);
+  a.queue.close();
+});
+
+it("holds execution if the provider loses its session before reporting an unverified launch failure", async () => {
+  const a = setup();
+  a.hasSession.mockReturnValue(false);
+  a.sendTurn.mockRejectedValueOnce(new UnverifiedStopError());
+  await expect(a.start("one")).rejects.toBeInstanceOf(UnverifiedStopError);
+  expect(a.queue.status().uncertain).toHaveLength(1);
+  await expect(a.queue.helper(async () => "next")).rejects.toThrow(/deferred/);
+  a.queue.close();
+});
+
+it.each([true, false])("checks for a surviving session after provider disposal (still active: %s)", async active => {
+  const a = setup();
+  await a.start("one");
+  a.hasSession.mockReturnValue(active);
+  await a.instance.dispose();
+  expect(a.queue.status().uncertain).toHaveLength(active ? 1 : 0);
+  if (active) await expect(a.queue.helper(async () => "next")).rejects.toThrow(/deferred/);
+  else await expect(a.queue.helper(async () => "next")).resolves.toBe("next");
+  a.queue.close();
+});
+
+it("keeps a launch reserved when disposal races the adapter returning a turn ID", async () => {
+  const a = setup();
+  a.hasSession.mockReturnValue(false);
+  a.sendTurn.mockImplementationOnce(async () => {
+    await a.instance.dispose();
+    return { turnId: "one-turn" };
+  });
+  await a.start("one");
+  expect(a.queue.status().uncertain).toHaveLength(1);
+  await expect(a.queue.helper(async () => "next")).rejects.toThrow(/deferred/);
+  a.queue.close();
+});
+
+it("only the matching turn can report an unverified stop and its hold survives later events", async () => {
+  const a = setup();
+  await a.start("one");
+  const next = a.start("two");
+  a.fire("one", "turn.completed", { turnId: "stale", ok: false, stopUnverified: true });
+  expect(a.queue.status()).toMatchObject({ active: true, queued: 1, uncertain: [] });
+  a.fire("one", "turn.completed", { ok: false, stopUnverified: true });
+  a.fire("one", "turn.completed");
+  expect(a.queue.status()).toMatchObject({ active: false, queued: 1, uncertain: [expect.any(String)] });
+  expect(a.sendTurn).toHaveBeenCalledTimes(1);
+  expect(a.queue.reconcile(a.queue.status().uncertain[0]!)).toBe(true);
+  await next;
+  a.fire("two", "turn.completed", { ok: false });
+  expect(a.queue.status()).toMatchObject({ active: false, queued: 0, uncertain: [] });
   a.queue.close();
 });

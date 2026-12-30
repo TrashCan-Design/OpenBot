@@ -22,8 +22,7 @@ import {
   recoverFailedComposerSend,
   rememberFailedComposerSend,
   replaceDraftAttachment,
-  restoredSendId,
-  restoredRequestText,
+  restoredSend,
   useComposerDraft,
   useComposerChannelMode,
   useDraftAttachmentPending,
@@ -36,7 +35,7 @@ import { SlashCommandMenu } from "./SlashCommandMenu";
 import { MentionTextarea } from "./MentionTextarea";
 import { ComposerAttachments, pathForFile } from "./ComposerAttachments";
 import { PointedChips } from "./app/PointedChips"; import { SetupRequestChip, setupRequestPlaceholder } from "./SetupOffer";
-import { takePointedChips } from "@/lib/pointed-chips";
+import { pointedChipRevision, takePointedChips } from "@/lib/pointed-chips";
 import { splitTranscriptCitations, type CitationAttachment } from "@/lib/citations";
 import { PlaceChip } from "./PlaceChip";
 import { ApprovalModeSelector } from "./ApprovalModeSelector";
@@ -186,8 +185,9 @@ export function Composer({
     [draftId, setAttachments],
   );
   const restoreDraft = useCallback(
-    (sent: ComposerDraftSnapshot) => {
+    (sent: ComposerDraftSnapshot, restorePoints?: () => void) => {
       if (recoverFailedComposerSend(sent) === "restored") {
+        restorePoints?.();
         if (sent.reply) onRestoreReply?.(sent.reply, sent.threadId);
       }
     },
@@ -536,6 +536,21 @@ export function Composer({
   const callShown = !simpleDock || (!hasContent && !stopInSlot);
   const slot = slotColors(bot?.color, Boolean(group));
   const sendNames = sendLabels({ simple: !advanced, busy, canSteer, name: busyName, sendLabel });
+  const dispatchSend = (message: Omit<FailedComposerSend, "id">, onError: () => void) => {
+    const request = {
+      sendId: message.sendId,
+      text: message.requestText,
+      replyToId: message.replyToId,
+      threadId: message.threadId,
+      mode: message.channelMode ?? "chat",
+      onError,
+    };
+    if (group) {
+      dispatch({ type: "sendGroup", groupId: group.id, ...request });
+    } else if (bot) {
+      dispatch({ type: "send", botId: bot.id, ...request, dataContext: message.dataContext, pointed: message.pointed });
+    }
+  };
   const retryFailedSend = (failed: FailedComposerSend) => {
     const failedMode = failed.channelMode ?? "chat";
     if (failed.requestText.includes("<attached-image ") && !imageTargetsSupport(failed.requestText, failedMode)) {
@@ -543,27 +558,7 @@ export function Composer({
       return;
     }
     forgetFailedComposerSend(draftId, failed.id);
-    const retry = {
-      sendId: failed.sendId,
-      text: failed.requestText,
-      replyToId: failed.replyToId,
-      threadId: failed.threadId,
-      onError: () => {
-        rememberFailedComposerSend(draftId, {
-          sendId: failed.sendId,
-          text: failed.text,
-          requestText: failed.requestText,
-          replyToId: failed.replyToId,
-          threadId: failed.threadId,
-          channelMode: failed.channelMode,
-        });
-      },
-    };
-    if (group) {
-      dispatch({ type: "sendGroup", groupId: group.id, mode: failedMode, ...retry });
-    } else if (bot) {
-      dispatch({ type: "send", botId: bot.id, mode: failedMode, ...retry });
-    }
+    dispatchSend(failed, () => rememberFailedComposerSend(draftId, failed));
   };
   const send = () => {
     if (locked || attachmentPending) return;
@@ -577,12 +572,18 @@ export function Composer({
     const composed = composeMessage(serializeThreadRefs(effectiveText, threads, currentBotId), attachments);
     if (!composed) return;
     stopDictation();
-    const body = restoredRequestText(draftId) ?? composed;
-    const dataContext = dataContextFor(body, state.computerOpen ? state.dataView : null, !group && bot ? { botId: bot.id, threadId } : undefined);
+    const retry = restoredSend(draftId);
+    const body = retry?.requestText ?? composed;
+    const recipient = !group && bot ? { botId: bot.id, threadId } : undefined;
+    const acceptsPoints = recipient && effectiveChannelMode !== "goal";
+    const points = acceptsPoints ? takePointedChips(threadId) : null;
     const sentDraft: ComposerDraftSnapshot = {
       draftId,
       revision: draftRevision(draftId),
-      sendId: restoredSendId(draftId) ?? crypto.randomUUID(),
+      sendId: retry?.sendId ?? crypto.randomUUID(),
+      dataContext: retry ? retry.dataContext : dataContextFor(body, state.computerOpen ? state.dataView : null, recipient),
+      pointed: points?.pointed,
+      pointRevision: acceptsPoints ? pointedChipRevision(threadId) : undefined,
       text,
       requestText: body,
       attachments: [...attachments],
@@ -591,25 +592,10 @@ export function Composer({
       threadId,
       channelMode: effectiveChannelMode,
     };
+    dispatchSend(sentDraft, () => restoreDraft(sentDraft, points?.restore));
     if (group) {
-      dispatch({
-        type: "sendGroup",
-        groupId: group.id,
-        text: body,
-        sendId: sentDraft.sendId,
-        replyToId: replyTo?.id,
-        threadId,
-        mode: effectiveChannelMode,
-        onError: () => restoreDraft(sentDraft),
-      });
       roomMessageSent(effectiveChannelMode, busy);
     } else if (bot) {
-      const points = effectiveChannelMode === "goal" ? null : takePointedChips(threadId);
-      dispatch({
-        type: "send", botId: bot.id, text: body, sendId: sentDraft.sendId, replyToId: replyTo?.id, threadId, dataContext, mode: effectiveChannelMode,
-        ...(points ? { pointed: points.pointed } : {}),
-        onError: () => { points?.restore(); restoreDraft(sentDraft); },
-      });
       directMessageSent(state.instances, bot.modelSelection?.instanceId, busy && !canSteer);
     }
     setText("");

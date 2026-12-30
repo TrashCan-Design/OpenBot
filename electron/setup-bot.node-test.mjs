@@ -191,6 +191,19 @@ test("stage both pinned hosts before Second and Main, verify, acknowledge privat
   assert.equal(f.shown.length, 1);
 });
 
+test("a code invalidated while displayed shows the private recovery notice on acknowledgement", async () => {
+  const f = fixture();
+  const send = f.params.transport.send;
+  f.params.transport.send = (host, request, secret) => {
+    const receipt = send(host, request, secret);
+    if (request.action === "acknowledge") receipt.pairing = { expired: true };
+    return receipt;
+  };
+  await f.run();
+  assert.equal(f.shown[0].code, code);
+  assert.deepEqual(f.shown[1], { origin: "https://main.owner.ts.net", expired: true });
+});
+
 test("missing zram package requires a separate approval bound to the selected machine", async () => {
   const f = fixture();
   const send = f.params.transport.send;

@@ -7942,6 +7942,23 @@ describe("harness HTTP API", () => {
       expect(fiveMinutePatch.body.call.durationMinutes).toBe(5);
       const invalidPatch = await api("PATCH", `/api/calendar-calls/${callId}`, { durationMinutes: 4 });
       expect(invalidPatch.status).toBe(400);
+      const file = join(home, ".openmausbot", "calendar-calls.json");
+      const backup = file + ".fixture";
+      renameSync(file, backup);
+      try {
+        mkdirSync(file);
+        const failed = await api("PATCH", `/api/calendar-calls/${callId}`, { name: "Unsaved change" });
+        expect(failed.status).toBe(503);
+        expect(failed.body.error).not.toContain(home);
+        expect((await api("POST", "/api/calendar-calls", created.body.call)).status).toBe(503);
+        const before = await api("GET", "/api/bots?messages=0");
+        expect((await api("POST", `/api/calendar-calls/${callId}/room`, {})).status).toBe(503);
+        const after = await api("GET", "/api/bots?messages=0");
+        expect(after.body.groups).toHaveLength(before.body.groups.length);
+      } finally {
+        rmSync(file, { recursive: true, force: true });
+        renameSync(backup, file);
+      }
       expect((await api("GET", "/api/calendar-calls")).body.calls).toEqual(
         expect.arrayContaining([expect.objectContaining({ id: callId, name: "Weekly bot sync", durationMinutes: 5 })]),
       );

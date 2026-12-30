@@ -70,6 +70,29 @@ describe("createOpenAIChatRuntime one-shot usage", () => {
   };
   const choices = [{ message: { content: "helper result" }, finish_reason: "stop" }];
 
+  it.each(["length", "content_filter"])("rejects incomplete one-shot replies ending with %s and preserves usage", async reason => {
+    const instance = await fixture({
+      choices: [{ message: { content: "unfinished" }, finish_reason: reason }],
+      usage: { prompt_tokens: 10, completion_tokens: 3 },
+    });
+    const options = { model: "grok-4.7", onUsage: vi.fn() };
+    try {
+      await expect(instance.isolatedChat!({ text: "ask" }, options)).rejects.toThrow("did not finish");
+      await expect(instance.isolatedText!("ask", options)).rejects.toThrow("did not finish");
+      await expect(instance.generateText!("ask", options)).rejects.toThrow("did not finish");
+      expect(options.onUsage).toHaveBeenCalledTimes(3);
+      expect(options.onUsage).toHaveBeenCalledWith(expect.objectContaining({ input: 10, output: 3 }));
+    } finally { await instance.dispose(); }
+  });
+
+  it("keeps one-shot providers that omit a finish reason compatible", async () => {
+    const instance = await fixture({ choices: [{ message: { content: "answer" } }] });
+    try {
+      await expect(instance.isolatedChat!({ text: "ask" }, { model: "grok-4.7" })).resolves.toBe("answer");
+      await expect(instance.isolatedText!("ask", { model: "grok-4.7" })).resolves.toBe("answer");
+    } finally { await instance.dispose(); }
+  });
+
   it("keeps side questions on the chosen model with no tools, redirects or hidden reasoning in the answer", async () => {
     const instance = await fixture({ choices: [{ message: { content: "", reasoning_content: "private" }, finish_reason: "stop" }] });
     await expect(instance.isolatedText!("ask", { model: "grok-4.7" })).resolves.toBe("");

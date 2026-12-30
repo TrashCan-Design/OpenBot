@@ -91,14 +91,14 @@ fun SettingsScreen(
     val clipboard = LocalClipboard.current
     val haptics = rememberHaptics()
 
-    var editingAddress by remember { mutableStateOf(false) }
-    var addressText by remember { mutableStateOf("") }
-    var addressError by remember { mutableStateOf<String?>(null) }
+    var editingAddress by remember(connection?.id) { mutableStateOf(false) }
+    var addressText by remember(connection?.id) { mutableStateOf("") }
+    var addressError by remember(connection?.id) { mutableStateOf<String?>(null) }
     val invalidAddressMessage = stringResource(R.string.mobile_settings_invalid_address)
-    var showingFullAddress by remember { mutableStateOf(false) }
-    var addressCopied by remember { mutableStateOf(false) }
+    var showingFullAddress by remember(connection?.id) { mutableStateOf(false) }
+    var addressCopied by remember(connection?.id) { mutableStateOf(false) }
     var reconnecting by remember { mutableStateOf(false) }
-    var confirmingUnpair by remember { mutableStateOf(false) }
+    var confirmingUnpair by remember(connection?.id) { mutableStateOf(false) }
     var pendingComputerRemoval by remember { mutableStateOf<Connection?>(null) }
     var choosingActivity by remember { mutableStateOf(false) }
     var choosingAppearance by remember { mutableStateOf(false) }
@@ -355,7 +355,8 @@ fun SettingsScreen(
         SharedFileSearchDialog(session, ownerConnectionId) { showingSharedSearch = false }
     }
 
-    if (editingAddress) {
+    val editingConnectionId = connection?.id
+    if (editingAddress && editingConnectionId != null) {
         AlertDialog(
             onDismissRequest = { editingAddress = false },
             title = { Text(stringResource(R.string.mobile_edit_address_31fe67f4)) },
@@ -385,7 +386,7 @@ fun SettingsScreen(
                         // Session re-parses, re-dials and persists; the walk and
                         // promote semantics stay its job. The form only refuses
                         // what it can already tell is not an address.
-                        if (session.updateAddress(addressText)) {
+                        if (session.updateAddress(addressText, editingConnectionId)) {
                             editingAddress = false
                         } else {
                             addressError = invalidAddressMessage
@@ -418,7 +419,7 @@ fun SettingsScreen(
                         confirmingUnpair = false
                         // Local token and connection only. Revoking the device
                         // itself is Settings → Phone on the computer (§6).
-                        session.signOut()
+                        session.signOut(editingConnectionId)
                     },
                 ) {
                     // With another computer saved this removes one of them; the

@@ -171,7 +171,9 @@ export async function provisionPair({ profiles, transport, worker, journal, prog
       Number.isSafeInteger(expiresAt) && expiresAt > Date.now() && expiresAt <= Date.now() + 610_000);
     if (await showCode({ code, expiresAt, origin })) {
       const receipt = await service("main", "acknowledge", { environmentId, code });
-      check(receipt.environmentId === environmentId && receipt.pairing === null);
+      check(receipt.environmentId === environmentId);
+      if (receipt.pairing?.expired === true) await showCode({ expired: true, origin });
+      else check(receipt.pairing === null);
     }
   }
   return { origin, environmentId, deviceId, status: "service-verified" };
@@ -207,6 +209,7 @@ export async function chooseServers(profiles, ask) {
 export async function openSetupBot({ app, dialog, storage, window }) {
   if (busy || process.platform !== "win32" || !app.isPackaged || !window || window.isDestroyed()) return null;
   busy = true;
+  let pairingExpired = false;
   let step = "Read your saved SSH connections";
   const ask = options => dialog.showMessageBox(window, { title: "Set up servers", ...options });
   try {
@@ -232,6 +235,7 @@ export async function openSetupBot({ app, dialog, storage, window }) {
       },
       async showCode({ code, expiresAt, origin, expired }) {
         if (expired) {
+          pairingExpired = true;
           await ask({ message: "Initial pairing expired", detail: "Use an already paired owner device to connect. If none is paired, recover access privately on Main." });
           return false;
         }
@@ -243,7 +247,7 @@ export async function openSetupBot({ app, dialog, storage, window }) {
         return response === 0;
       },
     });
-    await ask({
+    if (!pairingExpired) await ask({
       message: "Both services passed their checks",
       detail: `Connect to ${result.origin} and finish pairing. Sign in to your AI services separately. Verify the laptop connection and shared computer before moving your workspace.`,
     });

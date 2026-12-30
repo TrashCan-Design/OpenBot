@@ -48,6 +48,19 @@ def main_idle(state, offline):
             "('completed','partial','failed','expired','cancelled')",
         ):
             require(db.execute("SELECT 1 FROM " + query + " LIMIT 1").fetchone() is None)
+        for table in ("agy_file_effects", "owner_shared_text_edits"):
+            if table not in tables:
+                continue
+            columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+            unresolved = "status IS NOT 'confirmed'"
+            if {"reviewed_at", "reviewed_sha"} <= columns:
+                unresolved += """ AND NOT (
+                    status IS 'uncertain' AND typeof(reviewed_at)='integer'
+                    AND reviewed_at BETWEEN 1 AND 9007199254740991
+                    AND typeof(reviewed_sha)='text' AND length(reviewed_sha)=64
+                    AND instr(reviewed_sha,char(0))=0 AND reviewed_sha NOT GLOB '*[^0-9a-f]*'
+                )"""
+            require(db.execute(f"SELECT 1 FROM {table} WHERE {unresolved} LIMIT 1").fetchone() is None)
     operations = state / "shared-vps-operations.json"
     if operations.exists() or operations.is_symlink():
         require(read(operations) == {"version": 1, "operations": []})

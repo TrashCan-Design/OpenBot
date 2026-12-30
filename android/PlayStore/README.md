@@ -1,4 +1,4 @@
-# MausBot Google Play release preparation
+# OpenBot Google Play release preparation
 
 Use this guide with the [release checklist](CHECKLIST.md). It records repository
 inputs and checks to perform for each release; it does not supply approved Play
@@ -6,12 +6,12 @@ Console declarations or establish that a release is ready to publish.
 
 ## Release identity and build
 
-The Android app is **MausBot**; the desktop app remains **OpenMausBot**.
+The Android and desktop apps are both named **OpenBot**.
 The Android package is `com.openmausbot.companion`.
 
 Use the selected release commit's [Gradle configuration](../app/build.gradle.kts)
 for `appVersionName`, the derived `versionCode`, and SDK versions. The code is
-calculated as `MAJOR * 10000 + MINOR * 100 + PATCH`, with each part in `0..99`.
+calculated as `MAJOR * 1000000 + MINOR * 1000 + PATCH`, with each part in `0..999`.
 Confirm the intended version against existing Console uploads before building.
 
 With JDK 17 and the Android SDK configured, run from the repository root:
@@ -27,9 +27,10 @@ The bundle output, relative to the repository root, is
 
 Gradle reads signing material from the environment or the gitignored
 `android/keystore.properties`; environment values take precedence. The required
-settings are `OPENMAUSBOT_KEYSTORE_FILE`, `OPENMAUSBOT_KEYSTORE_PASSWORD`, and
-`OPENMAUSBOT_KEY_ALIAS`. `OPENMAUSBOT_KEY_PASSWORD` is optional and defaults to
-the store password. File equivalents are `storeFile`, `storePassword`,
+settings are `OPENBOT_KEYSTORE_FILE`, `OPENBOT_KEYSTORE_PASSWORD`, and
+`OPENBOT_KEY_ALIAS`. `OPENBOT_KEY_PASSWORD` is optional and defaults to
+the store password. Gradle also accepts the legacy `OPENMAUSBOT_` prefix.
+File equivalents are `storeFile`, `storePassword`,
 `keyAlias`, and `keyPassword`.
 
 Keep keys and passwords outside version control and command history. Without
@@ -48,7 +49,7 @@ Suggested short description, subject to verification on the release build:
 
 > Chat with AI bots on your paired computer from your phone.
 
-Describe the OpenMausBot desktop dependency and the setup needed for each
+Describe the OpenBot desktop or server setup needed for each
 supported connection method. Write the full description and release notes from
 features verified in the selected release. Android call mode and on-device voice
 key setup are not established by this preparation work; do not advertise them
@@ -59,7 +60,7 @@ These files are candidates for review, not an approved upload set:
 | Asset | Repository file | Review needed |
 | --- | --- | --- |
 | Icon, 512×512 | [play-icon-512.png](assets/play-icon-512.png) | Match the release launcher icon. |
-| Feature graphic, 1024×500 | [feature-graphic-1024x500.png](assets/feature-graphic-1024x500.png) | Check MausBot branding and supported feature claims. |
+| Feature graphic, 1024×500 | [feature-graphic-1024x500.png](assets/feature-graphic-1024x500.png) | Check OpenBot branding and supported feature claims. |
 | Threads, 1080×2400 | [01-threads.png](assets/screenshots/01-threads.png) | Compare with the selected release. |
 | Chat, 1080×2400 | [02-chat.png](assets/screenshots/02-chat.png) | Compare with the selected release. |
 | Call, 1080×2400 | [03-call.png](assets/screenshots/03-call.png) | **Unapproved and unusable for submission until the actual release supports and verifies this feature.** |
@@ -73,7 +74,7 @@ The icon and feature graphic have editable sources in
 changing sources. Check current Console asset requirements before submission.
 
 For new screenshots, follow the [verification guide](../../docs/verification/README.md)
-and [Android fixture instructions](../../docs/verification/android-threads.md).
+and [Android preview instructions](../README.md#installable-threads-preview).
 Use a disposable emulator and isolated fixture with synthetic content. The
 preview variant supports scanner/manual pairing and intentionally excludes
 system pairing links and share entrypoints; retain those boundaries. Record the

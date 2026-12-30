@@ -6,7 +6,7 @@ import { ATTACHMENTS_DIR } from "../attachments.ts";
 import { withStoredAttachment } from "../attachment-containment.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { sharedComputerNeverLeased } from "../shared-computers.ts";
-import { claimSharedFileTarget, SharedFileTargetHeld } from "../shared-file-effect-claims.ts";
+import { claimSharedFileTarget, fileReceiptReviewed, prepareFileReceipts, SharedFileTargetHeld } from "../shared-file-effect-claims.ts";
 import { PASS, type RouteHandler } from "../routes/table.ts";
 import type { AgyScope } from "./assignments.ts";
 import { committedReply, sourceMessage, type ChatStore } from "./delivery.ts";
@@ -21,10 +21,11 @@ const targetSchema = z.object({
     path.split("/").every(part => part && part !== "." && part !== ".." && part.normalize("NFC").toLowerCase() !== ".git")),
 }).strict();
 export type AgyFileTarget = z.infer<typeof targetSchema>;
+type FileState = { sha256: string; desktopKey: string };
 export interface AgyFileEffectBridge {
-  inspect(auth: RequestAuth, target: AgyFileTarget): Promise<{ sha256: string }>;
+  inspect(auth: RequestAuth, target: AgyFileTarget): Promise<FileState>;
   write(auth: RequestAuth, target: AgyFileTarget, content: string, expectedSha256: string, active: () => boolean): Promise<void>;
-  read(auth: RequestAuth, target: AgyFileTarget): Promise<{ sha256: string }>;
+  read(auth: RequestAuth, target: AgyFileTarget): Promise<FileState>;
 }
 const request = z.discriminatedUnion("action", [
   z.object({ action: z.literal("eligibility"), jobId: sha }).strict(),
@@ -59,9 +60,7 @@ export function createAgyFileEffects(deps: Deps) {
     );
     UPDATE agy_assignments SET artifact_source=NULL
       WHERE id IN (SELECT job_id FROM agy_file_effects WHERE status='confirmed')`);
-  if (!db.prepare("PRAGMA table_info(agy_file_effects)").all().some(column => column.name === "reported")) {
-    db.exec("ALTER TABLE agy_file_effects ADD COLUMN reported INTEGER NOT NULL DEFAULT 0");
-  }
+  prepareFileReceipts(db, "agy_file_effects");
   const current = (auth: RequestAuth): auth is Session => auth.kind === "session" && auth.via !== "ticket" &&
     !auth.session.token && auth.scopes.includes("admin") && deps.owner(auth);
   const ownerHash = (auth: Session) => digest(["agy.file.effect.owner", deps.actorKey(auth)]);
@@ -77,17 +76,19 @@ export function createAgyFileEffects(deps: Deps) {
     if (!row) return;
     const visible = { botId: String(row.bot_id), threadId: String(row.thread_id) };
     if (row.status === "confirmed") return { status: "confirmed" as const, ...visible };
+    if (fileReceiptReviewed(row)) return { status: "reviewed" as const, ...visible };
     return { status: "uncertain" as const, target: targetSchema.parse(JSON.parse(String(row.target))),
-      desiredSha256: String(row.desired_sha), reported: row.reported === 1, ...visible };
+      desktopKey: row.desktop_key, desiredSha256: String(row.desired_sha), reported: row.reported === 1, ...visible };
   };
   const markConfirmed = (id: string, owner: string) => {
     db.exec("BEGIN IMMEDIATE");
     try {
       const changed = db.prepare(`UPDATE agy_file_effects SET status='confirmed',target='',base_sha='',desired_sha='',revision='',checked_at=?
-        WHERE job_id=? AND owner_hash=? AND status='uncertain' AND reported=1`)
+        WHERE job_id=? AND owner_hash=? AND status='uncertain' AND reported=1 AND reviewed_at IS NULL`)
         .run(Date.now(), id, owner).changes;
       if (changed) db.prepare("UPDATE agy_assignments SET artifact_source=NULL WHERE id=?").run(id);
       db.exec("COMMIT");
+      return Boolean(changed);
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;
@@ -123,12 +124,12 @@ export function createAgyFileEffects(deps: Deps) {
   async function verify(auth: Session, jobId: string, owner: string) {
     const row = saved(jobId, owner);
     check(row);
-    if (row.status === "confirmed") return "confirmed";
+    if (row.status !== "uncertain") return row.status;
     if (!row.reported) return "uncertain";
     try {
       const observed = await deps.bridge.read(auth, row.target);
-      if (sha.safeParse(observed.sha256).success && observed.sha256 === row.desiredSha256) {
-        markConfirmed(jobId, owner);
+      if ((row.desktopKey === null || row.desktopKey === observed.desktopKey) &&
+          sha.safeParse(observed.sha256).success && observed.sha256 === row.desiredSha256 && markConfirmed(jobId, owner)) {
         return "confirmed";
       }
     } catch {}
@@ -167,11 +168,13 @@ export function createAgyFileEffects(deps: Deps) {
     try { selected = await artifact(auth, input.jobId); }
     catch { return json(res, 404, { error: "AGY result unavailable" }); }
     let baseSha256: string;
+    let desktopKey: string;
     try {
       const observed = await deps.bridge.inspect(auth, input.target);
       baseSha256 = sha.parse(observed.sha256);
+      desktopKey = sha.parse(observed.desktopKey);
     } catch { return json(res, 409, { error: "Shared file unavailable" }); }
-    const token = revision(input.jobId, selected.source, input.target, baseSha256, owner);
+    const token = digest([revision(input.jobId, selected.source, input.target, baseSha256, owner), desktopKey]);
     if (input.action === "inspect") {
       return json(res, 200, { status: "ready", jobId: input.jobId, name: selected.name, content: selected.content,
         sha256: selected.sha256, baseSha256, target: input.target, revision: token });
@@ -181,21 +184,21 @@ export function createAgyFileEffects(deps: Deps) {
     }
     try {
       claimSharedFileTarget(db, input.target, () => db.prepare(`INSERT INTO agy_file_effects
-        (job_id,owner_hash,bot_id,thread_id,target,base_sha,desired_sha,revision,status,checked_at)
-        VALUES(?,?,?,?,?,?,?,?,'uncertain',?)`)
+        (job_id,owner_hash,bot_id,thread_id,target,base_sha,desired_sha,revision,status,checked_at,desktop_key)
+        VALUES(?,?,?,?,?,?,?,?,'uncertain',?,?)`)
         .run(input.jobId, owner, selected.source.scope.botId, selected.source.scope.threadId, JSON.stringify(input.target),
-          baseSha256, selected.sha256, token, Date.now()));
+          baseSha256, selected.sha256, token, Date.now(), desktopKey));
     } catch (error) { return json(res, 409, { error: error instanceof SharedFileTargetHeld
       ? "Shared file action needs review before another write" : "AGY file action already dispatched" }); }
     try {
       await deps.bridge.write(auth, input.target, selected.content, baseSha256, () => allowed(auth, selected.source.scope));
-      db.prepare("UPDATE agy_file_effects SET reported=1 WHERE job_id=? AND owner_hash=? AND status='uncertain'")
+      db.prepare("UPDATE agy_file_effects SET reported=1 WHERE job_id=? AND owner_hash=? AND status='uncertain' AND reviewed_at IS NULL")
         .run(input.jobId, owner);
     } catch (error) {
       if (sharedComputerNeverLeased(error)) {
         try {
           const removed = db.prepare(`DELETE FROM agy_file_effects
-            WHERE job_id=? AND owner_hash=? AND status='uncertain' AND reported=0`).run(input.jobId, owner).changes;
+            WHERE job_id=? AND owner_hash=? AND status='uncertain' AND reported=0 AND reviewed_at IS NULL`).run(input.jobId, owner).changes;
           if (removed) return json(res, 409, { error: "AGY file action did not start; review and retry" });
         } catch {}
       }

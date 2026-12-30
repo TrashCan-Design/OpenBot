@@ -14,11 +14,12 @@ describe("AGY reviewed file bridge", () => {
     const requestOnline = vi.fn().mockResolvedValueOnce(reply({ sha256: hash("before") }))
       .mockResolvedValueOnce(reply({ written: true, sha256: hash("after") }));
     const computers = {
+      fileDesktopKey: () => hash("desktop"),
       list: () => [{ id: target.computerId, atomicFileReplace: true, folders: [{ id: target.folderId, write: true, fileText: true }] }],
       requestOnline,
     } as unknown as SharedComputers;
     const bridge = createAgyFileEffectBridge({ computers, principal: () => "owner", current: () => true });
-    await expect(bridge.inspect(auth, target)).resolves.toEqual({ sha256: hash("before") });
+    await expect(bridge.inspect(auth, target)).resolves.toEqual({ sha256: hash("before"), desktopKey: hash("desktop") });
     await bridge.write(auth, target, "after", hash("before"), () => true);
     expect(requestOnline.mock.calls[0]![0]).toEqual({ computer_id: target.computerId, folder_id: target.folderId,
       action: "read_file", path: target.path,

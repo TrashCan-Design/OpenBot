@@ -61,6 +61,19 @@ test("seals approved models to the verified target, and turning off removes the 
   assert.equal(calls.at(-1), "close");
 });
 
+test("skipping every permission explicitly offers to retain or remove existing grants", async t => {
+  const { controls, settings, calls } = fixture(t, [0, 1, 0, 1, 1, 0, 1, 0]);
+  await controls.menu.install();
+  const saved = settings.load();
+  await controls.menu.manage();
+  assert.equal(calls.at(-1), "Turn off laptop execution?");
+  assert.deepEqual(settings.load(), saved);
+  await controls.menu.manage();
+  assert.equal(settings.load().enabled, false);
+  assert.deepEqual(settings.load().models, []);
+  assert.equal(calls.at(-1), "close");
+});
+
 test("setup never opens the host selector or pairing dialog while computer control is in use", async t => {
   const { controls, calls } = fixture(t, [], false);
   await controls.menu.install();

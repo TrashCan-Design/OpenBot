@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { OWNER_DEVICES_PATH, type OwnerDeviceRequest } from "../../shared/owner-devices.ts";
 import { createDeviceLinks, type DeviceDependencies } from "../owner/device-links.ts";
+import { createOwnerFolderGrants } from "../owner/folder-grants.ts";
+import type { SharedComputers } from "../shared-computers.ts";
 import type { createRoomSchedules } from "./room-schedules.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
@@ -13,6 +15,8 @@ const request: z.ZodType<OwnerDeviceRequest> = z.discriminatedUnion("action", [
   z.object({ action: z.literal("initialize"), environmentId, revision: z.null(), confirmed }).strict(),
   z.object({ action: z.literal("request"), ...target }).strict(),
   z.object({ action: z.literal("approve"), ...target, code: z.string().min(12).max(32), confirmed }).strict(),
+  z.object({ action: z.literal("folder"), ...target, deviceId: uuid, folderId: uuid, folderRevision: uuid,
+    permission: z.enum(["none", "search", "edit"]), confirmed }).strict(),
   z.object({ action: z.literal("preview"), ...target, deviceId: uuid }).strict(),
   z.object({
     action: z.literal("revoke"), ...target, deviceId: uuid, confirmed,
@@ -23,8 +27,9 @@ const request: z.ZodType<OwnerDeviceRequest> = z.discriminatedUnion("action", [
 
 type Schedules = Pick<ReturnType<typeof createRoomSchedules>, "previewTransfer" | "transfer" | "committed">;
 
-export function createOwnerDevices(deps: DeviceDependencies) {
+export function createOwnerDevices(deps: DeviceDependencies & { sharing?: { computers: SharedComputers; enabled: () => boolean } }) {
   const links = createDeviceLinks(deps);
+  const folders = deps.sharing && createOwnerFolderGrants(deps.sharing.computers, links, deps.sharing.enabled);
 
   function routes(schedules: Schedules): RouteHandler {
     const recover = () => {
@@ -45,7 +50,10 @@ export function createOwnerDevices(deps: DeviceDependencies) {
       if (!links.eligible(auth)) return forbidden();
       const input = body.data;
       const session = auth.session.id;
-      const status = () => json(res, 200, links.status(session));
+      const status = () => {
+        const value = links.status(session);
+        return json(res, 200, folders ? folders.choices(session, value) : value);
+      };
       if (input.action === "status") return status();
       if (input.environmentId !== deps.environmentId || input.revision !== links.status(session).revision) return conflict();
       try {
@@ -59,6 +67,7 @@ export function createOwnerDevices(deps: DeviceDependencies) {
         if (input.action === "approve") return links.approve(input.code) ? status() : conflict();
         const old = links.linkedSession(input.deviceId);
         if (!old || old === session || links.sessionKey(old) !== owner) return conflict();
+        if (input.action === "folder") return folders?.change(session, old, input) ? status() : conflict();
         const preview = schedules.previewTransfer(old, session);
         if (!preview) return failed();
         if (input.action === "preview") return json(res, 200, preview);
@@ -72,5 +81,5 @@ export function createOwnerDevices(deps: DeviceDependencies) {
     };
   }
 
-  return { key: links.key, sessionKey: links.sessionKey, routes };
+  return { key: links.key, sessionKey: links.sessionKey, routes, folders };
 }

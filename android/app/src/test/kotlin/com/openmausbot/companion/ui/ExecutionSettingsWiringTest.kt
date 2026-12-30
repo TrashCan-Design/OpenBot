@@ -8,6 +8,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -162,9 +164,10 @@ class ExecutionSettingsWiringTest {
             compose.onNodeWithText("Release this slot").assertIsNotEnabled()
             tap("Refresh")
             compose.waitUntil(10_000) {
-                compose.onAllNodesWithText("The release result is unconfirmed. Refresh server execution before trying again.")
-                    .fetchSemanticsNodes().isEmpty()
+                server.requestCount >= 8 && compose.onAllNodes(hasText("Refresh") and isEnabled())
+                    .fetchSemanticsNodes().isNotEmpty()
             }
+            compose.onNodeWithText("The release result is unconfirmed. Refresh server execution before trying again.").assertDoesNotExist()
             compose.onNodeWithText("Release this slot").assertIsNotEnabled()
             assertEquals(8, server.requestCount)
         }

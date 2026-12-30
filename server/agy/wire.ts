@@ -44,6 +44,7 @@ export interface Receipt {
   result?: AgyResult;
   result_digest?: string;
   acknowledged: boolean;
+  reconciled?: true;
 }
 const codes = new Set(["worker_interrupted", "stop_confirmed", "cleanup_unverified", "input_changed", "grant_expired", "invalid_output",
   "spawn_error", "cancelled", "timeout", "output_limit", "wait_failed", "auth_required", "rate_limited", "sandbox_error",
@@ -146,6 +147,10 @@ export function receipt(ref: AgyRef, raw: unknown, minimum = 1): Receipt {
     out.result_digest = r.result_digest;
   }
   if (r.acknowledged) check(r.result_digest && (r.status === "completed" || r.status === "partial"));
+  if (r.reconciled !== undefined) {
+    check(r.reconciled === true && r.acknowledged);
+    out.reconciled = true;
+  }
   if (r.result !== undefined) {
     check(!r.acknowledged && (r.status === "completed" || r.status === "partial"));
     const { text, outputs } = r.result;

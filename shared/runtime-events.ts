@@ -65,6 +65,8 @@ export type RuntimeEvent = RuntimeEventBase &
     | {
         type: "turn.completed";
         ok: boolean;
+        /** A process may still be running. Hold execution until its stop has been verified. */
+        stopUnverified?: true;
         stopReason?: string | null;
         cost?: number | null;
         denials?: string[];

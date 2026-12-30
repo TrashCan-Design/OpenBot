@@ -313,15 +313,17 @@ def private_pairing(receipt, acknowledged=None):
     code, expires = value["code"], value["expiresAt"]
     check(value.get("invocation") == pending and re.fullmatch(r"[2-9A-HJ-NP-Z]{4}(?:-[2-9A-HJ-NP-Z]{4}){2}", code) and
           type(expires) is int, "Check the private pairing handoff")
-    if acknowledged is not None:
-        check(secrets.compare_digest(acknowledged, code), "Pairing code changed")
-        receipt["pairing_acknowledged"] = True
-        save(receipt)
     if receipt.get("pairing_acknowledged"):
         PAIR.unlink()
         return None
     if expires <= time.time() * 1000 or (pending and pending != invocation()):
         return {"expired": True}
+    if acknowledged is not None:
+        check(secrets.compare_digest(acknowledged, code), "Pairing code changed")
+        receipt["pairing_acknowledged"] = True
+        save(receipt)
+        PAIR.unlink()
+        return None
     return {"code": code, "expiresAt": expires}
 
 

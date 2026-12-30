@@ -1178,12 +1178,13 @@
     <string name="mobile_shared_edit_commit">Replace text once</string>
     <string name="mobile_shared_edit_pending_error">Could not save or clear the edit receipt on this phone. Check local storage before another edit.</string>
     <string name="mobile_shared_edit_receipt_title">Shared-file edit receipt</string>
-    <string name="mobile_shared_edit_receipt_body">The last edit may have reached the computer. Check its result before another edit. The server holds that target while its outcome is uncertain.</string>
+    <string name="mobile_shared_edit_receipt_body">The last edit may have reached the computer. Check its result. The server pauses edits to that folder while the outcome is uncertain.</string>
     <string name="mobile_shared_edit_check">Check result</string>
-    <string name="mobile_shared_edit_uncertain">The result is still uncertain. Inspect the destination file on the computer.</string>
+    <string name="mobile_shared_edit_uncertain">The result is still uncertain. Ask the desktop owner to inspect the file and backup and close the review. Then check the result again.</string>
+    <string name="mobile_shared_edit_reviewed">The desktop owner reviewed this edit. The write remains unconfirmed. Search again to review the current file before making another change.</string>
     <string name="mobile_shared_edit_status_error">Could not verify this edit. Inspect the destination before clearing its receipt.</string>
     <string name="mobile_shared_edit_clear">I inspected the destination</string>
-    <string name="mobile_shared_edit_clear_warning">Clear this phone’s pending receipt only after inspecting the destination. This does not undo the write or release a server hold; another edit to the same target remains blocked until the server resolves the outcome.</string>
+    <string name="mobile_shared_edit_clear_warning">Clear this phone’s pending receipt only after inspecting the file. Clearing it leaves the file and the server’s hold on this folder unchanged.</string>
     <string name="mobile_shared_edit_clear_confirm">Clear receipt</string>
     <string name="mobile_skill_assign_open">Assign Library skills</string>
     <string name="mobile_skill_assign_title">Bot Library assignments</string>

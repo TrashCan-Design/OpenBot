@@ -322,6 +322,8 @@ desktop routing, cancellation, and computer authority cleanup.
 
 ## Evidence
 
+The [30 December always-on checks](always-on-2026-12-30.md) cover paired folder permissions, interrupted file changes, execution holds, installation defaults and the isolated chat fixture.
+
 The [29 December always-on development record](always-on-2026-12-29.md) records the isolated chat, reviewed shared-file actions, package checks and remaining hardware qualification.
 
 The [OpenBot 0.1.160 verification record](openbot-0.1.160.md) maps release

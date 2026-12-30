@@ -25,6 +25,7 @@ import com.openmausbot.companion.core.Frame
 import com.openmausbot.companion.core.GroupResponder
 import com.openmausbot.companion.core.Message
 import com.openmausbot.companion.core.ModelSelection
+import com.openmausbot.companion.core.PendingMessageAttachment
 import com.openmausbot.companion.core.QueuedSend
 import com.openmausbot.companion.core.Room
 import com.openmausbot.companion.core.Sender
@@ -96,9 +97,20 @@ class ConversationDialogsTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.requestUrl?.encodedPath.orEmpty()
                 paths.add(path)
+                if (path == "/api/files") {
+                    return json("""{"path":"/files/id.txt","name":"notes.txt","mime":"text/plain","bytes":1}""")
+                        .setResponseCode(201)
+                }
                 val body = if (request.bodySize > 0) CompanionJson.parseToJsonElement(request.body.readUtf8()).jsonObject else null
                 return when (path) {
                     "/.well-known/openbot/environment" -> json("""{"environmentId":"personal","label":"Main"}""")
+                    "/api/groups/room/messages" -> {
+                        writes.add(requireNotNull(body))
+                        if (writes.size == 1) {
+                            json("""{"queued":true,"queueId":"held","threadId":"thread"}""").setResponseCode(202)
+                        } else json("{}")
+                    }
+                    "/api/groups/room/queue/held" -> if (request.method == "DELETE") json("{}") else MockResponse().setResponseCode(405)
                     "/api/groups/room/tasks/thread" -> {
                         writes.add(requireNotNull(body))
                         json("""{"task":{"threadId":"thread","title":"Project","createdAt":1}}""")
@@ -144,9 +156,10 @@ class ConversationDialogsTest {
             fleet = Fleet(
                 listOf(bot),
                 if (group) listOf(
-                    if (closed) room.copy(tasks = listOf(BotTask("thread", "Project", 1.0, closedAt = 0.0))) else room,
+                    if (closed) room.copy(tasks = listOf(BotTask("thread", "Project", 1.0, closedAt = 0.0)))
+                    else room.copy(working = queued),
                 ) else emptyList(),
-                if (queued) mapOf("thread" to listOf(QueuedSend("first", "One"), QueuedSend("next", "Two"))) else null,
+                if (queued && !group) mapOf("thread" to listOf(QueuedSend("first", "One"), QueuedSend("next", "Two"))) else null,
             ),
             events = {
                 flow {
@@ -202,6 +215,33 @@ class ConversationDialogsTest {
         await("Completed conversations")
         compose.onNodeWithText("Reopen “Project”").assertDoesNotExist()
         assertTrue(writes.isEmpty())
+    }
+
+    @Test
+    fun editingAQueuedRoomMessageRetainsItsFileAndNewDraftWithoutUploadingTwice() {
+        show(group = true, queued = true)
+        compose.runOnIdle {
+            scene.environment.chatDrafts.attachments("thread").items.add(
+                PendingMessageAttachment(data = byteArrayOf(1), name = "notes.txt", mime = "text/plain",
+                    kind = PendingMessageAttachment.Kind.FILE),
+            )
+        }
+        compose.onNode(hasSetTextAction()).performTextInput("@Ada read this")
+        compose.onNodeWithContentDescription("Send").performClick()
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithContentDescription("Edit this queued message").fetchSemanticsNodes().isNotEmpty()
+        }
+        val sent = writes.single().getValue("text").jsonPrimitive.content
+        assertTrue(sent.contains("""<attached-file path="/files/id.txt" name="notes.txt" />"""))
+        compose.onNode(hasSetTextAction()).performTextInput("Check spelling")
+        compose.onNodeWithContentDescription("Edit this queued message").performClick()
+        val restored = "$sent\n\nCheck spelling"
+        compose.waitUntil(15_000) { draft.text == restored }
+        compose.onNodeWithContentDescription("Send").performClick()
+        compose.waitUntil(15_000) { writes.size == 2 && draft.text.isEmpty() }
+        assertEquals(restored, writes.last().getValue("text").jsonPrimitive.content)
+        assertEquals(1, paths.count { it == "/api/files" })
+        assertEquals(1, paths.count { it == "/api/groups/room/queue/held" })
     }
 
     @Test

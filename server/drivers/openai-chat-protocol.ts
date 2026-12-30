@@ -11,6 +11,10 @@ const MAX_ARGUMENT_CHARS = 256_000;
 
 export class ChatProtocolError extends Error {}
 
+export function requireFinishedText(reason: string | null) {
+  if (reason && reason !== "stop") throw new ChatProtocolError(`provider did not finish the response (${reason})`);
+}
+
 export function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : undefined;
@@ -30,6 +34,8 @@ export interface CompletionJson {
   /** Groq reports streaming usage in its final x_groq envelope. */
   x_groq?: { usage?: CompletionJson["usage"] };
 }
+
+export const completionUsage = (json: CompletionJson) => json.usage ?? json.x_groq?.usage;
 
 /** MiniMax reports auth, balance and parameter failures as `base_resp` with HTTP 200. */
 export function providerError(json: CompletionJson): string | null {

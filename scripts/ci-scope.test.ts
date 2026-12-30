@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import {
-  ALL_OS, AREA_CHECKS, ciOutputs, FULL_LANE_EVENTS, FULL_SCOPE, laneOf, LINUX_OS, MAIN_SCOPE, moveLinuxIntoStatic, QUEUED_SCOPE, SELECTABLE_JOBS,
+  ALL_OS, AREA_CHECKS, ciOutputs, FULL_LANE_EVENTS, FULL_SCOPE, laneOf, LINUX_OS, MAIN_SCOPE, QUEUED_SCOPE, SELECTABLE_JOBS,
   selectCiScope,
   selectPushScope, SRC_OUTSIDE_RENDERER, versionOnlyPackageJson, VITEST_SUBSETS, vitestMatrix, WINDOWS_LABEL, WINDOWS_OS, windowsReason,
 } from "./ci-scope.mjs";
@@ -239,52 +239,6 @@ describe("CI outputs", () => {
     for (const event of FULL_LANE_EVENTS) expect(laneOf(event), event).toBe("full");
     expect(FULL_LANE_EVENTS).toEqual(["schedule", "workflow_dispatch"]);
     expect(ALL_OS).toEqual(ALL);
-  });
-});
-
-describe("the Linux work in the static job, on a Boat VM", () => {
-  const linuxShards = vitestMatrix(LINUX).include;
-
-  it("runs a server change's Linux shards, behavior evals and packaged server there, and no Linux job", () => {
-    const out = moveLinuxIntoStatic(ciOutputs(selectCiScope(["server/index.ts"]), LINUX));
-    expect(out.jobs).toEqual(SERVER_JOBS.filter((job) => !["vitest", "behavior-evals", "packaged-server"].includes(job)));
-    expect(out.linux_lanes).toEqual({ vitest: linuxShards, evals: true, packaged_server: true });
-    expect(out.vitest_matrix).toEqual(vitestMatrix(LINUX));
-    expect(out.vitest_os).toEqual(LINUX);
-  });
-
-  it("keeps the Windows shards and packaged server as jobs", () => {
-    const out = moveLinuxIntoStatic(ciOutputs(FULL_SCOPE, PR));
-    expect(out.jobs).toEqual(SELECTABLE_JOBS.filter((job) => job !== "behavior-evals"));
-    expect(out.vitest_matrix).toEqual(vitestMatrix(["windows-latest"]));
-    expect(out.packaged_server_os).toEqual(["windows-latest"]);
-    expect(out.linux_lanes).toEqual({ vitest: linuxShards, evals: true, packaged_server: true });
-    expect(moveLinuxIntoStatic(ciOutputs(MAIN_SCOPE, MAIN)).jobs).toEqual(MAIN_JOBS.filter((job) => job !== "behavior-evals"));
-  });
-
-  it("runs a docs or translation change's subset there, and nothing when nothing is selected", () => {
-    const docs = moveLinuxIntoStatic(ciOutputs({ checks: ["docs-tests"] }, LINUX));
-    expect(docs.jobs).toEqual([]);
-    expect(docs.linux_lanes).toEqual({ vitest: ciOutputs({ checks: ["docs-tests"] }, LINUX).vitest_matrix.include, evals: false, packaged_server: false });
-    expect(moveLinuxIntoStatic(ciOutputs({ checks: [] }, LINUX))).toEqual({
-      ...staticOnly(LINUX, false), linux_lanes: { vitest: [], evals: false, packaged_server: false },
-    });
-  });
-
-  it("does it only when the static job is told it runs on Boat", () => {
-    const { directory, git, base } = fixture("src/App.tsx");
-    writeFileSync(join(directory, "src/App.tsx"), "changed\n");
-    git("commit", "--quiet", "-am", "renderer");
-    const eventPath = join(directory, "event.json");
-    const outputPath = join(directory, "output.txt");
-    writeFileSync(eventPath, JSON.stringify({ pull_request: { base: { sha: base }, head: { sha: git("rev-parse", "HEAD") } } }));
-    const result = spawnSync(process.execPath, [script], {
-      cwd: directory, encoding: "utf8", timeout: 5_000,
-      env: { ...process.env, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_PATH: eventPath, GITHUB_OUTPUT: outputPath, OMB_CI_LINUX_IN_STATIC: "true" },
-    });
-    expect(result.status, result.stderr).toBe(0);
-    expect(outputs(readFileSync(outputPath, "utf8"))).toEqual(moveLinuxIntoStatic(ciOutputs(selectCiScope(["src/App.tsx"]), LINUX)));
-    expect(result.stdout).toContain("this job runs 8 Linux vitest lane(s)");
   });
 });
 

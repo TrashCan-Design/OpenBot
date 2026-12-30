@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { ProviderInstance, RuntimeEvent, RuntimeEventListener } from "../contracts.ts";
+import type { RuntimeEvent } from "../contracts.ts";
+import { makeFakeDriver } from "../testing/fake-driver.ts";
 import { ExecutionAdmission } from "./admission.ts";
 import { ExecutionStore } from "./job-store.ts";
 import { prepareTurn } from "./preparation.ts";
@@ -7,17 +8,15 @@ import { withExecution } from "./provider.ts";
 
 afterEach(() => vi.useRealTimers());
 
-function fixture() {
+async function fixture() {
   let present = true, current = true;
   const store = new ExecutionStore(":memory:");
   const admission = new ExecutionAdmission(store, () => present ? "online" : "offline");
-  let emit!: RuntimeEventListener;
   const hooks = { routine: () => ({ id: "run" }), notify: vi.fn() };
-  const instance = withExecution({
-    instanceId: "local", driverKind: "test", dispose: async () => {},
-    adapter: { sendTurn: vi.fn(async () => ({ turnId: "sent" })), hasSession: () => false,
-      onEvent: (listener: RuntimeEventListener) => { emit = listener; return () => {}; } },
-  } as unknown as ProviderInstance, admission, hooks);
+  const fake = makeFakeDriver();
+  const provider = await fake.driver.create({ instanceId: "local", displayName: undefined, enabled: true, environment: {}, config: {} });
+  const instance = withExecution(provider, admission, hooks);
+  const { emit } = fake.created.get(provider.instanceId)!;
   const events: RuntimeEvent[] = [];
   const reserve = () => prepareTurn(admission, hooks, {
     instance, threadId: "thread", current: () => current, publish: event => events.push(event),
@@ -27,12 +26,13 @@ function fixture() {
     offline: () => { present = false; admission.wake(); },
     online: () => { present = true; admission.wake(); },
     cancel: () => { current = false; },
-    done: () => emit({ threadId: "thread", turnId: "sent", type: "turn.completed", ok: true } as RuntimeEvent),
+    done: () => emit({ eventId: "completed", provider: provider.driverKind, createdAt: new Date().toISOString(),
+      threadId: "thread", turnId: "fake-turn", type: "turn.completed", ok: true }),
   };
 }
 
 it("waits before touching the computer and holds the same reservation through provider completion", async () => {
-  const a = fixture();
+  const a = await fixture();
   const waiting = a.reserve();
   expect(a.admission.status()).toMatchObject({ queued: 1, active: false });
   expect(a.store.dispatched("run")).toBe(false);
@@ -60,7 +60,7 @@ it("waits before touching the computer and holds the same reservation through pr
 
 it("withdraws a cancelled setup without waiting for the queue deadline", async () => {
   vi.useFakeTimers();
-  const a = fixture();
+  const a = await fixture();
   const waiting = expect(a.reserve()).rejects.toThrow(/cancelled/);
   a.cancel();
   await vi.advanceTimersByTimeAsync(500);
@@ -71,7 +71,7 @@ it("withdraws a cancelled setup without waiting for the queue deadline", async (
 });
 
 it("prevents launch after the laptop returns during setup", async () => {
-  const a = fixture();
+  const a = await fixture();
   a.offline();
   const preparation = await a.reserve();
   a.online();

@@ -75,7 +75,16 @@ export function createLaptopControls({ app, storage, dialog, install, available,
       if (answer.response === 2 || closed) return;
       if (answer.response === 0) previews.push(preview.target);
     }
-    if (!models.length && !previews.length) return;
+    if (!models.length && !previews.length) {
+      if (!target.enabled) return;
+      const { response } = await prompt.showMessageBox({
+        type: "question", message: "Turn off laptop execution?",
+        detail: target.origin + "\nYou skipped every model and preview. Turning off removes all existing laptop permissions for this server.",
+        buttons: ["Turn off", "Keep previous permissions"], defaultId: 1, cancelId: 1,
+      });
+      if (!closed && response === 0) turnOff(target);
+      return;
+    }
     if (!concurrency) {
       const { response } = await prompt.showMessageBox({
         type: "question", message: "How many Data previews can run at once?",
@@ -104,6 +113,10 @@ export function createLaptopControls({ app, storage, dialog, install, available,
     if (!worker) throw new Error("Worker unavailable");
     await message("Laptop permissions saved", "Tasks can start when this server is your home, you are signed in and the laptop is idle. You can turn this off from the File menu.");
   }
+  function turnOff(saved) {
+    settings.save({ ...saved, enabled: false, models: [], imageModels: undefined, previews: undefined, desktops: undefined });
+    restart();
+  }
   async function manage() {
     const saved = load();
     if (!saved) return message("Set up your servers first", "Choose File → Set up servers to verify your server and this laptop.");
@@ -114,11 +127,7 @@ export function createLaptopControls({ app, storage, dialog, install, available,
         buttons: ["Change permissions", "Turn off", "Cancel"], cancelId: 2, defaultId: 2,
       });
       if (closed || response === 2) return;
-      if (response === 1) {
-        settings.save({ ...saved, enabled: false, models: [], imageModels: undefined, previews: undefined, desktops: undefined });
-        restart();
-        return;
-      }
+      if (response === 1) return turnOff(saved);
     }
     if (worker?.busy()) return message("Tasks are running", "Wait for them to finish before changing the model list.");
     await choose(saved);

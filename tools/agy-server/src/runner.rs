@@ -171,12 +171,18 @@ fn report(success: bool, stdout: &[u8], stderr: &[u8]) -> Outcome {
     ]) {
         return Outcome::failed("auth_required");
     }
+    let failed = !success
+        || envelope
+            .as_ref()
+            .is_some_and(|e| e.status == "ERROR" || !e.error.is_empty());
     if has(&[
-        "rate limit",
-        "rate_limit",
+        "rate limit exceeded",
+        "rate_limit_exceeded",
+        "rate limited",
         "resource_exhausted",
         "quota exceeded",
-    ]) {
+    ]) || (failed && has(&["rate limit", "rate_limit"]))
+    {
         return Outcome::failed("rate_limited");
     }
     if has(&["bwrap:"]) {

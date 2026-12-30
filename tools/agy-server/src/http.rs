@@ -98,8 +98,10 @@ async fn submit(State(s): State<Service>, req: Request) -> Api<(StatusCode, Json
         .map_err(|_| INVALID)??;
     let (status, record) = match op {
         Operation::Create(task) => (StatusCode::ACCEPTED, s.create(task, upload).await?),
+        Operation::Withdraw(op) if upload.is_none() => (StatusCode::OK, s.withdraw(op).await?),
         Operation::Launch(op) if upload.is_none() => (StatusCode::ACCEPTED, s.launch(op).await?),
         Operation::Ack(op) if upload.is_none() => (StatusCode::OK, s.ack(op).await?),
+        Operation::Reconcile(op) if upload.is_none() => (StatusCode::OK, s.reconcile(op).await?),
         _ => return Err(INVALID),
     };
     Ok((status, Json(record)))

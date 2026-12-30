@@ -180,7 +180,7 @@ internal fun SharedFileEditReceiptDialog(
     connectionId: String,
     operationId: String,
     journal: SharedFileEditJournal,
-    onCleared: () -> Unit,
+    onCleared: (notice: Int?) -> Unit,
     dismiss: () -> Unit,
 ) {
     if (!ownerReadAvailable(session, connectionId, dismiss)) return
@@ -206,10 +206,14 @@ internal fun SharedFileEditReceiptDialog(
                     scope.launch {
                         try {
                             val receipt = session.withOwnerActionClient(connectionId) { it.sharedFileEditStatus(operationId) }
-                            if (receipt.status == "confirmed") {
-                                if (journal.clear(connectionId, operationId)) onCleared()
-                                else result = R.string.mobile_shared_edit_pending_error
-                            } else result = R.string.mobile_shared_edit_uncertain
+                            when (receipt.status) {
+                                "confirmed", "reviewed" -> {
+                                    if (journal.clear(connectionId, operationId)) {
+                                        onCleared(if (receipt.status == "reviewed") R.string.mobile_shared_edit_reviewed else null)
+                                    } else result = R.string.mobile_shared_edit_pending_error
+                                }
+                                else -> result = R.string.mobile_shared_edit_uncertain
+                            }
                         } catch (failure: CancellationException) {
                             throw failure
                         } catch (_: Exception) {
@@ -225,7 +229,7 @@ internal fun SharedFileEditReceiptDialog(
                         busy = true
                         scope.launch {
                             try {
-                                if (journal.clear(connectionId, operationId)) onCleared()
+                                if (journal.clear(connectionId, operationId)) onCleared(null)
                                 else result = R.string.mobile_shared_edit_pending_error
                             } catch (failure: CancellationException) {
                                 throw failure

@@ -41,8 +41,9 @@ data class SharedFileInspection(val status: String, val content: String, val sha
 
 @Serializable
 data class SharedFileEditReceipt(val operationId: String, val status: String) {
-    internal fun checked(expectedId: String): SharedFileEditReceipt = also {
-        if (operationId != expectedId || status !in setOf("confirmed", "uncertain")) {
+    internal fun checked(expectedId: String, allowReviewed: Boolean = false): SharedFileEditReceipt = also {
+        val recognized = status == "confirmed" || status == "uncertain" || (allowReviewed && status == "reviewed")
+        if (operationId != expectedId || !recognized) {
             throw APIError.Transport("Unable to verify the shared file edit receipt.")
         }
     }

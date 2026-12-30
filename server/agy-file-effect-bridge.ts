@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { visibleTextPath } from "../electron/shared-text-rules.mjs";
 import type { RequestAuth } from "./request-auth.ts";
-import type { SharedComputers } from "./shared-computers.ts";
+import { selectOwnerFolder, type OwnerFileAccess } from "./owner/folder-grants.ts";
 
 export type AgyFileTarget = { computerId: string; folderId: string; path: string };
 
@@ -20,44 +20,36 @@ function resultData(result: unknown): Record<string, unknown> {
   return data as Record<string, unknown>;
 }
 
-export function createAgyFileEffectBridge(deps: {
-  computers: SharedComputers;
-  principal(auth: RequestAuth): string | null;
-  current(auth: RequestAuth): boolean;
-}) {
+export function createAgyFileEffectBridge(deps: OwnerFileAccess) {
   const selected = (auth: RequestAuth, target: AgyFileTarget) => {
     if (!deps.current(auth)) throw new Error("A current paired owner is required");
-    const principal = deps.principal(auth);
-    if (!principal || !visibleTextPath(target.path) || !/\.(?:txt|md|csv|json)$/i.test(target.path)) {
+    if (!visibleTextPath(target.path) || !/\.(?:txt|md|csv|json)$/i.test(target.path)) {
       throw new Error("A shared text file is required");
     }
-    const computer = deps.computers.list(principal).find(entry => entry.id === target.computerId);
-    const folder = computer?.folders.find(entry => entry.id === target.folderId);
-    if (!computer?.atomicFileReplace || !folder?.write || !folder.fileText) {
-      throw new Error("The writable shared folder is offline or unavailable");
-    }
-    return principal;
+    const access = selectOwnerFolder(deps, auth, target, true);
+    if (!access) throw new Error("The writable shared folder is offline or unavailable");
+    return access;
   };
   const read = async (auth: RequestAuth, target: AgyFileTarget) => {
-    const principal = selected(auth, target);
+    const access = selected(auth, target);
     const data = resultData(await deps.computers.requestOnline({
       computer_id: target.computerId, folder_id: target.folderId, action: "read_file", path: target.path,
       start_line: hashOnlyLine, end_line: hashOnlyLine,
-    }, principal, () => deps.current(auth)));
-    if (typeof data.sha256 !== "string" || !hashPattern.test(data.sha256)) throw new Error("Shared file hash unavailable");
-    return { sha256: data.sha256 };
+    }, access.principal, access.active));
+    if (!access.active() || typeof data.sha256 !== "string" || !hashPattern.test(data.sha256)) throw new Error("Shared file hash unavailable");
+    return { sha256: data.sha256, desktopKey: deps.computers.fileDesktopKey(target.computerId, access.principal) };
   };
   return {
     inspect: read,
     read,
     write: async (auth: RequestAuth, target: AgyFileTarget, content: string, expectedSha256: string, active: () => boolean) => {
-      const principal = selected(auth, target);
+      const access = selected(auth, target);
       if (!hashPattern.test(expectedSha256) || Buffer.from(content, "utf8").toString("utf8") !== content || content.includes("\0") ||
           Buffer.byteLength(content) > 256 * 1024) throw new Error("Invalid reviewed file content");
       const data = resultData(await deps.computers.requestOnline({
         computer_id: target.computerId, folder_id: target.folderId, action: "write_file", path: target.path,
         content, expected_sha256: expectedSha256, atomic_required: true,
-      }, principal, () => active() && deps.current(auth)));
+      }, access.principal, () => active() && access.active()));
       if (data.written !== true || data.sha256 !== sha256(content)) throw new Error("Shared file write is unconfirmed");
     },
   };

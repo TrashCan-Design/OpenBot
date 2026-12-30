@@ -264,6 +264,8 @@ describe("hostCandidates", () => {
     const unreadable = vi.spyOn(devices, "devicesUnreadable").mockReturnValue(true);
     try {
       expect((await ask("GET", "/state")).body.devicesUnreadable).toBe(true);
+      expect((await ask("POST", "/pairing")).status).toBe(503);
+      expect(devices.pairing()).toBeNull();
     } finally {
       unreadable.mockRestore();
     }

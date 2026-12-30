@@ -1,4 +1,4 @@
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { textRequest, validTextRequest } from "../electron/shared-text-rules.mjs";
 import type { DeviceLinks, LinkedComputer } from "./device-links.ts";
@@ -205,6 +205,17 @@ export class SharedComputers {
     const entry = this.computers.get(SharedComputers.key(session, id));
     if (!entry || !this.sessionLive(session) || !/^[a-f0-9]{64}$/.test(secret) || !timingSafeEqual(Buffer.from(secret), Buffer.from(entry.secret))) throw failure("Shared computer is disconnected or not authorized", 403);
     return entry;
+  }
+  registeredBy(session: string) {
+    const entry = [...this.computers.values()].find(candidate => candidate.owner.session === session);
+    if (!entry || !this.sessionLive(session)) return;
+    return { registration: entry.registration, person: entry.owner.person, online: this.online(entry), seen: entry.seen, busy: entry.jobs.size > 0 };
+  }
+  fileDesktopKey(id: string, principal: string): string {
+    const matches = [...this.computers.values()].filter(entry => entry.registration.id === id && entry.owner.person === principal);
+    if (matches.length !== 1 || !this.online(matches[0]!)) throw failure("Shared desktop unavailable");
+    const entry = matches[0]!;
+    return createHash("sha256").update(JSON.stringify(["file-review", entry.registration.environmentId, id, entry.secret])).digest("hex");
   }
   list(principal: string | null) {
     if (!principal) return [];

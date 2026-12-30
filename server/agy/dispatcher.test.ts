@@ -16,7 +16,7 @@ import { AgyAssignments } from "./assignments.ts";
 import type { AgyRef, AgyTask } from "./client.ts";
 import { AgyDispatcher, type AgyAuthority, type AgyScope } from "./dispatcher.ts";
 import { createAgyRoutes } from "./routes.ts";
-import { AgyTransport } from "./transport.ts";
+import { AgyJobNotFound, AgyTransport } from "./transport.ts";
 import { digest, prepare, type AgyResult } from "./wire.ts";
 
 const task: AgyTask = { id: "approved", generation: 1, instructions: "Synthetic instructions" };
@@ -88,6 +88,7 @@ function wire(download = file) {
   let ref: AgyRef;
   const state = {
     result: answer, status: "completed", revision: 3, ack: true, acknowledged: false, expired: false,
+    reconciled: false, loseReconciliation: false,
     created: () => {}, launched: () => {}, queried: () => {}, delivered: () => {},
   };
   const receipt = (status: string, revision: number, extra = {}) => ({
@@ -96,7 +97,9 @@ function wire(download = file) {
   const current = () => {
     if (state.status === "staged") return receipt("staged", 1, { challenge: "c".repeat(64) });
     if (state.acknowledged || state.expired) {
-      return receipt(state.status, state.revision + 1, { acknowledged: state.acknowledged, result_digest: digest(state.result) });
+      return receipt(state.status, state.revision + (state.reconciled ? 2 : 1), {
+        acknowledged: state.acknowledged, result_digest: digest(state.result), ...(state.reconciled ? { reconciled: true } : {}),
+      });
     }
     if (["completed", "partial"].includes(state.status)) {
       return receipt(state.status, state.revision, { result: state.result, result_digest: digest(state.result) });
@@ -126,6 +129,12 @@ function wire(download = file) {
       if (!state.ack) throw new Error("ack lost");
       state.acknowledged = true;
     }
+    if (op === "reconcile") {
+      expect(JSON.parse(body as string)).toEqual({ op, version: 1, job_id: ref.id, digest: ref.digest, generation: ref.generation,
+        revision: state.revision + 1, status: state.status, result_digest: digest(state.result) });
+      state.acknowledged = state.reconciled = true;
+      if (state.loseReconciliation) throw new Error("reconciliation lost");
+    }
     return current();
   });
   vi.spyOn(AgyTransport.prototype, "download").mockImplementation(async (_ref, dir, item, guard) => {
@@ -151,6 +160,29 @@ it.each([false, true])("only frees interrupted preparations before upload intent
   expect(dispatcher.pending()).toEqual(uploading ? [task.id] : []);
   expect((await dispatcher.run(task, scope)).code).toBe("duplicate_attempt");
   expect(actions).toEqual([]);
+});
+
+it("withdraws a missing upload on explicit cancellation after restart only before launch intent", async () => {
+  const permit = await admission.acquire({ id: task.id, kind: "agy" });
+  const jobs = new AgyAssignments(DATA_DIR);
+  const { ref } = prepare(task, permit.policy);
+  try {
+    jobs.enqueue(task.id, scope);
+    jobs.reserve(ref, scope);
+    jobs.upload(ref);
+  } finally { jobs.close(); }
+  permit.finish("uncertain");
+  await restart();
+  const transport = vi.spyOn(AgyTransport.prototype, "json").mockRejectedValueOnce(new AgyJobNotFound())
+    .mockRejectedValueOnce(new AgyJobNotFound()).mockResolvedValueOnce({
+      version: 1, job_id: task.id, generation: ref.generation, digest: ref.digest,
+      status: "cancelled", revision: 2, acknowledged: false,
+    });
+  expect((await dispatcher.recover(task.id)).status).toBe("uncertain");
+  expect((await dispatcher.cancel(task.id)).status).toBe("cancelled");
+  expect(JSON.parse(transport.mock.calls[2]![1] as string).op).toBe("withdraw");
+  expect(dispatcher.pending()).toEqual([]);
+  expect(queue.state(task.id)).toBe("cancelled");
 });
 
 it("rejects stale terminal results after losing contact with a running worker and restarting", async () => {
@@ -235,7 +267,7 @@ it.each(["expired", "acknowledged"] as const)("rechecks the local attachment aft
   writeFileSync(saved, file);
   expect((await dispatcher.recover(task.id)).status).toBe("completed");
   expect(dispatcher.pending()).toEqual([]);
-  expect(actions.filter(op => op !== "query")).toEqual(["create", "launch", "ack"]);
+  expect(actions.filter(op => op !== "query")).toEqual(["create", "launch", "ack", ...(reason === "expired" ? ["reconcile"] : [])]);
 });
 
 it.each(["expired", "acknowledged"] as const)("closes an imported reply when its content is %s, only on exact receipt evidence", async reason => {
@@ -256,7 +288,22 @@ it.each(["expired", "acknowledged"] as const)("closes an imported reply when its
   authority.authorized = () => true;
   expect((await dispatcher.recover(task.id)).status).toBe("partial");
   expect(dispatcher.pending()).toEqual([]);
-  expect(actions.filter(a => a !== "query")).toEqual(["create", "launch", "ack"]);
+  expect(actions.filter(a => a !== "query")).toEqual(["create", "launch", "ack", ...(reason === "expired" ? ["reconcile"] : [])]);
+  expect(store.messagesFor(scope.threadId)).toHaveLength(2);
+});
+
+it("closes an expired result only after Second records its reconciliation, including a lost response", async () => {
+  const { state, actions } = wire();
+  state.ack = false;
+  expect((await dispatcher.run(task, scope)).acknowledged).toBe(false);
+  state.expired = true;
+  state.loseReconciliation = true;
+  expect((await dispatcher.recover(task.id)).status).toBe("uncertain");
+  expect(dispatcher.pending()).toEqual([task.id]);
+  await restart();
+  expect(await dispatcher.recover(task.id)).toMatchObject({ status: "completed", acknowledged: true, contentExpired: true, revision: 5 });
+  expect(dispatcher.pending()).toEqual([]);
+  expect(actions).toEqual(["create", "launch", "ack", "query", "reconcile", "query"]);
   expect(store.messagesFor(scope.threadId)).toHaveLength(2);
 });
 

@@ -108,10 +108,12 @@ describe("data sheets in the store", () => {
   });
 
   it("load once from GET when the tab asks", async () => {
-    dispatch({ type: "loadDataSheet", botId: "bot" });
+    const onLoaded = vi.fn();
+    dispatch({ type: "loadDataSheet", botId: "bot", onLoaded });
     await settle();
     expect(sent(DATA_ROUTES.sheet("bot"))).toHaveLength(1);
     expect(seen.dataSheets.bot?.cards.map((card) => card.id)).toEqual(["from-get"]);
+    expect(onLoaded).toHaveBeenCalledWith(seen.dataSheets.bot);
   });
 
   it("are replaced whole by a data frame", async () => {
@@ -120,6 +122,23 @@ describe("data sheets in the store", () => {
     await send({ kind: "data", botId: "bot", sheet: sheet(["b"]) });
     expect(seen.dataSheets.bot?.cards.map((card) => card.id)).toEqual(["b"]);
     expect(seen.dataSheets.bot?.botId).toBe("bot");
+  });
+
+  it("preserves unavailable execution across broadcasts and restores it on a normal load", async () => {
+    const path = DATA_ROUTES.sheet("bot");
+    const original = answers[path];
+    try {
+      answers[path] = { sheet: sheet(["saved"]), tables: [], executionAvailable: false };
+      dispatch({ type: "loadDataSheet", botId: "bot" });
+      await settle();
+      expect(seen.dataExecutionAvailable.bot).toBe(false);
+      await send({ kind: "data", botId: "bot", sheet: sheet(["updated"]) });
+      expect(seen.dataExecutionAvailable.bot).toBe(false);
+      answers[path] = { sheet: sheet(["live"]), tables: [] };
+      dispatch({ type: "loadDataSheet", botId: "bot" });
+      await settle();
+      expect(seen.dataExecutionAvailable.bot).toBe(true);
+    } finally { answers[path] = original; }
   });
 
   it("tell the panel, not the app, when the route refuses", async () => {

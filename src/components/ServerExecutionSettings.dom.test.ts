@@ -48,6 +48,29 @@ const fill = async (element: HTMLInputElement, value: string) => {
 };
 
 describe("server execution settings", () => {
+  it("requires a current inspection and both acknowledgements to close a shared file hold", async () => {
+    await show();
+    const item = { kind: "edit", id, computer: "Laptop", folder: "Documents", path: "private.md", startedAt: Date.now() };
+    const inspection = { ...item, sha256: "a".repeat(64), revision: "current" };
+    const sent = () => JSON.parse(fixture.api.mock.lastCall![1].body);
+    fixture.api.mockResolvedValueOnce({ items: [item] }).mockResolvedValueOnce(inspection);
+    await click(button("Unconfirmed file changes"));
+    expect(sent()).toEqual({ action: "list" });
+    await click(button("Check current file"));
+    expect(sent()).toEqual({ action: "inspect", id, kind: "edit" });
+    expect(container.textContent).toContain(inspection.sha256);
+    await click(field("I verified that the write"));
+    expect(button("Release folder hold").disabled).toBe(true);
+    await click(field("I checked the destination"));
+    expect(button("Release folder hold").disabled).toBe(false);
+    fixture.api.mockResolvedValueOnce({ status: "reviewed" });
+    await click(button("Release folder hold"));
+    expect(sent()).toEqual({ action: "release", kind: "edit", id, revision: "current", stopped: true, checkedBackup: true });
+    expect(container.textContent).toContain("original write remains unconfirmed");
+    expect(container.textContent).not.toContain(item.path);
+    expect(button("Release folder hold")).toBeUndefined();
+  });
+
   it("updates visible work until it settles without replacing a draft or a checked recovery", async () => {
     vi.useFakeTimers();
     const tick = async () => { await act(async () => vi.advanceTimersByTimeAsync(10_000)); };

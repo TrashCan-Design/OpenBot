@@ -4,6 +4,7 @@ import { activeLocale, t } from "@/lib/i18n";
 import { api, useStore } from "@/state/store";
 import { LimitFields, useExecutionStatus, validLimits } from "./ExecutionLimits";
 import { ExecutionHistoryPanel } from "./ExecutionHistory";
+import { OwnerFileReviews } from "./OwnerFileReviews";
 import { OwnerDevices } from "./OwnerDevices";
 import { Card, Switch } from "./SettingsPrimitives";
 
@@ -168,6 +169,7 @@ function ExecutionCard({ initial }: { initial: ExecutionStatus }) {
         ))}
       </fieldset>
       <OwnerDevices />
+      <OwnerFileReviews />
     </Card>
   );
 }

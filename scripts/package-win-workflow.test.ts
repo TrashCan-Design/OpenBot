@@ -84,6 +84,7 @@ describe("OpenBot Windows build and updater release", () => {
     expect(workflow.jobs.android.steps.some((step: { run?: string }) => step.run?.includes(":app:assembleRelease"))).toBe(true);
     const prepareStep = workflow.jobs.android.steps.find((step: { name?: string }) => step.name === "Prepare Android release artifacts");
     expect(prepareStep?.run).toContain("sha256sum *.apk > SHA256SUMS-android.txt");
+    expect(prepareStep?.run).toContain("git rev-parse HEAD > SOURCE_COMMIT.txt");
     const sdkStep = workflow.jobs.android.steps.find((step: { name?: string }) => step.name === "Set up Android SDK");
     expect(sdkStep?.shell).toBe("bash");
     expect(sdkStep?.run).toContain("env --default-signal=PIPE yes");

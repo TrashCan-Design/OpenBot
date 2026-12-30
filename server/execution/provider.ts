@@ -1,4 +1,4 @@
-import { newEventId, newId, TurnNotStartedError, type ProviderAdapter, type ProviderInstance, type RuntimeEvent, type RuntimeEventListener } from "../contracts.ts";
+import { newEventId, newId, TurnNotStartedError, UnverifiedStopError, type ProviderAdapter, type ProviderInstance, type RuntimeEvent, type RuntimeEventListener } from "../contracts.ts";
 import { conversationLanguage, serverLine } from "../server-lines.ts";
 import { replaysNatively } from "../turn-context.ts";
 import { ATTACHMENTS_DIR } from "../attachments.ts";
@@ -43,6 +43,12 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
     clearTimeout(active.cleanup);
     active.permit.finish(state, activeMs);
   };
+  const finishStopped = () => {
+    for (const [id, active] of running) {
+      const stopped = active.turnId !== undefined && !adapter.hasSession(id);
+      finish(id, active, stopped ? "cancelled" : "uncertain");
+    }
+  };
   const observe = (event: RuntimeEvent) => {
     const active = running.get(event.threadId);
     if (!active) return;
@@ -52,8 +58,8 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
     }
     if (event.turnId !== active.turnId) return;
     if (event.type === "turn.completed") {
-      const stillRunning = instance.driverKind === "codex" && adapter.hasSession(event.threadId);
-      finish(event.threadId, active, stillRunning ? "uncertain" : active.stopping ? "cancelled" : event.ok ? "completed" : "failed");
+      const stopUnverified = event.stopUnverified || (instance.driverKind === "codex" && adapter.hasSession(event.threadId));
+      finish(event.threadId, active, stopUnverified ? "uncertain" : active.stopping ? "cancelled" : event.ok ? "completed" : "failed");
     } else if (event.type === "request.opened" && event.requestType === "permission" && event.requestId) {
       active.deadlines.open(event.requestId);
     } else if (event.type === "request.resolved" && event.requestId) {
@@ -235,7 +241,8 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
         if (active.stopping && running.get(threadId) === active) await interrupt(threadId, result.turnId);
         return result;
       } catch (error) {
-        finish(threadId, active, error instanceof TurnNotStartedError || !adapter.hasSession(threadId) ? "failed" : "uncertain");
+        const stopUnverified = error instanceof UnverifiedStopError || (!(error instanceof TurnNotStartedError) && adapter.hasSession(threadId));
+        finish(threadId, active, stopUnverified ? "uncertain" : "failed");
         throw error;
       }
     },
@@ -252,7 +259,7 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
       for (const call of remote.values()) call.cancel();
       for (const controller of pending.values()) controller.abort();
       await adapter.stopAll();
-      for (const [id, active] of running) finish(id, active, adapter.hasSession(id) ? "uncertain" : "cancelled");
+      finishStopped();
     },
   };
   const warm = adapter.cacheKeepWarm;
@@ -271,7 +278,7 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
     for (const controller of pending.values()) controller.abort();
     await dispose();
     unsubscribe();
-    for (const [id, active] of running) finish(id, active, "cancelled");
+    finishStopped();
   };
   (instance as { adapter: ProviderAdapter }).adapter = wrapped;
   return instance;

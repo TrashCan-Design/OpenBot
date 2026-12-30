@@ -77,10 +77,6 @@ private val appVersionName = "1.0.0"
 // that for any `X.Y.Z` with each part in 0..999: 1.0.0 is 1000000, 1.0.1 is 1000001,
 // 1.2.0 is 1002000, 2.0.0 is 2000000. A name outside that shape fails the build
 // rather than resolving to some number nobody chose.
-//
-// Nothing has shipped under `versionCode = 1`, so opening at 10000 costs
-// nothing; it could not be undone later, because an installer refuses to
-// replace an app with a lower code and Play refuses the upload outright.
 private val appVersionCode = run {
     val parts = appVersionName.split(".").map { it.toIntOrNull() ?: -1 }
     check(parts.size == 3 && parts.all { it in 0..999 }) {

@@ -2,6 +2,8 @@ package com.openmausbot.companion.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithText
@@ -84,7 +86,14 @@ class SharedFileSearchDialogTest {
     }
 
     @Test
-    fun pairedOwnerReviewsExactEditAndRecoversAnUncertainReceiptWithoutResending() {
+    fun pairedOwnerReviewsExactEditAndRecoversAnUncertainReceiptWithoutResending() =
+        recoverUncertainEdit("confirmed")
+
+    @Test
+    fun desktopReviewClearsOnlyTheReceiptAndRequiresFreshInspectionWithoutResending() =
+        recoverUncertainEdit("reviewed")
+
+    private fun recoverUncertainEdit(outcome: String) {
         MockWebServer().use { server ->
             val computer = "12345678-1234-1234-1234-123456789abc"
             val folder = "23456789-1234-1234-1234-123456789abc"
@@ -112,7 +121,7 @@ class SharedFileSearchDialogTest {
                             "status" -> {
                                 statuses.incrementAndGet()
                                 MockResponse().setBody(
-                                    """{"operationId":"${body.getString("operationId")}","status":"confirmed"}""")
+                                    """{"operationId":"${body.getString("operationId")}","status":"$outcome"}""")
                             }
                             else -> MockResponse().setResponseCode(400)
                         }
@@ -154,6 +163,21 @@ class SharedFileSearchDialogTest {
             compose.waitUntil(10_000) { compose.onAllNodesWithText("Shared-file edit receipt").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Check result").performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithText("Shared-file search").fetchSemanticsNodes().isNotEmpty() }
+            val journal = SharedFileEditJournal(ApplicationProvider.getApplicationContext<Context>())
+            assertNull(runBlocking { journal.pending(connection.id) })
+            val notice = compose.onNodeWithText("The write remains unconfirmed", substring = true)
+            if (outcome == "reviewed") {
+                notice.assertExists()
+                compose.onNodeWithText("notes/a.md:1").assertDoesNotExist()
+                compose.waitUntil(10_000) {
+                    compose.onAllNodes(hasText("Search") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.onNodeWithText("Search").performScrollTo().performClick()
+                compose.waitUntil(10_000) { compose.onAllNodesWithText("notes/a.md:1").fetchSemanticsNodes().isNotEmpty() }
+                notice.assertDoesNotExist()
+                compose.onNodeWithText("notes/a.md:1").performScrollTo().performClick()
+                compose.waitUntil(10_000) { compose.onAllNodesWithText("Current file").fetchSemanticsNodes().isNotEmpty() }
+            } else notice.assertDoesNotExist()
             assertEquals(1, commits.get())
             assertEquals(1, statuses.get())
         }

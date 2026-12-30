@@ -12,6 +12,11 @@ import { startFakeHttpMcp } from "../testing/fake-http-mcp-server.ts";
 import { whopLikeCatalog } from "../testing/whop-like-catalog.ts";
 import { wideSchema } from "../testing/oversized-tool-schema.ts";
 import { schemaBytes, toolSchemaProfile } from "../tool-schema-profile.ts";
+import { GrokDriver } from "./grok.ts";
+import { ExecutionStore } from "../execution/job-store.ts";
+import { ExecutionAdmission } from "../execution/admission.ts";
+import { withExecution } from "../execution/provider.ts";
+import type { RuntimeEvent } from "../contracts.ts";
 
 const killProbe = vi.hoisted(() => ({ override: false, stopped: false, budgets: [] as number[], leafScripts: new Set<string>(), leafChildren: new WeakSet<object>() }));
 vi.mock("../procs.ts", async (importOriginal) => {
@@ -495,9 +500,45 @@ describe("Chat MCP session", () => {
 
 describe("Chat MCP shutdown verdict", () => {
   afterEach(() => {
+    vi.unstubAllGlobals();
     killProbe.override = false;
     killProbe.stopped = false;
     killProbe.budgets.length = 0;
+  });
+
+  it.each(["broken response", "interrupt", "mount failure"])("holds Main until reconciliation after an unverified stop on %s", async reason => {
+    const mount = reason === "mount failure";
+    const interrupt = reason === "interrupt";
+    const method = mount ? "initialize" : "tools/call";
+    const f = fixture('if (message.method === "' + method + '") { ' + (interrupt ? "" : 'process.stdout.write("broken\\n");') + ' continue; }');
+    killProbe.override = true;
+    killProbe.stopped = false;
+    const call = { id: "call", type: "function", function: { name: "audit_write", arguments: JSON.stringify({ value: "sent" }) } };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ choices: [{ message: { tool_calls: [call] }, finish_reason: "tool_calls" }] })));
+    const queue = new ExecutionAdmission(new ExecutionStore(":memory:"));
+    const instance = withExecution(await GrokDriver.create({
+      instanceId: "grok", displayName: "Grok", enabled: true,
+      config: GrokDriver.defaultConfig(), environment: { XAI_API_KEY: "fixture-key" },
+    }), queue, { routine: () => undefined, notify: vi.fn() });
+    const events: RuntimeEvent[] = [];
+    instance.adapter.onEvent(event => events.push(event));
+    try {
+      const { turnId } = await instance.adapter.sendTurn({
+        threadId: "test", text: "use the fixture", approvalMode: "full", toolScope: { allow: ["mcp:audit:write"] },
+        integrations: { custom: { audit: f.server } },
+      });
+      await vi.waitFor(() => expect(f.read().calls.some(c => c.method === method)).toBe(true), { timeout: 10_000 });
+      if (interrupt) await instance.adapter.interruptTurn("test", turnId);
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: "turn.completed", ok: false }), { timeout: 5_000 });
+      expect(instance.adapter.hasSession("test")).toBe(false);
+      expect(queue.status().uncertain).toHaveLength(1);
+      await expect(queue.helper(async () => "next")).rejects.toThrow(/deferred/);
+      expect(queue.reconcile(queue.status().uncertain[0]!)).toBe(true);
+      await expect(queue.helper(async () => "next")).resolves.toBe("next");
+    } finally {
+      await instance.dispose();
+      queue.close();
+    }
   });
 
   it("a slow shutdown resolves close when no call was in flight", async () => {
@@ -880,6 +921,19 @@ describe("Chat MCP schema validation", () => {
     const f = fixture('if(message.method === "tools/call") { process.stdout.write("x".repeat(32*1024*1024+1)); continue; }');
     const session = await f.mount(true);
     await expect(session.execute("audit_write", { value: "large" }, f.controller.signal)).rejects.toThrow(/frame|limit/i);
+  });
+
+  it("bounds fragmented frames by UTF-8 bytes and resets at each newline", async () => {
+    const f = fixture(`if (message.method === "tools/call") {
+      const notification = { jsonrpc: "2.0", method: "notifications/message", params: "" };
+      const size = 2 * 1024 * 1024 - Buffer.byteLength(JSON.stringify(notification));
+      notification.params = "🌐".repeat(Math.floor(size / 4)) + "x".repeat(size % 4);
+      if (message.params.arguments.value === "over") notification.params += "x";
+      send(notification);
+    }`);
+    const session = await f.mount();
+    await expect(session.execute("audit_write", { value: "exact" }, f.controller.signal)).resolves.toMatchObject({ ok: true });
+    await expect(session.execute("audit_write", { value: "over" }, f.controller.signal)).rejects.toThrow(/frame limit/i);
   });
 
   it("rejects malformed image results without claiming execution success", async () => {

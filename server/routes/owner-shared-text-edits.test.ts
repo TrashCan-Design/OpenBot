@@ -9,6 +9,8 @@ import type { SharedComputers } from "../shared-computers.ts";
 import { SharedComputerNotLeasedError } from "../shared-computers.ts";
 import type { RouteContext } from "./table.ts";
 import { createOwnerSharedTextEditRoutes } from "./owner-shared-text-edits.ts";
+import { createOwnerFileReviewRoutes } from "./owner-file-reviews.ts";
+import { sharedFileComputerHeld } from "../shared-file-effect-claims.ts";
 
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const owner = { kind: "session", scopes: ["admin"] } as unknown as RequestAuth;
@@ -43,7 +45,7 @@ function fixture(options: { fileText?: boolean; write?: boolean; atomicFileRepla
   });
   const computers = { list: () => [{ id: target.computerId, atomicFileReplace: options.atomicFileReplace ?? true,
     folders: [{ id: target.folderId, fileText: options.fileText ?? true, write: options.write ?? true }] }],
-  requestOnline } as unknown as SharedComputers;
+  fileDesktopKey: () => sha("desktop"), requestOnline } as unknown as SharedComputers;
   const route = createOwnerSharedTextEditRoutes({ dataDir, computers, principal: () => principal, current: () => live });
   async function call(body: unknown, auth: RequestAuth = owner) {
     const json = vi.fn();
@@ -58,6 +60,59 @@ function fixture(options: { fileText?: boolean; write?: boolean; atomicFileRepla
 }
 
 describe("paired owner shared text edits", () => {
+  it("reviews legacy receipts on the original desktop even when the AGY dispatcher is disabled", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "owner-edit-migration-"));
+    directories.push(dataDir);
+    const operationId = randomUUID();
+    const jobId = sha("previous job");
+    const db = new DatabaseSync(join(dataDir, "runtime.db"));
+    try {
+      db.exec(`CREATE TABLE owner_shared_text_edits (
+        operation_id TEXT PRIMARY KEY, owner_hash TEXT NOT NULL, target TEXT NOT NULL,
+        desired_sha TEXT NOT NULL, status TEXT NOT NULL, checked_at INTEGER NOT NULL);
+        CREATE UNIQUE INDEX owner_shared_text_edits_target ON owner_shared_text_edits(owner_hash,target) WHERE status='uncertain';
+        CREATE TABLE agy_file_effects (job_id TEXT PRIMARY KEY, owner_hash TEXT NOT NULL, target TEXT NOT NULL,
+          desired_sha TEXT NOT NULL, status TEXT NOT NULL, checked_at INTEGER NOT NULL);
+        CREATE TABLE agy_assignments (id TEXT PRIMARY KEY, artifact_source TEXT)`);
+      db.prepare("INSERT INTO owner_shared_text_edits VALUES (?,?,?,?,'uncertain',?)")
+        .run(operationId, sha("owner"), JSON.stringify(target), sha("original"), Date.now());
+      db.prepare("INSERT INTO agy_file_effects VALUES (?,?,?,?,'uncertain',?)")
+        .run(jobId, sha(JSON.stringify(["agy.file.effect.owner", "owner"])), JSON.stringify(target), sha("output"), Date.now());
+      db.prepare("INSERT INTO agy_assignments VALUES (?, 'source')").run(jobId);
+    } finally { db.close(); }
+    const registration = { id: target.computerId, name: "Laptop", atomicFileReplace: true,
+      folders: [{ id: target.folderId, name: "Notes", fileText: true, write: true }] };
+    let principal = "other";
+    const requestOnline = vi.fn(async () => ({ content: [{ type: "text", text: JSON.stringify({ sha256: sha("restored") }) }] }));
+    const computers = { list: () => [registration], registeredBy: () => ({ registration, person: principal, online: true, busy: false }),
+      fileDesktopKey: () => sha("desktop"), requestOnline } as unknown as SharedComputers;
+    const deps = { dataDir, computers, principal: () => principal, current: () => true };
+    createOwnerSharedTextEditRoutes(deps);
+    const review = createOwnerFileReviewRoutes(deps);
+    const request = async (body: object) => {
+      const json = vi.fn();
+      await review({ path: "/api/owner/shared-files/review", method: "POST", auth: { ...owner, session: { id: "laptop" } },
+        req: {}, res: { setHeader: vi.fn() }, json, readBody: async () => body } as unknown as RouteContext);
+      return json.mock.calls[0]?.[2];
+    };
+    expect((await request({ action: "list" })).items).toEqual([]);
+    principal = "owner";
+    const receipts = [{ kind: "edit", id: operationId }, { kind: "agy", id: jobId }];
+    expect((await request({ action: "list" })).items).toMatchObject(receipts.map(item => ({ ...item, path: target.path })));
+    for (const item of receipts) {
+      const { revision } = await request({ ...item, action: "inspect" });
+      expect(sharedFileComputerHeld(dataDir, target.computerId)).toBe(true);
+      expect(await request({ ...item, action: "release", revision, checkedBackup: true, stopped: true })).toEqual({ status: "reviewed" });
+    }
+    createOwnerSharedTextEditRoutes(deps);
+    expect(sharedFileComputerHeld(dataDir, target.computerId)).toBe(false);
+    expect(requestOnline).toHaveBeenCalledTimes(4);
+    const saved = new DatabaseSync(join(dataDir, "runtime.db"));
+    try {
+      expect(saved.prepare("SELECT artifact_source FROM agy_assignments WHERE id=?").get(jobId)).toEqual({ artifact_source: null });
+    } finally { saved.close(); }
+  });
+
   it("previews a selected text file and commits one exact, conditional replacement", async () => {
     const f = fixture();
     const preview = await f.call({ action: "inspect", target });
@@ -69,7 +124,7 @@ describe("paired owner shared text edits", () => {
     expect(f.content()).toBe("Before: three\nAfter: two\n");
     expect(f.requestOnline).toHaveBeenCalledWith(expect.objectContaining({ action: "write_file", expected_sha256: edit.baseSha256,
       content: f.content() }), "owner", expect.any(Function));
-    expect((await f.call(edit)).status).toBe(409);
+    expect(await f.call(edit)).toEqual({ status: 409, body: { error: "Shared text edit already dispatched" } });
     expect(await f.call({ action: "status", operationId })).toEqual({ status: 200,
       body: { operationId, status: "confirmed" } });
   });
@@ -126,7 +181,8 @@ describe("paired owner shared text edits", () => {
     const operationId = randomUUID();
     const response = await f.call({ action: "commit", operationId, target, baseSha256: sha(f.content()),
       oldText: "one", newText: "three", confirmed: true });
-    expect(response).toEqual({ status: 409, body: { error: "Shared file action needs review before another edit" } });
+    expect(response).toEqual({ status: 409, body: { error: "Shared file action needs review before another edit", code: "never_leased" } });
+    expect((await f.call({ action: "status", operationId })).status).toBe(404);
     expect(f.requestOnline.mock.calls.filter(([operation]) => operation.action === "write_file")).toHaveLength(0);
   });
 
@@ -151,6 +207,20 @@ describe("paired owner shared text edits", () => {
     f.switchOwner("another-owner");
     expect(await f.call({ action: "status", operationId })).toEqual({ status: 403,
       body: { error: "Shared text edit belongs to another owner" } });
+  });
+
+  it("distinguishes preflight refusals from an uncertain write so the phone can refresh", async () => {
+    const f = fixture();
+    const operationId = randomUUID();
+    const edit = { action: "commit", operationId, target, baseSha256: sha(f.content()),
+      oldText: "one", newText: "three", confirmed: true };
+    f.change("Before: one\nEdited locally\n");
+    for (const attempt of [edit, { ...edit, target: { ...target, folderId: randomUUID() } }]) {
+      expect(await f.call(attempt)).toMatchObject({ status: 409, body: { code: "never_leased" } });
+      expect((await f.call({ action: "status", operationId })).status).toBe(404);
+    }
+    expect(f.requestOnline.mock.calls.every(([operation]) => operation.action === "read_file")).toBe(true);
+    expect((await f.call({ ...edit, operationId: randomUUID(), baseSha256: sha(f.content()) })).body.status).toBe("confirmed");
   });
 
   it("refuses revoked sessions, unwritable folders and ambiguous or stale edits", async () => {

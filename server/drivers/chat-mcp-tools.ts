@@ -36,6 +36,7 @@ export interface ChatToolResult { text: string; ok: boolean; images?: ChatImageP
 export interface ChatToolCallView { title: string; /** mcp__<server>__<tool>: the name a saved grant knows it by. */ permissionTool?: string; input: Record<string, unknown>; ask: boolean; grant?: string }
 /** A dispatched operation may already have taken effect: never retry it through a new round. */
 export class ChatToolSessionError extends Error {}
+export class UnverifiedChatStopError extends ChatToolSessionError {}
 export interface SkippedChatMcpServer { server: string; reason: string }
 /** A built-in server that listed only its first `listed` of `of` tools, so the turn fits the model's tool limit. */
 export interface TrimmedChatMcpServer { server: string; listed: number; of: number }
@@ -97,6 +98,7 @@ export class ChatMcpClient {
   private readonly slot = new CommandSlot();
   private child: ChildProcessWithoutNullStreams;
   private buffer = "";
+  private bufferedBytes = 0;
   private nextId = 1;
   private frames = 0;
   private closed = false;
@@ -140,6 +142,7 @@ export class ChatMcpClient {
     for (const entry of this.pending.values()) entry.reject(new Error("MCP session closed"));
     this.pending.clear();
     this.buffer = "";
+    this.bufferedBytes = 0;
     // Windows reaps the tree via taskkill /T, which can exceed shorter budgets on a loaded machine;
     // elsewhere the budget is the TERM grace before KILL, not a verdict race, so it stays short.
     this.closing = this.slot.stop(process.platform === "win32" ? 15_000 : 5_000).then((stopped) => {
@@ -162,13 +165,19 @@ export class ChatMcpClient {
 
   private onData(chunk: string): void {
     if (this.closed) return;
-    this.buffer += chunk;
-    let newline: number;
-    while ((newline = this.buffer.indexOf("\n")) !== -1) {
-      const line = this.buffer.slice(0, newline);
-      this.buffer = this.buffer.slice(newline + 1);
+    let offset = 0;
+    while (offset < chunk.length) {
+      const newline = chunk.indexOf("\n", offset);
+      const part = chunk.slice(offset, newline < 0 ? undefined : newline);
+      this.bufferedBytes += Buffer.byteLength(part);
+      if (this.bufferedBytes > this.frameBytes) return this.fail(new Error("MCP response exceeds the frame limit"));
+      this.buffer += part;
+      if (newline < 0) return;
+      const line = this.buffer;
+      this.buffer = "";
+      this.bufferedBytes = 0;
+      offset = newline + 1;
       if (++this.frames > MAX_FRAMES) return this.fail(new Error("MCP session exceeded the response frame count limit"));
-      if (Buffer.byteLength(line) > this.frameBytes) return this.fail(new Error("MCP response exceeds the frame limit"));
       if (!line.trim()) continue;
       let message: unknown;
       try { message = JSON.parse(line); }
@@ -189,7 +198,6 @@ export class ChatMcpClient {
       else if (!("result" in message)) entry.reject(new Error("MCP response has no result"));
       else entry.resolve(message.result);
     }
-    if (Buffer.byteLength(this.buffer) > this.frameBytes) this.fail(new Error("MCP response exceeds the frame limit"));
   }
 
   async call(method: string, params: unknown, signal: AbortSignal, timeout: number, keepOnRefusal = false): Promise<unknown> {
@@ -354,7 +362,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
     closed = true;
     signal.removeEventListener("abort", cancel);
     closing = Promise.allSettled(clients.map((client) => client.close())).then((results) => {
-      if (results.some((result) => result.status === "rejected")) throw new ChatToolSessionError("MCP server shutdown could not be confirmed; execution outcome may be uncertain");
+      if (results.some((result) => result.status === "rejected")) throw new UnverifiedChatStopError("MCP server shutdown could not be confirmed; execution outcome may be uncertain");
     });
     return closing;
   };

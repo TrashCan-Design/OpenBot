@@ -209,8 +209,9 @@ export function createExecutionWorker({ config, key, home, server, idle, fetch, 
     polling = true;
     try {
       const proc = server();
-      const check = proc && available() && active.size < config.concurrency
-        ? await localRequest(proc, { action: "check", id: randomUUID(), models: config.models }, AbortSignal.timeout(3000)) : null;
+      const hasCapacity = active.size < config.concurrency;
+      const check = proc && available() && (hasCapacity || config.previews?.length)
+        ? await localRequest(proc, { action: "check", id: randomUUID(), models: hasCapacity ? config.models : [] }, AbortSignal.timeout(3000)) : null;
       const models = available() && Array.isArray(check?.models)
         ? check.models.filter(candidate => config.models.some(model => sameModel(model, candidate))) : [];
       const previews = available() && Array.isArray(check?.previews)
@@ -229,7 +230,7 @@ export function createExecutionWorker({ config, key, home, server, idle, fetch, 
         if (response.keep.includes(attempt)) call.keep();
         else call.stop();
       }
-      if (proc && response.offer && (response.offer.kind === "preview"
+      if (proc && state === "ready" && response.offer && (response.offer.kind === "preview"
         ? previews.some(item => item.target === response.offer.target && item.botId === response.offer.botId)
         : models.some(model => sameModel(model, response.offer)))) await launch(proc, response.offer, desktops, imageModels, previews);
     } catch {

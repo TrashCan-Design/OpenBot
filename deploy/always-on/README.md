@@ -52,6 +52,22 @@ The per-host lock is under `/run`. The root-only receipt in `/var/lib/openbotdep
 
 Before requesting the first pairing code, setup records Main's environment ID and systemd invocation ID. If the request loses its response, setup stops for private recovery. It cannot request another code on retry. If the private code file was written, setup can complete service verification and recover the original code in the same invocation. Restarting Main invalidates outstanding codes. Windows receives an expiration notice when the service restarts or the runtime file disappears before acknowledgement.
 
+### Share a desktop folder with a linked phone
+
+Open **Server execution → Linked devices** on the desktop that lends the folder to Main. Link the phone by checking its code on both devices. Under the phone's name, expand **Text folders** and choose **Allow search only** or **Allow search and edits** for each folder. Editing also permits reading supported text files and approving AGY replacements. It requires a writable folder and a desktop that supports verified replacement. Linking alone grants no folder access.
+
+Choose **Stop sharing** to withdraw access to one folder. A desktop reconnect clears the grants. Refresh and grant access again if needed. The phone never receives the desktop's terminal or screen permissions through this link.
+
+### Review an interrupted file change
+
+If a write was leased and its result is uncertain, Main blocks further writes in that folder and bot commands and screen actions on that computer. Check the result from the original message or phone first. A successful desktop receipt and matching destination are both required for automatic confirmation.
+
+1. On the original desktop, keep the same writable folder connected. Open **Server execution → Unconfirmed file changes**. Select **Check current file**.
+2. Verify that the write and its helper have stopped. Inspect the destination and any hidden `.openbot-*.tmp.bak` file beside it. Preserve any needed versions and finish repairs privately. Refresh the list and check the file again after repairs.
+3. Confirm both checks and select **Release folder hold** within five minutes. Main reads the file again and rejects a changed destination, a busy desktop or a different registration. The receipt records the inspected hash and review time. The original write stays unconfirmed and cannot run again. On the phone, check the pending edit to retrieve this outcome.
+
+If the original desktop or file is unavailable, keep the hold and arrange private recovery before switching releases. Do not delete the receipt or the backup to clear the warning.
+
 ### Withdraw a staged upgrade
 
 For an unused newer version, run `unstage` directly on each host with the same role, peer, laptop options and **newer release pin** used for `stage`. This operation is unavailable to chat and the Windows setup action. It verifies the active service in place, checks the newer tree against the host receipt and moves only that directory to `/opt/openbotdeploy/.withdrawn-<version>`. It preserves the files and uses the same disk space. An interruption after the rename can be resolved by repeating the same command. To restore the stage, run `stage` with the same pin. The installer verifies both downloads and the withdrawn tree again.
@@ -69,6 +85,12 @@ Use only a trusted local copy of these scripts on each host, including [idle.py]
 5. Verify both services again. Use Windows setup to verify the same pair and refresh its encrypted pin before any subsequent release change. Confirm the original environment, task history, result receipts, login status and access controls. Only then restore the previously approved execution and AGY settings.
 
 Each change requires `--from-commit CURRENT_40_HEX_SHA --confirm-idle --confirm-compatible` and one explicit recovery choice. Select `--recovery retain` to retain the previous binary and current workspace without an export, or `--recovery backup-verified` if the owner requested and independently verified a backup. Neither option performs backup or restore. A rollback never replaces newer data with an old copy.
+
+### Expired AGY results
+
+Before stopping either service, use **Check result** on the original pending AGY message. If the result expired on Second after import, Main verifies its saved reply and attachments against the original request and receipt. A matching acknowledgement on Second then clears the maintenance block. A lost response can be checked again without starting the job again.
+
+If the machines disagree, the reply was never imported or a service lacks this recovery operation, keep the hosts paused for private review. An older Main may already have closed a request without notifying Second. Second retains compact receipts for seven days after the later of the final job update and staging deadline, with a sweep every 30 seconds while running. Receipt cleanup does not establish delivery. Never edit a receipt or repeat the job to make a check pass.
 
 ### Interrupted release change
 

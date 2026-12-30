@@ -1,6 +1,6 @@
 # Always-on OpenBot for one owner
 
-**0.1.161 · Implementation in progress · 29 December 2026 · Local testing only**
+**0.1.161 · Implementation in progress · 30 December 2026 · Local testing only**
 
 Baseline [OpenBot release/0.1.160 at f899b317c](https://github.com/TrashCan-Design/OpenBot/commit/f899b317cd9ae69320ebb84fe3380afb09f11532). This document covers the two Ubuntu servers, two laptops, Android and the existing shared VPS. It supplements the [earlier integration plan](../../implementation_plan.md). Sections 1–13 describe the target behavior. See the [implementation checkpoint](#15-implementation-checkpoint-for-01161) for the current limits and the checks still needed before a move.
 
@@ -423,6 +423,8 @@ The checks below exercise the existing `f899b317c` release. The proposed routing
 ## 15. Implementation checkpoint for 0.1.161
 
 The existing Windows workspace remains authoritative. Use disposable workspaces for rehearsal. The local build has no published release pair, and both VM qualification and a real Windows handoff are outstanding.
+
+The [30 December checks](../verification/always-on-2026-12-30.md) cover the linked-phone and recovery changes. The lending desktop can grant search or editing for a specific text folder to a linked phone. The grant expires on reconnect. If a file change has no reliable outcome, only the original desktop can release its hold after the owner checks the destination and any backup. The result stays unconfirmed. See [folder permissions and recovery](../../deploy/always-on/README.md#share-a-desktop-folder-with-a-linked-phone).
 
 | Stage | Implemented locally | Remaining before live use |
 | --- | --- | --- |

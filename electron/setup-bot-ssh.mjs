@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, win32 } from "node:path";
 
-export const SCRIPT_DIGEST = "adc684cf21b328985081e1aa22ffe91090a9010b20a90242736e2195f3bf1867";
+export const SCRIPT_DIGEST = "2a18774b7c5d147f89d67a3f968b3dc2b64800be1c79cf8cb2378f577e48dada";
 const names = ["release", "resources", "host", "provision"];
 const loader = `import hashlib,json,sys,types
 src=sys.stdin.buffer.readline(131072)

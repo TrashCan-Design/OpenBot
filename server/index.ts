@@ -8903,6 +8903,7 @@ const automationDestinations = createAutomationDestinations({ store, mainThread:
   cloud: CLOUD_HOME ? { owner: CLOUD_OWNER_KEY!, opener: routineOpener, reportFromOthers: cloudReportFromOthers, opened: (threadId, person) => threadStarters.set(threadId, person) } : null });
 const ownerDevices = mainExecution ? createOwnerDevices({
   dataDir: DATA_DIR, environmentId: ENVIRONMENT_ID, sessions, owner: ownHome.owner,
+  sharing: { computers: sharedComputers, enabled: lendingEnabled },
   supported: () => ownHome.takesMove() && !companyShutdown && !moveFreeze.frozen() && !workspaceMaintenance.active,
 }) : undefined;
 const roomSchedules = createRoomSchedules({
@@ -11150,18 +11151,17 @@ function sameCalendarRoster(group: GroupRecord, botIds: readonly string[]): bool
 
 function ensureCalendarCallRoom(call: CalendarCall): GroupRecord {
   const linked = call.roomId ? store.group(call.roomId) : undefined;
-  let group = linked && sameCalendarRoster(linked, call.botIds) && !roomSetupPending(linked)
-    ? linked
-    : undefined;
-  const conflict = group ? null : roomAudienceConflict(call.botIds);
+  if (linked && sameCalendarRoster(linked, call.botIds) && !roomSetupPending(linked)) return linked;
+  const conflict = roomAudienceConflict(call.botIds);
   if (conflict) throw Object.assign(new Error(conflict), { status: 400 });
-  group ??= store.createGroup(call.name, call.botIds, false, undefined, {
+  const id = newId();
+  calendarCalls!.linkRoom(call.id, id);
+  return store.createGroup(call.name, call.botIds, false, undefined, {
+    id,
     bulletin: "",
     defaultResponder: { kind: "everyone" },
     completed: true,
   });
-  if (call.roomId !== group.id) calendarCalls!.linkRoom(call.id, group.id);
-  return group;
 }
 
 function deliverCalendarCall(call: CalendarCall, scheduledFor: number): void {
@@ -11170,6 +11170,7 @@ function deliverCalendarCall(call: CalendarCall, scheduledFor: number): void {
   try {
     group = ensureCalendarCallRoom(call);
   } catch (error) {
+    if ((error as { status?: number } | null)?.status !== 400) throw error;
     console.warn(`calendar call "${call.name}" did not start: ${error instanceof Error ? error.message : String(error)}`);
     return;
   }
@@ -12227,10 +12228,10 @@ const cloudMoveRoutes = createCloudMoveRoutes();
 ROUTES.push(createHostedSlackRoutes({ bot: (id) => store.bot(id), hostedReady: () => Boolean(workspaceAccess) && entitled("admin") }));
 const orgInstallStatuses = () => orgLibrary?.installStatuses() ?? new Map();
 ROUTES.push(createBotPresetRoutes({ presets: presetStore, orgStatuses: orgInstallStatuses })); ROUTES.push(createWorkspaceBannerRoutes({ changed: () => broadcast({ kind: "config", ...configStatus() }) }));
-ROUTES.push(createSharedComputerRoutes({ enabled: lendingEnabled, computers: sharedComputers, sessionLive: (id) => sessions.isLive(id), environmentId: ENVIRONMENT_ID,
+ROUTES.push(createSharedComputerRoutes({ enabled: lendingEnabled, computers: sharedComputers, linkedFolders: ownerDevices?.folders?.visible, sessionLive: (id) => sessions.isLive(id), environmentId: ENVIRONMENT_ID,
   cloudHomeLender: CLOUD_HOME ? CLOUD_HOME_LENDER : null, principal: sessionLendingPrincipal, personKey, power: () => cloudPower, links: CLOUD_HOME ? deviceLinks : null, upgrades, asks: computerAsks?.asks ?? null, answerer: cardAnswererFor }));
 const ownerSharedFiles = createOwnerSharedFileIntegration(DATA_DIR, sharedComputers, sessionLendingPrincipal,
-  auth => ownHome.owner(auth) && sessions.isLive(auth.session.id), () => !companyShutdown && !workspaceMaintenance.active && !moveFreeze.frozen());
+  auth => ownHome.owner(auth) && sessions.isLive(auth.session.id), () => !companyShutdown && !workspaceMaintenance.active && !moveFreeze.frozen(), ownerDevices?.folders);
 ROUTES.push(...ownerSharedFiles.routes);
 // `routines` is assigned at boot, so it is read per request.
 ROUTES.push(createBotMessageRoutes({
@@ -14985,14 +14986,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 200, { calls: calendarCalls!.list() });
     }
     if (path === "/api/calendar-calls" && method === "POST") {
-      try {
-        const body = await readBody(req);
-        const conflict = calendarAudienceConflict(body);
-        if (conflict) return json(res, 400, { error: conflict });
-        return json(res, 201, { call: calendarCalls!.create(body) });
-      } catch (error) {
-        throw Object.assign(error instanceof Error ? error : new Error(String(error)), { status: 400 });
-      }
+      const body = await readBody(req);
+      const conflict = calendarAudienceConflict(body);
+      if (conflict) return json(res, 400, { error: conflict });
+      return json(res, 201, { call: calendarCalls!.create(body) });
     }
     const calendarCallRoomMatch = path.match(/^\/api\/calendar-calls\/([\w-]+)\/room$/);
     if (calendarCallRoomMatch && method === "POST") {
@@ -15007,14 +15004,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     const calendarCallMatch = path.match(/^\/api\/calendar-calls\/([\w-]+)$/);
     if (calendarCallMatch && method === "PATCH") {
       if (!calendarCalls!.get(calendarCallMatch[1])) return json(res, 404, { error: "no such scheduled call" });
-      try {
-        const body = await readBody(req);
-        const conflict = calendarAudienceConflict(body);
-        if (conflict) return json(res, 400, { error: conflict });
-        return json(res, 200, { call: calendarCalls!.update(calendarCallMatch[1], body) });
-      } catch (error) {
-        throw Object.assign(error instanceof Error ? error : new Error(String(error)), { status: 400 });
-      }
+      const body = await readBody(req);
+      const conflict = calendarAudienceConflict(body);
+      if (conflict) return json(res, 400, { error: conflict });
+      return json(res, 200, { call: calendarCalls!.update(calendarCallMatch[1], body) });
     }
     if (calendarCallMatch && method === "DELETE") {
       return calendarCalls!.remove(calendarCallMatch[1])

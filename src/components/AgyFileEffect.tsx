@@ -8,7 +8,7 @@ type Target = { computerId: string; folderId: string; path: string };
 type Choice = { id: string; label: string; computerId: string; folderId: string };
 type Preview = { status: "ready"; jobId: string; name: string; content: string; sha256: string;
   baseSha256: string; target: Target; revision: string };
-type Outcome = { status: "confirmed" | "uncertain"; jobId: string };
+type Outcome = { status: "confirmed" | "uncertain" | "reviewed"; jobId: string };
 
 const hash = /^[a-f0-9]{64}$/;
 const action = "/api/agy/file-effects";
@@ -57,7 +57,7 @@ export function AgyFileEffect({ jobId, onClose }: { jobId: string; onClose(): vo
         }
         if (controller.signal.aborted) return;
         if (prior) {
-          if (prior.jobId !== jobId || !["confirmed", "uncertain"].includes(prior.status)) throw new Error("Invalid file action status");
+          if (prior.jobId !== jobId || !["confirmed", "uncertain", "reviewed"].includes(prior.status)) throw new Error("Invalid file action status");
           submitted.current = true;
           setOutcome(prior);
           return;
@@ -105,7 +105,7 @@ export function AgyFileEffect({ jobId, onClose }: { jobId: string; onClose(): vo
       const next = await post<Outcome>({ action: "commit", target: preview.target, baseSha256: preview.baseSha256,
         revision: preview.revision, confirmed: true }, signal);
       if (signal.aborted) return;
-      if (next.jobId !== jobId || !["confirmed", "uncertain"].includes(next.status)) throw new Error();
+      if (next.jobId !== jobId || !["confirmed", "uncertain", "reviewed"].includes(next.status)) throw new Error();
       setOutcome(next);
     } catch (cause) {
       if (signal.aborted) return;
@@ -113,7 +113,7 @@ export function AgyFileEffect({ jobId, onClose }: { jobId: string; onClose(): vo
         try {
           const saved = await post<Outcome>({ action: "status" }, signal);
           if (signal.aborted) return;
-          if (saved.jobId === jobId && ["confirmed", "uncertain"].includes(saved.status)) {
+          if (saved.jobId === jobId && ["confirmed", "uncertain", "reviewed"].includes(saved.status)) {
             setOutcome(saved);
             return;
           }
@@ -137,7 +137,7 @@ export function AgyFileEffect({ jobId, onClose }: { jobId: string; onClose(): vo
     try {
       const next = await post<Outcome>({ action: "recover" }, signal);
       if (signal.aborted) return;
-      if (next.jobId !== jobId || !["confirmed", "uncertain"].includes(next.status)) throw new Error();
+      if (next.jobId !== jobId || !["confirmed", "uncertain", "reviewed"].includes(next.status)) throw new Error();
       setOutcome(next);
     } catch { if (!signal.aborted) setOutcome({ status: "uncertain", jobId }); }
     finally { finish(signal); }
@@ -170,7 +170,7 @@ export function AgyFileEffect({ jobId, onClose }: { jobId: string; onClose(): vo
         <pre className="max-h-[42dvh] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-inset p-3">{preview.content}</pre>
         {!submitted.current && <button type="button" className={primary} disabled={busy} onClick={() => void commit()}>{t("agy.fileCommit")}</button>}
       </>}
-      {outcome && <p role="status">{t(outcome.status === "confirmed" ? "agy.fileConfirmed" : "agy.fileUncertain")}</p>}
+      {outcome && <p role="status">{t(outcome.status === "confirmed" ? "agy.fileConfirmed" : outcome.status === "reviewed" ? "fileReview.reviewed" : "agy.fileUncertain")}</p>}
       {outcome?.status === "uncertain" && <button type="button" className={button} disabled={busy} onClick={() => void recover()}>{t("agy.fileRecover")}</button>}
       <div className="flex justify-end"><button type="button" className={button} onClick={onClose}>{t("common.close")}</button></div>
     </div>

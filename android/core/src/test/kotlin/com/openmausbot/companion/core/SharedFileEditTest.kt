@@ -62,6 +62,23 @@ class SharedFileEditTest {
     }
 
     @Test
+    fun reviewedRequiresAMatchingCompletedStatusCheck() = runBlocking {
+        val reviewed = """{"operationId":"$operationId","status":"reviewed"}"""
+        val inspection = SharedFileInspection("ready", "before\nother\n", hash)
+        enqueue(reviewed)
+        assertFailsWith<APIError.Transport> {
+            client.commitSharedFileEdit(operationId, target, inspection, "before", "after")
+        }
+        enqueue(reviewed, 202)
+        assertFailsWith<APIError.Transport> { client.sharedFileEditStatus(operationId) }
+        enqueue(reviewed.replace(operationId, "00000000-1234-1234-1234-123456789abc"))
+        assertFailsWith<APIError.Transport> { client.sharedFileEditStatus(operationId) }
+        enqueue(reviewed)
+        assertEquals(SharedFileEditReceipt(operationId, "reviewed"), client.sharedFileEditStatus(operationId))
+        assertEquals(8, server.requestCount)
+    }
+
+    @Test
     fun rejectsUnsafeTargetsAndAmbiguousEditsBeforeSending() = runBlocking {
         val inspected = SharedFileInspection("ready", "same same", "6055d4500128a28cc17c933d998acea604428a52f688f8455b34985260da1a51")
         assertFailsWith<IllegalArgumentException> {

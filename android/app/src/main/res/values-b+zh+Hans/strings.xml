@@ -1177,12 +1177,13 @@
     <string name="mobile_shared_edit_commit">替换文本一次</string>
     <string name="mobile_shared_edit_pending_error">无法在此手机上保存或清除编辑回执。再次编辑前请检查本地存储。</string>
     <string name="mobile_shared_edit_receipt_title">共享文件编辑回执</string>
-    <string name="mobile_shared_edit_receipt_body">上次编辑可能已发送到电脑。再次编辑前请检查结果。结果不确定时，服务器会暂停该目标的编辑。</string>
+    <string name="mobile_shared_edit_receipt_body">上次编辑可能已发送到电脑。请检查结果。结果不确定时，服务器会暂停对该文件夹的编辑。</string>
     <string name="mobile_shared_edit_check">检查结果</string>
-    <string name="mobile_shared_edit_uncertain">结果仍不确定。请在电脑上检查目标文件。</string>
+    <string name="mobile_shared_edit_uncertain">结果仍不确定。请让电脑所有者检查文件和备份并结束审核，然后再次检查结果。</string>
+    <string name="mobile_shared_edit_reviewed">电脑所有者已检查此次编辑，但仍无法确认是否已写入。再次修改前，请重新搜索并查看当前文件。</string>
     <string name="mobile_shared_edit_status_error">无法核实此编辑。清除回执前请检查目标文件。</string>
     <string name="mobile_shared_edit_clear">我已检查目标文件</string>
-    <string name="mobile_shared_edit_clear_warning">请仅在检查目标文件后清除此手机上的待处理回执。这不会撤销写入或解除服务器暂停；服务器解决结果之前，仍无法再次编辑同一目标。</string>
+    <string name="mobile_shared_edit_clear_warning">请仅在检查文件后清除此手机上的待处理回执。清除回执不会更改文件，也不会解除服务器对该文件夹的编辑限制。</string>
     <string name="mobile_shared_edit_clear_confirm">清除回执</string>
     <string name="mobile_skill_assign_open">分配技能库技能</string>
     <string name="mobile_skill_assign_title">机器人技能库分配</string>

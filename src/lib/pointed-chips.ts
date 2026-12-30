@@ -1,6 +1,6 @@
 // The parts of a bot's page the person pointed at, waiting in the composer for their next message.
 import { useSyncExternalStore } from "react";
-import { POINT_LIMITS, type PointedElement } from "../../shared/app-frame/point";
+import { POINT_LIMITS, type PointedElement } from "../../shared/app-frame/point.js";
 
 export interface PointedChip extends PointedElement {
   id: string;
@@ -9,6 +9,7 @@ export interface PointedChip extends PointedElement {
 }
 
 let chips: Readonly<Record<string, readonly PointedChip[]>> = {};
+const editRevisions = new Map<string, number>();
 const listeners = new Set<() => void>();
 
 function set(next: Readonly<Record<string, readonly PointedChip[]>>) {
@@ -27,16 +28,25 @@ export function usePointedChips(threadId: string): readonly PointedChip[] {
   return useSyncExternalStore(subscribe, () => chips[threadId] ?? EMPTY, () => EMPTY);
 }
 
+export function pointedChipRevision(threadId: string): number {
+  return editRevisions.get(threadId) ?? 0;
+}
+
+function editChips(threadId: string, next: PointedChip[]) {
+  editRevisions.set(threadId, pointedChipRevision(threadId) + 1);
+  set({ ...chips, [threadId]: next });
+}
+
 /** The same part picked twice stays one chip; past the limit the oldest goes. */
 export function addPointedChip(threadId: string, chip: Omit<PointedChip, "id">): void {
   const kept = (chips[threadId] ?? EMPTY).filter((each) => !(each.appId === chip.appId && each.selector === chip.selector));
-  set({ ...chips, [threadId]: [...kept, { ...chip, id: crypto.randomUUID() }].slice(-POINT_LIMITS.perMessage) });
+  editChips(threadId, [...kept, { ...chip, id: crypto.randomUUID() }].slice(-POINT_LIMITS.perMessage));
 }
 
 export function removePointedChip(threadId: string, id: string): void {
   const list = chips[threadId];
   if (!list?.some((chip) => chip.id === id)) return;
-  set({ ...chips, [threadId]: list.filter((chip) => chip.id !== id) });
+  editChips(threadId, list.filter((chip) => chip.id !== id));
 }
 
 /** The chips a send carries, taken out of the composer; `restore` puts them back when the send fails. */
@@ -52,5 +62,6 @@ export function takePointedChips(threadId: string): { pointed: PointedElement[];
 }
 
 export function forgetPointedChips(): void {
+  editRevisions.clear();
   set({});
 }

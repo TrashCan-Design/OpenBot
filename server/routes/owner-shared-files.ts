@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { visibleTextPath } from "../../electron/shared-text-rules.mjs";
-import type { RequestAuth } from "../request-auth.ts";
-import { sharedComputerOperation, type SharedComputers } from "../shared-computers.ts";
+import { selectOwnerFolder, type OwnerFileAccess } from "../owner/folder-grants.ts";
+import { sharedComputerOperation } from "../shared-computers.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 const search = z.object({
@@ -16,11 +16,7 @@ const match = z.object({ path: z.string().max(2048).refine(visibleTextPath),
   line: z.number().int().positive(), excerpt: z.string().max(500) }).strict();
 const answer = z.object({ matches: z.array(match).max(50), truncated: z.boolean() }).strict();
 
-export function createOwnerSharedFileRoutes(deps: {
-  computers: SharedComputers;
-  principal(auth: RequestAuth): string | null;
-  current(auth: RequestAuth): boolean;
-}): RouteHandler {
+export function createOwnerSharedFileRoutes(deps: OwnerFileAccess): RouteHandler {
   return async ({ path, method, auth, req, res, json, readBody }) => {
     if (path !== "/api/owner/shared-files/search") return PASS;
     res.setHeader("Cache-Control", "private, no-store");
@@ -29,18 +25,15 @@ export function createOwnerSharedFileRoutes(deps: {
     const parsed = search.safeParse(await readBody(req, 4096));
     if (!parsed.success) return json(res, 400, { error: "Invalid shared-file search" });
     const { computerId, folderId, pattern, maxMatches, path: requestedPath } = parsed.data;
-    const principal = deps.principal(auth);
-    const computer = principal ? deps.computers.list(principal).find(entry => entry.id === computerId) : undefined;
-    if (!computer?.folders.some(folder => folder.id === folderId && folder.fileText)) {
-      return json(res, 409, { error: "Shared text folder unavailable" });
-    }
+    const access = selectOwnerFolder(deps, auth, parsed.data, false);
+    if (!access) return json(res, 409, { error: "Shared text folder unavailable" });
     const operation = sharedComputerOperation.safeParse({ computer_id: computerId, folder_id: folderId,
       action: "search_text", pattern, max_matches: maxMatches ?? 50,
       ...(requestedPath === undefined ? {} : { path: requestedPath }) });
     if (!operation.success) return json(res, 400, { error: "Invalid shared-file search" });
     try {
-      const result = await deps.computers.requestOnline(operation.data, principal, () => deps.current(auth));
-      if (!deps.current(auth) || !result || typeof result !== "object" || !("content" in result) ||
+      const result = await deps.computers.requestOnline(operation.data, access.principal, access.active);
+      if (!access.active() || !result || typeof result !== "object" || !("content" in result) ||
           !Array.isArray(result.content) || result.content[0]?.type !== "text" ||
           typeof result.content[0].text !== "string" || "isError" in result && result.isError === true) {
         throw new Error("Shared-file search unavailable");

@@ -8,14 +8,29 @@ use std::{
 };
 use tokio::sync::{Mutex, Semaphore, oneshot};
 
+struct PendingUpload {
+    record: Record,
+    cancel: oneshot::Sender<()>,
+}
+
 #[derive(Default)]
 struct Slot {
+    upload: Option<PendingUpload>,
     current: Option<String>,
     cancel: Option<oneshot::Sender<()>>,
     closed: bool,
 }
 
 impl Slot {
+    fn publish(&mut self, staging: &Path, dir: &Path, r: &Record) -> io::Result<()> {
+        save(staging, r)?;
+        fs::rename(staging, dir)?;
+        if r.status == Status::Staged {
+            self.current = Some(r.job_id.clone());
+        }
+        fs::File::open(dir.parent().unwrap())?.sync_all()
+    }
+
     fn signal_stop(&mut self) {
         if let Some(stop) = self.cancel.take() {
             let _ = stop.send(());
@@ -199,10 +214,17 @@ impl Service {
         Ok(record)
     }
 
+    fn staging(&self) -> io::Result<tempfile::TempDir> {
+        tempfile::Builder::new()
+            .prefix("staging-")
+            .tempdir_in(self.config.state.join("uploads"))
+    }
+
     pub async fn create(&self, task: Create, upload: Option<Multipart>) -> Api<Record> {
         files::validate(&task)?;
         let dir = self.path(&task.job_id)?;
         let _upload = self.uploads.try_acquire().map_err(|_| BUSY)?;
+        let (cancel, mut cancelled) = oneshot::channel();
         {
             let mut slot = self.slot.lock().await;
             if dir.try_exists()? {
@@ -213,34 +235,46 @@ impl Service {
                 Self::expire(&dir, &mut slot, &mut r)?;
                 return Ok(r);
             }
-            if slot.closed || slot.current.is_some() {
+            if slot.closed || slot.cancel.is_some() {
                 return Err(BUSY);
             }
+            if let Some(id) = &slot.current {
+                let occupied = self.path(id)?;
+                let mut record = load(&occupied)?;
+                Self::expire(&occupied, &mut slot, &mut record)?;
+                if slot.current.is_some() {
+                    return Err(BUSY);
+                }
+            }
+            if task.expires_at_ms <= now() || task.expires_at_ms > now() + 7 * DAY {
+                return Err(INVALID);
+            }
+            slot.upload = Some(PendingUpload {
+                record: Record::staged(&task)?,
+                cancel,
+            });
         }
-        if task.expires_at_ms <= now() || task.expires_at_ms > now() + 7 * DAY {
-            return Err(INVALID);
-        }
-        let staging = tempfile::Builder::new()
-            .prefix("staging-")
-            .tempdir_in(self.config.state.join("uploads"))?;
-        tokio::time::timeout(
-            Duration::from_secs(300),
-            files::receive(staging.path(), &task, upload),
-        )
-        .await
-        .map_err(|_| INVALID)??;
+        let staging = self.staging()?;
+        let received = tokio::select! {
+            _ = &mut cancelled => Err(BUSY),
+            result = tokio::time::timeout(
+                Duration::from_secs(300),
+                files::receive(staging.path(), &task, upload),
+            ) => result.unwrap_or(Err(INVALID)),
+        };
         let mut slot = self.slot.lock().await;
         if slot.closed || slot.current.is_some() {
             return Err(BUSY);
         }
+        let Some(pending) = slot.upload.take() else {
+            return Self::read(&dir);
+        };
+        received?;
         if now() >= task.expires_at_ms {
             return Err(CONFLICT);
         }
-        let r = Record::staged(&task)?;
-        save(staging.path(), &r)?;
-        fs::rename(staging.path(), &dir)?;
-        slot.current = Some(r.job_id.clone());
-        fs::File::open(dir.parent().unwrap())?.sync_all()?;
+        let r = pending.record;
+        slot.publish(staging.path(), &dir, &r)?;
         Ok(r)
     }
 
@@ -313,9 +347,93 @@ impl Service {
         Ok(())
     }
 
+    pub async fn withdraw(&self, op: Withdraw) -> Api<Record> {
+        let dir = self.path(&op.job_id)?;
+        let mut slot = self.slot.lock().await;
+        let t = now();
+        if op.version != VERSION
+            || !(1..=9_007_199_254_740_991).contains(&op.generation)
+            || op.digest.len() != 64
+            || !op
+                .digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || op.expires_at_ms > t + 7 * DAY
+        {
+            return Err(INVALID);
+        }
+        let matches = |r: &Record| {
+            r.generation == op.generation
+                && r.digest == op.digest
+                && r.expires_at_ms == op.expires_at_ms
+        };
+        if dir.try_exists()? {
+            let mut r = load(&dir)?;
+            if !matches(&r) {
+                return Err(CONFLICT);
+            }
+            match r.status {
+                Status::Cancelled | Status::Expired => return Ok(r),
+                Status::Staged => {
+                    r.advance(Status::Cancelled, None);
+                    save(&dir, &r)?;
+                    slot.current = None;
+                    files::discard(&dir)?;
+                    return Ok(r);
+                }
+                _ => return Err(CONFLICT),
+            }
+        }
+        if op.expires_at_ms.saturating_add(REPLAY_DAYS * DAY) <= t {
+            return Err(CONFLICT);
+        }
+        if let Some(pending) = slot
+            .upload
+            .as_ref()
+            .filter(|u| u.record.job_id == op.job_id)
+            && !matches(&pending.record)
+        {
+            return Err(CONFLICT);
+        }
+        // A delayed create must see the cancellation even if its manifest hasn't arrived yet.
+        let r = Record {
+            version: VERSION,
+            job_id: op.job_id,
+            generation: op.generation,
+            digest: op.digest,
+            revision: 2,
+            status: Status::Cancelled,
+            created_at_ms: t,
+            updated_at_ms: t,
+            expires_at_ms: op.expires_at_ms,
+            retention_ms: DAY,
+            challenge: None,
+            code: None,
+            result: None,
+            result_digest: None,
+            acknowledged: false,
+            reconciled: false,
+        };
+        slot.publish(self.staging()?.path(), &dir, &r)?;
+        if let Some(upload) = slot.upload.take_if(|u| u.record.job_id == r.job_id) {
+            let _ = upload.cancel.send(());
+        }
+        Ok(r)
+    }
+
     pub async fn cancel(&self, id: &str) -> Api<Record> {
         let dir = self.path(id)?;
         let mut slot = self.slot.lock().await;
+        if let Some(pending) = slot
+            .upload
+            .take_if(|u| u.record.job_id == id && !u.cancel.is_closed())
+        {
+            let _ = pending.cancel.send(());
+            let mut r = pending.record;
+            r.advance(Status::Cancelled, None);
+            slot.publish(self.staging()?.path(), &dir, &r)?;
+            return Ok(r);
+        }
         if slot.current.as_deref() == Some(id) {
             slot.signal_stop();
         }
@@ -345,7 +463,8 @@ impl Service {
         let mut slot = self.slot.lock().await;
         let mut r = Self::read(&dir)?;
         Self::expire(&dir, &mut slot, &mut r)?;
-        if r.result_digest.as_ref() != Some(&op.result_digest)
+        if r.reconciled
+            || r.result_digest.as_ref() != Some(&op.result_digest)
             || op.revision != r.revision - u64::from(r.acknowledged)
         {
             return Err(CONFLICT);
@@ -359,6 +478,35 @@ impl Service {
             save(&dir, &r)?;
         }
         files::discard(&dir)?;
+        Ok(r)
+    }
+
+    pub async fn reconcile(&self, op: Reconcile) -> Api<Record> {
+        if op.version != VERSION {
+            return Err(INVALID);
+        }
+        let dir = self.path(&op.job_id)?;
+        let _slot = self.slot.lock().await;
+        let mut r = Self::read(&dir)?;
+        if !matches!(r.status, Status::Completed | Status::Partial)
+            || r.status != op.status
+            || r.generation != op.generation
+            || r.digest != op.digest
+            || r.result_digest.as_ref() != Some(&op.result_digest)
+            || r.result.is_some()
+            || r.updated_at_ms.saturating_add(r.retention_ms) > now()
+            || r.acknowledged != r.reconciled
+            || r.revision.checked_sub(u64::from(r.reconciled)) != Some(op.revision)
+        {
+            return Err(CONFLICT);
+        }
+        files::discard(&dir)?;
+        if !r.reconciled {
+            r.acknowledged = true;
+            r.reconciled = true;
+            r.revision = r.revision.checked_add(1).ok_or(CONFLICT)?;
+            save(&dir, &r)?;
+        }
         Ok(r)
     }
 
@@ -383,6 +531,7 @@ impl Service {
     pub async fn stop(&self) {
         let mut slot = self.slot.lock().await;
         slot.closed = true;
+        slot.upload = None;
         slot.signal_stop();
     }
     pub async fn drained(&self) {

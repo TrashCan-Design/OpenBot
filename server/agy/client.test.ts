@@ -9,7 +9,7 @@ import { ExecutionAdmission } from "../execution/admission.ts";
 import { ExecutionStore } from "../execution/job-store.ts";
 import { AgyClient, type AgyDelivery, type AgyHooks, type AgyRef, type AgyTask } from "./client.ts";
 import { messageMaterial, messageTask, textInput } from "./inputs.ts";
-import { AgyTransport } from "./transport.ts";
+import { AgyJobNotFound, AgyTransport } from "./transport.ts";
 import { digest, prepare, receipt } from "./wire.ts";
 
 const task: AgyTask = { id: "fixture-42", generation: 7, instructions: "Perform the approved task." };
@@ -104,6 +104,36 @@ it("does not transfer changed bytes, revoked grants or unconfigured laptop state
   primary = "unconfigured";
   expect((await client.run({ ...task, id: "y" }, hooks)).status).toBe("failed");
   expect(send).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("requires a matching cancellation receipt after an interrupted upload, match=%s", async match => {
+  const ctrl = new AbortController();
+  const actions: string[] = [];
+  const send = vi.spyOn(AgyTransport.prototype, "json").mockImplementation(async (path, body, guard) => {
+    guard?.();
+    actions.push(path);
+    if (typeof body === "object") {
+      ctrl.abort();
+      throw new Error("upload disconnected");
+    }
+    if (body === undefined) throw new AgyJobNotFound();
+    return record("cancelled", 2, match ? {} : { generation: ref.generation + 1 });
+  });
+  const result = await new AgyClient(admission).run(files, hooks, ctrl.signal);
+  expect(actions).toEqual(["/jobs", "/jobs/fixture-42", "/jobs"]);
+  expect(JSON.parse(send.mock.calls[2]![1] as string)).toEqual({
+    op: "withdraw", version: 1, job_id: ref.id, digest: ref.digest, generation: ref.generation, expires_at_ms: ref.expires,
+  });
+  expect(result.status).toBe(match ? "cancelled" : "uncertain");
+  expect(store.state(task.id)).toBe(result.status);
+  expect(hooks.deliver).not.toHaveBeenCalled();
+});
+
+it("does not withdraw a missing receipt after launch intent", async () => {
+  const send = vi.spyOn(AgyTransport.prototype, "json").mockRejectedValue(new AgyJobNotFound());
+  ref = prepare(files, DEFAULT_EXECUTION_POLICY).ref;
+  expect((await new AgyClient(admission).cancel(ref)).status).toBe("uncertain");
+  expect(send).toHaveBeenCalledOnce();
 });
 
 it("withdraws the staged job if the laptop comes back before launch", async () => {
@@ -237,6 +267,22 @@ it("preserves an unverified result for recovery with the worker disabled", async
   expect(store.state(task.id)).toBe("uncertain");
 });
 
+it("keeps expired content unresolved until the exact reconciliation is acknowledged", async () => {
+  ref = prepare(task, DEFAULT_EXECUTION_POLICY).ref;
+  const client = new AgyClient(admission);
+  const expired = record("completed", 4, { result_digest: digest(answer) });
+  const accepted = { ...expired, revision: 5, acknowledged: true, reconciled: true };
+  const send = vi.spyOn(AgyTransport.prototype, "json");
+  for (const mismatch of [
+    { acknowledged: false }, { reconciled: undefined }, { digest: "a".repeat(64) },
+    { result_digest: "b".repeat(64) }, { status: "partial" }, { revision: 4 }, { revision: 6 },
+  ]) {
+    send.mockResolvedValueOnce(expired).mockResolvedValueOnce({ ...accepted, ...mismatch });
+    expect((await client.recover(ref, { ...hooks, delivered: () => true }, 3)).status).toBe("uncertain");
+  }
+  expect(hooks.deliver).not.toHaveBeenCalled();
+});
+
 it.runIf(process.platform === "linux")("refuses an overexposed token before opening a socket", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agy-token-"));
   try {
@@ -269,6 +315,12 @@ if (process.env.OPENBOT_TEST_AGY_SOCKET) {
         expect(opts.host).toBe("100.64.42.100");
         return send({ ...opts, socketPath: process.env.OPENBOT_TEST_AGY_SOCKET }, cb);
       }) as typeof http.request);
+      const pending = prepare({ ...task, id: "late-upload" }, DEFAULT_EXECUTION_POLICY);
+      const client = new AgyClient(admission);
+      expect((await client.cancel(pending.ref)).status).toBe("uncertain");
+      expect((await client.cancel(pending.ref, 1, true)).status).toBe("cancelled");
+      const delayed = await new AgyTransport().json("/jobs", pending.manifest);
+      expect(receipt(pending.ref, delayed)).toMatchObject({ status: "cancelled", revision: 2 });
       let received: Buffer | undefined;
       hooks.deliver = async result => {
         const chunks = [];
@@ -286,6 +338,15 @@ if (process.env.OPENBOT_TEST_AGY_SOCKET) {
       const asked = await new AgyClient(admission).run({ id: "fixture-question", generation: 1, ...reviewed }, { ...hooks, deliver: reply });
       expect(asked).toMatchObject({ status: "completed", acknowledged: true });
       expect(reply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: "finished", outputs: [] }));
+      const expired: AgyRef = JSON.parse(process.env.OPENBOT_TEST_AGY_EXPIRED_REF!);
+      const recover = () => new AgyClient(admission).recover(expired, {
+        ...hooks, deliver: reply, delivered: r => r.status === "completed" && r.result_digest === digest(answer) &&
+          r.revision === (r.reconciled ? 5 : 4),
+      }, 3);
+      const reconciled = await recover();
+      expect(reconciled).toMatchObject({ status: "completed", acknowledged: true, contentExpired: true, revision: 5 });
+      expect(await recover()).toEqual(reconciled);
+      expect(reply).toHaveBeenCalledOnce();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 }

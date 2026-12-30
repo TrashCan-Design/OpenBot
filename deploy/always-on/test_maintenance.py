@@ -41,6 +41,43 @@ class JobChecks(unittest.TestCase):
           CREATE TABLE agy_assignments(status,ref);
         """)
         idle.main_idle(self.state, True)
+        for table in ("agy_file_effects", "owner_shared_text_edits"):
+            db.execute(f"CREATE TABLE {table}(status)")
+            for status in ("uncertain", "unknown", None, "confirmed"):
+                db.execute(f"DELETE FROM {table}")
+                db.execute(f"INSERT INTO {table} VALUES (?)", (status,))
+                db.commit()
+                for offline in (True, False):
+                    with self.subTest(table=table, status=status, offline=offline):
+                        if status == "confirmed":
+                            idle.main_idle(self.state, offline)
+                        else:
+                            with self.assertRaises(ValueError):
+                                idle.main_idle(self.state, offline)
+            db.execute(f"ALTER TABLE {table} ADD COLUMN reviewed_at")
+            db.execute(f"UPDATE {table} SET status='uncertain', reviewed_at=1")
+            db.commit()
+            with self.assertRaises(ValueError):
+                idle.main_idle(self.state, True)
+            db.execute(f"ALTER TABLE {table} ADD COLUMN reviewed_sha")
+            sha = "ab01" * 16
+            for status, at, value in (
+                ("uncertain", None, sha), ("uncertain", 0, sha), ("uncertain", -1, sha),
+                ("uncertain", 2**53, sha),
+                ("uncertain", "1", sha), ("uncertain", 1.5, sha), ("uncertain", 1, None),
+                ("uncertain", 1, sha[:63]), ("uncertain", 1, sha.upper()), ("uncertain", 1, sha.encode()),
+                ("uncertain", 1, sha + "\0x"), ("uncertain", 1, "g" * 64), ("unknown", 1, sha),
+                (None, 1, sha), ("uncertain", 1, sha),
+            ):
+                db.execute(f"UPDATE {table} SET status=?, reviewed_at=?, reviewed_sha=?", (status, at, value))
+                db.commit()
+                for offline in (True, False):
+                    with self.subTest(table=table, status=status, at=at, sha=value, offline=offline):
+                        if (status, at, value) == ("uncertain", 1, sha):
+                            idle.main_idle(self.state, offline)
+                        else:
+                            with self.assertRaises(ValueError):
+                                idle.main_idle(self.state, offline)
         for sql in (
             """UPDATE execution_settings SET policy='{"paused":false,"agyEnabled":false}'""",
             """UPDATE execution_settings SET policy='{"paused":true,"agyEnabled":true}'""",
@@ -82,6 +119,14 @@ class JobChecks(unittest.TestCase):
         completed = {"version": 1, "job_id": "abc", "status": "completed", "acknowledged": True}
         record.write_text(json.dumps(completed))
         idle.second_idle(self.state)
+        for status in ("completed", "partial"):
+            expired = dict(completed, status=status, result_digest="d" * 64, acknowledged=False,
+                           retention_ms=10, updated_at_ms=1)
+            record.write_text(json.dumps(expired))
+            with self.assertRaises(ValueError):
+                idle.second_idle(self.state)
+            record.write_text(json.dumps(dict(expired, acknowledged=True, reconciled=True)))
+            idle.second_idle(self.state)
         (self.state / "uploads" / "partial").touch()
         with self.assertRaises(ValueError):
             idle.second_idle(self.state)

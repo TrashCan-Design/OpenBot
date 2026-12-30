@@ -262,6 +262,8 @@ class HostTest(unittest.TestCase):
                 setup.private_pairing(receipt, "WXYZ-WXYZ-WXYZ")
             with patch.object(setup.time, "time", return_value=1500):
                 self.assertEqual(setup.private_pairing(receipt), {"expired": True})
+                self.assertEqual(setup.private_pairing(receipt, value["code"]), {"expired": True})
+                self.assertNotIn("pairing_acknowledged", receipt)
             self.assertTrue(setup.PAIR.exists())
             save.assert_not_called()
             self.assertIsNone(setup.private_pairing(receipt, value["code"]))
@@ -606,6 +608,8 @@ class HostTest(unittest.TestCase):
         setup.activate(info, receipt, PIN, plan, False)
         self.invocation = "d" * 32
         self.assertEqual(setup.private_pairing(receipt), {"expired": True})
+        self.assertEqual(setup.private_pairing(receipt, self.code["code"]), {"expired": True})
+        self.assertNotIn("pairing_acknowledged", receipt)
         setup.PAIR.unlink()
         self.assertEqual(setup.private_pairing(receipt), {"expired": True})
         setup.activate(info, setup.read_journal(), PIN, plan, False)

@@ -101,6 +101,15 @@ pub struct Launch {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Withdraw {
+    pub version: u8,
+    pub job_id: String,
+    pub generation: u64,
+    pub digest: String,
+    pub expires_at_ms: u64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Ack {
     pub version: u8,
     pub job_id: String,
@@ -108,11 +117,24 @@ pub struct Ack {
     pub result_digest: String,
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reconcile {
+    pub version: u8,
+    pub job_id: String,
+    pub generation: u64,
+    pub digest: String,
+    pub revision: u64,
+    pub status: Status,
+    pub result_digest: String,
+}
+#[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub enum Operation {
     Create(Create),
+    Withdraw(Withdraw),
     Launch(Launch),
     Ack(Ack),
+    Reconcile(Reconcile),
 }
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -154,6 +176,8 @@ pub struct Record {
     pub result_digest: Option<String>,
     #[serde(default)]
     pub acknowledged: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reconciled: bool,
 }
 impl Record {
     pub fn staged(create: &Create) -> io::Result<Self> {
@@ -174,6 +198,7 @@ impl Record {
             result: None,
             result_digest: None,
             acknowledged: false,
+            reconciled: false,
         })
     }
     pub fn advance(&mut self, status: Status, code: Option<&str>) {

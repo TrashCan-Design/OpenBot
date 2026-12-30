@@ -47,6 +47,29 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+it("limits each folder decision to the selected linked device and desktop registration", async () => {
+  const status = (permission: "none" | "edit", revision: string): OwnerDeviceStatus => ({
+    ...linked, devices: [linked.devices[0]!, { ...linked.devices[1]!, folderChoices: {
+      revision, computer: "Work laptop", folders: [
+        { id: "docs", name: "Documents", editable: true, permission },
+        { id: "logs", name: "Logs", editable: false, permission: "none" },
+      ],
+    } }],
+  });
+  await open(status("none", "first"));
+  await click(host.querySelector("summary")!);
+  expect([...host.querySelectorAll("button")].filter(b => b.textContent === "Allow search and edits")).toHaveLength(1);
+  expect(button("Stop sharing")).toBeUndefined();
+  request.mockResolvedValueOnce(status("edit", "next"));
+  await click(button("Allow search and edits"));
+  const choice = { action: "folder", ...binding, deviceId: "phone", folderId: "docs", confirmed: true };
+  expect(latest()).toEqual({ ...choice, folderRevision: "first", permission: "edit" });
+  request.mockResolvedValueOnce(status("none", "last"));
+  await click(button("Stop sharing"));
+  expect(latest()).toEqual({ ...choice, folderRevision: "next", permission: "none" });
+  expect(button("Stop sharing")).toBeUndefined();
+});
+
 it("requires an explicit first link and ties approval to the entered code", async () => {
   expect(request).not.toHaveBeenCalled();
   await open({ ...unlinked, canInitialize: true, revision: null });

@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExecutionAdmission, ExecutionPermit } from "../execution/admission.ts";
-import { AgyTransport, form, privateFiles, stage } from "./transport.ts";
+import { AgyJobNotFound, AgyTransport, form, privateFiles, stage } from "./transport.ts";
 import { check, prepare, receipt, validateIdentity, validateRef, type AgyRef, type AgyStatus, type AgyTask, type Part, type Receipt } from "./wire.ts";
 
 export type { AgyTask, AgyRef } from "./wire.ts";
@@ -37,8 +37,9 @@ export interface AgyOutcome {
   resultDigest?: string;
 }
 const uncertain: AgyOutcome = Object.freeze({ status: "uncertain", code: "reconciliation_required" });
-function summary({ status, revision, code, acknowledged, result_digest }: Receipt): AgyOutcome {
-  return { status, revision, code, acknowledged, ...(result_digest ? { resultDigest: result_digest } : {}) };
+function summary({ status, revision, code, acknowledged, result_digest, reconciled }: Receipt): AgyOutcome {
+  return { status, revision, code, acknowledged, ...(result_digest ? { resultDigest: result_digest } : {}),
+    ...(reconciled ? { contentExpired: true } : {}) };
 }
 
 export class AgyClient {
@@ -70,12 +71,24 @@ export class AgyClient {
     return receipt(ref, await this.transport.json("/jobs/" + ref.id + "/cancel", ""), revision);
   }
 
-  async cancel(ref: AgyRef, revision = 1): Promise<AgyOutcome> {
+  private async withdraw(ref: AgyRef): Promise<AgyOutcome> {
+    const request = JSON.stringify({ version: 1, op: "withdraw", job_id: ref.id, generation: ref.generation,
+      digest: ref.digest, expires_at_ms: ref.expires });
+    try {
+      const result = receipt(ref, await this.transport.json("/jobs", request), 2);
+      check(result.status === "cancelled" || result.status === "expired");
+      return summary(result);
+    } catch { return uncertain; }
+  }
+
+  async cancel(ref: AgyRef, revision = 1, unlaunched = false): Promise<AgyOutcome> {
     try {
       const current = await this.query(ref, revision);
       if (current.status !== "staged" && current.status !== "running") return summary(current);
       return summary(await this.stop(ref, current.revision + 1));
-    } catch { return uncertain; }
+    } catch (error) {
+      return unlaunched && revision === 1 && error instanceof AgyJobNotFound ? this.withdraw(ref) : uncertain;
+    }
   }
 
   private async deliver(ref: AgyRef, r: Receipt, hooks: Pick<AgyHooks, "allowed" | "canDeliver" | "deliver">): Promise<AgyOutcome> {
@@ -99,7 +112,7 @@ export class AgyClient {
     const ack = JSON.stringify({ version: 1, op: "ack", job_id: ref.id, revision: r.revision, result_digest: resultDigest });
     try {
       const accepted = receipt(ref, await this.transport.json("/jobs", ack, guard), r.revision + 1);
-      check(accepted.acknowledged && accepted.revision === r.revision + 1 &&
+      check(accepted.acknowledged && !accepted.reconciled && accepted.revision === r.revision + 1 &&
         accepted.status === r.status && accepted.result_digest === resultDigest);
       return summary(accepted);
     } catch {
@@ -118,7 +131,16 @@ export class AgyClient {
       }
       if (!r.result && r.result_digest && (r.status === "completed" || r.status === "partial") && hooks.delivered) {
         if (!await hooks.delivered(r)) return uncertain;
-        return r.acknowledged ? summary(r) : { ...summary(r), contentExpired: true };
+        if (r.acknowledged) return summary(r);
+        const reconcile = JSON.stringify({
+          version: 1, op: "reconcile", job_id: ref.id, generation: ref.generation, digest: ref.digest,
+          status: r.status, revision: r.revision, result_digest: r.result_digest,
+        });
+        const guard = () => check(hooks.canDeliver?.() ?? hooks.allowed());
+        const accepted = receipt(ref, await this.transport.json("/jobs", reconcile, guard), r.revision + 1);
+        check(accepted.reconciled && accepted.revision === r.revision + 1 && accepted.code === r.code &&
+          accepted.status === r.status && accepted.result_digest === r.result_digest);
+        return summary(accepted);
       }
       return await this.deliver(ref, r, hooks);
     } catch { return uncertain; }
@@ -229,7 +251,7 @@ export class AgyClient {
       }
     } catch {
       if (staged && (!launched || signal?.aborted)) {
-        const stopped = await this.cancel(staged, revision);
+        const stopped = await this.cancel(staged, revision, !launched);
         outcome = stopped.status === "completed" || stopped.status === "partial" ? uncertain : stopped;
       } else if (launched) outcome = uncertain;
       else if (signal?.aborted) outcome = { status: "cancelled" };

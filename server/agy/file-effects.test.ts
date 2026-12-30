@@ -10,6 +10,9 @@ import { closeMessageDb } from "../message-db.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { SharedComputerNotLeasedError } from "../shared-computers.ts";
 import type { RouteContext } from "../routes/table.ts";
+import { createOwnerFileReviewRoutes } from "../routes/owner-file-reviews.ts";
+import { sharedFileComputerHeld } from "../shared-file-effect-claims.ts";
+import type { SharedComputers } from "../shared-computers.ts";
 import { Store } from "../store.ts";
 import { AgyAssignments, type AgyScope } from "./assignments.ts";
 import type { AgyDelivery } from "./client.ts";
@@ -48,7 +51,7 @@ function bridge(): AgyFileEffectBridge {
   return {
     async inspect(_auth, requested) {
       expect(requested).toEqual(target);
-      return { sha256: currentSha };
+      return { sha256: currentSha, desktopKey: hash("desktop") };
     },
     async write(_auth, requested, content, expectedSha256, active) {
       expect(requested).toEqual(target);
@@ -64,7 +67,7 @@ function bridge(): AgyFileEffectBridge {
       expect(requested).toEqual(target);
       readCount++;
       if (readFails) throw new Error("read unavailable");
-      return { sha256: currentSha };
+      return { sha256: currentSha, desktopKey: hash("desktop") };
     },
   };
 }
@@ -204,6 +207,59 @@ it("keeps a lost desktop write reply uncertain even when readback matches", asyn
   start();
   expect((await call({ action: "recover", jobId })).body.status).toBe("uncertain");
   expect(writeCount).toBe(1);
+});
+
+it("allows the original desktop to close a lost receipt without inventing confirmation or enabling replay", async () => {
+  await completedArtifact();
+  const preview = await call({ action: "inspect", jobId, target });
+  const commit = { action: "commit", jobId, target, baseSha256: baseSha, revision: preview.body.revision, confirmed: true };
+  writeReplyLost = true;
+  expect((await call(commit)).status).toBe(202);
+  let key = hash("other");
+  let registration = { id: target.computerId, name: "Laptop", atomicFileReplace: true,
+    folders: [{ id: target.folderId, name: "Docs", fileText: true, write: true }] };
+  const computers = {
+    registeredBy: () => ({ registration, online: true, person: "actor", busy: false }),
+    list: () => [registration],
+    fileDesktopKey: () => key,
+    requestOnline: vi.fn(async (operation: { action: string }) => {
+      expect(operation.action).toBe("read_file");
+      return { content: [{ type: "text", text: JSON.stringify({ sha256: currentSha }) }] };
+    }),
+  };
+  const route = createOwnerFileReviewRoutes({ dataDir: DATA_DIR, computers: computers as unknown as SharedComputers,
+    current: () => live, principal: () => "actor" });
+  const review = async (body: object) => {
+    const json = vi.fn();
+    await route({ path: "/api/owner/shared-files/review", method: "POST", auth: owner, json, req: {},
+      res: { setHeader: vi.fn() }, readBody: async () => body } as unknown as RouteContext);
+    return { status: json.mock.calls[0]?.[1], body: json.mock.calls[0]?.[2] };
+  };
+  const inspect = { action: "inspect", kind: "agy", id: jobId };
+  expect((await review({ action: "list" })).body.items).toEqual([]);
+  expect((await review(inspect)).status).toBe(409);
+  expect(computers.requestOnline).not.toHaveBeenCalled();
+  key = hash("desktop");
+  const release = { ...inspect, action: "release", stopped: true, checkedBackup: true,
+    revision: (await review(inspect)).body.revision };
+  registration = { ...registration };
+  expect((await review(release)).status).toBe(409);
+  expect(sharedFileComputerHeld(DATA_DIR, target.computerId)).toBe(true);
+  release.revision = (await review(inspect)).body.revision;
+  expect((await review(release)).body).toEqual({ status: "reviewed" });
+  effects.close();
+  start();
+  expect(sharedFileComputerHeld(DATA_DIR, target.computerId)).toBe(false);
+  expect((await call({ action: "recover", jobId })).body.status).toBe("reviewed");
+  expect((await call({ action: "status", jobId })).body.status).toBe("reviewed");
+  expect((await call(commit)).status).toBe(409);
+  expect(jobs.artifactSource(jobId)).toBeUndefined();
+  expect(writeCount).toBe(1);
+  const db = new DatabaseSync(join(DATA_DIR, "runtime.db"));
+  try {
+    expect(db.prepare("SELECT status,reported,reviewed_sha FROM agy_file_effects WHERE job_id=?").get(jobId))
+      .toEqual({ status: "uncertain", reported: 0, reviewed_sha: currentSha });
+  } finally { db.close(); }
 });
 
 it("refuses an AGY write while an owner edit to the same file is uncertain", async () => {

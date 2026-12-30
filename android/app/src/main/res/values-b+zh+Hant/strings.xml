@@ -1177,12 +1177,13 @@
     <string name="mobile_shared_edit_commit">取代文字一次</string>
     <string name="mobile_shared_edit_pending_error">無法在此手機上儲存或清除編輯收據。再次編輯前請檢查本機儲存空間。</string>
     <string name="mobile_shared_edit_receipt_title">共用檔案編輯收據</string>
-    <string name="mobile_shared_edit_receipt_body">上次編輯可能已送達電腦。再次編輯前請檢查結果。結果不確定時，伺服器會暫停該目標的編輯。</string>
+    <string name="mobile_shared_edit_receipt_body">上次編輯可能已送達電腦。請檢查結果。結果不確定時，伺服器會暫停編輯該資料夾。</string>
     <string name="mobile_shared_edit_check">檢查結果</string>
-    <string name="mobile_shared_edit_uncertain">結果仍不確定。請在電腦上檢查目標檔案。</string>
+    <string name="mobile_shared_edit_uncertain">結果仍不確定。請讓電腦擁有者檢查檔案和備份並結束審核，然後再次檢查結果。</string>
+    <string name="mobile_shared_edit_reviewed">電腦擁有者已檢查此次編輯，但仍無法確認是否已寫入。再次修改前，請重新搜尋並查看目前的檔案。</string>
     <string name="mobile_shared_edit_status_error">無法核實此編輯。清除收據前請檢查目標檔案。</string>
     <string name="mobile_shared_edit_clear">我已檢查目標檔案</string>
-    <string name="mobile_shared_edit_clear_warning">請僅在檢查目標檔案後清除此手機上的待處理收據。這不會復原寫入或解除伺服器暫停；伺服器解決結果之前，仍無法再次編輯同一目標。</string>
+    <string name="mobile_shared_edit_clear_warning">請僅在檢查檔案後清除此手機上的待處理收據。清除收據不會變更檔案，也不會解除伺服器對該資料夾的編輯限制。</string>
     <string name="mobile_shared_edit_clear_confirm">清除收據</string>
     <string name="mobile_skill_assign_open">分配技能庫技能</string>
     <string name="mobile_skill_assign_title">機器人技能庫分配</string>

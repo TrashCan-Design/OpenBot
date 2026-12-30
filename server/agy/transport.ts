@@ -93,6 +93,8 @@ export function form(ref: AgyRef, manifest: string, dir: string, guard: () => vo
   return { boundary, parts: stream() };
 }
 
+export class AgyJobNotFound extends Error {}
+
 export class AgyTransport {
   private readonly remote = endpoint();
   private async request(path: string, body?: Body, guard?: () => void, signal?: AbortSignal, timeout = 12_000) {
@@ -115,6 +117,7 @@ export class AgyTransport {
     });
     if (response.statusCode !== 200 && response.statusCode !== 202) {
       response.destroy();
+      if (response.statusCode === 404 && body === undefined && !path.includes("?")) throw new AgyJobNotFound();
       throw new Error("AGY request rejected");
     }
     return response;

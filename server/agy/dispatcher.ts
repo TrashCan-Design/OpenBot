@@ -114,12 +114,13 @@ export class AgyDispatcher {
     const job = this.jobs.load(id)!;
     let resolved = outcome;
     const result = outcome.status === "completed" || outcome.status === "partial";
-    const retired = !!outcome.acknowledged || !!outcome.contentExpired;
+    const retired = !!outcome.acknowledged;
     try {
       check(!job.resultDigest || result);
       if (result) {
         check(job.messageId && job.resultDigest && job.resultDigest === outcome.resultDigest);
-        check(outcome.status === job.resultStatus && outcome.revision === job.revision + Number(retired));
+        const revision = outcome.contentExpired ? job.revision + 2 : job.revision + Number(retired);
+        check(outcome.status === job.resultStatus && outcome.revision === revision);
       } else if (terminal(outcome.status) && outcome.revision !== undefined) {
         check(outcome.revision > job.revision);
       }
@@ -216,11 +217,15 @@ export class AgyDispatcher {
     if (!job) return Promise.resolve(denied);
     return this.track(id, async controller => {
       const signal = watch ? AbortSignal.any([controller.signal, watch.signal]) : controller.signal;
+      if (job.stopping && !job.launched && job.revision === 1) {
+        const stopped = await this.client.cancel(job.ref, job.revision, true);
+        return this.settle(id, stopped, true);
+      }
       const allowed = () => !signal.aborted && this.authorized(job.scope, "deliver");
       const hooks = {
         allowed,
         deliver: (result: AgyDelivery) => this.deliver(result, () => check(allowed())),
-        delivered: (r: Receipt) => allowed() && !!job.messageId && r.revision === job.revision + 1 &&
+        delivered: (r: Receipt) => allowed() && !!job.messageId && r.revision === job.revision + (r.reconciled ? 2 : 1) &&
           r.result_digest === job.resultDigest && r.status === job.resultStatus &&
           committedReply(this.authority.store, job.scope, job.ref, job.messageId, job.attachmentDigest, () => check(allowed())),
       };

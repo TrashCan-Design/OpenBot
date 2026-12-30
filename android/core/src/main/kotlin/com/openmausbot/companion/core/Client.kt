@@ -546,10 +546,11 @@ class CompanionClient(
 
     suspend fun sharedFileEditStatus(operationId: String): SharedFileEditReceipt {
         if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
-        return send<SharedFileEditReceipt>(makeRequest("POST", "/api/owner/shared-files/edit", body = buildJsonObject {
+        val raw = perform(makeRequest("POST", "/api/owner/shared-files/edit", body = buildJsonObject {
             put("action", "status")
             put("operationId", checkedEditId(operationId))
-        }), singleAttemptClient).checked(operationId)
+        }), singleAttemptClient)
+        return decode<SharedFileEditReceipt>(raw).checked(operationId, allowReviewed = raw.code == 200)
     }
 
     private val singleAttemptClient by lazy { actionClient.newBuilder().retryOnConnectionFailure(false).build() }
@@ -1351,8 +1352,9 @@ class CompanionClient(
     private suspend inline fun <reified T> send(
         request: Request,
         requestClient: OkHttpClient = actionClient,
-    ): T {
-        val raw = perform(request, requestClient)
+    ): T = decode(perform(request, requestClient))
+
+    private inline fun <reified T> decode(raw: RawResponse): T {
         check(raw)
         return try {
             CompanionJson.decodeFromString(raw.data.toString(Charsets.UTF_8))

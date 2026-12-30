@@ -57,14 +57,19 @@ data class SendReceiptBody(
 }
 
 /** A message waiting in the harness's steer queue, as this client knows it. */
-data class QueuedSend(val queueId: String, val text: String, val steering: Boolean = false) {
+data class QueuedSend(
+    val queueId: String,
+    val text: String,
+    val steering: Boolean = false,
+    private val editableText: String = text,
+) {
     /**
      * The composer text after this held send is pulled back for editing. Its
      * words lead — they were written first — and anything already typed stays
      * below them after a blank line, so an edit never drops a draft.
      */
     fun editDraft(keeping: String): String =
-        if (keeping.isBlank()) text else "$text\n\n$keeping"
+        if (keeping.isBlank()) editableText else "$editableText\n\n$keeping"
 }
 
 /**
