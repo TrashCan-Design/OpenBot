@@ -7,7 +7,7 @@ import { augmentedPath, resolveCliSpawn } from "./env-path.ts";
 import { textOnlyErrorResultLine } from "./mcp-error-result.ts";
 import { computerListBudget, listsComputerTool } from "./computer-tool-list.ts";
 import { createToolListNormalizer } from "./mcp-tool-schema.ts";
-import { createJournalTap, postJournal } from "./saved-steps/journal-tap.ts";
+import { createJournalTap, postJournal, journalUrl } from "./saved-steps/journal-tap.ts";
 import { endCliTree, killCliTree, spawnCli } from "./procs.ts";
 import { toolSchemaProfileFromEnv } from "./tool-schema-profile.ts";
 
@@ -341,8 +341,10 @@ export function runMcpBridge(options: BridgeOptions): void {
     ? createControlClient({ url: options.gate.url, token: options.gate.token })
     : null;
 
-  const tap = options.journal
-    ? createJournalTap({ post: postJournal(options.journal.url, options.journal.token) })
+  const trajectory = options.gate?.url.includes("&trajectory=1");
+  const journal = options.journal ?? (trajectory && options.gate ? { url: journalUrl(options.gate.url), token: options.gate.token } : undefined);
+  const tap = journal
+    ? createJournalTap({ post: postJournal(journal.url, journal.token), trajectory, replay: !!options.journal })
     : null;
   const reply = createReplyQueue(tap, (written) => process.stdout.write(written + "\n"));
   const answer = (line: string) => reply(line, line);

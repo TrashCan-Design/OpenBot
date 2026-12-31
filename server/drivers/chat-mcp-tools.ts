@@ -1,3 +1,4 @@
+import { trajectorySink, captureResult, surfaceFor } from "../trajectories/capture.ts";
 import { imageSafeText } from "../image-text.ts";
 // Per-turn MCP transport for the Chat Completions runtime: approval is the caller's, and only
 // registered, schema-validated calls arrive here.
@@ -47,7 +48,7 @@ export interface ChatToolSession {
   validate(name: string, args: unknown): void;
   /** Directory reads and OpenBot's own agents server need no card; call_tool shows the tool it runs. */
   view(name: string, args: Record<string, unknown>): ChatToolCallView;
-  execute(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ChatToolResult>;
+  execute(name: string, args: Record<string, unknown>, signal: AbortSignal, itemId?: string): Promise<ChatToolResult>;
   close(): Promise<void>;
 }
 
@@ -307,7 +308,7 @@ function omitBlankDefaults(builtInBrowser: boolean, tool: string, args: unknown)
 /** Under `schemaProfile` the model reads each tool's schema fitted to its provider; calls are still checked against the full one. */
 export async function mountChatTools(integrations: SendTurnInput["integrations"], signal: AbortSignal, computerUse = false, toolScope?: ToolScope, callTimeoutMs: number = DEFAULT_CALL_MS,
   schemaProfile?: ToolSchemaProfile, browserLookup = false, optimization?: SendTurnInput["optimization"], contextWindow?: number, workerComputer?: ChatTransport,
-  workerData?: ChatTransport): Promise<ChatToolSession> {
+  workerData?: ChatTransport, identity?: { threadId: string; turnId: string }): Promise<ChatToolSession> {
   const parsed = parseToolScope(toolScope);
   if (!parsed.ok) throw new Error(parsed.error);
   const scope = parsed.scope;
@@ -549,7 +550,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
   };
   return {
     definitions, skipped, trimmed, validate, view, close,
-    async execute(name, args, callSignal) {
+    async execute(name, args, callSignal, itemId) {
       validate(name, args);
       if (callSignal.aborted) { await close(); throw aborted(); }
       const tool = registered.get(name)!;
@@ -563,7 +564,11 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
           method = answer.name;
           input = answer.arguments;
         }
-        const raw = await tool.client.call("tools/call", { name: method, arguments: input }, AbortSignal.any([signal, callSignal]), callTimeoutMs);
+        const run = () => tool.client.call("tools/call", { name: method, arguments: input }, AbortSignal.any([signal, callSignal]), callTimeoutMs);
+        const recorder = trajectorySink();
+        const raw = recorder && identity && !tool.agents && !tool.builtInBrowser && (!tool.hostComputer || tool.client === workerComputer)
+          ? await captureResult(recorder, { ...identity, itemId, tool: method, arguments: input,
+            surface: tool.client === workerComputer ? "cua" : surfaceFor(method) }, run) : await run();
         if (signal.aborted || callSignal.aborted) throw aborted();
         const result = optimization && object(raw) ? optimization.external(tool.server, method, input, raw, canRead) : raw;
         if (!object(result) || !Array.isArray(result.content) || (result.isError !== undefined && typeof result.isError !== "boolean")) throw new Error("MCP tool returned an invalid result; execution outcome may be uncertain");

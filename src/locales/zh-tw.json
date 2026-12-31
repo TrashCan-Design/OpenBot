@@ -1,4 +1,9 @@
 {
+  "settings.trajectoryLogging.title": "記錄執行軌跡",
+  "settings.trajectoryLogging.subtitle": "將提示詞、推理、操作、螢幕截圖和回覆儲存於執行 OpenBot 的電腦。記錄可能包含私人資料，且儲存空間用量無上限。",
+  "settings.trajectoryLogging.usage": "已使用 {size} · {turns} 輪 · {steps} 步 · {frames} 張截圖",
+  "settings.trajectoryLogging.error": "無法載入或儲存記錄設定。",
+  "settings.trajectoryLogging.downloadError": "無法下載記錄。",
   "browser.control.readOnly": "唯讀",
   "whop.description": "透過 Whop 官方整合管理商品、結帳連結、會員資格與付款。",
   "whop.otherAppsSetup": "Whop 已連線。請設定或還原連線服務，以使用其他應用程式。",

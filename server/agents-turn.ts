@@ -2,6 +2,7 @@
 // tool that came or went between two turns of one conversation would re-bill the whole conversation at the uncached
 // price: what the server lists comes from the conversation alone, and a turn that may not use a listed tool is told why
 // when it calls it.
+import { trajectorySink } from "./trajectories/capture.ts";
 import { AGENTS_PROXY_ENV } from "./agents-bridge-switch.ts";
 import { roleToolEnv } from "./chief-level.ts";
 
@@ -35,6 +36,7 @@ export function agentsServerEnv(conversation: AgentsConversation, turn: AgentsTu
     ...AGENTS_PROXY_ENV,
     OMB_HARNESS_URL: harnessUrl,
     OMB_BOT_ID: bot.id,
+    ...(trajectorySink() ? { OMB_TRAJECTORY: "1" } : {}),
     OMB_THREAD_ID: conversation.threadId,
     OMB_COMMS_TOKEN: bearer(turn),
     OMB_TURN_DEPTH: String(turn.depth),

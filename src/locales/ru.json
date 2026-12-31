@@ -1,4 +1,9 @@
 {
+  "settings.trajectoryLogging.title": "Записывать ход выполнения",
+  "settings.trajectoryLogging.subtitle": "Сохраняет запросы, рассуждения, действия, снимки экрана и ответы на компьютере, где запущен OpenBot. Записи могут содержать личные данные. Объём хранения не ограничен.",
+  "settings.trajectoryLogging.usage": "Занято {size} · эпизодов {turns} · шагов {steps} · снимков экрана {frames}",
+  "settings.trajectoryLogging.error": "Не удалось загрузить или сохранить настройки записи.",
+  "settings.trajectoryLogging.downloadError": "Не удалось скачать записи.",
   "browser.control.readOnly": "Только чтение",
   "whop.description": "Продукты, ссылки на оплату, подписки и платежи через официальную интеграцию Whop.",
   "whop.otherAppsSetup": "Whop подключён. Настройте или восстановите службу подключения, чтобы использовать остальные приложения.",

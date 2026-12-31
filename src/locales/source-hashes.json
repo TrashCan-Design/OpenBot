@@ -2811,7 +2811,12 @@
       "execution.step.offlineRequired": "d6bae2e1bfa8b25cb2212dadf5982286e5f21a4ea15bbe47cfab23ec894e10b4",
       "execution.step.blocked": "544f02439495bd18e9006b16dad52c60f782055ac42609315a8258a031b32868",
       "execution.step.uncertain": "ad63d8a09bd05f15a8b53ead321c45b8f1ebff382cf657d2a57311e27c18bf5d",
-      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40"
+      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40",
+      "settings.trajectoryLogging.title": "48750a392e282829a60ecdff022fb5e7eb51aeb09bfb41de217d1e58367526e5",
+      "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
+      "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
+      "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
     },
     "es": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -8521,7 +8526,12 @@
       "execution.step.offlineRequired": "d6bae2e1bfa8b25cb2212dadf5982286e5f21a4ea15bbe47cfab23ec894e10b4",
       "execution.step.blocked": "544f02439495bd18e9006b16dad52c60f782055ac42609315a8258a031b32868",
       "execution.step.uncertain": "ad63d8a09bd05f15a8b53ead321c45b8f1ebff382cf657d2a57311e27c18bf5d",
-      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40"
+      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40",
+      "settings.trajectoryLogging.title": "48750a392e282829a60ecdff022fb5e7eb51aeb09bfb41de217d1e58367526e5",
+      "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
+      "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
+      "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
     },
     "fr": {
       "highlevel.unavailable": "87b8ac7f7610e6dd69f520bc59058fd92f307b9f4bcf804075f25d08bcaa7533",
@@ -11283,7 +11293,12 @@
       "execution.step.offlineRequired": "d6bae2e1bfa8b25cb2212dadf5982286e5f21a4ea15bbe47cfab23ec894e10b4",
       "execution.step.blocked": "544f02439495bd18e9006b16dad52c60f782055ac42609315a8258a031b32868",
       "execution.step.uncertain": "ad63d8a09bd05f15a8b53ead321c45b8f1ebff382cf657d2a57311e27c18bf5d",
-      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40"
+      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40",
+      "settings.trajectoryLogging.title": "48750a392e282829a60ecdff022fb5e7eb51aeb09bfb41de217d1e58367526e5",
+      "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
+      "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
+      "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
     },
     "hi": {
       "highlevel.unavailable": "87b8ac7f7610e6dd69f520bc59058fd92f307b9f4bcf804075f25d08bcaa7533",
@@ -14045,7 +14060,12 @@
       "execution.step.offlineRequired": "d6bae2e1bfa8b25cb2212dadf5982286e5f21a4ea15bbe47cfab23ec894e10b4",
       "execution.step.blocked": "544f02439495bd18e9006b16dad52c60f782055ac42609315a8258a031b32868",
       "execution.step.uncertain": "ad63d8a09bd05f15a8b53ead321c45b8f1ebff382cf657d2a57311e27c18bf5d",
-      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40"
+      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40",
+      "settings.trajectoryLogging.title": "48750a392e282829a60ecdff022fb5e7eb51aeb09bfb41de217d1e58367526e5",
+      "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
+      "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
+      "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
     },
     "ja": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -20678,7 +20698,12 @@
       "execution.step.offlineRequired": "d6bae2e1bfa8b25cb2212dadf5982286e5f21a4ea15bbe47cfab23ec894e10b4",
       "execution.step.blocked": "544f02439495bd18e9006b16dad52c60f782055ac42609315a8258a031b32868",
       "execution.step.uncertain": "ad63d8a09bd05f15a8b53ead321c45b8f1ebff382cf657d2a57311e27c18bf5d",
-      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40"
+      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40",
+      "settings.trajectoryLogging.title": "48750a392e282829a60ecdff022fb5e7eb51aeb09bfb41de217d1e58367526e5",
+      "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
+      "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
+      "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
     },
     "pt-br": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -27069,7 +27094,12 @@
       "execution.step.offlineRequired": "d6bae2e1bfa8b25cb2212dadf5982286e5f21a4ea15bbe47cfab23ec894e10b4",
       "execution.step.blocked": "544f02439495bd18e9006b16dad52c60f782055ac42609315a8258a031b32868",
       "execution.step.uncertain": "ad63d8a09bd05f15a8b53ead321c45b8f1ebff382cf657d2a57311e27c18bf5d",
-      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40"
+      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40",
+      "settings.trajectoryLogging.title": "48750a392e282829a60ecdff022fb5e7eb51aeb09bfb41de217d1e58367526e5",
+      "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
+      "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
+      "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
     },
     "zh": {
       "highlevel.unavailable": "87b8ac7f7610e6dd69f520bc59058fd92f307b9f4bcf804075f25d08bcaa7533",
@@ -30682,7 +30712,12 @@
       "execution.step.offlineRequired": "d6bae2e1bfa8b25cb2212dadf5982286e5f21a4ea15bbe47cfab23ec894e10b4",
       "execution.step.blocked": "544f02439495bd18e9006b16dad52c60f782055ac42609315a8258a031b32868",
       "execution.step.uncertain": "ad63d8a09bd05f15a8b53ead321c45b8f1ebff382cf657d2a57311e27c18bf5d",
-      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40"
+      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40",
+      "settings.trajectoryLogging.title": "48750a392e282829a60ecdff022fb5e7eb51aeb09bfb41de217d1e58367526e5",
+      "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
+      "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
+      "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
     },
     "zh-tw": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -35275,7 +35310,12 @@
       "execution.step.offlineRequired": "d6bae2e1bfa8b25cb2212dadf5982286e5f21a4ea15bbe47cfab23ec894e10b4",
       "execution.step.blocked": "544f02439495bd18e9006b16dad52c60f782055ac42609315a8258a031b32868",
       "execution.step.uncertain": "ad63d8a09bd05f15a8b53ead321c45b8f1ebff382cf657d2a57311e27c18bf5d",
-      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40"
+      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40",
+      "settings.trajectoryLogging.title": "48750a392e282829a60ecdff022fb5e7eb51aeb09bfb41de217d1e58367526e5",
+      "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
+      "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
+      "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
     },
     "uk": {
       "highlevel.unavailable": "87b8ac7f7610e6dd69f520bc59058fd92f307b9f4bcf804075f25d08bcaa7533",
@@ -38480,7 +38520,12 @@
       "execution.step.offlineRequired": "d6bae2e1bfa8b25cb2212dadf5982286e5f21a4ea15bbe47cfab23ec894e10b4",
       "execution.step.blocked": "544f02439495bd18e9006b16dad52c60f782055ac42609315a8258a031b32868",
       "execution.step.uncertain": "ad63d8a09bd05f15a8b53ead321c45b8f1ebff382cf657d2a57311e27c18bf5d",
-      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40"
+      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40",
+      "settings.trajectoryLogging.title": "48750a392e282829a60ecdff022fb5e7eb51aeb09bfb41de217d1e58367526e5",
+      "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
+      "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
+      "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
     },
     "vi": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -43681,7 +43726,12 @@
       "execution.step.offlineRequired": "d6bae2e1bfa8b25cb2212dadf5982286e5f21a4ea15bbe47cfab23ec894e10b4",
       "execution.step.blocked": "544f02439495bd18e9006b16dad52c60f782055ac42609315a8258a031b32868",
       "execution.step.uncertain": "ad63d8a09bd05f15a8b53ead321c45b8f1ebff382cf657d2a57311e27c18bf5d",
-      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40"
+      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40",
+      "settings.trajectoryLogging.title": "48750a392e282829a60ecdff022fb5e7eb51aeb09bfb41de217d1e58367526e5",
+      "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
+      "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
+      "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
     },
     "tr": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -48882,7 +48932,12 @@
       "execution.step.offlineRequired": "d6bae2e1bfa8b25cb2212dadf5982286e5f21a4ea15bbe47cfab23ec894e10b4",
       "execution.step.blocked": "544f02439495bd18e9006b16dad52c60f782055ac42609315a8258a031b32868",
       "execution.step.uncertain": "ad63d8a09bd05f15a8b53ead321c45b8f1ebff382cf657d2a57311e27c18bf5d",
-      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40"
+      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40",
+      "settings.trajectoryLogging.title": "48750a392e282829a60ecdff022fb5e7eb51aeb09bfb41de217d1e58367526e5",
+      "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
+      "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
+      "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
     },
     "pl": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -55412,7 +55467,12 @@
       "execution.step.offlineRequired": "d6bae2e1bfa8b25cb2212dadf5982286e5f21a4ea15bbe47cfab23ec894e10b4",
       "execution.step.blocked": "544f02439495bd18e9006b16dad52c60f782055ac42609315a8258a031b32868",
       "execution.step.uncertain": "ad63d8a09bd05f15a8b53ead321c45b8f1ebff382cf657d2a57311e27c18bf5d",
-      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40"
+      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40",
+      "settings.trajectoryLogging.title": "48750a392e282829a60ecdff022fb5e7eb51aeb09bfb41de217d1e58367526e5",
+      "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
+      "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
+      "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
     },
     "ru": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -62023,7 +62083,12 @@
       "execution.step.offlineRequired": "d6bae2e1bfa8b25cb2212dadf5982286e5f21a4ea15bbe47cfab23ec894e10b4",
       "execution.step.blocked": "544f02439495bd18e9006b16dad52c60f782055ac42609315a8258a031b32868",
       "execution.step.uncertain": "ad63d8a09bd05f15a8b53ead321c45b8f1ebff382cf657d2a57311e27c18bf5d",
-      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40"
+      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40",
+      "settings.trajectoryLogging.title": "48750a392e282829a60ecdff022fb5e7eb51aeb09bfb41de217d1e58367526e5",
+      "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
+      "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
+      "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
     },
     "it": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -68432,7 +68497,12 @@
       "execution.step.offlineRequired": "d6bae2e1bfa8b25cb2212dadf5982286e5f21a4ea15bbe47cfab23ec894e10b4",
       "execution.step.blocked": "544f02439495bd18e9006b16dad52c60f782055ac42609315a8258a031b32868",
       "execution.step.uncertain": "ad63d8a09bd05f15a8b53ead321c45b8f1ebff382cf657d2a57311e27c18bf5d",
-      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40"
+      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40",
+      "settings.trajectoryLogging.title": "48750a392e282829a60ecdff022fb5e7eb51aeb09bfb41de217d1e58367526e5",
+      "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
+      "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
+      "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
     },
     "ko": {
       "connectedWorkspaces.localTitle": "7d6deafeab011d734c3fdd1bfd6f69544fbb746a004019269bdb48544b01164b",
@@ -75562,7 +75632,12 @@
       "execution.step.offlineRequired": "d6bae2e1bfa8b25cb2212dadf5982286e5f21a4ea15bbe47cfab23ec894e10b4",
       "execution.step.blocked": "544f02439495bd18e9006b16dad52c60f782055ac42609315a8258a031b32868",
       "execution.step.uncertain": "ad63d8a09bd05f15a8b53ead321c45b8f1ebff382cf657d2a57311e27c18bf5d",
-      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40"
+      "execution.step.started": "908cd1a9158988941d167a37213aedfd70a43e06d7ea3861f977eccf3cd7cc40",
+      "settings.trajectoryLogging.title": "48750a392e282829a60ecdff022fb5e7eb51aeb09bfb41de217d1e58367526e5",
+      "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
+      "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
+      "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
     }
   }
 }

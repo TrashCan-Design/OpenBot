@@ -1,4 +1,9 @@
 {
+  "settings.trajectoryLogging.title": "실행 과정 기록",
+  "settings.trajectoryLogging.subtitle": "OpenBot을 실행하는 컴퓨터에 요청, 추론, 작업, 스크린샷, 답변을 저장합니다. 기록에는 개인 정보가 포함될 수 있으며 저장 용량 제한이 없습니다.",
+  "settings.trajectoryLogging.usage": "{size} 사용 중 · 에피소드 {turns}개 · 단계 {steps}개 · 스크린샷 {frames}장",
+  "settings.trajectoryLogging.error": "기록 설정을 불러오거나 저장할 수 없습니다.",
+  "settings.trajectoryLogging.downloadError": "기록을 다운로드할 수 없습니다.",
   "browser.control.readOnly": "읽기 전용",
   "connectedWorkspaces.localTitle": "이 컴퓨터의 환경",
   "connectedWorkspaces.missing": "없음",

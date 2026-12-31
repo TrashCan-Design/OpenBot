@@ -1,4 +1,9 @@
 {
+  "settings.trajectoryLogging.title": "Enregistrer les parcours d’exécution",
+  "settings.trajectoryLogging.subtitle": "Enregistre les demandes, raisonnements, actions, captures d’écran et réponses sur l’ordinateur qui exécute OpenBot. Les enregistrements peuvent contenir des données privées et leur taille est illimitée.",
+  "settings.trajectoryLogging.usage": "{size} utilisés · {turns} épisodes · {steps} étapes · {frames} captures",
+  "settings.trajectoryLogging.error": "Impossible de charger ou d’enregistrer les paramètres.",
+  "settings.trajectoryLogging.downloadError": "Impossible de télécharger les enregistrements.",
   "execution.title": "Exécution sur le serveur",
   "execution.git.title": "Vérifier une branche publique GitHub",
   "execution.git.notice": "La vérification envoie à GitHub les noms du dépôt et de la branche. OpenBot conserve les cinq dernières vérifications de ce tour. Une correspondance indique vers quel commit pointait la branche à cet instant. Elle ne confirme ni l’auteur du push ni l’arrêt de la tâche.",

@@ -1,3 +1,4 @@
+import { trajectorySink } from "../trajectories/capture.ts";
 import { permissionTimeout } from "../execution/approval-deadline.ts";
 import { fingerprint, replayDelivered, type DeliveredUserMessage } from "./openai-chat-replay.ts";
 import type {
@@ -592,7 +593,7 @@ function createRuntime<Config>(options: RuntimeOptions<Config>, workerComputer?:
         const scope = parsed.scope;
         checkPlacement();
         tools = await mountChatTools(options.tools === false ? undefined : turn.integrations, abort.signal, options.computerUse, scope, turn.mcpCallTimeoutMs,
-          toolSchemaProfileFor({ url: options.apiUrl, model }), turn.browserLookup, turn.optimization, contextWindow, workerComputer, workerData);
+          toolSchemaProfileFor({ url: options.apiUrl, model }), turn.browserLookup, turn.optimization, contextWindow, workerComputer, workerData, { threadId: turn.threadId, turnId });
         for (const { server, reason } of tools.skipped) {
           emit({ ...base(turn.threadId, turnId), type: "runtime.notice", message: `MCP server "${server}" was skipped for this turn: ${safeText(reason)}` });
         }
@@ -813,10 +814,11 @@ function createRuntime<Config>(options: RuntimeOptions<Config>, workerComputer?:
                 emit({ ...base(turn.threadId, turnId), type: "item.started", itemType: "tool", itemId: call.id,
                   title: shown.title, ...(shownPreview ? { input: shownPreview } : {}),
                 });
+                trajectorySink()?.native(turn.threadId, turnId, call.id, shown.input);
                 started = true;
                 if (allowed) {
                   checkPlacement();
-                  result = await tools.execute(call.function.name, args as Record<string, unknown>, abort.signal);
+                  result = await tools.execute(call.function.name, args as Record<string, unknown>, abort.signal, call.id);
                   if (result.images?.length && !seesImages(turn)) {
                     const { images: _dropped, ...rest } = result;
                     result = { ...rest, text: `${rest.text}\n${TEXT_ONLY_SCREENSHOT_NOTE}` };

@@ -5,6 +5,7 @@
 // apps/server/src/preview/ServerBrowser.ts (dropTab, adoptPopup, saveDownload, closeIdleAgentTabs), MIT License,
 // Copyright (c) 2026 T3 Tools Inc. (full text in third_party/t3-code/LICENSE); modified: a Chrome per profile behind the
 // CDP driver instead of Playwright contexts, and OpenBot's idle close, caps and person/bot control rules.
+import { browserObservation } from "../trajectories/capture.ts";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -484,6 +485,12 @@ export class BrowserService {
     control.call = parsed.call.name;
     try {
       const result = await executeTool(this.#context(profile, run, deadline), parsed.call);
+      const trace = browserObservation();
+      if (trace) {
+        const page = profile.active()?.page;
+        trace.url = page?.url();
+        trace.title = page?.title();
+      }
       beforeDispatch?.();
       return shapeResult(result, parsed.call.name);
     } catch (error) {
@@ -528,6 +535,8 @@ export class BrowserService {
   }
 
   #saveScreenshot(profile: ProfileState, data: Buffer, pageUrl: string): string {
+    const trace = browserObservation();
+    if (trace) trace.frame = data;
     const folder = join(browserRoot(this.#options.dataDir), "screenshots", profileHash(workspaceId(this.#options.dataDir), profile.key));
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     let host = "page";

@@ -1,6 +1,7 @@
 // The bots' browser as the server hosts it: the engine's runtime and live view, which session a bot's browser is, and
 // the integration a turn mounts. browserEngine.engine picks agent-browser (the default) or the new Chrome engine; a
 // person's own Chrome (My Chrome) stays on agent-browser either way.
+import { trajectorySink } from "../trajectories/capture.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -839,8 +840,12 @@ export function createBrowserHost(deps: BrowserHostDeps) {
         const holder = turnResources.holder(`browser:${session}`);
         if (activeInternalGenerationByThread.get(caller.threadId) !== caller.generation || holder?.threadId !== caller.threadId || holder.generation !== caller.generation) throw new Error("Browser hydration no longer owns this conversation and session.");
       };
+      const recorder = trajectorySink();
+      const start = recorder && Date.now();
       const escalate = await dualBrowsers.hydrate(session, url, { ...caller, current });
       const context = dualBrowsers.context(session);
+      if (escalate && recorder && start) recorder.capture({ threadId: caller.threadId, tool: "agent_browser_open", arguments: { url },
+        url, surface: "obscura", escalated: true, ok: false, error: "Requires Qutebrowser", durationMs: Date.now() - start });
       if (escalate && context) recordQutebrowserOutcome(browserRoutingKey(context), true);
       return escalate;
     },

@@ -3,6 +3,7 @@
 // session/load replays history as ordinary session/update notifications, so nothing emits before
 // the prompt is sent and `_meta.isReplay` updates are dropped. Permissions fail closed: only an
 // `allow`-kind option approves, and option order is never a security contract.
+import { trajectorySink } from "../../trajectories/capture.ts";
 import { permissionTimeout } from "../../execution/approval-deadline.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -874,6 +875,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           current.toolDeadlines?.update(u);
           const finished = u.status === "completed" || u.status === "failed";
           const toolEnded = (itemId: string | undefined) => {
+            if (itemId) trajectorySink()?.output(threadId, current.turnId, itemId, u.rawOutput ?? u.content);
             current.state.producedItem = true;
             for (const event of acpToolEndEvents(u, itemId, current.endedToolIds, turnRequestsScreenshot(current.turn))) emit({ ...base(threadId, current.turnId), ...event });
           };
@@ -927,6 +929,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 summary: commandSummary(u.rawInput),
                 input: toolDetailPreview(u.rawInput),
               });
+              trajectorySink()?.native(threadId, current.turnId, itemId, u.rawInput);
               if (finished) toolEnded(itemId);
               break;
             }
@@ -949,7 +952,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             }
           }
           // A call still running (its kind, file and diff so far) feeds the chat's status line.
-          for (const live of [acpToolProgress(u), acpToolOutput(u)]) if (live) emit({ ...base(threadId, current.turnId), ...live });
+          for (const live of [acpToolProgress(u), acpToolOutput(u)]) if (live) {
+            if (live.type === "item.output") trajectorySink()?.chunk(threadId, current.turnId, live.itemId, live.text, live.whole);
+            emit({ ...base(threadId, current.turnId), ...live });
+          }
         };
 
         const session: AcpSession = {

@@ -1,3 +1,4 @@
+import { captureDesktop } from "../trajectories/capture.ts";
 import { PASS, type RouteContext } from "./table.ts";
 import { controlRefusal, type ControlState } from "../control-client.ts";
 import { executeSharedVpsRpc } from "../shared-vps-host.ts";
@@ -17,11 +18,12 @@ export function createInternalComputerRoutes<C extends Capability>(deps: {
   return async (ctx: RouteContext & { capability: C; readInternalBody(): Promise<unknown> }) => {
     const { method, path, capability, res, json, url } = ctx;
     if (path === SHARED_VPS_MCP_PATH && method === "POST") {
-      return json(res, 200, { result: await executeSharedVpsRpc(deps.gateway, capability, await ctx.readInternalBody(),
+      const body = await ctx.readInternalBody();
+      return json(res, 200, { result: await captureDesktop(capability.threadId, body, () => executeSharedVpsRpc(deps.gateway, capability, body,
         () => deps.active(capability), async () => {
           const state = await deps.gate(capability);
           if (state.held) throw new Error(controlRefusal(state));
-        }) });
+        })) });
     }
     if (path !== "/api/internal/computer-control") return PASS;
     if (!deps.botExists(url.searchParams.get("botId") ?? "")) return json(res, 404, { error: "no such bot" });

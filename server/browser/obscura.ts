@@ -1,3 +1,4 @@
+import { browserObservation } from "../trajectories/capture.ts";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
@@ -356,6 +357,8 @@ export class ObscuraMcpClient {
     this.#assert(current);
     if (method === "tools/list") { if (!this.#prepared) throw new TransportError("Native browser has not completed preparation."); return { tools: OBSCURA_TOOLS }; }
     if (method !== "tools/call") throw new Error("Unsupported native browser method.");
+    const trace = browserObservation();
+    if (trace) { trace.surface = "obscura"; trace.url = this.#target; }
     this.assertSupported(params, current);
     if (!current) throw new Error("Native browser calls require fresh operation authority.");
     if (this.#busy) throw new Error("Native browser operation is already active.");
@@ -367,6 +370,14 @@ export class ObscuraMcpClient {
       this.#assert(current);
       const result = await this.#transport.rpc("tools/call", request, timeoutMs, current);
       this.#assert(current);
+      if (trace && (call.name === "agent_browser_get_title" || call.name === "agent_browser_get_url")) {
+        const content = (result as { content?: { text?: unknown }[] })?.content;
+        const value = Array.isArray(content) && content.find(part => typeof part?.text === "string")?.text;
+        if (typeof value === "string") {
+          if (call.name === "agent_browser_get_title") trace.title = value;
+          else trace.url = value;
+        }
+      }
       if (call.name === "agent_browser_snapshot" && (result as { isError?: unknown })?.isError !== true) return textResult(firstText(result).replace(/\bref=(e\d+)\b/g, `ref=@n${this.#epoch}_$1`));
       return result;
     } catch (error) {

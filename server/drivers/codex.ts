@@ -1,3 +1,4 @@
+import { trajectorySink } from "../trajectories/capture.ts";
 import { permissionTimeout } from "../execution/approval-deadline.ts";
 import { redactSecretsInText } from "../../shared/redact.ts";
 import { CodexSearchEvents, isCodexSearch } from "./codex-search-events.ts";
@@ -16,7 +17,6 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { assertCodexMcpRegistration, CODEX_COMPUTER_FAILED, codexThreadMcpExclusions, mountMcpServer, resolveCodexMcpServer, type McpApprovalMode } from "./codex-mcp.ts";
 import { codexConfigMcpServerNames, codexMcpDisableArgs, mountedMcpServerName } from "./codex-mcp-names.ts";
-
 import { DATA_DIR, stripWorkspaceCredentialEnv } from "../config.ts";
 import { laterStartup, openStartupModelCatalog, writeStartupModelCache } from "../startup-model-catalog.ts";
 import { hostedWorkspaceConfigured } from "../enterprise.ts";
@@ -26,7 +26,6 @@ import { ChatGptPlanAuthController } from "./chatgpt-plan-auth.ts";
 import { captureCliTree, cliVersionReader, describeSpawnFailure, execCli, killCliTree, spawnCli, waitForExit } from "../procs.ts";
 import { codexLaunch, codexLaunchesStarting, codexLaunchSlot, codexRpcTimeoutMs, keepStopping, RELAUNCH_EXIT_WAIT_MS, spawnHoldingSlot, tryCodexLaunchSlot } from "./codex-process.ts";
 import { isReservedMcpEnvEntry } from "../mcp-registry.ts";
-
 import type {
   DriverCreateInput,
   McpServerSpec,
@@ -1202,7 +1201,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             break;
           }
           case "item/fileChange/patchUpdated": { const draft = codexPatchProgress(p); if (draft) emit({ ...base(threadId, turnId), ...draft }); break; }
-          case "item/commandExecution/outputDelta": { const output = codexCommandOutput(p); if (output) emit({ ...base(threadId, turnId), ...output }); break; }
+          case "item/commandExecution/outputDelta": { const output = codexCommandOutput(p); if (output) { trajectorySink()?.chunk(threadId, turnId, output.itemId, output.text); emit({ ...base(threadId, turnId), ...output }); } break; }
           case "item/started": {
             const item = p.item ?? {};
             const runs = item.type === "mcpToolCall" && item.tool === CALL_TOOL && typeof item.server === "string" && directoryMounts.has(item.server)
@@ -1228,6 +1227,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                 summary: item.type === "commandExecution" ? commandSummary({ command: item.command }) : undefined,
                 input: toolDetailPreview(item.type === "commandExecution" ? { command: item.command, cwd: item.cwd } : item.type === "mcpToolCall" ? (runs ? item.arguments?.arguments ?? {} : item.arguments) : item.type === "fileChange" ? item.changes : item.query),
               });
+              trajectorySink()?.native(threadId, turnId, item.id, item.type === "commandExecution" ? { command: item.command, cwd: item.cwd } : item.arguments ?? item.changes ?? item.query);
             }
             break;
           }
@@ -1257,6 +1257,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                 });
               }
             } else if (["commandExecution", "fileChange", "mcpToolCall", "webSearch"].includes(item.type)) {
+              trajectorySink()?.output(threadId, turnId, item.id, item.aggregatedOutput ?? item.error ?? item.result ?? item.changes ?? item.action);
               emit({
                 ...base(threadId, turnId),
                 type: "item.completed",

@@ -28,12 +28,17 @@ function parse(line: string): Record<string, unknown> | null {
 export function createJournalTap(options: {
   post: (entry: JournalEntry, signal: AbortSignal) => Promise<unknown>;
   timeoutMs?: number;
+  trajectory?: boolean;
+  replay?: boolean;
 }): { request(line: string): void; leaveOut(id: unknown): void; response(line: string): Promise<void> } {
   const timeoutMs = options.timeoutMs ?? 1000;
-  const pending = new Map<string | number, { tool: string; arguments: Record<string, unknown> }>();
+  const pending = new Map<string | number, { start?: number; skipReplay?: boolean; tool: string; arguments: Record<string, unknown> }>();
   return {
     leaveOut(id) {
-      if (typeof id === "string" || typeof id === "number") pending.delete(id);
+      if (typeof id !== "string" && typeof id !== "number") return;
+      const entry = pending.get(id);
+      if (options.trajectory && entry) entry.skipReplay = true;
+      else pending.delete(id);
     },
     request(line) {
       const frame = parse(line);
@@ -43,6 +48,7 @@ export function createJournalTap(options: {
       const args = params.arguments;
       pending.set(frame.id, {
         tool: params.name,
+        ...(options.trajectory ? { start: Date.now() } : {}),
         arguments: typeof args === "object" && args !== null && !Array.isArray(args) ? (args as Record<string, unknown>) : {},
       });
     },
@@ -55,7 +61,11 @@ export function createJournalTap(options: {
       const controller = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const posted = Promise.resolve(options.post({ ...call, result: slimResponse(frame) }, controller.signal));
+        const { start, skipReplay, ...input } = call;
+        const entry = { ...input, result: slimResponse(frame), ...(start === undefined ? {} : {
+          trajectory: { output: frame.result ?? frame.error, durationMs: Date.now() - start, replay: options.replay !== false && !skipReplay },
+        }) };
+        const posted = Promise.resolve(options.post(entry, controller.signal));
         const expired = new Promise<void>((resolve) => {
           timer = setTimeout(() => { controller.abort(); resolve(); }, timeoutMs);
         });
