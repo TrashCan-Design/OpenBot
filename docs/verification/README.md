@@ -332,6 +332,8 @@ The [Windows packaging guide](windows-cross-package.md) covers the unsigned inst
 
 The [owner feature checks](owner-features-2026-12-30.md) cover scheduled message edits, execution history, VPS action receipts and public branch checks.
 
+The [0.1.162 audit](release-0.1.162-audit.md) covers local voice sending, duplicate requests, recorder recovery and a 100,000-episode export check.
+
 The [31 December release audit](release-0.1.161-audit.md) records test coverage, fixes, timing and token measurements for 0.1.161.
 
 The [30 December always-on checks](always-on-2026-12-30.md) cover paired folder permissions, interrupted file changes, execution holds, installation defaults and the isolated chat fixture.

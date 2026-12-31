@@ -17,17 +17,20 @@ describe("dictation in the isolated real browser", () => {
   (enabled ? it : it.skip)("retains utterances and stops capture when the send arrow is clicked", async () => {
     let output = "";
     let errors = "";
+    let launchFailed = false;
     let info: { ui: string; url: string; botId: string };
     child = spawn(process.execPath, ["--experimental-strip-types", join(root, "scripts/control-omb.ts"), "ui", "launch", "--entry", "dictation"], {
       cwd: root, env: process.env, stdio: ["ignore", "pipe", "pipe"],
     });
     child.stdout!.on("data", chunk => { output += String(chunk); });
     child.stderr!.on("data", chunk => { errors += String(chunk); });
-    child.on("error", error => { errors += error.message; });
+    child.on("error", error => { launchFailed = true; errors += error.message; });
+    const exited = () => launchFailed || child!.exitCode !== null || child!.signalCode !== null;
     await expect.poll(() => {
-      if (child!.exitCode !== null || child!.signalCode !== null) throw new Error(`Fixture exited: ${errors}`);
+      if (exited()) return true;
       try { info = JSON.parse(output); return Boolean(info.ui); } catch { return false; }
     }, { timeout: 180_000 }).toBe(true);
+    if (exited()) throw new Error(`Fixture exited: ${errors}`);
     const ui = (verb: string, ...args: string[]) => runControlOmb(["ui", verb, "--ui", info.ui, ...args]) as Promise<Record<string, any>>;
     const evaluate = async (js: string) => (await ui("eval", "--js", js)).result;
     const input = () => evaluate('document.querySelector("textarea")?.value');

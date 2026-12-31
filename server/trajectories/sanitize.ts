@@ -8,7 +8,7 @@ export function object(value: unknown): value is Record<string, unknown> {
 
 const credentials = /(?:password|passwd|passphrase|api[-_ ]?key|authorization|cookie|credential|vault|secret|pin_code|one.time.code|otp_code|securetext|access[-_ ]?token|private[-_ ]?key)/i;
 const inline = /data:image\/[\w.+-]+;base64,[a-z0-9+/=_-]+|(?:iVBORw0KGgo|\/9j\/|UklGR)[A-Za-z0-9+/=]{10,}/gi;
-const sensitiveText = /\b(?:Bearer|Basic)\s+[\w=+./-]+|(?:--(?:password|passwd|token|api-key)\s+)(?:"[^"\n]*"|'[^'\n]*'|\S+)|\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*[^\r\n]+|\b(?:api[-_ ]?key|passw(?:or)?d|secret|token|passphrase|vault)\b["']?\s*(?:[=:]|is\b)\s*(?:"[^"\n]*"|'[^'\n]*'|[^\s,;&]+)/gi;
+const sensitiveText = /\b(?:Bearer|Basic)\s+[\w=+./-]+|(?:--(?:password|passwd|token|api-key)\s+)(?:"[^"\n]*"|'[^'\n]*'|\S+)|\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*[^\r\n]+|(?:\b|_)(?:api[-_ ]?key|passw(?:or)?d|secret|(?:access|refresh|auth|id)?token|passphrase|vault|authorization|cookie)\b["']?\s*(?:[=:]|is\b)\s*(?:"[^"\n]*"|'[^'\n]*'|[^\s,;&]+)/gi;
 
 export function cleanText(value: string) {
   return redactSecretsInText(value.replace(inline, "[image]").replace(sensitiveText, "[redacted]")
@@ -29,7 +29,7 @@ export function sanitize(value: unknown, depth = 0): unknown {
   if (value.type === "Buffer" && Array.isArray(value.data)) return "[binary]";
   if (value.type === "image" || value.type === "image_url" || value.type === "input_image" || String(value.mimeType ?? value.mime).startsWith("image/")) return "[image]";
   const sensitive = [value.name, value.label, value.role, value.type, value.placeholder, value.selector, value.inputType]
-    .some(hint => typeof hint === "string" && credentials.test(hint)) || value.secure === true || value.isPassword === true || value.sensitive === true;
+    .some(hint => typeof hint === "string" && (credentials.test(hint) || isSecretName(hint))) || value.secure === true || value.isPassword === true || value.sensitive === true;
   const out = Object.create(null) as Record<string, unknown>;
   for (const [key, child] of Object.entries(value)) {
     if (/^(?:png|jpeg|webp|base64|image|screenshot|imageData|image_url|frameData)$/i.test(key)) continue;
@@ -63,8 +63,16 @@ function image(value: unknown, depth = 0): Buffer | undefined {
   }
 }
 
+export function privateAction(tool: string, input: unknown, sensitive = false) {
+  if (sensitive || credentials.test(tool) || /fill_login/i.test(tool)) return true;
+  if (!object(input)) return false;
+  return !!(input.password || input.secret || input.sensitive || input.secure || input.isPassword) ||
+    [input.label, input.selector, input.name, input.type, input.inputType, input.placeholder]
+      .some(hint => typeof hint === "string" && (credentials.test(hint) || isSecretName(hint)));
+}
+
 export function toolInput(tool: string, input: unknown, sensitive = false): unknown {
-  if (sensitive || credentials.test(tool) || /fill_login/i.test(tool)) return "[redacted]";
+  if (privateAction(tool, input, sensitive)) return "[redacted]";
   if (/(?:type_text|set_value|agent_browser_(?:type|fill)|insert_text|paste_text)$/i.test(tool) && object(input)) {
     const out = { ...input };
     for (const key of ["value", "input", "text", "preview"]) if (key in out) out[key] = "[redacted]";
@@ -79,8 +87,7 @@ export function observation(action: Action, storage: TrajectoryStorage) {
   const response = object(structured) && object(structured.response) ? structured.response.data ?? structured : structured;
   const data = object(response) ? response : raw;
   const args = object(action.arguments) ? action.arguments : {};
-  const sensitive = action.sensitive || credentials.test(action.tool) || !!args.password || !!args.secret || !!args.sensitive || !!data.secure ||
-    [args.label, args.selector, args.name, args.type].some(s => typeof s === "string" && credentials.test(s));
+  const sensitive = privateAction(action.tool, args, action.sensitive) || !!data.secure;
   const bytes = sensitive ? undefined : action.frame ?? image(action.output);
   const ext = bytes?.subarray(0, 4).toString() === "RIFF" && bytes.subarray(8, 12).toString() === "WEBP" ? "webp"
     : bytes?.subarray(0, 8).toString("hex") === "89504e470d0a1a0a" ? "png" : bytes?.subarray(0, 3).toString("hex") === "ffd8ff" ? "jpg" : null;
@@ -88,7 +95,8 @@ export function observation(action: Action, storage: TrajectoryStorage) {
   const text = Array.isArray(raw.content) ? raw.content.filter(object).map(part => part.text).filter(Boolean).join("\n") : raw.text;
   const output = sensitive ? "[redacted]" : action.snapshot ?? data.snapshot ?? response ?? text ?? action.output ?? null;
   return {
-    url: action.url ?? data.url ?? args.url ?? null, window_title: action.title ?? data.window_title ?? data.title ?? null,
+    url: sensitive ? null : action.url ?? data.url ?? args.url ?? null,
+    window_title: sensitive ? null : action.title ?? data.window_title ?? data.title ?? null,
     snapshot: sanitize(output), frame_sha256: hash, frame_mime: hash ? "image/" + (ext === "jpg" ? "jpeg" : ext) : null,
   };
 }

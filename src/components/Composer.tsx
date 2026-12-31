@@ -534,10 +534,10 @@ export function Composer({
   const callTarget = group?.id ?? bot?.id;
   const calling = callTarget !== undefined && (onCall === callTarget || (isLiveCallRunning(media.phase) && media.botId === callTarget));
   const points = usePointedChips(threadId);
-  const voiceEligible = !!bot && !group && !busy && !blocking && !approval && effectiveChannelMode === "chat" &&
-    !attachmentPending && !attachments.length && !points.length && !replyTo && !text.startsWith("/");
+  const voiceEligible = !!bot && !group && !blocking && !approval && effectiveChannelMode === "chat" &&
+    !attachmentPending && !attachments.length && !points.length && !replyTo && !text.trimStart().startsWith("/");
   const local = useLocalSpeech(draftId, text, editText, bot ? visibleMessages(bot) : [],
-    locked || Boolean(onCall) || isLiveCallRunning(media.phase), voiceEligible);
+    locked || Boolean(onCall) || isLiveCallRunning(media.phase), voiceEligible, busy);
   const capturing = local.phase === "listening" || local.phase === "starting";
   const recording = nativeRecording || capturing;
   const stopDictation = () => { stopNative(); local.cancel(); };

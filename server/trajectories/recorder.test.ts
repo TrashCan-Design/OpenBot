@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -177,4 +177,54 @@ it("masks sensitive inputs, credential-shaped text and private images before sta
   finish();
   expect(await recorder.storage.status()).toMatchObject({ turns: 1, steps: 73, frameCount: 0 });
   expect(readFileSync(file(), "utf8")).not.toContain("masked-");
+});
+
+it("keeps a denied request separate from an anonymous retry and its tool result", async () => {
+  start();
+  recorder.observe({ ...event, type: "request.opened", requestType: "permission", tool: "bash", summary: "run", requestId: "deny" });
+  recorder.observe({ ...event, type: "request.resolved", requestId: "deny", source: "user", behavior: "deny" });
+  recorder.observe({ ...event, type: "content.delta", streamKind: "reasoning_text", delta: "Retry safely" });
+  recorder.observe({ ...event, type: "item.started", itemType: "tool", title: "bash" });
+  recorder.capture({ ...identity, surface: "shell", tool: "bash", arguments: { command: "echo hello" }, output: "hello" });
+  recorder.observe({ ...event, type: "item.completed", itemType: "tool", ok: true, output: "preview" });
+  finish();
+  expect(await recorder.storage.status()).toMatchObject({ steps: 2 });
+  expect(records()[0].steps).toMatchObject([
+    { approval: "user_deny", ok: false, error: "Permission denied" },
+    { approval: "auto", ok: true, thinking: "Retry safely", observation_after: { snapshot: "hello" } },
+  ]);
+});
+
+it("does not record credentials echoed in private tool errors, environment variables or URLs", async () => {
+  recorder.prepare("chat", "bot", "Fetch https://site.test/?access_token=hidden-query&format=json");
+  start();
+  recorder.capture({ ...identity, surface: "shell", tool: "bash", arguments: { command: "MY_DB_PASSWORD=hidden-env run" } });
+  recorder.capture({ ...identity, surface: "cua", tool: "type_text", arguments: { text: "hidden-entry", selector: "#password" },
+    frame: png, ok: false, error: "Could not type hidden-entry", title: "hidden-title" });
+  recorder.capture({ ...identity, surface: "mcp", tool: "vault_read", ok: false, error: "hidden-vault" });
+  finish();
+  expect(await recorder.storage.status()).toMatchObject({ steps: 3, frameCount: 0 });
+  expect(readFileSync(file(), "utf8")).not.toContain("hidden-");
+  expect(records()[0].goal).toContain("&format=json");
+});
+
+it("recovers from an interrupted append without losing complete episodes or joining two records", async () => {
+  start();
+  finish();
+  await recorder.storage.flush();
+  const intact = readFileSync(file(), "utf8");
+  const fragment = '{"schema":"openbot.trajectory.v1","steps":[' + " ".repeat(70000);
+  appendFileSync(file(), fragment);
+  recorder = new TrajectoryRecorder({ dataDir: dir, enabled: () => true });
+  start();
+  finish();
+  expect(await recorder.storage.status()).toMatchObject({ turns: 2, jsonlBytes: Buffer.byteLength(intact) * 2 });
+  expect(records()).toHaveLength(2);
+  const backup = readdirSync(root).find(name => name.endsWith(".partial"))!;
+  expect(readFileSync(join(root, backup), "utf8")).toBe(fragment);
+  appendFileSync(file(), intact.trimEnd());
+  start();
+  finish();
+  expect(await recorder.storage.status()).toMatchObject({ turns: 4, jsonlBytes: Buffer.byteLength(intact) * 4 });
+  expect(records()).toHaveLength(4);
 });

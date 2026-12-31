@@ -61,21 +61,26 @@ const ALLOWED: ReadonlyArray<{ file: string; snippet?: string; why: string }> = 
 ];
 
 function* sources(dir: string): Generator<string> {
-  for (const name of readdirSync(dir)) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const { name } = entry;
     if (SKIPPED_DIRS.has(name)) continue;
     const path = join(dir, name);
-    if (statSync(path).isDirectory()) yield* sources(path);
+    if (entry.isDirectory()) yield* sources(path);
     else if (isSource(name)) yield path;
   }
 }
 
-function literals(path: string): Array<{ line: number; text: string }> {
+type Finding = { file: string; line: number; text: string; what: string[] };
+
+function findingsIn(path: string, source: string): Finding[] {
+  if (!source.includes("\\") && !source.includes("Boat") && !RETIRED.some(([, pattern]) => pattern.test(source))) return [];
   const kind = path.endsWith(".tsx") ? ts.ScriptKind.TSX : /\.(?:mjs|cjs|js)$/.test(path) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
-  const file = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, false, kind);
-  const found: Array<{ line: number; text: string }> = [];
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, false, kind);
+  const found: Finding[] = [];
   const visit = (node: ts.Node) => {
     if (ts.isStringLiteralLike(node) || ts.isJsxText(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
-      found.push({ line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1, text: node.text });
+      const what = retiredIn(node.text);
+      if (what.length) found.push({ file: path, line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1, text: node.text, what });
     }
     ts.forEachChild(node, visit);
   };
@@ -83,15 +88,12 @@ function literals(path: string): Array<{ line: number; text: string }> {
   return found;
 }
 
-function hardcodedFindings(): Array<{ file: string; line: number; text: string; what: string[] }> {
-  const found: Array<{ file: string; line: number; text: string; what: string[] }> = [];
+function hardcodedFindings(): Finding[] {
+  const found: Finding[] = [];
   for (const top of SCANNED) {
     for (const path of sources(join(ROOT, top))) {
       const file = relative(ROOT, path).split("\\").join("/");
-      for (const { line, text } of literals(path)) {
-        const what = retiredIn(text);
-        if (what.length > 0) found.push({ file, line, text, what });
-      }
+      found.push(...findingsIn(file, readFileSync(path, "utf8")));
     }
   }
   return found;
@@ -101,6 +103,12 @@ const allows = (entry: (typeof ALLOWED)[number], finding: { file: string; text: 
   entry.file === finding.file && (entry.snippet === undefined || finding.text.includes(entry.snippet));
 
 describe("one name per thing", () => {
+  it("checks escaped copy, templates and JSX without counting comments", () => {
+    const source = ['// OMB', 'const name = "O\\u004dB";', 'const line = `Hello ${name} T3`;', 'const el = <p>Cloud VM</p>;'];
+    expect(findingsIn("example.tsx", source.join("\n")).map(f => f.line)).toEqual([2, 3, 4]);
+    expect(findingsIn("escape.ts", source[1]!)).toHaveLength(1);
+  });
+
   it("English copy uses OpenBot Cloud, the Cloud, Cloud desktop, This computer and Plan page", () => {
     const offending = Object.entries(en as Record<string, string>)
       .filter(([key]) => !PENDING_KEY_PREFIXES.some((prefix) => key.startsWith(prefix)) && !Object.hasOwn(EN_ALLOWED, key))

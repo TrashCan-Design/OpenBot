@@ -107,6 +107,8 @@ def capture(sd, model, stop, voice=False):
     overflow = threading.Event()
 
     def receive(data, count, timing, status):
+        if stop.is_set():
+            return
         try:
             if status.input_overflow:
                 overflow.set()
@@ -127,13 +129,18 @@ def capture(sd, model, stop, voice=False):
         with sd.InputStream(device=device, samplerate=rate, channels=channels, dtype="float32",
                             blocksize=round(rate / 10), callback=receive) as stream:
             ready = False
-            while not stop.is_set():
-                if overflow.is_set() or not stream.active:
+            while True:
+                if overflow.is_set() or (not stop.is_set() and not stream.active):
                     raise RuntimeError("Microphone interrupted")
                 try:
-                    if gate.push(pending.get(timeout=0.1)):
-                        break
+                    frame = pending.get(timeout=0.1)
                 except queue.Empty:
+                    if stop.is_set():
+                        break
+                    continue
+                if gate.push(frame):
+                    break
+                if stop.is_set():
                     continue
                 if not ready and len(gate.calibration) == 4:
                     ready = True

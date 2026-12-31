@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
-import { chmod, lstat, mkdir, open, opendir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, opendir, readFile, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -45,6 +45,44 @@ export async function* files(root: string) {
 export function threadFile(thread: string) {
   return (/^[\w-][\w.-]{0,69}$/.test(thread) && !/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(thread)
     ? thread : createHash("sha256").update(thread).digest("hex")) + ".jsonl";
+}
+
+async function recoverTail(root: string, file: FileHandle, size: number) {
+  if (!size) return false;
+  const last = Buffer.alloc(1);
+  if ((await file.read(last, 0, 1, size - 1)).bytesRead !== 1) throw new Error("Incomplete trajectory read");
+  if (last.toString() === "\n") return false;
+  const block = Buffer.alloc(65536);
+  let start = size;
+  while (start > 0) {
+    const length = Math.min(start, block.length);
+    start -= length;
+    if ((await file.read(block, 0, length, start)).bytesRead !== length) throw new Error("Incomplete trajectory read");
+    const newline = block.subarray(0, length).lastIndexOf(10);
+    if (newline >= 0) {
+      start += newline + 1;
+      break;
+    }
+  }
+  const tail = () => file.createReadStream({ start, end: size - 1, autoClose: false });
+  if (last.toString() === "}") {
+    let text = "";
+    for await (const chunk of tail().setEncoding("utf8")) text += chunk;
+    try {
+      const record = JSON.parse(text);
+      if (record.schema === "openbot.trajectory.v1" && Array.isArray(record.steps)) {
+        await file.writeFile("\n");
+        return true;
+      }
+    } catch (err) { if (!(err instanceof SyntaxError)) throw err; }
+  }
+  const backup = await open(join(root, randomUUID() + ".partial"), "wx", mode.mode);
+  try {
+    for await (const chunk of tail()) await backup.writeFile(chunk);
+    if ((await backup.stat()).size !== size - start) throw new Error("Incomplete trajectory recovery");
+  } finally { await backup.close(); }
+  await file.truncate(start);
+  return true;
 }
 
 async function rebuild(root: string) {
@@ -190,7 +228,7 @@ export class TrajectoryStorage {
 
   append(day: string, thread: string, start: string, staged: string | undefined, end: string, count: number) {
     const accepted = this.queue(Buffer.byteLength(start) + Buffer.byteLength(end), async () => {
-      const stats = await this.load();
+      let stats = await this.load();
       await directory(this.root);
       const dir = await directory(join(this.root, day));
       const path = join(dir, threadFile(thread));
@@ -200,14 +238,20 @@ export class TrajectoryStorage {
         const stat = await file.stat();
         if (!stat.isFile() || stat.nlink !== 1) throw new Error("Invalid trajectory file");
         if (process.platform !== "win32" && stat.mode & 0o077) await file.chmod(0o600);
-        this.writing = { path, size: stat.size };
+        let offset = stat.size;
+        if (await recoverTail(this.root, file, offset)) {
+          offset = (await file.stat()).size;
+          stats = await rebuild(this.root);
+          this.stats = stats;
+        }
+        this.writing = { path, size: offset };
         if (!staged) await file.writeFile(start + end);
         else {
           await file.writeFile(start);
           for await (const chunk of createReadStream(join(this.root, staged + ".part"))) await file.writeFile(chunk);
           await file.writeFile(end);
         }
-        size = (await file.stat()).size - stat.size;
+        size = (await file.stat()).size - offset;
       } catch (error) {
         if (this.writing) await file.truncate(this.writing.size);
         throw error;

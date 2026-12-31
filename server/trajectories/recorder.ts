@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { RuntimeEvent } from "../contracts.ts";
 import { surfaceFor, type Action, type Surface } from "./capture.ts";
-import { cleanText, encode, object, observation, toolInput } from "./sanitize.ts";
+import { cleanText, encode, object, observation, privateAction, toolInput } from "./sanitize.ts";
 import { TrajectoryStorage } from "./storage.ts";
 
 type Decision = "auto" | "user_allow" | "user_deny" | "timeout" | "system";
@@ -12,7 +12,7 @@ type Step = {
   approval: Decision; ok: boolean; escalated: boolean; observation_after: ReturnType<typeof observation>;
   error: string | null; latency_ms: number;
 };
-type Slot = { step: Step; id?: string; at: number; done: boolean; tapped: boolean; request?: string; opened?: boolean };
+type Slot = { step: Step; id?: string; at: number; done: boolean; tapped: boolean; request?: string; opened?: boolean; started?: boolean; sensitive?: boolean };
 type Turn = {
   id: string; thread: string; context: Context; provider: string; engine: string; started: string;
   slots: Slot[]; next: number; staged?: string; reasoning: string; reply: string; delta: string;
@@ -94,7 +94,8 @@ export class TrajectoryRecorder {
     const slot = turn?.slots.find(s => s.id === id);
     if (turn && slot && !slot.tapped && input !== undefined) {
       try {
-        slot.step.arguments = toolInput(slot.step.tool, input);
+        slot.sensitive = privateAction(slot.step.tool, input, slot.sensitive);
+        slot.step.arguments = toolInput(slot.step.tool, input, slot.sensitive);
         turn.bytes += JSON.stringify(slot.step.arguments)?.length ?? 0;
       } catch { this.drop(turn); return; }
       if (object(input) && typeof input.command === "string") {
@@ -107,7 +108,7 @@ export class TrajectoryRecorder {
   chunk(threadId: string, turnId: string | undefined, id: string, text: string, whole = false) {
     const turn = this.find({ threadId, turnId });
     const slot = turn?.slots.find(s => s.id === id);
-    if (!turn || !slot || slot.tapped || slot.done) return;
+    if (!turn || !slot || slot.tapped || slot.done || slot.sensitive) return;
     const obs = slot.step.observation_after;
     const previous = typeof obs.snapshot === "string" ? obs.snapshot : "";
     const next = bounded(whole ? text : previous + text);
@@ -122,7 +123,7 @@ export class TrajectoryRecorder {
       if (value === "" && slot.step.observation_after.snapshot) return;
       const { surface, tool } = slot.step;
       try {
-        slot.step.observation_after = observation({ threadId, surface, tool, arguments: slot.step.arguments, output: value }, this.storage);
+        slot.step.observation_after = observation({ threadId, surface, tool, arguments: slot.step.arguments, sensitive: slot.sensitive, output: value }, this.storage);
         turn.bytes += JSON.stringify(slot.step).length;
       } catch { this.drop(turn); }
     }
@@ -140,15 +141,17 @@ export class TrajectoryRecorder {
       if (slot.tapped) return;
       const step = slot.step;
       slot.tapped = true;
-      slot.done = !slot.id;
+      slot.done = !slot.id && !slot.started;
       step.surface = action.surface;
       step.tool = action.tool;
-      step.arguments = toolInput(action.tool, action.arguments ?? step.arguments, action.sensitive);
+      slot.sensitive = privateAction(action.tool, action.arguments, slot.sensitive || action.sensitive);
+      step.arguments = toolInput(action.tool, action.arguments ?? step.arguments, slot.sensitive);
       step.escalated = !!action.escalated;
       step.ok = action.ok ?? !action.error;
-      step.observation_after = observation(action, this.storage);
+      step.observation_after = observation({ ...action, sensitive: slot.sensitive }, this.storage);
       const snapshot = step.observation_after.snapshot;
-      step.error = action.error ?? (!step.ok ? (typeof snapshot === "string" ? snapshot : "Tool failed") : null);
+      step.error = step.ok ? null : slot.sensitive ? "Tool failed" :
+        action.error ?? (typeof snapshot === "string" ? snapshot : "Tool failed");
       step.latency_ms = Math.max(0, action.durationMs ?? Date.now() - slot.at);
       turn.bytes += JSON.stringify(step).length;
     } catch { this.drop(turn); }
@@ -186,22 +189,24 @@ export class TrajectoryRecorder {
         turn.delta = "";
       } else if (event.type === "item.started" && event.itemType === "tool") {
         const title = event.title || "tool";
-        const slot = turn.slots.find(s => (itemId && s.id === itemId) || (s.opened && !s.id && (match(s, title) || (event.summary && s.step.surface === "shell")))) ??
+        const slot = turn.slots.find(s => (itemId && s.id === itemId) || (s.opened && !s.done && !s.id && (match(s, title) || (event.summary && s.step.surface === "shell")))) ??
           this.add(turn, title, time(event), itemId);
         slot.id = itemId;
         slot.opened = false;
+        slot.started = true;
+        slot.sensitive = privateAction(title, undefined, slot.sensitive);
         if (event.summary) slot.step.surface = "shell";
         if (event.input) slot.step.arguments = toolInput(title, { preview: event.input });
       } else if (event.type === "item.completed" && event.itemType === "tool") {
-        const slot = turn.slots.find(s => itemId ? s.id === itemId : !s.done) ?? this.add(turn, "tool", time(event), itemId);
+        const slot = turn.slots.find(s => itemId ? s.id === itemId : !s.done && !s.id) ?? this.add(turn, "tool", time(event), itemId);
         slot.done = true;
         const step = slot.step;
         step.ok = event.ok && !step.error && (!slot.tapped || step.ok) && !["user_deny", "timeout"].includes(step.approval);
         if (!slot.tapped) {
           step.latency_ms = Math.max(0, time(event) - slot.at);
-          step.observation_after.snapshot ??= event.output ?? null;
+          step.observation_after.snapshot ??= slot.sensitive ? "[redacted]" : event.output ?? null;
         }
-        if (!step.ok) step.error ??= event.output ?? "Tool failed";
+        if (!step.ok) step.error ??= slot.sensitive ? "Tool failed" : event.output ?? "Tool failed";
       } else if (event.type === "request.opened" && event.requestType === "permission") {
         let slot = turn.slots.findLast(s => !s.done && (itemId ? itemId === s.id : match(s, event.tool)));
         if (!slot) {

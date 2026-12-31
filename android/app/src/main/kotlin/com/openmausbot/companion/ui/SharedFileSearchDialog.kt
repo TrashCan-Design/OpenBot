@@ -68,8 +68,9 @@ internal fun SharedFileSearchDialog(session: Session, connectionId: String, dism
         }
     }
 
-    LaunchedEffect(session, connectionId, revision, journalReady, journalFailed, pendingOperation) {
-        if (!journalReady || journalFailed || pendingOperation != null) return@LaunchedEffect
+    val canList = journalReady && !journalFailed && pendingOperation == null
+    LaunchedEffect(session, connectionId, revision, canList) {
+        if (!canList) return@LaunchedEffect
         loading = true
         error = null
         result = null

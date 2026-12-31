@@ -73,3 +73,22 @@ it("streams the download, disables it in flight and shows a failed request inlin
   expect(render().html).toContain('role="alert"');
   expect(render().download.disabled).toBe(false);
 });
+
+it("cancels the archive stream on a disk error and ignores only picker dismissal", async () => {
+  const row = await load(1);
+  const abort = new DOMException("Aborted", "AbortError");
+  const picker = vi.fn().mockRejectedValueOnce(abort).mockResolvedValueOnce({
+    createWritable: vi.fn().mockRejectedValueOnce(abort),
+  });
+  const cancel = vi.fn();
+  const fetch = vi.fn().mockResolvedValue(new Response(new ReadableStream({ cancel })));
+  vi.stubGlobal("window", { showSaveFilePicker: picker });
+  vi.stubGlobal("fetch", fetch);
+  await row.download.onClick!();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(render().html).not.toContain('role="alert"');
+  await render().download.onClick!();
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(render().html).toContain('role="alert"');
+  expect(render().download.disabled).toBe(false);
+});

@@ -11,6 +11,7 @@ import { appendComposerDraft, markDraftEdited, restoreComposerDraft } from "@/li
 import { addPointedChip, forgetPointedChips } from "@/lib/pointed-chips";
 import type { DataViewContext } from "@/lib/composer-attachments";
 import { setCallMode } from "@/lib/call-mode";
+import { t } from "@/lib/i18n";
 import { userBubbleTone } from "@/lib/user-bubble-tone";
 import { BOT_BUTTON, botButtonTone } from "@/lib/bot-button";
 
@@ -459,10 +460,13 @@ it("sends a finalized pause exactly once, reads only its reply, then listens for
       { id: "question", role: "user", kind: "text", at: 1, sendId: sends()[0]![0].sendId, text: "Train tomorrow" },
       { id: "answer", role: "bot", kind: "text", at: 2, requestMessageId: "question", turnTerminal: true, text: "At nine." },
     ] };
-    render({ bot: answered });
+    render({ bot: { ...answered, busy: true } });
     expect(run.mock.calls[1]?.[0]).toMatchObject({ mode: "read", voiceId: id, text: "At nine." });
     expect(run.mock.calls).toHaveLength(2);
     settle[1]!(true);
+    await vi.waitFor(() => expect(container.textContent).toContain(t("composer.speech.waiting")));
+    expect(run.mock.calls).toHaveLength(2);
+    render({ bot: answered });
     await vi.waitFor(() => expect(run.mock.calls[2]?.[0]).toMatchObject({ mode: "listen", voiceId: id }));
     const next = run.mock.calls[2]![0].id;
     expect(next).not.toBe(id);
@@ -475,7 +479,7 @@ it("sends a finalized pause exactly once, reads only its reply, then listens for
   } finally { delete window.ogb; }
 });
 
-it.each(["draft", "stop", "partial", "failure"])("never auto-sends on %s", async reason => {
+it.each(["draft", "stop", "partial", "failure", "command"])("never auto-sends on %s", async reason => {
   type Bridge = NonNullable<NonNullable<Window["ogb"]>["localSpeech"]>;
   let notify!: Parameters<Bridge["subscribe"]>[0];
   let finish!: (ok: boolean) => void;
@@ -489,7 +493,7 @@ it.each(["draft", "stop", "partial", "failure"])("never auto-sends on %s", async
     click(Array.from(container.querySelectorAll("button")).find(b => b.textContent === "Voice mode · Local") ?? null);
     const id = run.mock.calls[0]![0].id;
     if (reason === "stop") click(container.querySelector('button[aria-label="Stop voice mode"]'));
-    flushSync(() => notify({ id, text: "Speech", partial: reason === "partial", paused: true }));
+    flushSync(() => notify({ id, text: reason === "command" ? "  /clear" : "Speech", partial: reason === "partial", paused: true }));
     finish(reason !== "failure");
     await new Promise(resolve => setTimeout(resolve, 20));
     render({ bot });

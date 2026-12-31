@@ -22,10 +22,19 @@ async function download() {
   const name = "openbot-trajectories-" + new Date().toISOString().slice(0, 10) + ".tar.gz";
   const picker = (window as Window & { showSaveFilePicker?: SavePicker }).showSaveFilePicker;
   if (picker) {
-    const handle = await picker.call(window, { suggestedName: name });
+    const handle = await picker.call(window, { suggestedName: name }).catch(cause => {
+      if (cause instanceof DOMException && cause.name === "AbortError") return;
+      throw cause;
+    });
+    if (!handle) return;
     const response = await fetch(url);
-    if (!response.ok || !response.body) throw new Error();
-    await response.body.pipeTo(await handle.createWritable());
+    try {
+      if (!response.ok || !response.body) throw new Error();
+      await response.body.pipeTo(await handle.createWritable());
+    } catch (cause) {
+      await response.body?.cancel().catch(() => {});
+      throw cause;
+    }
     return;
   }
   const response = await fetch(url, { method: "HEAD" });
@@ -73,9 +82,8 @@ export function TrajectoryLoggingRow() {
     setDownloading(true);
     setError("");
     try { await download(); }
-    catch (cause) {
-      if (!(cause instanceof DOMException && cause.name === "AbortError")) setError(t("settings.trajectoryLogging.downloadError"));
-    } finally { setDownloading(false); }
+    catch { setError(t("settings.trajectoryLogging.downloadError")); }
+    finally { setDownloading(false); }
   };
   return (
     <SettingRow title={t("settings.trajectoryLogging.title")} subtitle={t("settings.trajectoryLogging.subtitle")}

@@ -65,3 +65,43 @@ it("replaces partials, cancels old capture, and plays a matched reply just once"
   expect(speech.voice).toBe(false);
   root.unmount();
 });
+
+it("keeps a new recording alive after a late finish error and retracts rejected partial words", async () => {
+  const root = createRoot(document.createElement("div"));
+  type Bridge = NonNullable<NonNullable<Window["ogb"]>["localSpeech"]>;
+  let update!: Parameters<Bridge["subscribe"]>[0];
+  let rejectFinish!: () => void;
+  let complete!: (ok: boolean) => void;
+  const run = vi.fn<Bridge["run"]>(request => new Promise((resolve, reject) => {
+    if (request.mode === "finish") rejectFinish = reject;
+    else if (request.mode === "listen") complete = resolve;
+    else resolve(true);
+  }));
+  const bridge: Bridge = { run, subscribe: listener => { update = listener; return vi.fn(); } };
+  window.ogb = { localSpeech: bridge } as typeof window.ogb;
+  let speech!: ReturnType<typeof useLocalSpeech>;
+  let draft = "Keep this";
+  function Hook() {
+    speech = useLocalSpeech("one", draft, line => { draft = line; }, [], false);
+    return null;
+  }
+  const render = () => flushSync(() => root.render(createElement(Hook)));
+  try {
+    render();
+    flushSync(() => speech.listen(false));
+    speech.finish();
+    flushSync(() => speech.listen(true));
+    const id = run.mock.lastCall![0].id;
+    rejectFinish();
+    await Promise.resolve();
+    flushSync(() => update({ id, text: "guess", partial: true }));
+    expect(draft).toBe("Keep this guess");
+    flushSync(() => update({ id, text: "", partial: false, paused: true }));
+    complete(true);
+    await vi.waitFor(() => { render(); expect(speech.phase).toBe("idle"); });
+    expect(draft).toBe("Keep this");
+    expect(speech.error).toBeTruthy();
+    expect(speech.voice).toBe(false);
+    expect(speech.completed).toBeUndefined();
+  } finally { root.unmount(); }
+});
