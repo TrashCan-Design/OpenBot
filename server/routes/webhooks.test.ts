@@ -23,15 +23,22 @@ function folder(): string {
   folders.push(made);
   return made;
 }
-const manager = (file: string) => new WebhookManager({ file, botState: () => "ready", enqueue: () => ({ id: "run-1" }), roomMember: () => ({ ok: true }),
+const manager = (file: string) => new WebhookManager({ file, botState: (botId) => botId.startsWith("bot-") ? "ready" : "missing", enqueue: () => ({ id: "run-1" }), roomMember: () => ({ ok: true }),
   roomPost: async (trigger) => ({ posted: true, attachments: 0, threadId: `${trigger.groupId}-thread` }) });
 
-async function serve(seen: (botId: string) => boolean = () => true, file = join(folder(), "webhooks.json"), seesRoom: (groupId: string) => boolean = () => true) {
+async function serve(seen: (botId: string) => boolean = () => true, file = join(folder(), "webhooks.json"), seesRoom: (groupId: string) => boolean = () => true, bodyRead?: () => void) {
   const webhooks = manager(file);
   const routes = [createWebhookRoutes({ webhooks, ingress: () => ({ available: true, baseUrl: "http://127.0.0.1:8800" }), visible: () => ({ everything: false, bot: seen, group: seesRoom }) })];
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
-    const handled = await dispatchRoutes(routes, { req, res, url, path: url.pathname, method: req.method ?? "GET", auth: { kind: "loopback", scopes: ["admin", "client"] }, json, readBody });
+    const handled = await dispatchRoutes(routes, {
+      req, res, url, path: url.pathname, method: req.method ?? "GET", auth: { kind: "loopback", scopes: ["admin", "client"] }, json,
+      readBody: async (...args) => {
+        const body = await readBody(...args);
+        bodyRead?.();
+        return body;
+      },
+    }).catch((error: { status?: number; message?: string }) => { json(res, error.status ?? 500, { error: error.message }); return true; });
     if (!handled) json(res, 404, { from: "inline routes" });
   });
   servers.push(server);
@@ -64,6 +71,15 @@ describe("a webhook's address for the person", () => {
     const theirs = hidden.webhooks.create({ name: "Hidden", prompt: "", botId: "bot-hidden" });
     expect(await hidden.call("GET", `/api/webhooks/${theirs.webhook.id}/address`)).toEqual({ status: 404, body: { error: "no such webhook" } });
     expect((await hidden.call("GET", "/api/webhooks")).body.webhooks).toEqual([]);
+    for (const [method, suffix] of [["POST", "/test"], ["POST", "/rotate"], ["PATCH", ""], ["DELETE", ""]] as const) {
+      expect(await hidden.call(method, `/api/webhooks/${theirs.webhook.id}${suffix}`, method === "PATCH" ? { name: "Mine" } : {})).toEqual({ status: 404, body: { error: "no such webhook" } });
+    }
+    expect(hidden.webhooks.list()).toEqual([expect.objectContaining({ id: theirs.webhook.id, name: "Hidden" })]);
+    expect(hidden.webhooks.authorize(theirs.webhook.endpointId, theirs.secret)).toBe(true);
+    expect(await hidden.call("POST", "/api/webhooks", { name: "Into theirs", prompt: "", botId: "bot-hidden" })).toEqual(await hidden.call("POST", "/api/webhooks", { name: "Into theirs", prompt: "", botId: "gone-1" }));
+    expect(await hidden.call("POST", "/api/webhooks", { name: "Into theirs", prompt: "", botId: "bot-hidden" })).toEqual({ status: 400, body: { error: "That MAUS no longer exists" } });
+    expect(hidden.webhooks.list().map((hook) => hook.botId)).toEqual(["bot-hidden"]);
+    expect((await hidden.call("POST", "/api/webhooks", { name: "Mine", prompt: "", botId: "bot-a" })).status).toBe(201);
 
     const file = join(folder(), "webhooks.json");
     const old = manager(file).create({ name: "Old", prompt: "", botId: "bot-a" });
@@ -86,5 +102,39 @@ describe("a webhook's address for the person", () => {
     expect(listed.webhooks.map((hook: { name: string }) => hook.name)).toEqual(["Open room"]);
     expect(listed.attempts).toEqual([]);
     expect(await member.call("GET", `/api/webhooks/${closed.webhook.id}/address`)).toEqual({ status: 404, body: { error: "no such webhook" } });
+  });
+
+  it("refuses to re-point a webhook at a bot or a room the viewer cannot see", async () => {
+    const mixed = await serve((botId) => botId !== "bot-hidden", undefined, (groupId) => groupId !== "room-private");
+    const mine = mixed.webhooks.create({ name: "Mine", prompt: "", botId: "bot-a" });
+    expect((await mixed.call("PATCH", `/api/webhooks/${mine.webhook.id}`, { botId: "bot-b" })).status).toBe(200);
+    expect(await mixed.call("PATCH", `/api/webhooks/${mine.webhook.id}`, { botId: "bot-hidden" })).toEqual({ status: 404, body: { error: "no such webhook" } });
+    expect(await mixed.call("PATCH", `/api/webhooks/${mine.webhook.id}`, { delivery: "post", groupId: "room-private" })).toEqual({ status: 404, body: { error: "no such webhook" } });
+    expect(mixed.webhooks.list()).toEqual([expect.objectContaining({ id: mine.webhook.id, botId: "bot-b" })]);
+
+    expect(await mixed.call("PATCH", `/api/webhooks/${mine.webhook.id}`, { botId: "  bot-hidden  " })).toEqual({ status: 404, body: { error: "no such webhook" } });
+    expect((await mixed.call("PATCH", `/api/webhooks/${mine.webhook.id}`, { botId: "  bot-b  " })).status).toBe(200);
+    expect(mixed.webhooks.list()).toEqual([expect.objectContaining({ id: mine.webhook.id, botId: "bot-b" })]);
+  });
+  it("checks padded destinations on creation and retained fields on a partial edit", async () => {
+    const { webhooks, call } = await serve(id => id !== "bot-hidden", undefined, id => id !== "room-private");
+    for (const fields of [{ botId: "  bot-hidden " }, { botId: "bot-a", delivery: "post", groupId: " room-private " }]) {
+      expect(await call("POST", "/api/webhooks", { name: "Quiet", prompt: "", ...fields })).toEqual({ status: 400, body: { error: "That MAUS no longer exists" } });
+    }
+    expect(webhooks.list()).toEqual([]);
+    const { webhook } = webhooks.create({ name: "Room", prompt: "", botId: "bot-a", delivery: "post", groupId: "room-open" });
+    const path = `/api/webhooks/${webhook.id}`;
+    expect((await call("PATCH", path, { name: "Renamed" })).body.webhook).toMatchObject({ name: "Renamed", botId: "bot-a", groupId: "room-open" });
+    expect((await call("PATCH", path, { groupId: " room-private " })).status).toBe(404);
+    expect((await call("PATCH", path, { groupId: null })).body.webhook).not.toHaveProperty("groupId");
+  });
+
+  it.each([["PATCH", ""], ["POST", "/test"]])("checks visibility after reading the body for %s%s", async (method, suffix) => {
+    let allowed = true;
+    const { webhooks, call } = await serve(() => allowed, undefined, undefined, () => { allowed = false; });
+    const { webhook } = webhooks.create({ name: "Unchanged", prompt: "", botId: "bot-a" });
+    expect(await call(method, `/api/webhooks/${webhook.id}${suffix}`, { name: "Updated" })).toEqual({ status: 404, body: { error: "no such webhook" } });
+    expect(webhooks.list()).toEqual([webhook]);
+    expect(webhooks.listAttempts()).toEqual([]);
   });
 });

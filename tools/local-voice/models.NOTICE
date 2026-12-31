@@ -1,0 +1,12 @@
+TinyASR English, Russian and Ukrainian INT8 (English selected)
+TelegramMessenger/TinyASR and istupakov/tinyasr-onnx, GPL-3.0
+https://huggingface.co/istupakov/tinyasr-onnx/tree/0581053930cfdbe9fa4b5ba105046b0f258f5e70/en-ru-uk
+https://github.com/istupakov/onnx-asr
+
+KittenTTS Nano 0.8 and Bella
+KittenML, Apache-2.0
+https://huggingface.co/KittenML/kitten-tts-nano-0.8-fp32/tree/e73cfb095bd949c786ccdcf3b8ab04eb36c47442
+
+Android uses the English token subset, the Bella style vectors, the Kaldi
+feature extractor from onnx-asr 0.14.0, and English pronunciations generated
+with eSpeak NG from the CMUdict word list.

@@ -13,10 +13,10 @@ import { freePortBlock } from "./testing/ports.ts";
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 // Every shared-list name plus one more under OMB_CLOUD_, so a credential added later is covered. Not the hosted model pair:
 // a desktop holding either refuses to boot unless it is a complete portal-managed workspace.
-const HOSTED_ONLY = ["OMB_HOSTED_MODELS", "OMB_HOSTED_MODEL_TOKEN"];
+const BOOTSTRAP_ENV = ["OMB_HOSTED_MODELS", "OMB_HOSTED_MODEL_TOKEN", "OPENMAUSBOT_INTERNAL_DATA_DIR_LEASE", "OPENBOT_DATA_DIR"];
 const secretNames = [...new Set<string>([
   ...WORKSPACE_CREDENTIAL_ENV, ...PROVIDER_CREDENTIAL_ENV, ...CONTROL_PLANE_ENV, "OMB_CLOUD_FIXTURE_TOKEN",
-])].filter((name) => !HOSTED_ONLY.includes(name));
+])].filter((name) => !BOOTSTRAP_ENV.includes(name));
 const secrets: Record<string, string> = Object.fromEntries(secretNames.map((name) => {
   const unique = randomBytes(12).toString("hex");
   return [name, name.endsWith("_URL") ? `https://fixture-${unique}.example.test/v1` : `fixture-${name.toLowerCase()}-${unique}`];
@@ -47,7 +47,7 @@ function expectNoCredentials(file: string) {
   expect(env.HOME).toBe(home);
   expect(env.PATH?.split(delimiter)).toEqual(expect.arrayContaining(process.env.PATH!.split(delimiter).filter(Boolean)));
   expect(env).toMatchObject(kept);
-  const leaked = secretNames.filter((name) => name in env);
+  const leaked = [...secretNames, "OPENBOT_DATA_DIR"].filter((name) => name in env);
   expect(leaked).toEqual([]);
   const dumped = JSON.stringify(env);
   expect(Object.keys(secrets).filter((name) => dumped.includes(secrets[name]))).toEqual([]);
@@ -82,7 +82,7 @@ else if (args.at(-1) === "--version") console.log("9.9.9 (Claude Code)");
       PATH: process.env.PATH,
       ...(process.env.PATHEXT ? { PATHEXT: process.env.PATHEXT } : {}),
       ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
-      HOME: home, USERPROFILE: home, OMB_DATA_DIR: dataDir, OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1),
+      HOME: home, USERPROFILE: home, OMB_DATA_DIR: dataDir, OPENBOT_DATA_DIR: dataDir, OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1),
       ...kept,
       ...secrets,
     },

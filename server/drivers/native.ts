@@ -1,3 +1,4 @@
+import { imageSafeText } from "../image-text.ts";
 // Tees every provider-native message beside the canonical stream, so protocol drift shows up in a diff.
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,7 +22,7 @@ function imageMedia(record: Record<string, unknown>): boolean {
 /** Screenshots and files inline as base64 carry no protocol shape, only their length. */
 function withoutInlineData(value: unknown, depth = 0): unknown {
   if (typeof value === "string") {
-    return value.length > INLINE_DATA_CHARS && DATA_URL.test(value) ? `[data URL: ${value.length} chars]` : value;
+    return value.length > INLINE_DATA_CHARS && DATA_URL.test(value) ? `[data URL: ${value.length} chars]` : imageSafeText(value);
   }
   if (depth > 12 || value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) {

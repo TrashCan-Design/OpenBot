@@ -5,6 +5,7 @@ import { bridgedCallName } from "./agents-bridge-names.ts";
 import { readDecisions, type DecisionKind, type DecisionRow } from "./decision-log.ts";
 import { isRuntimeEvent, readRecentLines } from "./thread-events.ts";
 
+import type { BrowserActivity } from "../shared/runtime-events.ts";
 import type { ActivityOutcome, ActivityRow } from "../shared/activity.ts";
 
 export type { ActivityOutcome, ActivityRow };
@@ -187,6 +188,19 @@ function foldDecisions(rows: DecisionRow[]): ActivityRow[] {
   return folded;
 }
 
+const METHODS = {
+  playwright: "Playwright · Background", obscura: "Obscura · Background", search: "Web search",
+  vps: "Shared VPS", qutebrowser: "VPS · Qutebrowser", firefox: "VPS · Firefox", api: "Connected API",
+};
+const FALLBACKS = {
+  launch: "Qutebrowser failed to start three times", rendering: "Page failed to render",
+  occupied: "Desktop unavailable", compatibility: "Past rendering issue",
+};
+function activityMethod(activity: BrowserActivity) {
+  const reason = activity.fallback && FALLBACKS[activity.fallback];
+  return reason ? [METHODS[activity.method], reason].join(" · ") : METHODS[activity.method];
+}
+
 function readToolRuns(eventsDir: string, threadId: string): ActivityRow[] {
   const { lines } = readRecentLines(join(eventsDir, `${threadId}.ndjson`), EVENTS_PER_THREAD, isRuntimeEvent);
   const runs = new Map<string, ActivityRow>();
@@ -201,13 +215,17 @@ function readToolRuns(eventsDir: string, threadId: string): ActivityRow[] {
           ...(event.turnId ? { turnId: event.turnId } : {}),
           // A bridged call reads as the tool it ran, only where the title itself names the agents server.
           tool: bridgedCallName(event.title ?? "unknown", event.input, { serverNamed: true }),
+          ...(event.browserActivity ? { method: activityMethod(event.browserActivity) } : {}),
           ...(event.step ? { summary: event.step.detail ?? event.step.target } : {}),
           outcome: "running",
         }, event.input),
       );
     } else if (event.type === "item.completed" && event.itemType === "tool" && event.itemId) {
       const run = runs.get(JSON.stringify([event.turnId ?? "", event.itemId]));
-      if (run) run.outcome = event.ok ? "ran" : "failed";
+      if (run) {
+        run.outcome = event.ok ? "ran" : "failed";
+        if (event.browserActivity) run.method = activityMethod(event.browserActivity);
+      }
     }
   }
   return [...runs.values()];

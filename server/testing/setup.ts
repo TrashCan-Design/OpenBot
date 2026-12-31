@@ -1,17 +1,18 @@
 // Every test file gets a throwaway home, so DATA_DIR (~/.openmausbot) never touches the real one;
 // os.homedir() reads HOME / USERPROFILE at call time, and this runs before server/config.ts is imported.
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach } from "vitest";
 
 import { removeTempDir } from "./cleanup.ts";
 
-const home = mkdtempSync(join(tmpdir(), "omb-test-home-"));
+const home = realpathSync.native(mkdtempSync(join(tmpdir(), "omb-test-home-")));
 process.env.HOME = home;
 process.env.USERPROFILE = home;
 // OMB_DATA_DIR must never escape the throwaway home the suite deletes.
 delete process.env.OMB_DATA_DIR;
+delete process.env.OPENBOT_DATA_DIR;
 // Do not let a developer's Hermes global config path leak into per-test homes.
 delete process.env.HERMES_HOME;
 // Named explicitly although homedir() already covers it: the device tests delete this directory wholesale.

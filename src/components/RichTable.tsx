@@ -16,6 +16,7 @@ export interface RichTableProps {
   columns: TableColumn[];
   rows: TableCell[][];
   name?: string;
+  accessibleName?: string;
   expanded?: boolean;
   direction?: "rtl" | "ltr";
   headless?: boolean;
@@ -52,7 +53,7 @@ const SMALL_TABLE_ROWS = 8;
  * always shown and its buttons keep 40px targets, give it a band of its own. */
 const TABLE_CARD = "group/table relative w-full overflow-hidden rounded-[20px] bg-composer text-ink shadow-[0_0_0_0.5px_var(--color-composer-ring),0_2px_8px_rgb(28_28_28/0.035)] touch:pt-11";
 
-export function RichTable({ columns, rows, name = t("table.title"), expanded = false, direction = "ltr", headless = false, card: asCard = true }: RichTableProps) {
+export function RichTable({ columns, rows, name = t("table.title"), accessibleName = name, expanded = false, direction = "ltr", headless = false, card: asCard = true }: RichTableProps) {
   const simple = !useAdvancedMode();
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
@@ -103,7 +104,7 @@ export function RichTable({ columns, rows, name = t("table.title"), expanded = f
           <span role="status" className="shrink-0 text-[12px] tabular-nums">{t("table.count", { shown: order.length.toLocaleString(), total: rows.length.toLocaleString(), columns: columns.length })}</span>
         </div>
       )}
-      <TableViewport columns={columns} rows={rows} order={order} name={name} wrap={wrap} large={false} sort={sort} direction={direction} headless={headless} look="card" onSort={sortBy} />
+      <TableViewport columns={columns} rows={rows} order={order} name={accessibleName} wrap={wrap} large={false} sort={sort} direction={direction} headless={headless} look="card" onSort={sortBy} />
       {status}
     </div>
   );
@@ -122,7 +123,7 @@ export function RichTable({ columns, rows, name = t("table.title"), expanded = f
         {search("flex min-w-24 flex-1 items-center gap-2 px-1 text-ink-secondary")}
         {actions}
       </div>}
-      <TableViewport columns={columns} rows={rows} order={order} name={name} wrap={wrap} large={large} sort={sort} direction={direction} headless={headless}
+      <TableViewport columns={columns} rows={rows} order={order} name={accessibleName} wrap={wrap} large={large} sort={sort} direction={direction} headless={headless}
         look={simple ? "quiet" : "panel"} onSort={sortBy} />
       <footer className={small
         ? "flex items-center justify-end gap-0.5 border-t border-hairline/30 px-1.5 py-1 text-[11px] text-ink-tertiary"

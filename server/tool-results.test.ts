@@ -76,3 +76,22 @@ describe("temporary agent tool results", () => {
     expect(results.read({ botId: "global", threadId: "old" }, oldest.id, 0)).toBeNull();
   });
 });
+
+it("looks up multiple exact passages in order, merging overlaps within the live owner's result", () => {
+  let clock = 1;
+  const store = new ToolResults(() => clock);
+  const live = { ...owner, generation: "one" };
+  const text = "🌱" + "a".repeat(119) + "Price Link Price " + "x".repeat(999) + "Course";
+  const { id } = store.save(live, text, false, true);
+  const find = ["Course", "missing", "Price", "Link"];
+  const result = store.lookup(live, id, 0, find);
+  expect(result).toMatchObject({ firstOffsets: [text.indexOf("Course"), null, 121, 127],
+    passages: [{ offset: 0, text: text.slice(0, 607) }, { text: expect.stringContaining("Course") }] });
+  expect(store.lookup(live, id, 125, find)).toMatchObject({ firstOffsets: [text.indexOf("Course"), null, 132, 127] });
+  for (const changed of [{ botId: "b" }, { threadId: "next" }, { generation: "two" }]) {
+    expect(store.lookup({ ...live, ...changed }, id, 0, find)).toBeNull();
+  }
+  expect(store.lookup(live, id, 0, [" ", "ok"])).toBeNull();
+  clock += TOOL_RESULT_TTL_MS;
+  expect(store.lookup(live, id, 0, find)).toBeNull();
+});

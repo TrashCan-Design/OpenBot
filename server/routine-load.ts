@@ -1,3 +1,4 @@
+import { parseRoutineExecution } from "../shared/execution-policy.ts";
 // Routines and runs as routines.json holds them, read back into the shapes RoutineManager works with: anything a hand
 // edit or an older version left out of range is dropped, never trusted.
 import { z } from "zod";
@@ -87,6 +88,7 @@ export function loadRoutine(routine: Routine, now: number): Routine | null {
     groupId: loadGroupId(routine.groupId, target),
     runOn: routine.runOn ?? "maus",
     timeoutMinutes: loadTimeoutMinutes(routine.timeoutMinutes),
+    execution: parseRoutineExecution(routine.execution) ?? undefined,
     attachments: loadAttachments(routine.attachments),
     sourceThreadId: persistedSourceThreadId.parse(routine.sourceThreadId),
     resultsThreadId: persistedSourceThreadId.parse(routine.resultsThreadId),
@@ -101,7 +103,7 @@ export function loadRoutine(routine: Routine, now: number): Routine | null {
     heldFor: isRoutineHoldCause(routine.heldFor) ? routine.heldFor : undefined,
   };
   delete loaded.failureStreak;
-  return withCheckFields(withoutUndefined(loaded, ["timeoutMinutes", "runOnStartup", "installedPackage", "checkedAt", "checkTrouble", "wakeAt", "heldFor"]));
+  return withCheckFields(withoutUndefined(loaded, ["execution", "timeoutMinutes", "runOnStartup", "installedPackage", "checkedAt", "checkTrouble", "wakeAt", "heldFor"]));
 }
 
 export function loadRun(run: RoutineRun): RoutineRun {
@@ -113,6 +115,7 @@ export function loadRun(run: RoutineRun): RoutineRun {
     groupId: loadGroupId(run.groupId, target),
     runOn: run.runOn ?? "maus",
     timeoutMinutes: loadTimeoutMinutes(run.timeoutMinutes),
+    execution: parseRoutineExecution(run.execution) ?? undefined,
     attachments: loadAttachments(run.attachments),
     sourceThreadId: persistedSourceThreadId.parse(run.sourceThreadId),
     resultsThreadId: persistedSourceThreadId.parse(run.resultsThreadId),
@@ -120,7 +123,7 @@ export function loadRun(run: RoutineRun): RoutineRun {
     deliver: run.deliver === "brief" ? "brief" : undefined,
     checkKey: typeof run.checkKey === "string" && /^[\w-]{1,128}$/.test(run.checkKey) ? run.checkKey : undefined,
   };
-  return withoutUndefined(loaded, ["timeoutMinutes", "access", "deliver", "checkKey"]);
+  return withoutUndefined(loaded, ["execution", "timeoutMinutes", "access", "deliver", "checkKey"]);
 }
 
 const REQUEST_ACTIONS = new Set<RoutineRequestOperation["action"]>(["create", "update", "pause", "resume", "run_now", "delete"]);

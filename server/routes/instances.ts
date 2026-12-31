@@ -79,6 +79,7 @@ export function createInstanceRoutes(deps: InstanceRouteDeps): RouteHandler {
   };
   // One updater per executable: Claude instances can share an install, and two self-updates would race its files.
   const claudeUpdatesInFlight = new Set<string>();
+  const modelRefreshesInFlight = new Map<string, Set<Promise<void>>>();
   return async ({ req, res, url, path, method, auth, json, readBody }) => {
     if (method === "GET" && path === "/api/instances") {
       // Rescan PATH: Windows never pushes PATH changes into a live process, so a CLI installed since launch stays invisible.
@@ -189,8 +190,27 @@ export function createInstanceRoutes(deps: InstanceRouteDeps): RouteHandler {
           return json(res, 200, await (deps.checkInstance ?? checkEngine)(instance));
         }
         if (action === "refresh-models") {
-          if (!(await registry.refreshModels(instanceId))) return json(res, 404, { error: "unknown instance" });
-          return json(res, 200, { instances: await describeInstances() });
+          if (providerConfigBusy.get() || (providerInstancesChanging as { has?(id: string): boolean }).has?.(instanceId)) {
+            return json(res, 409, { error: "provider settings are already being updated" });
+          }
+          const liveBefore = registry.get(instanceId);
+          const refresh = registry.refreshModels(instanceId);
+          let active = modelRefreshesInFlight.get(instanceId);
+          if (!active) modelRefreshesInFlight.set(instanceId, active = new Set());
+          const tracked = refresh.then(() => {}, () => {});
+          active.add(tracked);
+          try {
+            if (!(await refresh)) return json(res, 404, { error: "unknown instance" });
+            if (liveBefore && !registry.get(instanceId)) {
+              return json(res, 409, { error: "This account was removed while refreshing models." });
+            }
+            return json(res, 200, { instances: await describeInstances() });
+          } finally {
+            active.delete(tracked);
+            if (active.size === 0 && modelRefreshesInFlight.get(instanceId) === active) {
+              modelRefreshesInFlight.delete(instanceId);
+            }
+          }
         }
         if (action === "install") {
           const installed = await registry.installRuntime(instanceId);
@@ -382,6 +402,9 @@ export function createInstanceRoutes(deps: InstanceRouteDeps): RouteHandler {
       providerConfigBusy.set(true);
       providerInstancesChanging.add(instanceId);
       try {
+        const liveInstance = registry.get(instanceId);
+        if (liveInstance) await liveInstance.dispose();
+        await Promise.allSettled(modelRefreshesInFlight.get(instanceId) ?? []);
         delete instances[instanceId];
         await persistProviderInstance(instanceId, instances);
         // An added Antigravity account's Google sign-in lives in OpenBot's data folder too: removing the account deletes it.

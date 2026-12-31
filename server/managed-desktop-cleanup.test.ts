@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { changedInstanceIds, engineLaunches } from "./config.ts";
+import { ProviderRegistry } from "./harness/registry.ts";
+import { makeFakeDriver } from "./testing/fake-driver.ts";
 
 // Runs the real cleanup functions sliced from index.ts: importing index.ts would start a server.
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
@@ -49,6 +51,7 @@ function fixture(kind: "direct" | "group", threadIds = ["first"]) {
   const interruptCalls: string[] = [], cancelled: string[] = [], revoked: string[] = [], messages: string[] = [], settled: string[] = [], detached: string[] = [];
   const roomStops: Array<{ threadId: string; status: string; detail: string; byHarness?: boolean }> = [];
   const causes: Array<{ threadId: string; cause: string; interrupted: boolean }> = [];
+  const vpsThreadEnded = vi.fn<(botId: string, threadId: string) => void>();
   // What Stop does and a computer-wait park must not: stop the request, its teammates, the person's message.
   const directRequestOwners = new Map<string, { messageId?: string; stopped: boolean; generations: Set<string> }>();
   const stopAwaiting: string[] = [], patched: Array<[string, string, object]> = [];
@@ -104,6 +107,7 @@ function fixture(kind: "direct" | "group", threadIds = ["first"]) {
     },
     revokeInternalCapabilitiesForThread: (threadId: string) => revoked.push(threadId),
     releaseLocalVmThread: (threadId: string) => vmLeases.delete(threadId),
+    vpsThreadEnded,
     stopScreenPoller: (_botId: string, threadId: string) => screens.delete(threadId),
     watchdog: { settle: (threadId: string) => watched.delete(threadId) },
     closeOpenApprovals: (threadId: string) => approvals.delete(threadId),
@@ -114,7 +118,7 @@ function fixture(kind: "direct" | "group", threadIds = ["first"]) {
   vm.runInContext(code, context, { filename: "index.ts (Company cleanup ownership fixture)" });
   return {
     bots, tasks, groups, owners, directBots, speakers, vmLeases, approvals, screens, watched,
-    autoVmClaims, yourComputerAsks,
+    autoVmClaims, yourComputerAsks, vpsThreadEnded,
     interruptCalls, cancelled, revoked, messages, settled, detached, roomStops, causes,
     directRequestOwners, stopAwaiting, patched,
     context,
@@ -160,6 +164,7 @@ it("preserves a personal direct turn started while a slower Company sibling is s
   expect(f.tasks.get("first")?.busy).toBe(true);
   expect(f.tasks.get("slow")?.busy).toBe(false);
   expect(f.owners.has("slow")).toBe(false);
+  expect(f.vpsThreadEnded.mock.calls).toEqual([["slow", "slow"]]);
   expect(f.settled).toContain("company-first");
   expect(f.detached).toEqual(["company"]);
 });
@@ -222,6 +227,7 @@ for (const kind of ["direct", "group"] as const) {
     expect(f.approvals.has("first")).toBe(false);
     expect(f.watched.has("first")).toBe(false);
     if (kind === "direct") {
+      expect(f.vpsThreadEnded.mock.calls).toEqual([["first", "first"]]);
       expect(f.directBots.has("first")).toBe(false);
       expect(f.tasks.get("first")?.busy).toBe(false);
       expect(f.messages).toEqual(["first"]);
@@ -319,6 +325,7 @@ function reloadFixture() {
     providerAuthSessions: { clearInstance: (id: string) => log.push(`auth:${id}`) },
     bus: { detach: (id: string) => log.push(`detach:${id}`), attach: (instances: Array<{ instanceId: string }>) => log.push(`attach:${instances.map(instance => instance.instanceId)}`) },
     registry: {
+      suspend: (ids: Iterable<string>) => { for (const id of ids) log.push(`suspend:${id}`); },
       dispose: async (id: string) => { log.push(`dispose:${id}`); },
       load: async (loaded: object) => { log.push(`load:${Object.keys(loaded)}`); },
       get: (id: string) => ({ instanceId: id }),
@@ -375,6 +382,88 @@ it("a changed key replaces only its engine and tells only that engine's requeste
   expect(f.threads.find(thread => thread.threadId === "eli-work")?.busy).toBe(false);
   expect(f.context.providerInstancesChanging.size).toBe(0);
   expect(f.context.providerFleetReloading).toBe(false);
+});
+
+it("a failed authentication retirement quarantines the old driver and reports it until explicit reconciliation", async () => {
+  const f = reloadFixture();
+  const compat = makeFakeDriver({ kind: "openai-compat" }), claude = makeFakeDriver({ kind: "claudeAgent" });
+  const registry = new ProviderRegistry([compat.driver, claude.driver]);
+  await registry.load(f.configs());
+  const old = registry.get("compat"), unaffected = registry.get("claude");
+  f.context.registry = registry;
+  f.context.providerAuthSessions.clearInstance = () => { throw new Error("authentication cleanup failed"); };
+  await expect(f.save({ ...f.configs(), compat: { driver: "openai-compat", environment: { OPENAI_COMPAT_API_KEY: "k2" } } })).rejects.toThrow("authentication cleanup failed");
+  expect(registry.get("compat")).toBeNull();
+  expect(registry.get("claude")).toBe(unaffected);
+  expect(await registry.describe()).toMatchObject([
+    { instanceId: "compat", snapshot: { state: "unavailable", reason: expect.stringContaining("reconciliation is pending") } },
+    { instanceId: "claude", snapshot: { state: "available" } },
+  ]);
+  expect(f.held()["eli-work"]).toEqual([]);
+  expect(f.log).toContain("detach:compat");
+  expect(f.threads.find((thread) => thread.threadId === "eli-work")?.busy).toBe(false);
+  expect(f.threads.find((thread) => thread.threadId === "mira-work")?.busy).toBe(true);
+  expect(compat.disposed).toEqual([]);
+  expect(f.context.providerInstancesChanging.size).toBe(0);
+  expect(f.context.providerFleetReloading).toBe(false);
+
+  f.context.providerAuthSessions.clearInstance = () => {};
+  await f.context.reloadProviders({ ...engineLaunches(f.configs(), {}), compat: { pending: true } });
+  expect(registry.get("compat")).not.toBeNull();
+  expect(registry.get("compat")).not.toBe(old);
+  expect(registry.get("claude")).toBe(unaffected);
+  expect(compat.disposed).toEqual(["compat"]);
+  await registry.disposeAll();
+});
+
+it("failed provider disposal retains ownership and never serves the old credentials on a later config change", async () => {
+  const f = reloadFixture();
+  const compat = makeFakeDriver({ kind: "openai-compat" }), claude = makeFakeDriver({ kind: "claudeAgent" });
+  const createdKeys: Array<string | undefined> = [];
+  const create = compat.driver.create;
+  compat.driver.create = (input) => {
+    createdKeys.push(input.environment.OPENAI_COMPAT_API_KEY);
+    return create(input);
+  };
+  const registry = new ProviderRegistry([compat.driver, claude.driver]);
+  await registry.load(f.configs());
+  const old = registry.get("compat")!;
+  const dispose = old.dispose.bind(old);
+  old.dispose = async () => { throw new Error("provider cleanup failed"); };
+  f.context.registry = registry;
+  await expect(f.save({ ...f.configs(), compat: { driver: "openai-compat", environment: { OPENAI_COMPAT_API_KEY: "k2" } } })).rejects.toThrow("provider cleanup failed");
+  expect(registry.get("compat")).toBeNull();
+  expect(createdKeys).toEqual(["k1"]);
+  expect((await registry.describe()).find((entry) => entry.instanceId === "compat")?.snapshot).toMatchObject({ state: "unavailable" });
+  old.dispose = dispose;
+  await f.save({ ...f.configs(), compat: { driver: "openai-compat", environment: { OPENAI_COMPAT_API_KEY: "k3" } } });
+  expect(createdKeys).toEqual(["k1", "k3"]);
+  expect(registry.get("compat")).not.toBe(old);
+  expect(compat.disposed).toEqual(["compat"]);
+  await registry.disposeAll();
+});
+
+it("holds the reload generation until every authentication retirement has settled", async () => {
+  const f = reloadFixture();
+  const gate = deferred();
+  f.context.providerAuthSessions.clearInstance = async (id: string) => {
+    if (id === "compat") throw new Error("authentication cleanup failed");
+    await gate.promise;
+  };
+  const saving = f.save({
+    compat: { driver: "openai-compat", environment: { OPENAI_COMPAT_API_KEY: "k2" } },
+    claude: { driver: "claudeAgent", environment: { CLAUDE_FIXTURE: "changed" } },
+  });
+  const failed = expect(saving).rejects.toThrow("authentication cleanup failed");
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(f.context.providerFleetReloading).toBe(true);
+  expect([...f.context.providerInstancesChanging]).toEqual(["compat", "claude"]);
+  expect(f.log.filter((line) => line.startsWith("load:"))).toEqual([]);
+  gate.resolve();
+  await failed;
+  expect(f.context.providerFleetReloading).toBe(false);
+  expect(f.context.providerInstancesChanging.size).toBe(0);
 });
 
 it("ends a room stopped by the harness with its cause, and one the person stopped as theirs", () => {

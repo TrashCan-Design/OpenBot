@@ -5,11 +5,12 @@
 // hears the result once. Ledger's NEEDS INPUT question becomes the same card with a reply field. Cleo is never sent a
 // question twice. It proves where things land, not a model's judgement.
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchCloudSendFixture, type CloudSendFixture, type CloudTeamFixture } from "../scripts/testing/cloud-send-fixture.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
+import { fixtureEngineInputs, fixtureOutputRows } from "./testing/cloud-engine-fixture.ts";
 
 const CLEO = { email: "cleo@acme.test", role: "owner" as const };
 const QUESTION = "Should I apply the fix to the pricing page?";
@@ -34,15 +35,14 @@ let inbox = "";
 const streams: AbortController[] = [];
 let frames: Frame[] = [];
 
-const file = (name: string) => join(team.home, name);
+const file = (name: string) => join(fixtureEngineInputs(team.home), name);
 const plan: Record<string, { script: unknown[] }> = {};
 const script = (botId: string, ...entries: unknown[]) => {
   (plan[botId] ??= { script: [] }).script.push(...entries);
   writeFileSync(file("room-plan.json"), JSON.stringify(plan));
 };
 const turns = (botId: string): Array<{ planKey?: string; threadId?: string; prompt: unknown }> => {
-  const path = file("room-plan.json.evidence.jsonl");
-  return existsSync(path) ? readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((turn) => turn.botId === botId) : [];
+  return fixtureOutputRows<{ botId: string; threadId: string; planKey?: string; prompt: unknown }>(team.home, "room-plan.json.evidence.jsonl", { botId });
 };
 const told = (botId: string, key: string) => JSON.stringify(turns(botId).find((turn) => turn.planKey === key)?.prompt ?? "");
 const messages = async (threadId: string) => ((await team.as(cleo, "GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages ?? []) as Row[];
@@ -186,7 +186,7 @@ it("takes Cleo's own words in Ledger's chat as the answer to the card Ledger wai
 }, hostTimeout(150_000));
 
 it("turns Ledger's NEEDS INPUT question into the same card with a reply field, in its chat and in Cleo's inbox, and her reply there answers Ledger", async () => {
-  script(scout.id, ...handOn("QC3"), { key: "QC3-L-ASKED", match: ["stopped on a question for", "[OpenMausBot question from @Ledger", "QC3-JOB"], reply: "QC3-L-ASKED" });
+  script(scout.id, ...handOn("QC3"), { key: "QC3-L-ASKED", match: ["stopped on a question for", "[OpenBot question from @Ledger", "QC3-JOB"], reply: "QC3-L-ASKED" });
   script(ledger.id,
     { key: "QC3-B2", match: ["QC3-BRIEF", "The person answered"], reply: "QC3-B2: Done, the new footer text is in." },
     { key: "QC3-B", match: ["QC3-BRIEF"], reply: `Checked: the footer text still uses the old template.\nNEEDS INPUT: ${OPEN}` });
@@ -215,7 +215,7 @@ it("turns Ledger's NEEDS INPUT question into the same card with a reply field, i
 }, hostTimeout(150_000));
 
 it("closes the open question as stopped when Cleo stops Ledger's work, in its chat and in her inbox", async () => {
-  script(scout.id, ...handOn("QC4"), { key: "QC4-L-ASKED", match: ["stopped on a question for", "[OpenMausBot question from @Ledger", "QC4-JOB"], reply: "QC4-L-ASKED" });
+  script(scout.id, ...handOn("QC4"), { key: "QC4-L-ASKED", match: ["stopped on a question for", "[OpenBot question from @Ledger", "QC4-JOB"], reply: "QC4-L-ASKED" });
   script(ledger.id, { key: "QC4-B", match: ["QC4-BRIEF"], reply: `Checked.\nNEEDS INPUT: ${OPEN}` });
   const sinceQC4 = Date.now();
   await say(scout, inbox, "QC4-JOB: Have Ledger check the welcome text.");

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import type { ResolvedSender } from "../shared/wire.ts";
 import { cancelChannelMessage, queuedChannelMessage, queueChannelMessage } from "./channel-queue.ts";
+import { CLOSED_ROOM_THREAD, roomThreadClosed } from "./group-task-state.ts";
 import type { ReplyTarget } from "./replies.ts";
 import type { RequestAuth } from "./request-auth.ts";
 import { acceptedSendMatch, sendFingerprint, type SendSequencer } from "./send-idempotency.ts";
@@ -90,6 +91,7 @@ export function createPersonReplies(deps: PersonReplyDeps) {
       if (group) {
         const current = store.group(group.id);
         if (!current || !owned) throw conflict(`the room switched tasks before it could receive the answer`);
+        if (roomThreadClosed(current, threadId)) throw conflict(CLOSED_ROOM_THREAD);
         if (deps.groupThreadIsWorking(current.id, threadId)) {
           queueChannelMessage(current.id, threadId, text, { replyToId: target.id, sendId, mode: "chat", sender, trigger, reaction: target.reactedWith });
           return { queued: true };

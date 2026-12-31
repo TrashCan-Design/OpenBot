@@ -1,3 +1,5 @@
+import { contextDelivery, validSections, type SectionReceipt } from "../prompt-delivery.ts";
+import type { TurnOptimization } from "../turn-optimization.ts";
 // Codex owns history; this receipt only remembers which bot rules and which
 // volatile context digest the native thread last carried.
 import { createHash } from "node:crypto";
@@ -11,6 +13,7 @@ const digest = (value: string) => createHash("sha256").update(value).digest("hex
 export interface CodexInstructionReceipt {
   instructions: string;
   volatile?: string;
+  sections?: SectionReceipt;
 }
 
 const isFingerprint = (value: string) => /^[0-9a-f]{64}$/.test(value);
@@ -22,10 +25,11 @@ function parseReceipt(raw: string | undefined): CodexInstructionReceipt | null {
   try {
     const parsed = JSON.parse(trimmed) as unknown;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const record = parsed as { instructions?: unknown; volatile?: unknown };
+      const record = parsed as { instructions?: unknown; volatile?: unknown; sections?: unknown };
       if (typeof record.instructions === "string" && isFingerprint(record.instructions)) {
         return {
           instructions: record.instructions,
+          ...(validSections(record.sections) ? { sections: record.sections } : {}),
           ...(typeof record.volatile === "string" && isFingerprint(record.volatile) ? { volatile: record.volatile } : {}),
         };
       }
@@ -57,7 +61,8 @@ export async function syncCodexInstructions(
   resumed: boolean,
   request: (method: string, params: Record<string, unknown>) => Promise<unknown>,
   mentionTurn = false,
-): Promise<{ deliverVolatile: boolean; hadVolatile: boolean; commitVolatile: (() => void) | null }> {
+  optimization?: TurnOptimization,
+): Promise<{ patch?: string; deliverVolatile: boolean; hadVolatile: boolean; commitVolatile: (() => void) | null }> {
   const directory = join(DATA_DIR, "codex-instructions");
   const path = join(directory, `${digest(JSON.stringify([key, nativeThreadId]))}.sha256`);
   const fingerprint = digest(instructions);
@@ -92,18 +97,21 @@ export async function syncCodexInstructions(
       throw error;
     }
   }
-  const deliverVolatile = !resumed || previous?.volatile !== volatileFingerprint || mentionTurn;
+  const full = !resumed || previous?.instructions !== fingerprint || mentionTurn;
+  const deliverVolatile = full || previous?.volatile !== volatileFingerprint;
+  if (optimization) optimization.delivery.stable = !resumed ? "full" : previous?.instructions !== fingerprint ? "replaced" : "unchanged";
+  const { receipt, patch } = contextDelivery(optimization, volatile, previous?.sections, deliverVolatile, full);
   const hadVolatile = typeof previous?.volatile === "string" && previous.volatile !== digest("");
   if (!resumed || previous?.instructions !== fingerprint) {
     // The volatile digest stays pending until the provider accepts the turn, so a rejected one redelivers.
     mkdirSync(directory, { recursive: true });
     writeFileAtomic(path, JSON.stringify({ instructions: fingerprint }), { mode: 0o600 });
   }
-  const commitVolatile = previous?.instructions === fingerprint && previous?.volatile === volatileFingerprint
+  const commitVolatile = resumed && previous?.instructions === fingerprint && previous?.volatile === volatileFingerprint
     ? null
     : () => {
         mkdirSync(directory, { recursive: true });
-        writeFileAtomic(path, JSON.stringify({ instructions: fingerprint, volatile: volatileFingerprint }), { mode: 0o600 });
+        writeFileAtomic(path, JSON.stringify({ instructions: fingerprint, volatile: volatileFingerprint, ...receipt }), { mode: 0o600 });
       };
-  return { deliverVolatile, hadVolatile, commitVolatile };
+  return { patch, deliverVolatile, hadVolatile, commitVolatile };
 }

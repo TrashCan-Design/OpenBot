@@ -15,6 +15,7 @@ import { linkUrl, runDeviceLink } from "./device-link.mjs";
 import { createComputerAsks } from "./computer-asks.mjs";
 import { LINK_ASLEEP, linkPath } from "./device-link-protocol.mjs";
 import { shareableDrive } from "./shared-drives.mjs";
+import { textRequest, validTextRequest } from "./shared-text-rules.mjs";
 
 const uuid = value => typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(value);
 const DATA_VOLUME = "/System/Volumes/Data";
@@ -106,13 +107,13 @@ export async function validateSharedFolders(folders, { homeEdits = false } = {})
   return result;
 }
 
-const JOB_KEYS = new Set(["computer_id", "action", "folder_id", "path", "content", "encoding", "expected_sha256", "old_text", "new_text", "command", "timeout_seconds", "tool_name", "arguments"]);
-const JOB_ACTIONS = new Set(["list_files", "read_file", "write_file", "edit_file", "append_file", "delete_file", "run_command", "computer_tools", "computer_call"]);
+const JOB_KEYS = new Set(["computer_id", "action", "folder_id", "path", "content", "encoding", "expected_sha256", "old_text", "new_text", "command", "timeout_seconds", "tool_name", "arguments", "pattern", "max_matches", "start_line", "end_line"]);
+const JOB_ACTIONS = new Set(["list_files", "read_file", "search_text", "write_file", "edit_file", "append_file", "delete_file", "run_command", "computer_tools", "computer_call"]);
 const optionalText = (value, max) => value === undefined || (typeof value === "string" && value.length <= max);
 /** Refuses malformed input only; the grant still decides whether the operation is allowed. */
 export function validSharedOperation(operation, computerId) {
   return Boolean(operation) && typeof operation === "object" && !Array.isArray(operation) &&
-    Object.keys(operation).every(key => JOB_KEYS.has(key)) &&
+    Object.keys(operation).every(key => JOB_KEYS.has(key)) && validTextRequest(operation) &&
     operation.computer_id === computerId && JOB_ACTIONS.has(operation.action) &&
     (operation.folder_id === undefined || uuid(operation.folder_id)) &&
     optionalText(operation.path, 2048) && optionalText(operation.content, 350_000) &&
@@ -347,20 +348,22 @@ export function createComputerSharing({ file, fetch: fetchImpl, environments, cu
       .catch(error => { throw error.status === 401 || error.status === 403 ? Object.assign(error, { problem: "connect-first" }) : error; });
     if (auth.kind !== "session" || !uuid(auth.id) || !uuid(descriptor.environmentId)) throw Object.assign(new Error("Complete server pairing or sign-in first"), { problem: "connect-first" });
     if (descriptor.capabilities?.sharedComputers !== true) throw new Error("Update this server to enable computer sharing");
-    return { auth, info: { sessionId: auth.id, environmentId: descriptor.environmentId }, details: descriptor.capabilities?.lendingDetails === true, link: descriptor.capabilities?.deviceLink === true, chrome: descriptor.capabilities?.myChromeLink === true, timeouts: descriptor.capabilities?.commandTimeouts === true, long: descriptor.capabilities?.longCommands === true, edits: descriptor.capabilities?.fileEdits === true, asks: descriptor.capabilities?.computerAsks === true };
+    return { auth, info: { sessionId: auth.id, environmentId: descriptor.environmentId }, details: descriptor.capabilities?.lendingDetails === true, link: descriptor.capabilities?.deviceLink === true, chrome: descriptor.capabilities?.myChromeLink === true, timeouts: descriptor.capabilities?.commandTimeouts === true, long: descriptor.capabilities?.longCommands === true, edits: descriptor.capabilities?.fileEdits === true, fileText: descriptor.capabilities?.fileText === true, atomicFileReplace: descriptor.capabilities?.atomicFileReplace === true, asks: descriptor.capabilities?.computerAsks === true };
   };
   const identity = async env => {
     await requireEnabled();
-    const { info, edits } = await describe(env);
+    const { info, edits, fileText, atomicFileReplace } = await describe(env);
     await requireEnabled();
     if (edits) supportsEdits.add(env.id); else supportsEdits.delete(env.id);
+    if (fileText) supportsText.add(env.id); else supportsText.delete(env.id);
+    if (atomicFileReplace && process.platform === "win32") supportsAtomicReplace.add(env.id); else supportsAtomicReplace.delete(env.id);
     return info;
   };
   /** A server of the person's own their bots moved to: lent as their Clouds are, to its one owner's sign-in alone, at the
    * server the move chose (lending-target.mjs `own:<environment id>`). */
   const ownHomeId = env => { const current = cloud(env); return current?.origin === env.origin && current.accountId?.startsWith("own:") ? current.accountId.slice(4) : null; };
   const cloudIdentity = async env => {
-    const { auth, info, details, link, chrome: takesChrome, timeouts, long, edits } = await describe(env);
+    const { auth, info, details, link, chrome: takesChrome, timeouts, long, edits, fileText, atomicFileReplace } = await describe(env);
     const own = ownHomeId(env);
     if (own !== null && (auth.own !== true || info.environmentId !== own)) throw Object.assign(new Error("This server is not your bots' home any more"), { problem: "not-cloud" });
     if ((own === null && auth.cloudHome !== true) || !Array.isArray(auth.scopes) || !auth.scopes.includes("admin")) throw Object.assign(new Error("This server is not My Cloud"), { problem: "not-cloud" });
@@ -370,6 +373,8 @@ export function createComputerSharing({ file, fetch: fetchImpl, environments, cu
     if (timeouts) supportsTimeouts.add(env.id); else supportsTimeouts.delete(env.id);
     if (long) supportsLong.add(env.id); else supportsLong.delete(env.id);
     if (edits) supportsEdits.add(env.id); else supportsEdits.delete(env.id);
+    if (fileText) supportsText.add(env.id); else supportsText.delete(env.id);
+    if (atomicFileReplace && process.platform === "win32") supportsAtomicReplace.add(env.id); else supportsAtomicReplace.delete(env.id);
     return info;
   };
   const supportsDetails = new Set();
@@ -379,6 +384,8 @@ export function createComputerSharing({ file, fetch: fetchImpl, environments, cu
   const supportsTimeouts = new Set();
   const supportsLong = new Set();
   const supportsEdits = new Set();
+  const supportsText = new Set();
+  const supportsAtomicReplace = new Set();
   /** My Cloud's browsers reach the web through this computer while lending runs; never while My Cloud sleeps, so a
    * sleeping Cloud is never dialled. */
   const keepLink = async (env, grant, signal) => {
@@ -435,13 +442,15 @@ export function createComputerSharing({ file, fetch: fetchImpl, environments, cu
           // A folder deleted since is left out, so the rest (the internet connection too) keeps working; any other refusal
           // still stops lending.
           const present = new Set((await existingFolders(grant.folders, validateSharedFolders)).map(folder => folder.id));
-          const folders = grant.folders.filter(folder => present.has(folder.id));
+          const folders = grant.folders.filter(folder => present.has(folder.id)).map(folder => ({
+            ...folder, fileText: supportsText.has(env.id) && !folder.home,
+          }));
           const effectiveGrant = { ...grant, folders, protectedPaths: protectedRoots };
           await gate();
           awake();
           await request(env, "/api/shared-computers/connect", {
             id: grant.id, name: os.hostname().slice(0, 120), environmentId: grant.environmentId,
-            folders: folders.map(({ id, name, write }) => ({ id, name, write })), terminal: grant.terminal, computer: grant.computer,
+            folders: folders.map(({ id, name, write, fileText }) => ({ id, name, write, ...(fileText ? { fileText: true } : {}) })), terminal: grant.terminal, computer: grant.computer,
             // So My Cloud's bots say "your PC" on Windows and "your Mac" only on a Mac; only a server that takes it gets it.
             ...(supportsDetails.has(env.id) && LENT_PLATFORMS.has(process.platform) ? { platform: process.platform } : {}),
             ...(grant.cloud && supportsLink.has(env.id) ? { internet: lendsInternet(grant) } : {}),
@@ -449,6 +458,7 @@ export function createComputerSharing({ file, fetch: fetchImpl, environments, cu
             ...(supportsTimeouts.has(env.id) ? { commandTimeouts: true } : {}),
             ...(supportsLong.has(env.id) ? { longCommands: true } : {}),
             ...(supportsEdits.has(env.id) ? { fileEdits: true } : {}),
+            ...(supportsAtomicReplace.has(env.id) ? { atomicFileReplace: true } : {}),
           }, signal, grant.secret);
           if (signal.aborted) break;
           status.set(env.id, { connected: true });
@@ -506,6 +516,10 @@ export function createComputerSharing({ file, fetch: fetchImpl, environments, cu
                 }
                 return live.cua;
               });
+              if (textRequest(job.operation)) {
+                await gate();
+                jobSignal.throwIfAborted();
+              }
             } catch (error) { result = sharedComputerError(error); live.cua?.close(); live.cua = null; }
             finally {
               clearInterval(heartbeat); ended = true;
@@ -762,6 +776,7 @@ export function createComputerSharing({ file, fetch: fetchImpl, environments, cu
     lendingToCloud: () => [...running.keys()].some(id => Boolean(records[id]?.cloud)),
     /** A server is using this computer now: a job running on it, or its browsing going through this computer. */
     busy: () => summary().busy !== null,
+    lendingScreen: () => [...running.keys()].some(id => records[id]?.computer === true),
     saveCloud,
     /** The move's project folders, lent to the home it went to (My Cloud unless `place` names a server of the person's own)
      * with editing on top of the rest. It throws while lending there can't take them yet (paused, or not signed in there),

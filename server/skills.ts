@@ -103,7 +103,7 @@ const skillManifestEntrySchema = z.object({
     via: z.literal("preset").optional(),
   }).optional(),
 });
-const skillManifestSchema = z.record(z.string(), skillManifestEntrySchema);
+export const skillManifestSchema = z.record(z.string(), skillManifestEntrySchema);
 
 function skillsDir(botId: string): string {
   return join(workspaceDir(botId), "skills");
@@ -321,7 +321,7 @@ function removeOwnedNativeLink(
   return "preserved";
 }
 
-function writeManifest(botId: string, manifest: SkillManifest): void {
+export function writeManifest(botId: string, manifest: SkillManifest): void {
   mkdirSync(skillStateDir(botId), { recursive: true, mode: 0o700 });
   writeFileAtomic(manifestPath(botId), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
 }
@@ -684,7 +684,7 @@ const stagedSkillWriteSchema = z.object({
     ctx.addIssue({ code: "custom", message: "updated skills require their reviewed base revision" });
   }
 });
-const stagedStoreSchema = z.object({ writes: z.record(z.string(), stagedSkillWriteSchema) });
+export const stagedStoreSchema = z.object({ writes: z.record(z.string(), stagedSkillWriteSchema) });
 
 function stagedPath(botId: string): string {
   return join(skillStateDir(botId), "staged.json");

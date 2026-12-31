@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { groupActivityByDay, outcomeChip, type ActivityRow } from "./activity";
+import { groupActivityByDay, objectiveSummary, outcomeChip, type ActivityRow } from "./activity";
+
+it("distinguishes incomplete and unverified objectives from completed work", () => {
+  expect(objectiveSummary()).toBeUndefined();
+  expect(objectiveSummary({ sourceId: "request", round: 1, outcome: "incomplete", objectives: [
+    { id: "01", state: "pending" }, { id: "02", state: "partial" }, { id: "03", state: "completed" },
+    { id: "04", state: "blocked" }, { id: "05", state: "unverified" }, { id: "06", state: "failed" },
+  ] })).toEqual({ title: "1 of 6 objectives complete", detail: "Pending 1 · Partial 1 · Blocked 1 · Failed 1 · Unverified 1" });
+});
 
 const row = (overrides: Partial<ActivityRow> = {}): ActivityRow => ({
   at: "2026-09-07T09:00:00.000Z",

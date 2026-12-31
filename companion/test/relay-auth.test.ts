@@ -1,7 +1,11 @@
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import { once } from "node:events";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { DeviceRegistry } from "../src/devices.ts";
 import { createProxyHandler } from "../src/proxy.ts";
+import { DATA_DIR } from "../src/state.ts";
 
 const servers: Server[] = [];
 async function listen(server: Server): Promise<number> {
@@ -17,6 +21,37 @@ afterEach(async () => {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+it("treats a temporary registry failure as unavailable and recovers the same phone on retry", async () => {
+  const initial = new DeviceRegistry();
+  const { code } = initial.openPairing();
+  const paired = initial.redeem(code, "Restored phone");
+  if ("error" in paired) throw new Error(paired.error);
+  const file = join(DATA_DIR, "devices.json");
+  const saved = readFileSync(file, "utf8");
+  writeFileSync(file, "unreadable");
+  const devices = new DeviceRegistry();
+  const identities: Array<string | string[] | undefined> = [];
+  const harnessPort = await listen(createServer((req, res) => {
+    identities.push(req.headers["x-openmausbot-companion-device"]);
+    res.writeHead(200, { "content-type": "application/json" }).end("{}");
+  }));
+  const port = await listen(createServer(createProxyHandler({
+    harnessPort, authenticate: token => devices.authenticate(token),
+    redeem: () => ({ error: "not pairing" }), serverName: () => "Fixture",
+  })));
+  const request = async (token: string) => {
+    const response = await fetch(`http://127.0.0.1:${port}/api/bots`, { headers: { authorization: `Bearer ${token}` } });
+    await response.text();
+    return response.status;
+  };
+  expect(await request(paired.token)).toBe(503);
+  expect(identities).toEqual([]);
+  writeFileSync(file, saved);
+  expect(await request(paired.token)).toBe(200);
+  expect(await request("wrong")).toBe(401);
+  expect(identities).toEqual([paired.device.id]);
 });
 
 it("adds the private capability only after authenticating and authorizing, never from client headers", async () => {

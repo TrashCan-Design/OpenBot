@@ -33,6 +33,7 @@ export interface MoveFilesDeps {
   dataDir: string;
   bots(): ReadonlyArray<{ id: string }>;
   owner(auth: RequestAuth): CloudOwner | null;
+  restoreNew?: boolean;
 }
 
 /** Whether a move carries the file at this data-folder path as a bot file. */
@@ -210,7 +211,9 @@ export async function moveFilesRoute(deps: MoveFilesDeps, { req, res, path, meth
     return true;
   }
   if (method !== "POST") { json(res, 405, { error: "method not allowed" }); return true; }
-  if (!deps.owner(auth)) { await rawBody(req, 0); json(res, 403, { error: "Only My Cloud's owner can move files into it." }); return true; }
+  const returning = deps.restoreNew && auth.kind === "loopback" && auth.trust !== "service" && !auth.companionDevice &&
+    url.searchParams.getAll("mode").length === 1 && url.searchParams.get("mode") === "new";
+  if (!returning && !deps.owner(auth)) { await rawBody(req, 0); json(res, 403, { error: "Only My Cloud's owner can move files into it." }); return true; }
   const query = putSchema.safeParse(Object.fromEntries(url.searchParams));
   if (!query.success) { await rawBody(req, 0); json(res, 400, { error: "send ?path, size, sha256, offset and mode" }); return true; }
   const answer = await takePart(deps, req, query.data);

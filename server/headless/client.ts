@@ -1,5 +1,3 @@
-// Server: --url, --port, OPENMAUSBOT_URL or OMB_PORT, else the desktop ports. A credential never travels while a server
-// is being looked for; it comes from OPENMAUSBOT_TOKEN or --token-file only (a command line leaks).
 import { readFileSync } from "node:fs";
 
 import { EXIT, flag, HeadlessError, usageError, type Flags } from "./args.ts";
@@ -27,7 +25,7 @@ export async function loadMcp(): Promise<McpModule> {
     return await mcpModule;
   } catch (error) {
     mcpModule = undefined;
-    throw usageError(`OPENMAUSBOT_URL is not usable: ${error instanceof Error ? error.message : String(error)}`);
+    throw usageError(`OPENBOT_URL is not usable: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -53,7 +51,7 @@ export function readToken(flags: Flags, env: NodeJS.ProcessEnv): string | undefi
     if (!token) throw usageError(`--token-file ${file} is empty`);
     return token;
   }
-  return env.OPENMAUSBOT_TOKEN?.trim() || undefined;
+  return (env.OPENBOT_TOKEN ?? env.OPENMAUSBOT_TOKEN)?.trim() || undefined;
 }
 
 export function namedServer(flags: Flags, env: NodeJS.ProcessEnv): { url: string } | { port: string } | undefined {
@@ -61,8 +59,10 @@ export function namedServer(flags: Flags, env: NodeJS.ProcessEnv): { url: string
   if (url) return { url };
   const port = flag(flags, "port")?.trim();
   if (port) return { port };
-  if (env.OPENMAUSBOT_URL?.trim()) return { url: env.OPENMAUSBOT_URL.trim() };
-  return env.OMB_PORT?.trim() ? { port: env.OMB_PORT.trim() } : undefined;
+  const environmentUrl = (env.OPENBOT_URL ?? env.OPENMAUSBOT_URL)?.trim();
+  if (environmentUrl) return { url: environmentUrl };
+  const environmentPort = (env.OPENBOT_PORT ?? env.OMB_PORT)?.trim();
+  return environmentPort ? { port: environmentPort } : undefined;
 }
 
 export async function openClient(flags: Flags, deps: ClientDeps, mutating: boolean): Promise<HeadlessClient> {
@@ -86,13 +86,13 @@ export async function openClient(flags: Flags, deps: ClientDeps, mutating: boole
     }
     if (token) {
       throw usageError("a token needs a named server, so it is never sent while looking for one",
-        "pass --url (or --port), or set OPENMAUSBOT_URL or OMB_PORT");
+        "pass --url (or --port), or set OPENBOT_URL or OPENBOT_PORT");
     }
     try {
       baseUrl = await mcp.probeBaseUrls(DISCOVERY_PORTS.map((port) => `http://127.0.0.1:${port}`));
     } catch {
       throw new HeadlessError(`no OpenBot server answered on 127.0.0.1 ports ${DISCOVERY_PORTS.join(", ")}`, EXIT.unreachable,
-        "start one with `openmausbot serve`, or name one with --url or OPENMAUSBOT_URL");
+        "start one with `openbot serve`, or name one with --url or OPENBOT_URL");
     }
   }
   const request = deps.request ?? mcp.request;

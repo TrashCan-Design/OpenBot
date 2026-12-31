@@ -9,7 +9,7 @@ export function transcriptEndPad(composerHeightPx: number): string {
   const height = Number.isFinite(composerHeightPx)
     ? Math.max(0, Math.ceil(composerHeightPx))
     : FALLBACK_COMPOSER_PX;
-  return `calc(${height}px + ${TRANSCRIPT_GAP})`;
+  return `calc(${height}px + ${TRANSCRIPT_GAP} + 20px)`;
 }
 
 export function useComposerDockPad(ref: RefObject<HTMLElement | null>) {

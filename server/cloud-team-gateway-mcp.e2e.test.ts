@@ -5,7 +5,7 @@
 // anything a route answers. The bot box is Linux-only, so here the engine is the MCP client and its MCP config holds
 // the headers, as Claude Code's own `claude mcp add --header` keeps them.
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
@@ -13,6 +13,7 @@ import { launchCloudSendFixture, type CloudSendFixture, type CloudTeamFixture } 
 import { readMcpPaste } from "../src/lib/mcp-paste.ts";
 import { startFakeHttpMcp, type FakeHttpMcp } from "./testing/fake-http-mcp-server.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
+import { fixtureEngineInputs, fixtureOutputFile, clearFixtureOutput } from "./testing/cloud-engine-fixture.ts";
 
 const TOKEN = `ops_fake-team-${randomBytes(8).toString("hex")}`;
 const ADMIN = { email: "ben@acme.test", role: "admin" as const };
@@ -40,7 +41,7 @@ beforeAll(async () => {
     requireHeaders: { "CF-Access-Client-Id": CLIENT_ID, "CF-Access-Client-Secret": CLIENT_SECRET },
     callResult: (params) => ({ content: [{ type: "text", text: `order ${String((params as { arguments?: { id?: unknown } }).arguments?.id)} shipped` }] }),
   });
-  fx = await launchCloudSendFixture({ onePasswordToken: TOKEN, team: { id: "team-acme-1", name: "Acme", engine: ENGINE, env: { OMB_BOT_BOX: "0" } } });
+  fx = await launchCloudSendFixture({ onePasswordToken: TOKEN, team: { id: "team-acme-1", name: "Acme", engine: ENGINE } });
   team = fx.team!;
   admin = (await team.pair(ADMIN)).token!;
   ada = (await team.pair(ADA)).token!;
@@ -100,14 +101,14 @@ async function turn(token: string, text: string, calls: unknown[], until: string
   const thread = await as(token, "POST", `/api/bots/${bot.id}/tasks`, { title: text });
   expect(thread.status, JSON.stringify(thread.body)).toBe(201);
   const threadId = thread.body.task.threadId as string;
-  writeFileSync(join(team.home, "tool-calls.json"), JSON.stringify(calls));
-  rmSync(join(team.home, "dump.json"), { force: true });
+  writeFileSync(join(fixtureEngineInputs(team.home), "tool-calls.json"), JSON.stringify(calls));
+  clearFixtureOutput(team.home, "dump.json", { botId: bot.id, threadId });
   const sent = await as(token, "POST", `/api/bots/${bot.id}/messages`, { text, threadId });
   expect(sent.status, JSON.stringify(sent.body)).toBe(202);
   const messages = async () => (await as(token, "GET", `/api/threads/${threadId}/messages?limit=200`)).body;
-  await expect.poll(async () => JSON.stringify(await messages()).includes(until) && existsSync(join(team.home, "dump.json")),
+  await expect.poll(async () => JSON.stringify(await messages()).includes(until) && existsSync(fixtureOutputFile(team.home, "dump.json", { botId: bot.id, threadId })),
     { timeout: 60_000, interval: 200 }).toBe(true);
-  return JSON.parse(readFileSync(join(team.home, "dump.json"), "utf8")) as Engine;
+  return JSON.parse(readFileSync(fixtureOutputFile(team.home, "dump.json", { botId: bot.id, threadId }), "utf8")) as Engine;
 }
 
 it("lets a member's turn list and call the gateway's tool, with both values sent only to the gateway", async () => {
@@ -116,7 +117,8 @@ it("lets a member's turn list and call the gateway's tool, with both values sent
 
   expect(gateway.calls.slice(calledBefore)).toEqual([{ name: "lookup_order", arguments: { id: "1042" } }]);
   expect(gateway.toolsLists).toBeGreaterThan(0);
-  expect(engine.mcpConfig.mcpServers.orders).toEqual({ type: "http", url: gateway.url, headers: { "CF-Access-Client-Id": CLIENT_ID, "CF-Access-Client-Secret": CLIENT_SECRET } });
+  expect(engine.mcpConfig.mcpServers.orders).toEqual({ type: "http", url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/b\/omb_t0_[a-f0-9]{48}\/mcp-orders$/), headers: {} });
+  for (const secret of [CLIENT_ID, CLIENT_SECRET]) expect(JSON.stringify(engine)).not.toContain(secret);
 
   for (const secret of [CLIENT_ID, CLIENT_SECRET]) {
     expect(JSON.stringify(engine.env), "the engine's environment").not.toContain(secret);
@@ -214,7 +216,9 @@ it("keeps a one-key server Only for me: the admin's own chat gets it with their 
     expect(saved().mcpServers.mail.headers).toEqual({ Authorization: "" });
 
     const bens = await turn(admin, "Check my inbox.", [{ name: "read_inbox", server: "mail", input: {} }], "remote execution recorded");
-    expect(bens.mcpConfig.mcpServers.mail).toMatchObject({ url: mail.url, headers: { Authorization: own } });
+    expect(bens.mcpConfig.mcpServers.mail).toMatchObject({ url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/b\/omb_t0_[a-f0-9]{48}\/mcp-mail$/), headers: {} });
+    expect(JSON.stringify(bens)).not.toContain(own);
+    expect(mail.seenHeaders.some(headers => headers.authorization === own)).toBe(true);
     expect(mail.calls).toHaveLength(1);
     const adas = await turn(ada, "Check the inbox.", [{ name: "read_inbox", server: "mail", input: {} }], "no mail MCP server was launched for this turn");
     expect(Object.keys(adas.mcpConfig.mcpServers)).not.toContain("mail");

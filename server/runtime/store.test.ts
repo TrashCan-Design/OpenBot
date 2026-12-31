@@ -106,6 +106,16 @@ describe("runtime store", () => {
     store.markDelivered([], 30);
   });
 
+  it.each([500, 800, undefined])("keeps a tree with a notification child finished at %s", finishedAt => {
+    const store = open();
+    const parent = assignment("root", { status: "completed", finishedAt: 499 });
+    store.insert(parent, { kind: "settled" });
+    store.insert(child("notice", parent, { mode: "notify", reply: "none", status: "completed", finishedAt }), { kind: "settled" });
+    expect(store.prune(500)).toBe(0);
+    expect(store.events("notice")).toHaveLength(1);
+    expect(store.prune(801)).toBe(finishedAt === undefined ? 0 : 2);
+  });
+
   it("prunes only whole trees that settled before the cutoff", () => {
     const store = open();
     const old = assignment("old", { status: "completed", outcome: "done", finishedAt: 100 });

@@ -1,6 +1,10 @@
 // Reviewed vendor assets hashed on 2026-09-16: update all pins together and run each platform's packaged offline browser
 // smoke test. Chromium's headless shell, not full Chrome (which includes Widevine).
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import {
   agentBrowserReleaseUrl,
   agentBrowserReleaseVersion,
@@ -10,6 +14,47 @@ import {
 export const CHROME_VERSION = "153.0.8010.47";
 export const SUPPORTED_BROWSER_TARGETS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"] as const;
 export type BrowserBundleTarget = typeof SUPPORTED_BROWSER_TARGETS[number];
+
+export const OBSCURA_RELEASE = {
+  version: "0.2.8",
+  asset: "obscura-x86_64-linux.tar.gz",
+  url: "https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.8/obscura-x86_64-linux.tar.gz",
+  bytes: 72326697,
+  sha256: "f651a7f478affbc386d2b1a64b8583893b7d81760fb00de7b1ce75a7f8c244ec",
+  executable: "obscura",
+  executableBytes: 81284184,
+  executableSha256: "5d12335cce2dcee0d70c890210108f71d1ff283fd6698f772d3a796bc448807c",
+  worker: "obscura-worker",
+  workerBytes: 76254288,
+  workerSha256: "89eb5d3e4edb2e8ac048972e31bd2cbeaf753341a1e3491f7ff7f173e0e38179",
+  notices: [
+    { file: "OBSCURA-LICENSE", sha256: "50e6751797c50dedd75ef1b8a0d9e42f5f8472e9fbce91f34718e9f97b0c780a" },
+    { file: "OBSCURA-THIRD-PARTY-NOTICES", sha256: "2892054ab41cb46e858c328e9a279440ec09ca19af2eeb6a05a6fcd69ff3dde4" },
+  ],
+} as const;
+
+export function obscuraNoticePayloads(directory?: string) {
+  const resources = process.env.OPENBOT_RESOURCES_PATH?.trim() || process.env.OMB_RESOURCES_PATH?.trim();
+  const candidates = directory ? [directory] : [
+    ...(resources ? [join(resources, "browser-engine", "licenses")] : []),
+    fileURLToPath(new URL("../third_party/browser", import.meta.url)),
+    fileURLToPath(new URL("../../third_party/browser", import.meta.url)),
+    `/opt/openbot-browser/obscura-${OBSCURA_RELEASE.version}`,
+  ];
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue;
+    const root = lstatSync(candidate);
+    if (!root.isDirectory() || root.isSymbolicLink()) throw new Error("Native browser notices must be a real directory.");
+    return OBSCURA_RELEASE.notices.map((notice) => {
+      const file = join(candidate, notice.file), stat = lstatSync(file);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 1 || stat.size > 8 * 1024 * 1024) throw new Error("Native browser notice is missing or invalid.");
+      const bytes = readFileSync(file);
+      if (createHash("sha256").update(bytes).digest("hex") !== notice.sha256) throw new Error(`Native browser notice failed pinned verification: ${notice.file}`);
+      return { ...notice, bytes: bytes.length, gzipBase64: gzipSync(bytes).toString("base64") };
+    });
+  }
+  throw new Error("Verified native browser notices are unavailable.");
+}
 
 const CHROME_ASSETS = {
   "darwin-arm64": { platform: "mac-arm64", bytes: 98668949, sha256: "6d28839675b6f22dbd7ba8775dbdabcae7a5be37b482380b27b12f05b748b955", executableSha256: "111ee425ea5b0a01dcb19fda16452a9be0319749cba374b1c987d2437d8dcedb" },
@@ -37,6 +82,7 @@ export function browserBundleSpec(target: string) {
       sha256: engine.sha256,
       executable: `agent-browser${suffix}`,
     },
+    ...(target === "linux-x64" ? { obscura: { ...OBSCURA_RELEASE } } : {}),
     chrome: {
       version: CHROME_VERSION,
       asset: `${directory}.zip`,
@@ -59,5 +105,7 @@ export function browserBundlePaths(bundleDirectory: string, target: string) {
     engine: join(bundleDirectory, spec.engine.executable),
     chrome: join(bundleDirectory, spec.chrome.executable),
     licenses: join(bundleDirectory, "licenses"),
+    obscura: spec.obscura ? join(bundleDirectory, spec.obscura.executable) : undefined,
+    obscuraWorker: spec.obscura ? join(bundleDirectory, spec.obscura.worker) : undefined,
   };
 }

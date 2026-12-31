@@ -16,6 +16,12 @@ export interface StepSpan {
   startedAt: number;
   endedAt?: number;
   tokens?: TraceTokens;
+  samples?: {
+    kind: "call" | "delta" | "context";
+    input?: number; cachedInput?: number; uncachedInput?: number; output?: number; reasoning?: number;
+    context?: number; growth?: number; toolsStarted: number;
+  }[];
+  omittedSamples?: number;
   contextTokens?: number;
   contextWindow?: number;
 }
@@ -32,6 +38,9 @@ export interface ToolSpan {
   status: TraceStatus;
   error?: string;
   timedBy: "engine" | "omb";
+  resultTextBytes?: number;
+  previewBytes?: number;
+  imageBlocks?: number;
 }
 
 export type SpanRecord = StepSpan | ToolSpan;

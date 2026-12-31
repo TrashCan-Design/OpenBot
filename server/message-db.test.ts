@@ -52,6 +52,49 @@ describe("message-db", () => {
     mkdirSync(DATA_DIR, { recursive: true });
   });
 
+  it("recovers interrupted message indexing and a missing memory index without overwriting sources", () => {
+    insertMessage("t", msg("m", "avalanche"));
+    indexMemoryFile("bot", "memo.md", "avalanche", { mtimeMs: 11, bytes: 9 });
+    closeMessageDb();
+    const raw = new DatabaseSync(join(DATA_DIR, "messages.db"));
+    const create = raw.prepare("SELECT sql FROM sqlite_schema WHERE name = 'messages_fts'").get()!.sql;
+    raw.exec("DROP TRIGGER messages_fts_ai; DROP TRIGGER messages_fts_ad; DROP TRIGGER messages_fts_au; DROP TABLE messages_fts; DROP TABLE memory_fts");
+    raw.exec(String(create));
+    raw.close();
+    for (let i = 0; i < 2; i++) {
+      expect(recallMessages("avalanche", ["t"])).toHaveLength(1);
+      expect(recallMemory("avalanche", "bot")).toHaveLength(1);
+      closeMessageDb();
+    }
+    updateMessage("t", msg("m", "snowfall"));
+    expect(recallMessages("avalanche", ["t"])).toHaveLength(0);
+    expect(recallMessages("snowfall", ["t"])).toHaveLength(1);
+  });
+
+  it.each(["legacy", "current"])("backfills an empty index with %s triggers still installed", generation => {
+    insertMessage("t", msg("m", "lakeside"));
+    closeMessageDb();
+    const raw = new DatabaseSync(join(DATA_DIR, "messages.db"));
+    raw.exec("INSERT INTO messages_fts(messages_fts) VALUES ('delete-all')");
+    if (generation === "legacy") raw.exec(`DROP TRIGGER messages_fts_au;
+      CREATE TRIGGER messages_fts_au AFTER UPDATE ON messages BEGIN
+        INSERT INTO messages_fts(messages_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
+        INSERT INTO messages_fts(rowid, text) VALUES (new.rowid, new.text);
+      END;`);
+    raw.close();
+    expect(recallMessages("lakeside", ["t"])).toHaveLength(1);
+  });
+
+  it("finds literal Unicode substrings and highlights the original characters after lowercase expansion", () => {
+    insertMessage("t", msg("m", "İstanbul ÉCOLE МОСКВА %_"));
+    for (const query of ["İstanbul", "ÉCOLE", "МОСКВА", "%_"]) {
+      const hit = searchMessages(query, 1, "t")[0]!;
+      expect(hit.snippet.slice(hit.matchStart, hit.matchStart + hit.matchLength)).toBe(query);
+    }
+    expect(searchMessages("москва", 1, "t")).toHaveLength(1);
+    expect(searchMessages("école", 1, "elsewhere")).toEqual([]);
+  });
+
   it("persists inserts, updates, and the active leaf across a reopen", () => {
     insertMessage("t1", msg("m1", "hello"));
     insertMessage("t1", msg("m2", "world"));
@@ -245,7 +288,7 @@ describe("message-db", () => {
     );
     insertMessage("dm", msg("m-old", relayed));
     insertMessage("dm", msg("m-user", "please get the pricing audit emailed to me"));
-    insertMessage("dm", msg("m-bot", "I saw a [Message from @Scout, another bot in this OpenMausBot workspace] earlier about the pricing audit", { role: "bot" }));
+    insertMessage("dm", msg("m-bot", "I saw a [Message from @Scout, another bot in this OpenBot workspace] earlier about the pricing audit", { role: "bot" }));
     closeMessageDb();
     const raw = new DatabaseSync(join(DATA_DIR, "messages.db"));
     raw.prepare("INSERT INTO messages (thread_id, id, at, role, kind, text, json) VALUES (?, ?, ?, ?, ?, ?, ?)")
@@ -502,6 +545,13 @@ describe("notification_log", () => {
 
   const entry = (id: string, at: number, extra: Partial<NotificationLogEntry> = {}): NotificationLogEntry => ({
     id, at, kind: "done", botId: "bot-1", botName: "Scout", threadId: "thread-1", title: `${id} finished`, body: "", read: false, ...extra,
+  });
+
+  it("round trips an already read notification without changing the unread default", () => {
+    insertNotificationLog(entry("read", 2, { read: true }));
+    insertNotificationLog(entry("new", 1));
+    closeMessageDb();
+    expect(recentNotificationLog().map(item => item.read)).toEqual([true, false]);
   });
 
   it("reads rows back newest first, read defaulting to false", () => {

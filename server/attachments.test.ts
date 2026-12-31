@@ -2,10 +2,12 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   truncateSync,
   unlinkSync,
   utimesSync,
@@ -22,15 +24,17 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
-  return { ...fs, unlinkSync: vi.fn(fs.unlinkSync), writeFileSync: vi.fn(fs.writeFileSync) };
+  return { ...fs, openSync: vi.fn(fs.openSync), unlinkSync: vi.fn(fs.unlinkSync), writeFileSync: vi.fn(fs.writeFileSync) };
 });
 const realUnlink = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).unlink;
 const realLink = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).link;
+const realOpenSync = (await vi.importActual<typeof import("node:fs")>("node:fs")).openSync;
 const realUnlinkSync = (await vi.importActual<typeof import("node:fs")>("node:fs")).unlinkSync;
 const realWriteFileSync = (await vi.importActual<typeof import("node:fs")>("node:fs")).writeFileSync;
 afterEach(() => {
   vi.mocked(unlink).mockReset().mockImplementation(realUnlink);
   vi.mocked(link).mockReset().mockImplementation(realLink);
+  vi.mocked(openSync).mockReset().mockImplementation(realOpenSync);
   vi.mocked(unlinkSync).mockReset().mockImplementation(realUnlinkSync);
   vi.mocked(writeFileSync).mockReset().mockImplementation(realWriteFileSync);
 });
@@ -47,8 +51,10 @@ const {
   DEFAULT_ATTACHMENTS_MAX_BYTES,
   FILE_MAX_BYTES,
   IMAGE_MAX_BYTES,
+  PREVIEW_MAX_BYTES,
   __resetAttachmentAccountingForTests,
   attachmentsMaxBytes,
+  attachmentExists,
   cleanupStaleAttachmentPartials,
   deleteAttachment,
   extensionForFileMime,
@@ -474,6 +480,76 @@ describe("readAttachment name lock", () => {
     expect(readAttachment("no-extension")).toBeNull();
     expect(readAttachment("uuid.jpeg")).toBeNull(); // saved as .jpg
     expect(readAttachment("note.wav")).toBeNull(); // only .mp3 audio is written
+  });
+
+  it("never returns bytes from a different file opened after validation", () => {
+    saveImage(Buffer.from("good"), "image/png", UPLOAD_A);
+    const other = saveImage(Buffer.from("evil"), "image/png", UPLOAD_B);
+    vi.mocked(openSync).mockImplementationOnce(() => realOpenSync(other.path, "r"));
+    expect(readAttachment(`${UPLOAD_A}.png`)).toBeNull();
+    expect(readAttachment(`${UPLOAD_A}.png`)?.bytes.toString()).toBe("good");
+  });
+
+  it("rejects over-limit stored images and inline audio before buffering", () => {
+    const image = saveImage(Buffer.from("x"), "image/png", UPLOAD_A);
+    const audio = saveAudio(Buffer.from("x"), "audio/wav");
+    truncateSync(image.path, IMAGE_MAX_BYTES + 1);
+    truncateSync(audio.path, PREVIEW_MAX_BYTES + 1);
+    expect(attachmentExists(`${UPLOAD_A}.png`)).toBe(false);
+    expect(readAttachment(`${UPLOAD_A}.png`) === null).toBe(true);
+    expect(readAttachment(audio.path.split(/[\\/]/).pop()!) === null).toBe(true);
+  });
+
+  it("refuses a second name for a file outside the store, including on upload retry", async () => {
+    const bytes = Buffer.from("outside");
+    const outside = join(DATA_ROOT, "unshared.png");
+    const name = `${UPLOAD_A}.png`;
+    mkdirSync(ATTACHMENTS_DIR, { recursive: true });
+    writeFileSync(outside, bytes);
+    await realLink(outside, join(ATTACHMENTS_DIR, name));
+    expect(attachmentExists(name)).toBe(false);
+    expect(readAttachment(name)).toBeNull();
+    expect(() => saveImage(bytes, "image/png", UPLOAD_A)).toThrow(expect.objectContaining({ status: 409 }));
+    expect(readFileSync(outside)).toEqual(bytes);
+  });
+
+  it.skipIf(process.platform === "win32")("refuses both internal and external symlinks for previews and image retries", () => {
+    const bytes = Buffer.from("matching");
+    const inside = saveImage(bytes, "image/png");
+    const outside = join(DATA_ROOT, "other.png");
+    writeFileSync(outside, bytes);
+    for (const [id, path] of [[UPLOAD_A, inside.path], [UPLOAD_B, outside]] as const) {
+      const name = `${id}.png`;
+      symlinkSync(path, join(ATTACHMENTS_DIR, name));
+      expect(attachmentExists(name)).toBe(false);
+      expect(readAttachment(name)).toBeNull();
+      expect(() => saveImage(bytes, "image/png", id)).toThrow(expect.objectContaining({ status: 409 }));
+    }
+    expect(readdirSync(ATTACHMENTS_DIR).some((name) => name.endsWith(".partial"))).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("refuses an upload replaced with a link while reading the retry", async () => {
+    const bytes = Buffer.from("same");
+    const options = { uploadId: UPLOAD_A };
+    const saved = await saveFile((async function* () { yield bytes; })(), "file.txt", "text/plain", options);
+    const outside = join(DATA_ROOT, "other.txt");
+    writeFileSync(outside, bytes);
+    await expect(saveFile((async function* () {
+      realUnlinkSync(saved.path);
+      symlinkSync(outside, saved.path);
+      yield bytes;
+    })(), "file.txt", "text/plain", options)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("rejects a non-file at the last step of committing a document and releases its reservation", async () => {
+    vi.mocked(link).mockImplementationOnce(async (_source, target) => {
+      mkdirSync(target);
+      throw Object.assign(new Error("exists"), { code: "EEXIST" });
+    });
+    const chunks = async function* () { yield Buffer.from("x"); };
+    await expect(saveFile(chunks(), "doc.txt", "text/plain", { uploadId: UPLOAD_A })).rejects.toMatchObject({ status: 409 });
+    expect(readdirSync(ATTACHMENTS_DIR)).toEqual([`${UPLOAD_A}.txt`]);
+    await expect(saveFile(chunks(), "next.txt", "text/plain", { uploadId: UPLOAD_B })).resolves.toMatchObject({ bytes: 1 });
   });
 });
 

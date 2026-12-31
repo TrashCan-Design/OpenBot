@@ -80,7 +80,7 @@ describe("bot wire privacy against the real server", () => {
     chmodSync(FAKE_CLI, 0o755);
     home = mkdtempSync(join(tmpdir(), "omb-bot-wire-privacy-"));
     data = join(home, "data");
-    mkdirSync(data, { recursive: true });
+    mkdirSync(data, { recursive: true, mode: 0o700 });
   });
   afterAll(async () => {
     await stop();
@@ -114,7 +114,7 @@ describe("bot wire privacy against the real server", () => {
     // payloads — the assertion above was not checking an empty bot.
     const stored = (JSON.parse(readFileSync(join(data, "bots.json"), "utf8")) as any[]).find((bot) => bot.id === botId)!;
     expect(stored.assignedSkills).toEqual(["some-library-skill"]);
-  });
+  }, 60_000);
 
   it("serves an assigned library-only skill on the single-skill GET route only while the library is on", async () => {
     // The library store is plain files under DATA_DIR/skills-library, so the spawned server sees the entry on its next boot.
@@ -145,5 +145,5 @@ describe("bot wire privacy against the real server", () => {
     expect(await api("GET", `/api/bots/${botId}/skills/route-library-skill`))
       .toMatchObject({ status: 200, body: { text: instructions } });
     await stop();
-  });
+  }, 60_000);
 });

@@ -283,7 +283,7 @@ try {
     location,
     title,
   } = result;
-  if (health?.app !== "openmausbot" || health.static !== true) {
+  if (health?.app !== "openbot" || health.static !== true) {
     throw new Error(`unexpected embedded health response: ${JSON.stringify(health)}`);
   }
   if (!/\bOpenBot\b/.test(String(title))) throw new Error(`unexpected renderer title: ${title}`);

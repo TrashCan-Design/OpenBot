@@ -187,12 +187,14 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "tool_result_read",
-    description: "Read a missing portion of an oversized agents-tool result using the saved id and next offset from its notice. Returns at most 16,000 characters, only from this bot in this conversation. Use only when the preview is insufficient; do not load every page by default. Results expire after one hour, on app restart, or under cache pressure. This never reruns the original action.",
+    description: "Read this bot’s saved result without repeating an action. Up to 16,000 chars. Expires within an hour or sooner.",
     inputSchema: {
       type: "object", additionalProperties: false,
       properties: {
-        id: { type: "string", description: "Saved result id copied from the truncation notice." },
-        offset: { type: "integer", minimum: 0, description: "Character offset copied from the previous result's notice. Defaults to 0." },
+        id: { type: "string", description: "Id from the notice." },
+        find: { type: "string", minLength: 1, maxLength: 120, description: "Exact text from offset." },
+        find_many: { type: "array", minItems: 2, maxItems: 6, items: { type: "string", minLength: 1, maxLength: 120 }, description: "First exact matches in one read. Omit find." },
+        offset: { type: "integer", minimum: 0, description: "Character offset, default 0." },
       },
       required: ["id"],
     },
@@ -204,17 +206,24 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "shared_computer",
-    description: "Use a desktop the user explicitly shared. Get computer_id and folder_id from list_shared_computers. File actions stay in chosen folders; paths are relative. read_file returns sha256, needed as expected_sha256 to overwrite or delete_file. edit_file swaps old_text (once) for new_text; append_file adds content. Binary files: base64 encoding. run_command requires a SEPARATE unrestricted terminal grant and stops after timeout_seconds (default 120, at most 900), returning what it printed so far: run longer jobs in the background with output to a file, then read it. computer_tools lists the native computer-control tools; computer_call invokes one with arguments and needs a SEPARATE computer-control grant. To browse there, open pages with launch_app urls (the person's own browser) and use get_window_state, click and type_text: the browser_* tools need a DevTools endpoint most browsers lack. Never substitute the server's filesystem when this desktop is offline. Actions are not retried: inspect an uncertain outcome before retrying.",
+    description: "Use a desktop the user explicitly shared. Get computer_id and folder_id from list_shared_computers. Use relative paths in the selected folder. Only folders with fileText support search_text (literal case-sensitive pattern within path, default 50 matching lines) and read_file with start_line/end_line (UTF-8, 1-based inclusive, up to 200 lines). read_file returns the file's sha256 even for line ranges. Pass it as expected_sha256 to edit_file, overwrite or delete_file. edit_file swaps exact old_text (once) for new_text; append_file adds content. Binary files: base64 encoding. run_command requires a SEPARATE unrestricted terminal grant and stops after timeout_seconds (default 120, at most 900), returning what it printed so far: run longer jobs in the background with output to a file, then read it. computer_tools lists the native computer-control tools; computer_call invokes one with arguments and needs a SEPARATE computer-control grant. To browse there, open pages with launch_app urls (the person's own browser) and use get_window_state, click and type_text: the browser_* tools need a DevTools endpoint most browsers lack. Never substitute the server's filesystem when this desktop is offline. Actions are not retried: inspect an uncertain outcome before retrying.",
     inputSchema: { type: "object", additionalProperties: false, properties: {
-      computer_id: { type: "string" }, action: { type: "string", enum: ["list_files", "read_file", "write_file", "edit_file", "append_file", "delete_file", "run_command", "computer_tools", "computer_call"] },
+      computer_id: { type: "string" }, action: { type: "string", enum: ["list_files", "read_file", "search_text", "write_file", "edit_file", "append_file", "delete_file", "run_command", "computer_tools", "computer_call"] },
       folder_id: { type: "string" }, path: { type: "string" }, content: { type: "string" }, encoding: { type: "string", enum: ["utf8", "base64"] }, expected_sha256: { type: "string" },
       old_text: { type: "string" }, new_text: { type: "string" },
+      start_line: { type: "integer", minimum: 1 }, end_line: { type: "integer", minimum: 1 },
+      pattern: { type: "string", minLength: 1, maxLength: 256 }, max_matches: { type: "integer", minimum: 1, maximum: 150 },
       command: { type: "string" }, timeout_seconds: { type: "integer", minimum: 1, maximum: 900 }, tool_name: { type: "string" }, arguments: { type: "object", additionalProperties: true },
     }, required: ["computer_id", "action"] },
   },
   {
     name: "list_room_targets",
     description: "Discover actual OpenBot teammates you can reach, in every department, and rooms. Works in a normal bot conversation too; no room is required. Returns bot and room IDs, roles and working folders, never other conversations' history. Use these bots, not native coding helpers with similar names, when the user asks their team to work together.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "delegate_agy",
+    description: "Ask AGY to answer the owner's current message or saved routine, only with the owner's explicit @AGY prefix. @AGY+files includes authorized uploads, @AGY+files(draft.txt,notes.md) selects names. The owner may request named result files with @AGY+out(report.md) or @AGY+files+out(report.md) on a direct request or eligible bot routine. Teammate requests return text only. No tools, commands or external actions. Call once with no arguments and end this turn. The answer is delivered automatically after this turn finishes.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -888,6 +897,8 @@ export function availableTools(profile: CatalogProfile) {
 
 const FULL_INPUT_SCHEMAS = new Map<string, unknown>([...TOOL_DEFINITIONS, ...MAUSBOT_TOOL_DEFINITIONS].map((tool) => [tool.name, tool.inputSchema]));
 
+export const catalogToolNames = () => FULL_INPUT_SCHEMAS.keys();
+
 /** A tool's input schema as the catalog writes it, before tools/list leaves anything out: what every call is held to. */
 export function fullInputSchema(name: string): unknown {
   return FULL_INPUT_SCHEMAS.get(name);
@@ -897,6 +908,7 @@ function catalogTools(profile: CatalogProfile) {
   const BOT_SCOPED_TOOLS = TOOL_DEFINITIONS.filter((tool) =>
     (profile.botId === WATCHER_OPTIONS_CARD_BOT_ID || !WATCHER_TOOL_NAMES.has(tool.name)) &&
     (profile.memoryEnabled !== false || (tool.name !== "memory_update" && tool.name !== "memory_log")) &&
+    (tool.name !== "delegate_agy" || (profile.agy === true && !profile.room && !profile.cloudHome && !profile.team)) &&
     (profile.escalations === true || tool.name !== "raise_escalation") &&
     (profile.team === true || !PERSON_TOOL_NAMES.has(tool.name)) &&
     (profile.computerSelection === true || tool.name !== "select_computer") &&

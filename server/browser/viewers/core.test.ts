@@ -1,7 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 import { removeTempDir } from "../../testing/cleanup.ts";
 import { BrowserService } from "../service.ts";
@@ -135,6 +135,94 @@ describe("the page fills the panel", () => {
     expect(chrome().sentTo(page())).toContainEqual(expect.objectContaining({ method: "Emulation.setDeviceMetricsOverride", params: expect.objectContaining({ width: 390, height: 757 }) }));
     expect(outputs.filter((output) => output.type === "viewport").at(-1)).toMatchObject({ width: 390, height: 757 });
     expect(chrome().window.height).toBeLessThanOrEqual(757 + 143);
+  });
+
+  it("restores the unwatched page after clearing tall emulation before its renderer updates", async () => {
+    const { watch, chrome, page } = await setup({ pageLimit: { width: 2560, height: 1400 } });
+    const { viewer } = await watch({ size: { width: 400, height: 750 } });
+    await until(() => page().emulated, same({ width: 1280, height: 2400 }));
+    const nativeSend = chrome().send.bind(chrome());
+    const invalidBounds: unknown[] = [];
+    let staleMeasurements = 0;
+    let rendering: ReturnType<typeof setTimeout> | undefined;
+    const wire = vi.spyOn(chrome(), "send").mockImplementation((message) => {
+      const { method, params } = JSON.parse(message) as { method: string; params: { expression?: string; bounds?: { width?: number; height?: number } } };
+      const bounds = params.bounds;
+      if (method === "Runtime.evaluate" && params.expression === "[innerWidth, innerHeight]" && rendering && page().emulated) staleMeasurements++;
+      if (method === "Browser.setWindowBounds" && bounds && ((bounds.width ?? 1) <= 0 || (bounds.height ?? 1) <= 0)) {
+        invalidBounds.push(bounds);
+        throw new Error("Invalid window bounds");
+      }
+      nativeSend(message);
+      if (method === "Emulation.clearDeviceMetricsOverride") {
+        const tab = page();
+        tab.emulated = { width: 1280, height: 2400 };
+        rendering = setTimeout(() => { tab.emulated = null; }, 100);
+      }
+    });
+    try {
+      await viewer.close();
+      await until(() => chrome().viewport, same(UNATTACHED_VIEWPORT));
+      expect(staleMeasurements).toBeGreaterThan(0);
+      expect(invalidBounds).toEqual([]);
+    } finally {
+      clearTimeout(rendering);
+      wire.mockRestore();
+    }
+  });
+
+  it("rejects an unsettled emulation after the bounded wait and can fit it on a later attempt", async () => {
+    const { service, watch, chrome, page } = await setup({ pageLimit: { width: 2560, height: 1400 } });
+    const { viewer } = await watch({ size: { width: 400, height: 750 } });
+    await until(() => page().emulated, same({ width: 1280, height: 2400 }));
+    const nativeSend = chrome().send.bind(chrome());
+    let measurements = 0;
+    let invalidBounds = 0;
+    const wire = vi.spyOn(chrome(), "send").mockImplementation((message) => {
+      const { method, params } = JSON.parse(message) as { method: string; params: { expression?: string; bounds?: { width?: number; height?: number } } };
+      if (method === "Runtime.evaluate" && params.expression === "[innerWidth, innerHeight]") measurements++;
+      if (method === "Browser.setWindowBounds" && ((params.bounds?.width ?? 1) <= 0 || (params.bounds?.height ?? 1) <= 0)) invalidBounds++;
+      nativeSend(message);
+      if (method === "Emulation.clearDeviceMetricsOverride") page().emulated = { width: 1280, height: 2400 };
+    });
+    const hub = service.profiles()[0]!.hub;
+    try {
+      viewer.requested = null;
+      await expect(hub.applyViewport()).rejects.toMatchObject({ code: "timeout" });
+      expect(measurements).toBe(21);
+      expect(invalidBounds).toBe(0);
+      expect(chrome().viewport).toEqual({ width: 1280, height: 1400 });
+      wire.mockRestore();
+      page().emulated = null;
+      await hub.applyViewport();
+      expect(chrome().viewport).toEqual(UNATTACHED_VIEWPORT);
+    } finally {
+      wire.mockRestore();
+    }
+  });
+
+  it("applies the same panel size again after Chrome rejects a window resize", async () => {
+    const { watch, chrome } = await setup();
+    const { viewer } = await watch({ size: { width: 1280, height: 800 } });
+    const nativeSend = chrome().send.bind(chrome());
+    let rejected = 0;
+    const wire = vi.spyOn(chrome(), "send").mockImplementation((message) => {
+      const { method } = JSON.parse(message) as { method: string };
+      if (method === "Browser.setWindowBounds" && rejected < 2) {
+        rejected++;
+        throw new Error("Window temporarily unavailable");
+      }
+      nativeSend(message);
+    });
+    try {
+      await viewer.input({ type: "resize", width: 1500, height: 900 });
+      expect(rejected).toBe(2);
+      expect(chrome().viewport).toEqual(UNATTACHED_VIEWPORT);
+      await viewer.input({ type: "resize", width: 1500, height: 900 });
+      expect(chrome().viewport).toEqual({ width: 1500, height: 900 });
+    } finally {
+      wire.mockRestore();
+    }
   });
 
   it("resizes the real window, so a page narrower than any window comes from a preset only, emulated", async () => {

@@ -267,12 +267,14 @@ it("refuses a parked conversation after its own provider settles while its teamm
     await control(["send", "--bot", chief.id, "--task", chief.activeTaskId, "--text", "Coordinate the gated fixture check."]);
     const nodes = () => readHandoffs(fixture.info.dataDir);
     await expect.poll(() => { try { return nodes().find(node => node.botId === teammate.id)?.status; } catch { return undefined; } }, { timeout: 15_000 }).toBe("running");
-    // This no-op PATCH succeeds only once the task's raw busy flag and its dispatch claim are both released.
     await expect.poll(async () => (await api("PATCH", `/api/bots/${chief.id}/tasks/${chief.activeTaskId}`, { approvalMode: "ask" })).status,
       { timeout: 15_000 }).toBe(200);
     const pagePath = `/api/threads/${chief.activeTaskId}/messages?limit=100`;
-    const baseline = (await api("GET", pagePath)).body as Page;
-    expect(baseline.messages.some(message => message.text === "The teammate owns the outstanding check." && message.turnTerminal)).toBe(true);
+    let baseline = (await api("GET", pagePath)).body as Page;
+    await expect.poll(async () => {
+      baseline = (await api("GET", pagePath)).body as Page;
+      return baseline.messages.some(message => message.text === "The teammate owns the outstanding check." && message.turnTerminal);
+    }, { timeout: 15_000 }).toBe(true);
     expect(nodes().find(node => node.botId === teammate.id)?.status).toBe("running");
     const refusal = await api("POST", `/api/bots/${chief.id}/messages/guarded`, {
       threadId: chief.activeTaskId, sendId: randomUUID(), text: "THIS_GUARDED_FOLLOWUP_MUST_NOT_RUN", expectedActiveLeafId: baseline.activeLeafId,

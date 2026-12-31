@@ -6,7 +6,7 @@
 // and a fake 1Password SDK; no network.
 import { randomBytes } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -20,6 +20,7 @@ import { cloudPairingSignature, cloudRequestSignature } from "../../server/cloud
 import type { TeamMember } from "../../server/cloud-team.ts";
 import { removeTempDir, waitForExit } from "../../server/testing/cleanup.ts";
 import { freePortBlock } from "../../server/testing/ports.ts";
+import { fixtureEngineInputs } from "../../server/testing/cloud-engine-fixture.ts";
 
 const SERVER_DIR = fileURLToPath(new URL("../../server/", import.meta.url));
 export const CLOUD_HOST = "omb-t-5e6d7c8b9a0f.fly.dev";
@@ -174,6 +175,10 @@ export async function launchCloudSendFixture({ onePasswordToken, cloudOnePasswor
   /** False: My Cloud's own Claude is signed out, as on a new Cloud. */
   cloudSignedIn?: boolean;
 }): Promise<CloudSendFixture> {
+  const modules = join(realpathSync(join(SERVER_DIR, "..")), "node_modules");
+  const store = join(modules, ".pnpm");
+  const fixtureDependencies = existsSync(store) ? store : modules;
+  if (realpathSync(fixtureDependencies) !== fixtureDependencies) throw new Error("Fixture dependencies must stay inside the project");
   const root = mkdtempSync(join(tmpdir(), "omb-cloud-send-"));
   const secret = randomBytes(32).toString("base64url");
   const ownerCapability = randomBytes(32).toString("base64url");
@@ -186,20 +191,24 @@ export async function launchCloudSendFixture({ onePasswordToken, cloudOnePasswor
   async function start(name: string, own: NodeJS.ProcessEnv, port: number, extra: string[] = [], ipc = false, acceptedToken = onePasswordToken, calls = 0, engine = "", signedIn = true): Promise<ChildProcess> {
     const home = join(root, name);
     const dataDir = join(home, ".openmausbot");
-    mkdirSync(dataDir, { recursive: true });
-    const cli = join(home, "fixture-claude.mjs");
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const inputs = fixtureEngineInputs(home);
+    mkdirSync(inputs, { recursive: true });
+    const cli = join(inputs, "fixture-claude.mjs");
     const tools = calls ? JSON.stringify(Array.from({ length: calls }, (_, i) => ({ name: "Bash", input: { command: `echo step ${i}` } }))) : "";
     writeFileSync(cli, `#!/usr/bin/env node
+process.argv.splice(2, 2);
 if (process.argv[2] === "auth") { console.log(JSON.stringify(${signedIn ? '{ loggedIn: true, email: "person@example.test" }' : '{ loggedIn: false, authMethod: "none" }'})); process.exit(0); }
 process.env.FAKE_CLAUDE_VERSION = "2.1.284";
-process.env.FAKE_CLAUDE_FIXTURE_DIR = ${JSON.stringify(home)};
+process.env.FAKE_CLAUDE_FIXTURE_DIR = ${JSON.stringify(name === "team" ? inputs : home)};
 ${tools ? `process.env.FAKE_CLAUDE_TOOL_CALLS = ${JSON.stringify(tools)};` : ""}
 ${engine}
+${name === "team" ? `const { configureFixtureEngineOutputs } = await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "cloud-engine-fixture.ts")).href)}); configureFixtureEngineOutputs();` : ""}
 await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-claude-cli.ts")).href)});
 `, { mode: 0o755 });
     if (!existsSync(join(dataDir, "config.json"))) writeFileSync(join(dataDir, "config.json"), JSON.stringify({ instances: {
       ...Object.fromEntries(["codex", "cursor", "githubCopilot", "openaiCompat", "qwen", "hermes", "pi", "grok"].map((id) => [id, { driver: "not-a-real-driver" }])),
-      claude: { driver: "claudeAgent", displayName: "Claude", config: { cli } },
+      claude: { driver: "claudeAgent", displayName: "Claude", config: { cli: `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} ${JSON.stringify(inputs)} ${JSON.stringify(fixtureDependencies)}` } },
     } }));
     const offline = `data:text/javascript,${encodeURIComponent('const real = globalThis.fetch; globalThis.fetch = async (url, init) => String(url).startsWith("http://127.0.0.1:") ? real(url, init) : new Response("offline fixture", { status: 503 });')}`;
     const child = spawn(process.execPath, ["--import", offline, ...extra, join(SERVER_DIR, "index.ts")], {

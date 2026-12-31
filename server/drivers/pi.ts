@@ -1,10 +1,12 @@
 // The pi coding agent (@earendil-works/pi-coding-agent) over its own stdio JSON-RPC mode
 // (`pi --mode rpc --no-session`), not ACP. pi is BYOK and reads ~/.pi/agent/auth.json itself, so
 // this driver holds no key; resumeCursor is pi's `sessionFile` (switch_session).
+import { trajectorySink } from "../trajectories/capture.ts";
+import { permissionTimeout } from "../execution/approval-deadline.ts";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-
+import { setTimeout as delay } from "node:timers/promises";
 import { PROVIDER_CREDENTIAL_ENV, stripWorkspaceCredentialEnv } from "../config.ts";
 import { openStartupModelCatalog, writeStartupModelCache } from "../startup-model-catalog.ts";
 import { augmentedPath } from "../env-path.ts";
@@ -19,7 +21,6 @@ import {
 import type { PromptSplitReceipt } from "./prompt-split.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { commandSummary, toolDetailPreview } from "../tool-summary.ts";
-
 import type {
   DriverCreateInput,
   EffortLevel,
@@ -46,21 +47,18 @@ import {
 import { appendNative } from "./native.ts";
 import { allowsTool, parseToolScope } from "../../shared/tool-scope.ts";
 import { buildMcpServers } from "./pi-mcp-servers.ts";
-
 import { decodePiFrame, PiRpcChunks, piLineReader } from "./pi-rpc.ts";
 export { decodePiFrame, PiRpcChunks, piLineReader } from "./pi-rpc.ts";
 
 const DRIVER_KIND = "piAgent";
 const PI_ARGS = ["--mode", "rpc", "--no-session"];
 const PI_MODEL_UPDATE_ARGS = ["update", "--models", "--no-approve"];
-/** omp's RPC transport caps a frame at 1 MiB and chunks bigger ones only after the client
- *  negotiates protocol 2. Vanilla pi has no handshake frame to wait for. */
+/** omp's RPC transport caps a frame at 1 MiB and chunks bigger ones only after the client negotiates protocol 2. Vanilla pi has no handshake frame to wait for. */
 const PI_NEGOTIATE_FRAME = { id: "negotiate", type: "negotiate_protocol", protocolVersion: 2 };
 const PI_PROMPT_RE_ANCHOR_TURNS = 8;
 /** How long to wait after a finished turn_end for agent_end, which some runtimes never send. */
 const PI_AGENT_END_GRACE_MS = 60_000;
-/** A prompt sent before pi answers new_session or switch_session runs on a session pi then replaces, so the turn waits
- *  for that answer however long it takes, and says so in the chat after this long. */
+/** A prompt sent before pi answers new_session or switch_session runs on a session pi then replaces, so the turn waits for that answer however long it takes, and says so in the chat after this long. */
 const PI_SESSION_SLOW_MS = 20_000;
 const PI_SESSION_SLOW = "Pi is taking longer than usual to start this conversation's session. The turn goes on when Pi answers. Press Stop to cancel it.";
 
@@ -482,7 +480,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       // Written on every turn: the extension also carries ask_user.
       const mcpServers = buildMcpServers(turn);
       const askUser = toolScope === undefined || allowsTool(toolScope, { kind: "native", name: ASK_USER_TOOL });
-      const mcpTempDir = mkdtempSync(join(tmpdir(), "omb-pi-mcp-"));
+      const mcpTempDir = mkdtempSync(join(tmpdir(), "openbot-pi-mcp-"));
       const scopeReadyPath = toolScope !== undefined ? join(mcpTempDir, "scope-ready.json") : undefined;
       try {
         writeFileSync(join(mcpTempDir, "mcp.json"), JSON.stringify({ mcpServers: mcpServers ?? {}, toolScope, scopeReadyPath, approvalMode: turn.approvalMode, askUser }), { mode: 0o600 });
@@ -501,9 +499,11 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           return spawnCli(config.cli, childArgs, {
             stdio: ["pipe", "pipe", "pipe"],
             cwd: turn.cwd,
+            box: { rw: [mcpTempDir] },
             env: piEnvironment({
               ...process.env,
               ...input.environment,
+              OPENBOT_MCP_CONFIG: join(mcpTempDir, "mcp.json"),
               OMB_MCP_CONFIG: join(mcpTempDir, "mcp.json"),
             }),
           }, "bot");
@@ -518,7 +518,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       let compactionObserved = false;
       const responseWaiters = new Map<string, { resolve: (data: unknown) => void; reject: (err: Error) => void; timer?: NodeJS.Timeout }>();
       // Steers correlate by a unique id, so concurrent steers never share or overwrite a waiter.
-      let steerSeq = 0;
+      let steerSeq = 0, promptAccepted = false;
       const rejectWaiters = (err: Error) => {
         for (const waiter of responseWaiters.values()) {
           clearTimeout(waiter.timer);
@@ -564,11 +564,9 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         for (const timer of askTimers) clearTimeout(timer);
         askTimers.clear();
         pending.clear();
-        try {
-          child.stdin.end();
-        } catch {}
         completion = (async () => {
-          // The TERM grace lets Pi end the detached tool processes it started; a CLI that ignores TERM is killed after it.
+          // A runtime can exit just after agent_end. Let that exit settle before launching taskkill /T.
+          if (process.platform === "win32" && outcome.stopReason === "end_turn") await delay(150);
           if (!await killCliTree(child)) throw new Error("Pi process termination could not be confirmed");
           rejectWaiters(new Error("pi turn ended"));
           try {
@@ -600,7 +598,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           settle(false, "failed", endUsage);
           return;
         }
-        settle(true, sr === "cancelled" || sr === "aborted" ? "cancelled" : "end_turn", endUsage);
+        settle(sr !== "length", sr === "cancelled" || sr === "aborted" ? "cancelled" : sr === "length" ? "max_tokens" : "end_turn", endUsage);
       };
 
       const stop = () => {
@@ -610,10 +608,10 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         return settle(true, "cancelled");
       };
 
-      // pi queues a steer into the running agent without aborting the step, answers success only after
-      // session.steer() accepted it, and echoes each frame's id.
+      // pi queues a steer into the running agent without aborting the step, answers success only after session.steer()
+      // accepted it and echoes each frame's id. Before this turn's prompt is accepted a steer would start its own run.
       const steerActiveTurn = async (text: string): Promise<SteerOutcome> => {
-        if (settled || child.exitCode !== null || child.signalCode !== null) return "refused";
+        if (!promptAccepted || settled || child.exitCode !== null || child.signalCode !== null) return "refused";
         let ack: Promise<unknown>;
         try {
           const id = `steer:${++steerSeq}`;
@@ -668,9 +666,11 @@ export const PiDriver: ProviderDriver<PiConfig> = {
               summary: commandSummary(evt.args),
               input: toolDetailPreview(evt.args),
             });
+            if (evt.toolCallId) trajectorySink()?.native(threadId, turnId, evt.toolCallId, evt.args);
             return;
           }
           case "tool_execution_end": {
+            if (evt.toolCallId) trajectorySink()?.output(threadId, turnId, evt.toolCallId, evt.result);
             emit({
               ...base(threadId, turnId),
               type: "item.completed",
@@ -723,7 +723,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
                   if (!pending.delete(reqId)) return;
                   send({ type: "extension_ui_response", id: reqId, cancelled: true });
                   emit({ ...base(threadId, turnId), requestId: reqId, type: "request.resolved", behavior: "deny", source: "timeout" });
-                }, 15 * 60_000);
+                }, permissionTimeout(threadId));
                 askTimers.add(timer);
                 timer.unref?.();
               }
@@ -841,7 +841,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         sessionReady = true;
         sessionOpened = true;
       } catch {
-        // pi --no-session accepts a prompt without an explicit session.
+        if (sessionPath && !settled) { emit({ ...base(threadId, turnId), type: "runtime.error", message: "Pi could not reopen the saved session, so this turn was stopped." }); await settle(false); return { turnId }; }
       }
       if (settled) return { turnId };
 
@@ -916,7 +916,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       }
       try {
           // pi answers the prompt only after preflight accepts it, and rejects it while a compaction runs.
-        const accepted = awaitResponse("prompt", 120_000);
+        const accepted = awaitResponse("prompt", 120_000).then(() => { promptAccepted = true; });
         send({ type: "prompt", message, ...(images.length ? { images } : {}) });
         void accepted.then(
           () => {

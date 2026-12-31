@@ -23,11 +23,36 @@ export function workspacePreparationDockerfile(workspace: string): string {
       'migrate_profile "$HOME/.config/google-chrome" google-chrome' \\
       'migrate_profile "$HOME/.config/chromium" chromium' \\
       'migrate_profile "$HOME/.mozilla" mozilla' \\
+      'migrate_app() {' \\
+      '  source="$1"; target="$2"' \\
+      '  if [ ! -e "$source" ] && [ ! -L "$source" ]; then return; fi' \\
+      '  if [ -L "$source" ] && [ "$(readlink "$source")" = "$target" ]; then return; fi' \\
+      '  mkdir -p "$(dirname "$target")"' \\
+      '  if [ -d "$source" ] && [ ! -L "$source" ]; then' \\
+      '    mkdir -p "$target"' \\
+      '    if [ -z "$(find "$target" -mindepth 1 -print -quit)" ]; then cp -a "$source"/. "$target"/; fi' \\
+      '  elif [ ! -e "$target" ] && [ ! -L "$target" ]; then cp -a "$source" "$target"; fi' \\
+      '  rm -rf "$source"' \\
+      '  ln -s "$target" "$source"' \\
+      '}' \\
+      'if [ -d "$HOME/.local/share/openbot-qute" ]; then' \\
+      '  test ! -L "$HOME/.local" && test ! -L "$HOME/.local/share"' \\
+      '  for source in "$HOME/.local/"* "$HOME/.local/".[!.]* "$HOME/.local/"..?*; do' \\
+      '    name="\${source##*/}"' \\
+      '    if [ "$name" = share ]; then' \\
+      '      for entry in "$source/"* "$source/".[!.]* "$source/"..?*; do' \\
+      '        child="\${entry##*/}"; if [ "$child" = openbot-qute ]; then continue; fi' \\
+      '        migrate_app "$entry" "$apps/local/share/$child"' \\
+      '      done' \\
+      '    else migrate_app "$source" "$apps/local/$name"; fi' \\
+      '  done' \\
+      'else' \\
       'if [ -d "$HOME/.local" ] && [ ! -L "$HOME/.local" ] && [ -z "$(find "$apps/local" -mindepth 1 -print -quit)" ]; then' \\
       '  cp -a "$HOME/.local"/. "$apps/local"/' \\
       'fi' \\
       'rm -rf "$HOME/.local"' \\
       'ln -s "$apps/local" "$HOME/.local"' \\
+      'fi' \\
       'container_start="$(cat /proc/sys/kernel/random/boot_id):$(sed "s/.*) //" /proc/1/stat | cut -d " " -f20)"' \\
       'prepared="$HOME/.cache/openmausbot-browser-locks"' \\
       'if [ "$(cat "$prepared" 2>/dev/null || true)" != "$container_start" ]; then' \\

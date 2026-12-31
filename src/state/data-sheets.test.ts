@@ -37,7 +37,7 @@ const answers: Record<string, unknown> = {
   [DATA_ROUTES.sheet("bot")]: sheet(["from-get"]),
 };
 
-const { StoreProvider, useStore, dataSheetFromResponse, reducer } = await import("./store");
+const { StoreProvider, useStore, dataSheetFromResponse, dataLaptopPreviewsFromResponse, reducer } = await import("./store");
 
 let seen!: AppState;
 let dispatch!: ReturnType<typeof useStore>["dispatch"];
@@ -108,10 +108,12 @@ describe("data sheets in the store", () => {
   });
 
   it("load once from GET when the tab asks", async () => {
-    dispatch({ type: "loadDataSheet", botId: "bot" });
+    const onLoaded = vi.fn();
+    dispatch({ type: "loadDataSheet", botId: "bot", onLoaded });
     await settle();
     expect(sent(DATA_ROUTES.sheet("bot"))).toHaveLength(1);
     expect(seen.dataSheets.bot?.cards.map((card) => card.id)).toEqual(["from-get"]);
+    expect(onLoaded).toHaveBeenCalledWith(seen.dataSheets.bot);
   });
 
   it("are replaced whole by a data frame", async () => {
@@ -120,6 +122,23 @@ describe("data sheets in the store", () => {
     await send({ kind: "data", botId: "bot", sheet: sheet(["b"]) });
     expect(seen.dataSheets.bot?.cards.map((card) => card.id)).toEqual(["b"]);
     expect(seen.dataSheets.bot?.botId).toBe("bot");
+  });
+
+  it("preserves unavailable execution across broadcasts and restores it on a normal load", async () => {
+    const path = DATA_ROUTES.sheet("bot");
+    const original = answers[path];
+    try {
+      answers[path] = { sheet: sheet(["saved"]), tables: [], executionAvailable: false };
+      dispatch({ type: "loadDataSheet", botId: "bot" });
+      await settle();
+      expect(seen.dataExecutionAvailable.bot).toBe(false);
+      await send({ kind: "data", botId: "bot", sheet: sheet(["updated"]) });
+      expect(seen.dataExecutionAvailable.bot).toBe(false);
+      answers[path] = { sheet: sheet(["live"]), tables: [] };
+      dispatch({ type: "loadDataSheet", botId: "bot" });
+      await settle();
+      expect(seen.dataExecutionAvailable.bot).toBe(true);
+    } finally { answers[path] = original; }
   });
 
   it("tell the panel, not the app, when the route refuses", async () => {
@@ -140,5 +159,16 @@ describe("data sheets in the store", () => {
     expect(dataSheetFromResponse({ sheet: direct }, "bot")).toEqual(direct);
     expect(dataSheetFromResponse({}, "bot")).toMatchObject({ version: 1, botId: "bot", cards: [], sources: [] });
     expect(dataSheetFromResponse({ version: 1, cards: [] }, "bot")).toMatchObject({ botId: "bot", sources: [] });
+  });
+
+  it("accepts only bounded laptop Data choices from the sheet response", () => {
+    const choice = { target: "a".repeat(64), label: "Orders" };
+    expect(dataLaptopPreviewsFromResponse({ laptopPreviews: [choice, { target: "bad", label: "Other" }] })).toEqual([choice]);
+    const loaded = reducer(reducer(seen, { type: "connected", value: true }),
+      { type: "dataSheet", sheet: sheet([]), laptopPreviews: [choice] });
+    expect(loaded.dataLaptopPreviews.bot).toEqual([choice]);
+    const disconnected = reducer(loaded, { type: "connected", value: false });
+    expect(disconnected.dataLaptopPreviews).toEqual({});
+    expect(reducer(disconnected, { type: "dataSheet", sheet: sheet([]), laptopPreviews: [choice] }).dataLaptopPreviews).toEqual({});
   });
 });

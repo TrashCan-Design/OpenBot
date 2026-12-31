@@ -144,11 +144,14 @@ export class RelayPorts {
 }
 
 /** Real input into the focused field; the text travels only in this request's body, never on a command line, and only into a running browser. */
-async function openPort(ports: RelayPorts, target: RelayTarget): Promise<number> {
+async function openPort(ports: RelayPorts, target: RelayTarget, current?: () => void): Promise<number> {
+  current?.();
   const port = await ports.port(target);
+  current?.();
   if (port !== null) return port;
   let status = await inRunningBrowser(target.binaryPath, target.env, ["stream", "status"]);
-  if (status && status.enabled !== true) status = await inRunningBrowser(target.binaryPath, target.env, ["stream", "enable"]);
+  current?.();
+  if (status && status.enabled !== true) { status = await inRunningBrowser(target.binaryPath, target.env, ["stream", "enable"]); current?.(); }
   const value = status?.port;
   if (status?.enabled !== true || typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 65_535) {
     throw new Error("The browser did not open its local input channel. Restart the browser and try again.");
@@ -164,9 +167,10 @@ export async function typeText(ports: RelayPorts, target: RelayTarget, text: str
   if (answer?.success !== true) throw new Error("The browser did not take the typing.");
 }
 
-export async function runCommand(ports: RelayPorts, target: RelayTarget, command: Record<string, unknown>, timeoutMs: number): Promise<RelayAnswer> {
-  const port = await openPort(ports, target);
-  try { return await relay(port, command, { timeoutMs, maxBytes: 65_536 }); }
+export async function runCommand(ports: RelayPorts, target: RelayTarget, command: Record<string, unknown>, timeoutMs: number, current?: () => void): Promise<RelayAnswer> {
+  const port = await openPort(ports, target, current);
+  current?.();
+  try { const answer = await relay(port, command, { timeoutMs, maxBytes: 65_536 }); current?.(); return answer; }
   catch (error) {
     if (error instanceof RelayTimeout) ports.trip(target.session);
     throw error;
@@ -179,14 +183,16 @@ const FRAME_JPEG_QUALITY = 80;
 const FRAME_TIMEOUT_MS = 12_000;
 
 /** Never starts a browser: with no daemon, or Chrome not connected, there is simply no frame. */
-export async function captureFrame(ports: RelayPorts, target: RelayTarget): Promise<{ png: string; format: "jpeg" }> {
+export async function captureFrame(ports: RelayPorts, target: RelayTarget, current?: () => void): Promise<{ png: string; format: "jpeg" }> {
+  current?.();
   const probe = await ports.probe(target);
+  current?.();
   if (!probe?.connected) throw new Error("the browser has no open page to picture");
   const file = join(tmpdir(), `openmausbot-browser-${randomUUID()}.jpg`);
   try {
     closeSync(openSync(file, "wx", 0o600));
     let answer: RelayAnswer;
-    try { answer = await relay(probe.port, { action: "screenshot", path: file, format: "jpeg", quality: FRAME_JPEG_QUALITY }, { timeoutMs: FRAME_TIMEOUT_MS, maxBytes: 65_536 }); }
+    try { current?.(); answer = await relay(probe.port, { action: "screenshot", path: file, format: "jpeg", quality: FRAME_JPEG_QUALITY }, { timeoutMs: FRAME_TIMEOUT_MS, maxBytes: 65_536 }); current?.(); }
     catch (error) {
       if (error instanceof RelayTimeout) ports.trip(target.session);
       throw new Error("the browser did not return a picture in time");
@@ -207,7 +213,7 @@ export function relayTarget(spec: Pick<BrowserSpawnSpec, "command" | "env">, ses
   return { session, binaryPath: spec.command, env: browserRuntimeEnv({ ...spec.env, AGENT_BROWSER_SESSION: session }) };
 }
 
-export const relayFrame = (spec: Pick<BrowserSpawnSpec, "command" | "env">, session: string) => captureFrame(relayPorts, relayTarget(spec, session));
+export const relayFrame = (spec: Pick<BrowserSpawnSpec, "command" | "env">, session: string, current?: () => void) => captureFrame(relayPorts, relayTarget(spec, session), current);
 /** Typing, a key and a click as real input, for filling a login; each throws when the browser did not take it. */
 export function relayInput(spec: Pick<BrowserSpawnSpec, "command" | "env">, session: string) {
   const target = relayTarget(spec, session);
@@ -222,5 +228,5 @@ export function relayInput(spec: Pick<BrowserSpawnSpec, "command" | "env">, sess
     click: (selector: string) => act({ action: "click", selector }, "The browser did not take the click."),
   };
 }
-export const relayCommand = (spec: Pick<BrowserSpawnSpec, "command" | "env">, session: string, command: Record<string, unknown>, timeoutMs: number) =>
-  runCommand(relayPorts, relayTarget(spec, session), command, timeoutMs);
+export const relayCommand = (spec: Pick<BrowserSpawnSpec, "command" | "env">, session: string, command: Record<string, unknown>, timeoutMs: number, current?: () => void) =>
+  runCommand(relayPorts, relayTarget(spec, session), command, timeoutMs, current);

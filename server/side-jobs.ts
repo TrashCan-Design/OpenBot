@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
-import { helperModelAllowed } from "../shared/wire.ts";
+import { helperModelAllowed, type ModelSelection } from "../shared/wire.ts";
 import type { ProviderAdapter, ProviderInstance, SmallModelFallback, TextGenerationOptions } from "./contracts.ts";
 import { refusesModel } from "./quick-model-fallback.ts";
 import { fastModelFor } from "./turn-route.ts";
@@ -37,7 +37,7 @@ export function helperSelection(cfg: HelperConfig, env: Record<string, string | 
 /** "representative": a person's assistant answering a teammate's question for them, which must never get tools. */
 export type SideJob = "compaction" | "memory" | "skill-review" | "setup-suggestions" | "representative";
 
-export type SideJobInstance = Pick<ProviderInstance, "instanceId" | "driverKind" | "enabled" | "generateText" | "generateMemoryText" | "models" | "quickModelsUsable"> & {
+export type SideJobInstance = Pick<ProviderInstance, "instanceId" | "driverKind" | "enabled" | "isolatedText" | "generateText" | "generateMemoryText" | "models" | "quickModelsUsable"> & {
   adapter: { capabilities: Pick<ProviderAdapter["capabilities"], "agentsMcp"> };
 };
 
@@ -70,6 +70,8 @@ export interface SideJobsDeps {
 }
 
 export interface SideJobs {
+  question(botId: string, threadId: string, selection: ModelSelection, trigger: UsageTrigger):
+    { instance: SideJobInstance; generateText: SideJobText["generateText"] } | null;
   /** Null when nobody can write it and the job keeps its fallback. `at.instance`: the conversation's engine, for the summary. */
   text(job: SideJob, botId: string, at?: { instance?: SideJobInstance }): SideJobText | null;
 }
@@ -123,7 +125,7 @@ export function createSideJobs(deps: SideJobsDeps): SideJobs {
     };
 
   /** Every call checks the spend limit: one upkeep pass makes several in a row. */
-  const booked = (job: SideJob, bot: SideJobBot, instance: SideJobInstance, call: TextCall, trigger: UsageTrigger, fixed: () => TextGenerationOptions): SideJobText["generateText"] =>
+  const booked = (job: SideJob | "side-question", bot: SideJobBot, instance: SideJobInstance, call: TextCall, trigger: UsageTrigger, fixed: () => TextGenerationOptions): SideJobText["generateText"] =>
     async (prompt, options) => {
       deps.assertWithinBudget();
       const threadId = `${job}-${randomUUID()}`;
@@ -183,6 +185,18 @@ export function createSideJobs(deps: SideJobsDeps): SideJobs {
   }
 
   return {
+    question(botId, threadId, selection, trigger) {
+      const bot = deps.bot(botId);
+      const instance = deps.instance(selection.instanceId);
+      const model = selection.model;
+      if (!bot || !instance?.enabled || deps.refusal(instance) || !HELPER_MODEL_ID.test(model) ||
+        (deps.modelAllowed && !deps.modelAllowed(selection))) return null;
+      const write = instance.isolatedText?.bind(instance);
+      if (!write) return null;
+      const generateText = booked("side-question", { ...bot, threadId }, instance,
+        (prompt, options) => write(prompt, { ...options, model }), trigger, () => ({}));
+      return { instance, generateText };
+    },
     text(job, botId, at = {}) {
       const bot = deps.bot(botId);
       const own = at.instance ?? (bot ? deps.instance(bot.modelSelection.instanceId) : null);

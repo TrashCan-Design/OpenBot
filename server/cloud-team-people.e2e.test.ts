@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchCloudSendFixture, type CloudSendFixture, type CloudTeamFixture } from "../scripts/testing/cloud-send-fixture.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
+import { fixtureEngineInputs, fixtureOutputFile, clearFixtureOutput } from "./testing/cloud-engine-fixture.ts";
 
 const OLIVE = { email: "olive@acme.test", role: "owner" as const };
 const ADA = { email: "ada@acme.test", role: "admin" as const };
@@ -26,9 +27,9 @@ let scout: { id: string; threadId: string; mainThreadId?: string };
 let mainThread = "", adaThread = "";
 
 const script = (calls: unknown[] | null, reply = "Done.") => {
-  const file = join(team.home, "tool-calls.json");
+  const file = join(fixtureEngineInputs(team.home), "tool-calls.json");
   if (calls) writeFileSync(file, JSON.stringify(calls)); else rmSync(file, { force: true });
-  writeFileSync(join(team.home, "reply.txt"), reply);
+  writeFileSync(join(fixtureEngineInputs(team.home), "reply.txt"), reply);
 };
 const messages = async (token: string, threadId: string) => {
   const answer = await team.as(token, "GET", `/api/threads/${threadId}/messages?limit=200`);
@@ -45,12 +46,12 @@ async function until(done: () => Promise<boolean> | boolean, timeoutMs = 60_000)
 }
 /** As `token`, one message to Scout in `threadId`, through the bot's settled turn. */
 async function turn(token: string, threadId: string, text: string) {
-  rmSync(join(team.home, "dump.json"), { force: true });
+  clearFixtureOutput(team.home, "dump.json", { botId: scout.id, threadId });
   const sent = await team.as(token, "POST", `/api/bots/${scout.id}/messages`, { text, threadId });
   expect(sent.status, JSON.stringify(sent.body)).toBe(202);
-  await until(() => existsSync(join(team.home, "dump.json")));
-  await until(async () => await idle() && (await messages(token, threadId)).rows.some((row) => row.role === "bot" && row.kind === "text" && row.text === readFileSync(join(team.home, "reply.txt"), "utf8")));
-  return JSON.parse(readFileSync(join(team.home, "dump.json"), "utf8")) as { systemPrompt: string; mcpConfig: { mcpServers: { agents?: { env?: Record<string, string> } } } };
+  await until(() => existsSync(fixtureOutputFile(team.home, "dump.json", { botId: scout.id, threadId })));
+  await until(async () => await idle() && (await messages(token, threadId)).rows.some((row) => row.role === "bot" && row.kind === "text" && row.text === readFileSync(join(fixtureEngineInputs(team.home), "reply.txt"), "utf8")));
+  return JSON.parse(readFileSync(fixtureOutputFile(team.home, "dump.json", { botId: scout.id, threadId }), "utf8")) as { systemPrompt: string; mcpConfig: { mcpServers: { agents?: { env?: Record<string, string> } } } };
 }
 /** message_person straight from a turn's own bearer, as the agents server sends it. */
 async function passDirect(threadId: string, to: string, message: string) {

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { Worker } from "node:worker_threads";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { closeMessageDb, closeMessageSearch, deleteThread, insertMessage, searchMessages, searchMessagesAsync } from "./message-db.ts";
 import { MessageSearchWorker } from "./message-search-worker.ts";
@@ -29,6 +30,31 @@ it("sees committed writes and deletions without restarting the worker", async ()
   expect(await searchMessagesAsync("newly committed")).toMatchObject([{ threadId: "a", messageId: "new" }]);
   deleteThread("a");
   expect(await searchMessagesAsync("newly committed")).toEqual([]);
+});
+
+it("retires only an idle worker and keeps a replacement alive through a late exit", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const stop = vi.spyOn(Worker.prototype, "terminate");
+  const worker = new MessageSearchWorker(join(DATA_DIR, "messages.db"), 30_000, 120_000);
+  try {
+    await expect(worker.search("hello", 10)).resolves.toHaveLength(2);
+    vi.advanceTimersByTime(119_999);
+    const next = worker.search("hello", 10);
+    vi.advanceTimersByTime(1);
+    expect(stop).not.toHaveBeenCalled();
+    await expect(next).resolves.toHaveLength(2);
+    vi.advanceTimersByTime(120_000);
+    expect(stop).toHaveBeenCalledOnce();
+    await expect(worker.search("hello", 10)).resolves.toHaveLength(2);
+    await worker.close();
+    vi.advanceTimersByTime(120_000);
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    await worker.close();
+    vi.useRealTimers();
+    stop.mockRestore();
+  }
 });
 
 it("bounds outstanding scans and releases capacity after completion", async () => {

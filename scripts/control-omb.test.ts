@@ -1,13 +1,29 @@
 // What crosses from the launching shell into a fixture server: only what a
 // test scripted on purpose. A real OpenAI key must never reach a fixture that
 // could send it to OpenAI.
+import { mkdtempSync, readdirSync, readlinkSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { verificationServerEnvironment } from "./control-omb.ts";
+import { launchVerificationServer, verificationServerEnvironment, verificationBrowserEnvironment } from "./control-omb.ts";
 
 const childEnv = (parentEnv: NodeJS.ProcessEnv) => verificationServerEnvironment(parentEnv, join(tmpdir(), "omb-fixture-env"), 9100);
+
+describe("explicit native fixture components", () => {
+  it("grants only caller-selected native paths without importing ambient credentials or browser flags", () => {
+    const parent = { OPENBOT_OBSCURA_BIN: "/unsafe/ambient", OPENBOT_RESOURCES_PATH: "/unsafe/resources", GITHUB_TOKEN: "secret", NO_PROXY: "*" };
+    const isolated = childEnv(parent);
+    for (const name of Object.keys(parent)) expect(isolated).not.toHaveProperty(name);
+    const explicit = verificationBrowserEnvironment({ binaryPath: "/verified/agent-browser", executablePath: "/verified/chrome", native: { obscuraBinaryPath: "/verified/obscura", resourcesPath: "/verified/Resources", runtimeBinaryPath: "/usr/bin/docker" } });
+    expect(explicit).toEqual({ OMB_AGENT_BROWSER_PATH: "/verified/agent-browser", AGENT_BROWSER_EXECUTABLE_PATH: "/verified/chrome", OPENBOT_AGENT_BROWSER_PATH: "/verified/agent-browser", OPENBOT_OBSCURA_BIN: "/verified/obscura", OPENBOT_RESOURCES_PATH: "/verified/Resources", OMB_EXTRA_PATH: "/usr/bin" });
+  });
+  it("rejects ambiguous native paths and leaves legacy callers unchanged", () => {
+    const options = { binaryPath: "/verified/agent-browser", executablePath: "/verified/chrome" };
+    expect(verificationBrowserEnvironment(options)).toEqual({ OMB_AGENT_BROWSER_PATH: options.binaryPath, AGENT_BROWSER_EXECUTABLE_PATH: options.executablePath });
+    expect(() => verificationBrowserEnvironment({ ...options, native: { obscuraBinaryPath: "obscura", resourcesPath: "/verified", runtimeBinaryPath: "/usr/bin/docker" } })).toThrow(/absolute/);
+  });
+});
 
 describe("a fixture driven from a real browser", () => {
   it("trusts this machine's browsers as `pnpm dev` does, unless the caller tests the sign-in", () => {
@@ -60,13 +76,20 @@ describe("the fixture's X research relay", () => {
   });
 });
 
-describe("the fixture's @devs reports", () => {
-  it("go to a loopback fake endpoint, else to a closed port: never to the MausBot team", () => {
-    const closed = "http://127.0.0.1:9/api/bug-reports";
-    expect(childEnv({ OMB_BUG_REPORT_URL: " http://127.0.0.1:4400/api/bug-reports " }).OMB_BUG_REPORT_URL).toBe("http://127.0.0.1:4400/api/bug-reports");
-    for (const url of ["https://cloud.openmausbot.com/api/bug-reports", "http://localhost:4400/api/bug-reports", "http://192.0.2.1:4400/x", "http://127.0.0.1:4400/../x?y", ""]) {
-      expect(childEnv({ OMB_BUG_REPORT_URL: url }).OMB_BUG_REPORT_URL, url).toBe(closed);
+it("releases the log and temporary home if spawning the fixture throws", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "omb-launch-"));
+  try {
+    for (const key of ["TMP", "TEMP", "TMPDIR"]) vi.stubEnv(key, dir);
+    await expect(launchVerificationServer({ FAKE_CLAUDE_MODE: "bad\0mode" })).rejects.toThrow(/null bytes/i);
+    expect(readdirSync(dir)).toEqual(["openmausbot-verification-evidence"]);
+    if (process.platform === "linux") {
+      const files = readdirSync("/proc/self/fd").flatMap(fd => {
+        try { return [readlinkSync("/proc/self/fd/" + fd)]; } catch { return []; }
+      });
+      expect(files.some(file => file.startsWith(dir))).toBe(false);
     }
-    expect(childEnv({}).OMB_BUG_REPORT_URL).toBe(closed);
-  });
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

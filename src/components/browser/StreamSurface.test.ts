@@ -60,7 +60,7 @@ async function mount(props: Partial<Parameters<typeof StreamSurface>[0]> = {}) {
       events.onViewport(viewport);
       events.onConnectedChange(true);
       events.onControl?.(next as PreviewStreamControl);
-      events.onFrame(new ArrayBuffer(8));
+      events.onFrame(new Uint8Array([255, 216, 255, 217]).buffer);
     });
     await flush();
   };

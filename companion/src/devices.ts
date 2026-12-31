@@ -101,53 +101,64 @@ function normalizeDevice(record: Partial<DeviceRecord> & { id: string; tokenHash
 
 export class DeviceRegistry {
   private devices: DeviceRecord[] = [];
+  private replacedListeners = new Set<(id: string) => void>();
   private window: PairingWindow | null = null;
   private replay: PairingReplay | null = null;
   private replayExpiryTimer: ReturnType<typeof setTimeout> | null = null;
   private lastSeenWrites = new Map<string, number>();
-  /** devices.json exists but could not be read: "no devices" is a guess. */
+  private saved?: string;
   private unreadable = false;
 
-  /** Only `id` and `tokenHash` make a record a device; the rest is display and
-   * gets defaults. */
   constructor() {
+    this.load();
+  }
+
+  private load() {
     try {
-      const parsed = JSON.parse(readFileSync(DEVICES_FILE, "utf8"));
-      if (Array.isArray(parsed?.devices)) {
-        this.devices = parsed.devices
-          .filter(
-            (d: unknown): d is Partial<DeviceRecord> & { id: string; tokenHash: string } =>
-              typeof (d as DeviceRecord)?.id === "string" &&
-              typeof (d as DeviceRecord)?.tokenHash === "string",
-          )
-          .map(normalizeDevice);
-      } else {
-        this.unreadable = true;
+      const data = readFileSync(DEVICES_FILE, "utf8");
+      if (this.saved !== data) {
+        const records = JSON.parse(data)?.devices;
+        if (!Array.isArray(records) || !records.every((d) => typeof d?.id === "string" && d.id &&
+          typeof d?.tokenHash === "string" && /^[a-f0-9]{64}$/.test(d.tokenHash))) {
+          throw new Error("Invalid saved phone list.");
+        }
+        this.devices = records.map(normalizeDevice);
+        this.saved = data;
+        this.lastSeenWrites.clear();
+        this.clearReplay();
       }
+      this.unreadable = false;
     } catch (error) {
-      this.unreadable = (error as NodeJS.ErrnoException)?.code !== "ENOENT";
+      if (this.saved === undefined && !this.unreadable && (error as NodeJS.ErrnoException)?.code === "ENOENT") return;
+      this.unreadable = true;
+      this.closePairing();
     }
   }
 
-  /** Atomic: a torn file reads as empty and would sign every phone out. */
+  private requireReadable() {
+    if (this.devicesUnreadable()) throw new Error("Restore the saved phone list before changing pairings.");
+  }
+
   private persist() {
+    if (this.unreadable) throw new Error("Restore the saved phone list before changing pairings.");
     ensureDataDir();
-    writeFileAtomic(DEVICES_FILE, JSON.stringify({ devices: this.devices }, null, 2));
-    this.unreadable = false;
+    const data = JSON.stringify({ devices: this.devices }, null, 2);
+    writeFileAtomic(DEVICES_FILE, data);
+    this.saved = data;
   }
 
   list(): PublicDevice[] {
+    if (this.unreadable && this.devicesUnreadable()) return [];
     return this.devices.map(({ tokenHash: _tokenHash, ...rest }) => rest);
   }
 
-  /** Until the next successful save. The list is then empty only because
-   * nothing could be read, so it must not read as "nothing is paired". */
   devicesUnreadable(): boolean {
+    this.load();
     return this.unreadable;
   }
 
   count(): number {
-    return this.devices.length;
+    return this.unreadable && this.devicesUnreadable() ? 0 : this.devices.length;
   }
 
   /** Expiry is evaluated on read. */
@@ -158,6 +169,7 @@ export class DeviceRegistry {
 
   /** `randomInt`, not `Math.random`: the code is a credential. */
   openPairing(): PairingWindow {
+    this.requireReadable();
     this.clearReplay();
     this.window = {
       code: String(randomInt(0, 1_000_000)).padStart(6, "0"),
@@ -183,13 +195,30 @@ export class DeviceRegistry {
     this.replayExpiryTimer = null;
   }
 
+  /** A device replaced by a re-pairing, after the save that removed it. */
+  onReplaced(listener: (id: string) => void): void {
+    this.replacedListeners.add(listener);
+  }
+
+  private deviceWithToken(token: unknown): DeviceRecord | undefined {
+    if (typeof token !== "string" || !token) return undefined;
+    const hash = sha256(token);
+    return this.devices.find((d) => sameDigest(d.tokenHash, hash));
+  }
+
   /** A client that supplies a request id may repeat the same redemption until
-   * the window's original expiry. There is no general token-read endpoint. */
+   * the window's original expiry. There is no general token-read endpoint.
+   *
+   * `replacesToken`: the token this phone already holds here. Its device is removed in the same save, so re-pairing
+   * never grows the list. Security: it acts only after a valid pairing credential, and only for a holder of that
+   * token, who could already use everything that device can; the new device starts with a fresh pairing's grants.
+   * An unknown token is ignored and the reply is the same either way. */
   redeem(
     credential: string,
     name: unknown,
     pairRequestId?: unknown,
-  ): { device: PublicDevice; token: string } | { error: string } {
+    replacesToken?: unknown,
+  ): { device: PublicDevice; token: string } | { error: string; code?: string } {
     const presented = String(credential ?? "");
     const requestId =
       typeof pairRequestId === "string" && /^[A-Za-z0-9._-]{16,128}$/.test(pairRequestId)
@@ -219,7 +248,11 @@ export class DeviceRegistry {
     }
     // After the code check: a full fleet must not answer wrong guesses, which
     // would leak state and cost no attempts.
-    if (this.devices.length >= MAX_DEVICES) return { error: "too many paired devices — remove one first" };
+    if (this.devicesUnreadable()) return { error: "The saved phone list is unavailable.", code: "pairing_unavailable" };
+    const replaced = this.deviceWithToken(replacesToken);
+    if (this.devices.length - (replaced ? 1 : 0) >= MAX_DEVICES) {
+      return { error: "too many paired devices — remove an old phone on your computer first", code: "pairing_device_limit" };
+    }
     // Consume the window without clearing a replay; `closePairing` clears both.
     this.window = null;
 
@@ -233,15 +266,20 @@ export class DeviceRegistry {
       cloudDesktopAccess: false,
       browserControlAccess: false,
     };
-    this.devices.push(device);
+    const previous = this.devices;
+    this.devices = [...previous.filter((d) => d !== replaced), device];
     // Unlike lastSeenAt, a failed write rolls the registration back: a device
     // only in memory is paired until the next restart, then silently is not.
     try {
       this.persist();
     } catch (e) {
-      this.devices.pop();
-      return { error: `could not save the pairing: ${(e as Error).message}` };
+      this.devices = previous;
+      return { error: `could not save the pairing: ${(e as Error).message}`, code: "pairing_failed" };
     }
+    if (replaced) {
+      this.lastSeenWrites.delete(replaced.id);
+    }
+    if (replaced) for (const listener of this.replacedListeners) listener(replaced.id);
     const { tokenHash: _tokenHash, ...pub } = device;
     const result = { device: pub, token };
     if (requestId) {
@@ -260,13 +298,16 @@ export class DeviceRegistry {
     return result;
   }
 
-  authenticate(token: string | undefined): DeviceRecord | null {
+  authenticate(token: string | undefined): DeviceRecord | null | undefined {
     if (!token) return null;
-    const hash = sha256(token);
-    const device = this.devices.find((d) => sameDigest(d.tokenHash, hash));
+    if (this.unreadable && this.devicesUnreadable()) return undefined;
+    let device = this.deviceWithToken(token);
     if (!device) return null;
     const now = Date.now();
     if (now - (this.lastSeenWrites.get(device.id) ?? 0) > LAST_SEEN_WRITE_MS) {
+      if (this.devicesUnreadable()) return undefined;
+      device = this.deviceWithToken(token);
+      if (!device) return null;
       device.lastSeenAt = now;
       this.lastSeenWrites.set(device.id, now);
       // A failed lastSeenAt write must never stop a valid token authenticating.
@@ -280,6 +321,7 @@ export class DeviceRegistry {
 
   /** False when nothing matched, so the page cannot report a no-op as success. */
   revoke(id: string): boolean {
+    this.requireReadable();
     const previous = this.devices;
     this.devices = previous.filter((d) => d.id !== id);
     if (this.devices.length === previous.length) return false;
@@ -295,6 +337,7 @@ export class DeviceRegistry {
 
   /** Per device, so one phone does not inherit another's permission. */
   setCloudDesktopAccess(id: string, allowed: boolean): boolean {
+    this.requireReadable();
     const device = this.devices.find((candidate) => candidate.id === id);
     if (!device) return false;
     const previous = device.cloudDesktopAccess;
@@ -309,6 +352,7 @@ export class DeviceRegistry {
   }
 
   setBrowserControlAccess(id: string, allowed: boolean): boolean {
+    this.requireReadable();
     const device = this.devices.find((candidate) => candidate.id === id);
     if (!device) return false;
     const previous = device.browserControlAccess;

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { DEFAULT_EXECUTION_POLICY } from "../../shared/execution-policy.ts";
 
 import { checkInvariants } from "./invariants.ts";
 import { Runtime, type BeginRequest } from "./runtime.ts";
@@ -280,6 +281,48 @@ describe("Runtime: one tree, one lane", () => {
     expect(w.store.get(lead.id)).toMatchObject({ status: "completed", executions: 2 });
     expect(w.store.get(lead.id)?.answer).toBeUndefined();
     invariants(w);
+  });
+
+  it.each(["resume", "revoked"])("excludes an admitted teammate's approval wait from turn and root stalls until %s", conclusion => {
+    const store = openRuntimeStore(":memory:");
+    const runner = fakeRunner(() => "hold");
+    const clock = fakeClock();
+    const waiting = new Set(["a-work"]);
+    const runtime = new Runtime(store, runner, {
+      clock, limits: { turnStallMs: 1_000, stallMs: 10_000 },
+      serialHandoffs: {
+        budget: () => ({ policy: DEFAULT_EXECUTION_POLICY, readyAt: clock.now() }),
+        dispatched: () => true,
+        waiting: id => waiting.has(id),
+      },
+    });
+    runtime.open();
+    const root = runtime.begin(beginReq());
+    const child = ok(runtime.enqueue(toBot("a", root.id)));
+    runtime.end(root.id, { ok: true, text: "" });
+    runtime.tick();
+    clock.advance(60_000);
+    runtime.tick();
+    expect(store.get(root.id)?.status).toBe("waiting");
+    expect(store.get(child.id)?.status).toBe("running");
+    const signal = runner.runs[0]!.signal;
+    expect(signal.aborted).toBe(false);
+    if (conclusion === "revoked") {
+      runner.validateAnswer = "Access revoked";
+      runtime.tick();
+      expect(store.get(child.id)).toMatchObject({ status: "failed", outcome: "refused" });
+    } else {
+      waiting.clear();
+      clock.advance(60_000);
+      runtime.tick();
+      expect(store.get(child.id)?.status).toBe("running");
+      clock.advance(1_001);
+      runtime.tick();
+      expect(store.get(child.id)).toMatchObject({ status: "failed", outcome: "stalled" });
+    }
+    expect(signal.aborted).toBe(true);
+    runtime.close();
+    store.close();
   });
 
   it("stalls a turn with no activity on the monotonic clock, and a tree with no progress, but never a parked tree", async () => {
@@ -843,7 +886,7 @@ describe("Runtime: a root's later executions (every turn a root)", () => {
     expect(store.inbox({ threadId: "chief-chat" })).toEqual([]);
     second.runtime.tick();
     expect(second.runner.runs.map(r => r.a.id)).toEqual(["root-cut"]);
-    expect(second.runner.runs[0]!.input).toMatchObject({ turn: "rerun", resumed: true, restartNote: expect.stringMatching(/^OpenMausBot restarted while your previous turn here was running/) });
+    expect(second.runner.runs[0]!.input).toMatchObject({ turn: "rerun", resumed: true, restartNote: expect.stringMatching(/^OpenBot restarted while your previous turn here was running/) });
     expect(store.get("root-cut")).toMatchObject({ status: "running", executions: 2 });
     second.runtime.close();
 
@@ -932,12 +975,12 @@ describe("Runtime: a cut turn that already acted outward (contract §5)", () => 
 describe("tree.ts: the outward wording and the loop guard", () => {
   it("outwardDetail dedupes, trims and clips the labels, names at most four as verb phrases, and keeps the exact prefix and close", () => {
     expect(outwardDetail(["git push", "git push", "  GMAIL_SEND_EMAIL  "]))
-      .toBe("Interrupted by an OpenMausBot restart after it already pushed (git push), sent an email (GMAIL_SEND_EMAIL); not resumed, so nothing is done twice.");
+      .toBe("Interrupted by an OpenBot restart after it already pushed (git push), sent an email (GMAIL_SEND_EMAIL); not resumed, so nothing is done twice.");
     expect(outwardDetail(["git commit", "STRIPE_CREATE_REFUND", "SLACK_SEND_MESSAGE", "TWITTER_CREATION_OF_A_POST", "COMPOSIO_PROXY_EXECUTE", "x"]))
       .toBe(`${INTERRUPTED_OUTWARD} committed (git commit), made a payment (STRIPE_CREATE_REFUND), sent a message (SLACK_SEND_MESSAGE), posted (TWITTER_CREATION_OF_A_POST) and 2 more; not resumed, so nothing is done twice.`);
     expect(outwardDetail(["COMPOSIO_PROXY_EXECUTE"])).toContain("completed an outward action (COMPOSIO_PROXY_EXECUTE)");
     const long = outwardDetail([`git push ${"origin/".repeat(20)}`, "", "   "]);
-    expect(long).toMatch(/^Interrupted by an OpenMausBot restart after it already pushed \(git push [^)]{0,40}\); not resumed, so nothing is done twice\.$/);
+    expect(long).toMatch(/^Interrupted by an OpenBot restart after it already pushed \(git push [^)]{0,40}\); not resumed, so nothing is done twice\.$/);
     expect(long.length).toBeLessThan(200);
     expect(outwardDetail(["a\nb\tc"])).toContain("(a b c)");
   });

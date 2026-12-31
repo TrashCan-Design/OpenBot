@@ -128,7 +128,12 @@ it("executes real read-only folder requests through the real agent MCP and conne
   await expect.poll(() => connector.state(env.id).connected, { timeout: 8000 }).toBe(true);
   const available = await computers();
   expect(available).toHaveLength(1);
-  expect(available[0].folders[0]).toMatchObject({ id: folder.id, write: false });
+  expect(available[0].folders[0]).toMatchObject({ id: folder.id, write: false, fileText: true });
+  const scoped = data(await operation("read_file", { path: "brief.txt", start_line: 1, end_line: 1 }));
+  expect(scoped).toMatchObject({ start_line: 1, end_line: 1, content: "A real local file. 🌱" });
+  expect(data(await operation("search_text", { pattern: "🌱" })).matches).toEqual([{ path: "brief.txt", line: 1, excerpt: "A real local file. 🌱" }]);
+  expect((await operation("edit_file", { path: "brief.txt", expected_sha256: scoped.sha256, old_text: "🌱", new_text: "🌷" })).isError).toBe(true);
+  expect((await operation("search_text", { folder_id: randomUUID(), pattern: "🌱" })).isError).toBe(true);
   expect(JSON.stringify(available)).not.toContain(folder.path);
   expect(data(await operation("list_files")).entries).toContainEqual({ name: "brief.txt", type: "file" });
   expect(data(await operation("read_file", { path: "brief.txt" })).content).toBe("A real local file. 🌱");
@@ -169,10 +174,13 @@ it("a big lent file changes by one passage, gains lines at its end, and is delet
   expect(Buffer.byteLength(rules)).toBeGreaterThan(34_000);
 
   const edit = { path: "commands.md", old_text: "- Where commands run: on the Mac", new_text: "- Where commands run: in the Cloud terminal" };
-  const edited = await operation("edit_file", edit);
+  const selected = data(await operation("read_file", { path: edit.path, start_line: 722 }));
+  expect(selected.content).toBe(edit.old_text + "\n");
+  const edited = await operation("edit_file", { ...edit, expected_sha256: selected.sha256 });
   expect(edited.isError, JSON.stringify(edited)).toBeFalsy();
   expect(readFileSync(join(folder.path, "commands.md"), "utf8")).toBe(rules.replace(edit.old_text, edit.new_text));
   expect(Buffer.byteLength(JSON.stringify(edit))).toBeLessThan(200);
+  expect((await operation("edit_file", { ...edit, expected_sha256: selected.sha256, old_text: edit.new_text })).isError).toBe(true);
   expect((await operation("edit_file", { path: "commands.md", old_text: "- an unchanged rule", new_text: "x" })).content[0].text).toContain("more than once");
   expect((await operation("edit_file", { path: "commands.md", old_text: "not there", new_text: "x" })).content[0].text).toContain("not found");
 

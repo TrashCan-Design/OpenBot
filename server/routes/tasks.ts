@@ -10,7 +10,10 @@ import type { PhoneSecretSubmissionRegistry } from "../phone-secret.ts";
 import { ownerOrAdmin, type RequestAuth } from "../request-auth.ts";
 import type { RoutineManager } from "../routines.ts";
 import type { SkillReview } from "../skill-review.ts";
-import { isProjectEmoji, type BotRecord, type Store, type TaskRecord } from "../store.ts";
+import { isProjectEmoji, threadTitleFrom, type BotRecord, type Store, type TaskRecord } from "../store.ts";
+import { openingBook, readOpeningSendId } from "../conversation-openings.ts";
+import { DATA_DIR } from "../config.ts";
+import { join } from "node:path";
 import { parseSurface } from "../surface.ts";
 import type { ThreadStarters } from "../thread-starters.ts";
 import { titleConversationExcerpt, type ThreadTitleSource } from "../thread-title.ts";
@@ -18,7 +21,7 @@ import type { MessagePage } from "./channels.ts";
 import { bulkDeleteThreadIds, type BulkDeleteRefusal } from "./bulk-delete.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 import { sawThread } from "../thread-presence.ts";
-import { readThreadNotifications } from "./notifications.ts";
+import { readThreadNotifications, type NotificationAccess } from "./notifications.ts";
 
 type HostedModels = NonNullable<ReturnType<typeof hostedModelPolicy>>;
 
@@ -70,6 +73,7 @@ export interface TaskRouteDeps {
   rejectDeletedThreadSkillStages(cleanups: Array<{ botId: string; stagedId: string }>): void;
   /** A person opened this conversation (a Team Cloud's Needs you lines for them there are done). */
   threadRead?(auth: RequestAuth, threadId: string): void;
+  notificationAccess?: NotificationAccess;
 }
 
 /** `deleteTasks`: the same deletion for the server's own use (a person leaving a Team Cloud, host/team-member-left.ts). */
@@ -92,7 +96,7 @@ export function createTaskRoutes(deps: TaskRouteDeps): RouteHandler & { deleteTa
     if (phoneSecretSubmissions.hasThread(threadId)) {
       return { status: 409, error: "this task is securely saving a credential — try again when it finishes" };
     }
-    if (threadBusy(botId, threadId) || deps.routines()!.isActiveThread(threadId)) {
+    if (threadBusy(botId, threadId) || (deps.routines()?.isActiveThread(threadId) ?? false)) {
       return { status: 409, error: "this task is running — stop it first" };
     }
     return null;
@@ -192,7 +196,24 @@ export function createTaskRoutes(deps: TaskRouteDeps): RouteHandler & { deleteTa
       if (body.projectId !== undefined && (typeof body.projectId !== "string" || !store.project(bot.id, body.projectId))) {
         return json(res, 400, { error: "projectId must belong to this bot" });
       }
-      const task = store.createTask(bot.id, typeof body.title === "string" ? body.title : undefined, body.select !== false, body.projectId, undefined, body.approvalMode, undefined, cwd);
+      const title = typeof body.title === "string" ? body.title : undefined;
+      let sendId: string | undefined;
+      try { sendId = readOpeningSendId(body.sendId); }
+      catch (error) { return json(res, 400, { error: error instanceof Error ? error.message : "sendId must be a client-generated id" }); }
+      const make = () => store.createTask(bot.id, title, body.select !== false, body.projectId, undefined, body.approvalMode, undefined, cwd);
+      if (sendId) {
+        const claimed = await openingBook(join(DATA_DIR, "conversation-openings.json")).claim(
+          { sendId, owner: "bot", ownerId: bot.id, title: threadTitleFrom(title) },
+          () => make(),
+          (threadId) => store.taskByThread(bot.id, threadId) !== undefined,
+        );
+        if (!claimed.ok) return json(res, claimed.status, { error: claimed.error });
+        const existing = store.taskByThread(bot.id, claimed.threadId);
+        if (!existing) return json(res, 409, { error: "that conversation was removed; choose a new send id" });
+        if (!claimed.replayed && auth.kind === "session") threadStarters.set(existing.threadId, actorKey(auth));
+        return json(res, claimed.replayed ? 200 : 201, { bot: publicBot(store.bot(bot.id)!), task: wireTask(existing, store.bot(bot.id)!.modelSelection) });
+      }
+      const task = make();
       if (!task) return json(res, 500, { error: "couldn't create that task" });
       // Who opened it decides who may answer its cards on a shared workspace.
       if (auth.kind === "session") threadStarters.set(task.threadId, actorKey(auth));
@@ -231,7 +252,7 @@ export function createTaskRoutes(deps: TaskRouteDeps): RouteHandler & { deleteTa
       if (!switched) return json(res, 404, { error: "no such task" });
       sawThread(m[2]);
       deps.threadRead?.(auth, m[2]);
-      readThreadNotifications(m[2], broadcast, auth);
+      readThreadNotifications(m[2], broadcast, auth, deps.notificationAccess);
       const wiredSwitch = wireBot(switched);
       const switchedSettings = { ...wiredSwitch, tasks: wiredSwitch.tasks ?? [] };
       // "0": settings only; a positive page: that tail; omitted: the whole thread (search hits can be older than a page).

@@ -34,14 +34,19 @@ function firstProblem(errors: readonly ErrorObject[] | null | undefined): string
 const INLINE_DATA_KEYS = ["values", "url", "sequence", "graticule", "sphere"];
 
 /** Every `data` must be `{name: "table"}`, layers, concat children and `lookup` transforms included. */
-function refuseInlineData(node: unknown, path: string): void {
+function checkSpecInputs(node: unknown, path: string, stored: boolean): void {
   if (Array.isArray(node)) {
-    node.forEach((item, i) => refuseInlineData(item, `${path}[${i}]`));
+    node.forEach((item, i) => checkSpecInputs(item, `${path}[${i}]`, stored));
     return;
   }
   if (!isRecord(node)) return;
   for (const [key, value] of Object.entries(node)) {
     const here = path ? `${path}.${key}` : key;
+    // vega-embed merges these options over the application's interpreter and action settings.
+    if (key === "usermeta" && isRecord(value) && "embedOptions" in value) {
+      if (!stored) fail(`${here}.embedOptions is not allowed in a chart spec`, "Remove usermeta.embedOptions. The app sets its own embed options.");
+      delete value.embedOptions;
+    }
     if (key === "datasets" && path === "") fail("datasets: inline data is not allowed; the rows come from the card's SQL", 'Remove datasets and read from data: {name: "table"}');
     if (key === "data" && (isRecord(value) || value === null)) {
       if (value === null || INLINE_DATA_KEYS.some((k) => k in value)) {
@@ -49,20 +54,20 @@ function refuseInlineData(node: unknown, path: string): void {
       }
       if (value.name !== "table") fail(`${here}: data must be {name: "table"}`, "The card's SQL result is bound as the dataset named table");
     }
-    refuseInlineData(value, here);
+    checkSpecInputs(value, here, stored);
   }
 }
 
 const silent = logger(None);
 
-export const validateVegaLite: VegaLiteValidator = async (input) => {
+export const validateVegaLite: VegaLiteValidator = async (input, source = "input") => {
   if (!isRecord(input)) fail("vegaLite must be an object");
   const spec: Json = structuredClone(input);
   spec.data ??= { name: "table" };
   spec.$schema ??= "https://vega.github.io/schema/vega-lite/v6.json";
   if (("mark" in spec || "layer" in spec) && spec.width === undefined) spec.width = "container";
 
-  refuseInlineData(spec, "");
+  checkSpecInputs(spec, "", source === "stored");
 
   const validate = schemaValidator();
   if (!validate(spec)) fail(firstProblem(validate.errors));

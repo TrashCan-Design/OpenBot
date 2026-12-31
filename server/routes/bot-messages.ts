@@ -8,6 +8,8 @@ import { normalizeReaction, reactionAnswer } from "../../shared/reactions.ts";
 import type { WidgetAction } from "../../shared/widget.ts";
 import type { ResolvedSender, SteerQueueReason } from "../../shared/wire.ts";
 import { admit } from "../admission.ts";
+import { agyMarker, reviewRequest, type AgyOwner } from "../agy/grants.ts";
+import { reviewLaptopDocuments, type LaptopDocuments } from "../execution/laptop-documents.ts";
 import { dismissQuestionCard } from "../card-dismissal.ts";
 import { AppMessageRate, appContextBlock, prepareAppMessage } from "../chat-apps.ts";
 import { prepareWidgetPress, reopenCancelledPress } from "../chat-widgets.ts";
@@ -22,10 +24,10 @@ import { messageTextRefusal } from "../message-text.ts";
 import { stopReachesLiveTurn } from "../person-stops.ts";
 import type { PhoneSecretSubmissionRegistry } from "../phone-secret.ts";
 import type { ReplyTarget } from "../replies.ts";
-import type { RequestAuth } from "../request-auth.ts";
+import { ownerOrAdmin, type RequestAuth } from "../request-auth.ts";
 import type { RoutineManager } from "../routines.ts";
 import { acceptedSendMatch, parseSendId } from "../send-idempotency.ts";
-import { cancelSteeredMessage, holdSteeredQueue, queuedSteeredMessage, restoreHeldSteeredQueue, settleHeldSteeredQueue } from "../steer-queue.ts";
+import { cancelSteeredMessage, hasQueuedSteeredMessages, holdSteeredQueue, isSteeredMessageQueued, movableSteerPairs, moveSteeredMessage, queuedSteeredMessage, restoreHeldSteeredQueue, settleHeldSteeredQueue, trackSteeredDelivery } from "../steer-queue.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "../store.ts";
 import { extractSteerImages } from "../turn-images.ts";
 import { followupFacts, helperFollowup, helperFollowupBody, mayFollowUp } from "../helper-followup.ts";
@@ -61,12 +63,15 @@ export interface BotMessageRouteDeps {
   directTurnDispatchClaims: { get(threadId: string): { threadId: string } | undefined };
   groupSpeakers: ReadonlyMap<string, { botId: string }>;
   desktopManaged: boolean;
+  laptopOwner?(auth: RequestAuth): boolean;
+  agyOwner?(auth: RequestAuth): string | undefined;
+  canReorder?(auth: RequestAuth, botId: string, threadId: string): boolean;
   cloudHome: boolean;
   DirectSendRefused: abstract new (...args: never[]) => { readonly status: number; readonly body: Record<string, unknown> };
   acceptDirectSend(
     input: {
       botId: string; threadId: string; text: string; sendId?: string; replyTo?: Message; sender?: ResolvedSender;
-      trigger: UsageTrigger; dataContext?: DataContext; personPresent: boolean;
+      voiceReply?: boolean; trigger: UsageTrigger; dataContext?: DataContext; personPresent: boolean; agyOwner?: AgyOwner; laptopDocuments?: LaptopDocuments;
       app?: { context?: string; fromApp?: Message["fromApp"]; pointed?: Message["pointed"] };
     },
     guardedStart?: (currentAtStart: BotRecord) => Promise<DirectSendReceipt>,
@@ -311,8 +316,18 @@ export function createBotMessageRoutes(deps: BotMessageRouteDeps): RouteHandler 
       if (phone && sendId) notePhoneSend(sendId);
       if (pressKey) pressesInFlight.set(pressKey, sendId);
       try {
+        let laptopDocuments: LaptopDocuments | undefined;
+        if (/^@laptop\+files(?:\s|$)/i.test(text)) {
+          if (guarded || pressed || fromAnApp || pointing || dataContext) return json(res, 400, { error: "Share laptop documents in a direct message without additional tools." });
+          try { laptopDocuments = reviewLaptopDocuments(text, () => deps.laptopOwner?.(auth) === true); } catch { laptopDocuments = undefined; }
+          if (!laptopDocuments) return json(res, 400, { error: "Use a paired owner session and up to four distinct text uploads totaling 64 KiB." });
+        }
+        const agyOwner = !guarded && !pressed && !fromAnApp && !pointing && !dataContext && agyMarker.test(text)
+          ? reviewRequest(deps.agyOwner?.(auth), text) : undefined;
         const receipt = await acceptDirectSend({
           botId: bot.id, threadId, text, sendId, replyTo, sender, trigger, dataContext, ...(app ? { app } : {}),
+          ...(body.voiceReply === true && !guarded && !press && !appSent ? { voiceReply: true } : {}),
+          ...(agyOwner ? { agyOwner } : {}), ...(laptopDocuments ? { laptopDocuments } : {}),
           // The bot's own shell reaches this route on a headless server (loopback is the owner), so only a
           // paired session or the desktop capability proves a person and lifts the webhook block.
           personPresent: auth.kind === "session" || DESKTOP_MANAGED,
@@ -328,6 +343,32 @@ export function createBotMessageRoutes(deps: BotMessageRouteDeps): RouteHandler 
       } finally {
         if (pressKey) pressesInFlight.delete(pressKey);
       }
+    }
+
+    m = path.match(/^\/api\/bots\/([\w-]+)\/queue\/reorder$/);
+    if (m && (method === "GET" || method === "PATCH")) {
+      if (!ownerOrAdmin(auth)) return json(res, 403, { error: "owner access required" });
+      const body = method === "PATCH" ? await readBody(req) : null;
+      const threadId = method === "PATCH" ? body?.threadId : ctx.url.searchParams.get("threadId");
+      if (typeof threadId !== "string" || !/^[\w-]+$/.test(threadId)) return json(res, 400, { error: "threadId must be a task id" });
+      const personal = auth.kind === "session" ? !auth.session.token : DESKTOP_MANAGED && !auth.companionDevice;
+      if (!personal || !deps.canReorder?.(auth, m[1], threadId)) return json(res, 403, { error: "Queue unavailable" });
+      requirePinnedClientThread(m[1], threadId);
+      const bot = requestedTaskBot(m[1], threadId);
+      const refusal = cloudThreadRefusal(auth, threadId) || cloudGuestSendRefusal(auth, threadId);
+      if (refusal) return json(res, 403, { error: refusal });
+      const person = auth.kind === "session" ? messageSender(auth)?.id : null;
+      if (person === undefined) return json(res, 403, { error: "no sender identity" });
+      if (method === "GET") return json(res, 200, { threadId, pairs: movableSteerPairs(bot.id, threadId, person) });
+      const { expected, index } = body;
+      if (!Array.isArray(expected) || expected.some(id => typeof id !== "string" || !/^[\w-]+$/.test(id)) ||
+          new Set(expected).size !== expected.length || !Number.isSafeInteger(index) || index < 0 || index + 1 >= expected.length) {
+        return json(res, 400, { error: "expected the current queue ids and the first index of two adjacent messages" });
+      }
+      if (!moveSteeredMessage(bot.id, threadId, person, expected, index)) {
+        return json(res, 409, { error: "the queue changed or the messages cannot move" });
+      }
+      return json(res, 200, { ok: true, threadId });
     }
 
     m = path.match(/^\/api\/bots\/([\w-]+)\/queue\/([\w-]+)$/);
@@ -351,6 +392,9 @@ export function createBotMessageRoutes(deps: BotMessageRouteDeps): RouteHandler 
       const bot = requestedTaskBot(m[1], body?.threadId);
       // Hold the whole queue atomically: a racing settle drains it or this request steers it, never both.
       const held = holdSteeredQueue(bot.id, bot.threadId, m[2]);
+      if (!held && isSteeredMessageQueued(bot.id, bot.threadId, m[2])) {
+        return json(res, 200, { ok: true, queued: true, threadId: bot.threadId });
+      }
       if (!held) return json(res, 404, { error: "no such queued message" });
       const currentAtStart = store.projectBotForTask(bot.id, bot.threadId);
       const instance = currentAtStart?.busy ? runningTurnInstance(currentAtStart, bot.threadId) : undefined;
@@ -370,21 +414,26 @@ export function createBotMessageRoutes(deps: BotMessageRouteDeps): RouteHandler 
       const steerTarget = handoffs.current(bot.threadId);
       let steered: SteerOutcome = "refused";
       if (steerAdmission.action === "steer" && instance?.adapter.steer) {
-        steered = await (images.length > 0
-          ? instance.adapter.steer(bot.threadId, prompt, images)
-          : instance.adapter.steer(bot.threadId, prompt))
-          .catch((): SteerOutcome => "indeterminate");
+        const finish = trackSteeredDelivery(held);
+        try {
+          steered = await (images.length > 0
+            ? instance.adapter.steer(bot.threadId, prompt, images)
+            : instance.adapter.steer(bot.threadId, prompt));
+        } catch { steered = "indeterminate"; }
+        finally { finish(); }
       }
-      // The steer awaited adapter work: re-read every ownership invariant before writing anything.
       const current = store.projectBotForTask(bot.id, bot.threadId);
-      // "indeterminate" never restores: the words may already be in the live turn, and a replay would run them twice.
-      if (
-        (steered === "steered" && current?.busy ||
-          steered === "indeterminate" && current) &&
-        store.taskByThread(bot.id, bot.threadId)
-      ) {
-        if (auth.kind === "session" || DESKTOP_MANAGED) clearUnattended(bot.threadId);
-        const messages = held.items.map((item) => store.appendMessage(bot.threadId, {
+      if (!current || !store.taskByThread(bot.id, bot.threadId)) {
+        settleHeldSteeredQueue(held);
+        throw Object.assign(new Error("the target task no longer exists"), { status: 409 });
+      }
+      if (steered !== "refused") {
+        if (current.busy && (auth.kind === "session" || DESKTOP_MANAGED) && handoffs.current(bot.threadId) === steerTarget) {
+          clearUnattended(bot.threadId);
+        }
+        const messages = held.items.map((item) => (item.rowId
+          ? store.messagesFor(bot.threadId).find(message => message.id === item.rowId)
+          : undefined) ?? store.appendMessage(bot.threadId, {
           role: "user",
           kind: "text",
           text: item.text,
@@ -403,18 +452,11 @@ export function createBotMessageRoutes(deps: BotMessageRouteDeps): RouteHandler 
         for (const message of messages) handoffs.steered(bot.threadId, steerTarget, instance?.instanceId, message.id);
         const queueIds = held.items.map((item) => item.messageId);
         settleHeldSteeredQueue(held);
+        if (!current.busy && hasQueuedSteeredMessages(bot.id, bot.threadId)) drainQueuedSends();
         return json(res, 200, { ok: true, steered: true, threadId: bot.threadId, messages, queueIds });
       }
-      if (steered === "indeterminate") {
-        // No destination left: settle, so a restart cannot replay words a dead turn may have run.
-        settleHeldSteeredQueue(held);
-        if (!store.taskByThread(bot.id, bot.threadId)) {
-          throw Object.assign(new Error("the target task no longer exists"), { status: 409 });
-        }
-        throw Object.assign(new Error("no such bot"), { status: 404 });
-      }
       restoreHeldSteeredQueue(held);
-      if (current && !current.busy) drainQueuedSends();
+      if (!current.busy) drainQueuedSends();
       return json(res, 200, { ok: true, queued: true, threadId: bot.threadId });
     }
 

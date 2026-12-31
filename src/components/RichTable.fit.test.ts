@@ -24,6 +24,30 @@ function parse(html: string): Document {
 }
 
 describe("a table in a reply", () => {
+  it("keeps the visible title and CSV filename when the expanded region uses its first heading", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    let filename = "";
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { filename = this.download; });
+    try {
+      flushSync(() => root.render(createElement(ChatMarkdown, { text: markdown })));
+      const expand = host.querySelector<HTMLButtonElement>('[aria-label="Expand table"]')!;
+      flushSync(() => expand.click());
+      const dialog = document.querySelector("dialog")!;
+      expect(dialog.querySelector("h2")?.textContent).toBe("Table");
+      expect(dialog.querySelector("[role=region]")?.getAttribute("aria-label")).toBe("App");
+      dialog.querySelector<HTMLButtonElement>('[aria-label="Download results as CSV"]')!.click();
+      expect(filename).toBe("Table.csv");
+      flushSync(() => dialog.querySelector<HTMLButtonElement>("header button")!.click());
+      expect(document.activeElement).toBe(expand);
+    } finally {
+      root.unmount();
+      host.remove();
+      download.mockRestore();
+    }
+  });
+
   it("fits every column to the message: auto layout, wrapped cells, no fixed widths and no inner scroll box", () => {
     const doc = parse(renderToStaticMarkup(createElement(ChatMarkdown, { text: markdown })));
     const table = doc.querySelector("table")!;

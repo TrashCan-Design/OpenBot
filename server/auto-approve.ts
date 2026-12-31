@@ -1,6 +1,6 @@
 // Nothing here decides whether an action is safe: each level is the provider's own permission mode passed through, and a
 // request reaching this process is one the provider left for a person. The app's own grants are Full access, the person's
-// exact saved commands and remembered MCP read tools, Approve for me's web search, and a bot's plain reads of its own files
+// exact saved commands and remembered MCP tools that send nothing, Approve for me's web search, and a bot's plain reads of its own files
 // at every level (own-file-reads.ts). A bot's question always reaches a human.
 
 import { supportsApprovalMode, type ApprovalMode } from "../shared/approval-mode.ts";
@@ -61,13 +61,29 @@ export function delegatedApprovalMode(input: {
 
 // Tools that ask a person: a malformed AskUserQuestion falls back to the permission path, and approving it runs the tool with
 // no answer ("The user did not answer the questions."), so no mode may answer one.
-const ASKS_A_PERSON = new Set(["askuserquestion", "ask_user"]);
+const ASKS_A_PERSON = new Set(["askuserquestion", "ask_user", "ask_user_question"]);
+
+function reportedName(value: string | undefined): string {
+  return /^(?:Run\s+)?([\w.:-]+)\b/i.exec(value?.trim() ?? "")?.[1] ?? "";
+}
+
+// A flattened name or descriptive title can require a human, never establish a grant.
+export function asksAPerson(tool: string, summary?: string): boolean {
+  return [reportedName(tool), reportedName(summary)].some(value => {
+    const name = value.toLowerCase();
+    if (ASKS_A_PERSON.has(name)) return true;
+    if (!name.startsWith("mcp_")) return false;
+    const separator = name.startsWith("mcp__") ? "__" : "_";
+    for (const ask of ASKS_A_PERSON) if (name.endsWith(separator + ask)) return true;
+    return false;
+  });
+}
 
 // Approve for me allows these names and nothing wider: a page fetch and every other tool stay a prompt.
 const WEB_SEARCH = new Set(["websearch", "web_search", "web-search", "search_web"]);
 
 function bareToolName(tool: string): string {
-  return tool.replace(/^mcp__[^_]+__/, "").toLowerCase();
+  return tool.replace(/^mcp__[\w.-]+?__/, "").toLowerCase();
 }
 
 /** The decision log's "which rule": `full-access` and `command-allowlist` are user grants, `web-search` Approve for me's own,
@@ -96,21 +112,24 @@ export function autoVerdict(
   context?: {
     /** The provider asks to widen its sandbox rather than perform one action; only explicit Full may answer. */
     requiresExplicitApproval?: boolean;
+    requiresPerson?: boolean;
+    summary?: string;
     /** Exact bot/provider/folder/command match against the person's saved rules. */
     commandAllowed?: boolean;
-    /** Exact provider/server/tool/config match against a person's saved MCP read grant. */
+    /** Exact provider/server/tool/config match against a person's saved MCP tool grant. */
     toolAllowed?: boolean;
     /** The request only reads the bot's own files: its SOUL.md, skills, memory and conversation folders. */
     ownFilesRead?: boolean;
   },
 ): AutoVerdict {
-  if (ASKS_A_PERSON.has(bareToolName(tool))) {
+  if (context?.requiresPerson || asksAPerson(tool, context?.summary)) {
     return { approve: null, source: "no-grant" };
   }
   // Full's promise is literal, sandbox widening included; entering Full is consent-gated by the bot PATCH endpoint.
   if (mode === "full") return { approve: `approved ${tool} (full access)`, source: "full-access" };
   if (context?.requiresExplicitApproval) return { approve: null, source: "explicit-approval-block" };
-  if (isOutboundTool(tool)) return { approve: null, source: "outbound-guard" };
+  const reported = reportedName(context?.summary);
+  if (isOutboundTool(tool) || (reported.startsWith("mcp_") && isOutboundTool(reported))) return { approve: null, source: "outbound-guard" };
   if (context?.commandAllowed) return { approve: `approved ${tool} (saved command)`, source: "command-allowlist" };
   if (context?.toolAllowed) return { approve: `approved ${tool} (always allowed)`, source: "tool-allowlist" };
   if (context?.ownFilesRead) return { approve: `approved ${tool} (its own files)`, source: "own-files" };

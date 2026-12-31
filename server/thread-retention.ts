@@ -13,6 +13,7 @@ export interface ThreadLogRetentionCandidate {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const THREAD_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 function idleSince(candidate: ThreadLogRetentionCandidate): number | null {
   const stamps = [candidate.closedAt, candidate.archivedAt].filter((value): value is number => value !== null);
@@ -27,6 +28,7 @@ export function sweepThreadEventLogs(
   const cutoff = now - retentionDays * DAY_MS;
   let swept = 0;
   for (const candidate of candidates) {
+    if (typeof candidate.threadId !== "string" || !THREAD_ID.test(candidate.threadId)) continue;
     if (candidate.unread || candidate.busy || candidate.openDirectHandoff) continue;
     const since = idleSince(candidate);
     if (since === null || since >= cutoff) continue;

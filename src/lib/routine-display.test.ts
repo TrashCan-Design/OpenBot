@@ -8,10 +8,10 @@ describe("where a routine runs", () => {
       label: "The Cloud", hint: "Runs on schedule, even when your computer is off.",
     });
     expect(routineRunsOn({ roomGoal: false, runOn: "cloud", cloudHome: true })).toEqual({
-      label: "Cloud desktop", hint: "Runs the whole job on the bot's cloud desktop, even when your computer is off.",
+      label: "Unavailable destination", hint: "Managed cloud computers are unavailable. Choose VPS, Local VM, or this computer.",
     });
-    expect(routineRunsOn({ roomGoal: false, computer: "cloud", cloudHome: true })).toEqual({
-      label: "The bot's cloud desktop", hint: "Runs on schedule, even when your computer is off.",
+    expect(routineRunsOn({ roomGoal: false, computer: "cloud", cloudBackend: "vps", cloudHome: true })).toEqual({
+      label: "Self-hosted VPS", hint: "Runs on schedule, even when your computer is off.",
     });
     expect(routineRunsOn({ roomGoal: true, cloudHome: true })).toEqual({
       label: "The Cloud, with the whole group", hint: "Runs on schedule, even when your computer is off.",
@@ -24,7 +24,7 @@ describe("where a routine runs", () => {
       label: "This computer", hint: "Starts while OpenBot is open here.",
     });
     expect(routineRunsOn({ roomGoal: false, runOn: "cloud", cloudHome: false })).toEqual({
-      label: "Cloud desktop", hint: "Runs the whole job on the bot's cloud desktop while OpenBot is open.",
+      label: "Unavailable destination", hint: "Managed cloud computers are unavailable. Choose VPS, Local VM, or this computer.",
     });
     expect(routineRunsOn({ roomGoal: false, computer: "vm", cloudHome: false }).label).toBe("The bot's private desktop");
     expect(routineRunsOn({ roomGoal: true, cloudHome: false }).label).toBe("This computer, with the whole group");
@@ -34,7 +34,7 @@ describe("where a routine runs", () => {
     for (const cloudHome of [true, false]) {
       for (const input of [{ runOn: "cloud" }, { computer: "cloud" }, {}]) {
         const { label, hint } = routineRunsOn({ roomGoal: false, cloudHome, ...input });
-        expect(`${label} ${hint}`).not.toMatch(/boat|runner|VM\b/i);
+        expect(`${label} ${hint}`).not.toMatch(/boat|runner/i);
       }
     }
   });

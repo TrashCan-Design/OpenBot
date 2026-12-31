@@ -1,0 +1,177 @@
+OpenBot | Unattended server and remote desktop operations
+==========================================================
+
+Release 0.1.159   |   26 December 2026 UTC   |   release/0.1.159
+Application d0d5fcfee   |   https://github.com/TrashCan-Design/OpenBot/pull/35
+
+Read handoff.txt for the current agreement and inference.txt for the
+regression checklist. This guide explains how the four roles work together.
+The old 0.1.145 proposals did not authorize a server deployment or new
+integrations. Their original text is available with git show d0d5fcfee:long.txt.
+
+How to split a deployment task
+------------------------------
+
+See handoff.txt section 1 and inference.txt for current assignments. The
+older unattended-host proposal limited work to one worker at a time after
+quota pressure. That limit applied to that proposal. For parallel work,
+separate server state, desktop transport, paired clients and verification
+by file ownership. Agree on wire changes with the coordinator first.
+Workers return focused results and risks. A requested reviewer reports to
+the coordinator alone. The coordinator integrates and owns any authorized
+push. Verify private network access, identity, SSRF controls, shell arguments,
+resource limits, concurrent work and recovery in an isolated environment.
+No prior role assignment authorizes access to a real VPS or a deployment.
+
+1. Decide where work must survive
+----------------------------------
+
+If the phone and laptop can both be off, put the OpenBot server, data,
+provider credentials, CLI processes, timers and schedules on a machine
+that stays on. The paired clients can reconnect later. A Linux desktop
+VPS provides a computer for a bot. It does not move a laptop's OpenBot
+process, active queue or provider logins to that VPS.
+
+  Android phone or web client        Electron remote client
+                 |                       |
+                 +--- authorized access -+
+                             |
+                  Always-on OpenBot server
+                  tasks, storage, engines
+                             |
+                   Docker over trusted SSH
+                             |
+                   Managed Linux desktop
+                  Cua and visible browser
+
+The default embedded Electron setup combines the laptop and server roles.
+The phone and laptop do not each own a separate copy of a central task.
+Do not run a second independent server against an active data directory.
+Scope every action and approval to the correct server, bot and task.
+
+2. Server and storage
+----------------------
+
+Use a dedicated service identity with a private data directory. Resolve the
+active data root through server/config.ts and existing migration rules.
+Use OpenBot names for new setup. Preserve legacy installations and old
+backups. The working directory, CLI home, account root, team data and
+browser profile can be different directories. Never print or commit them.
+
+  server/cli.ts and server/index.ts       startup and composition
+  server/config.ts and server/store.ts   durable configuration and bot state
+  server/message-db.ts                    messages and notification storage
+  server/routines.ts                      schedules, catch-up and dispatch
+  server/routine-waits.ts                 human-wait accounting
+  server/waits.ts                         durable waits and backoff
+  server/host/task-completion.ts          bounded continuation for eligible work
+  server/usage-ledger.ts                  provider accounting
+
+Use the repository's installed tools and check its CLI help before choosing
+a service command. Keep HTTP on private loopback. A process with access to
+the owner-trusted loopback can have broad authority. Use authenticated
+pairing, a trusted private path or a controlled HTTPS reverse proxy. Keep
+the configured public URL, TLS endpoint and allowlist consistent. Do not
+open port 8799 to the Internet or rely on a vendor login. See
+docs/self-hosting.md and docs/deploy-vps.md for the applicable local,
+private-network and own-domain setup paths. Provider authentication is
+separate from remote access to the app.
+
+Install the selected engine under the service identity. Check its actual
+executable, model, availability and sign-in. Configure only the connectors
+and tools required by that bot. A direct API can send data to its provider.
+Plan for expiry, network loss, spending limits, missing approvals and a
+server restart. A waiting task can legitimately need the person to return.
+
+Preserve the scheduler's 12-hour catch-up boundary and its schedule-specific
+exceptions. Human waits and active execution have distinct timeout accounting.
+The server owns durable waits. Do not busy-poll a model or retry a write
+whose outcome is unknown. A single workstation's RAM check cannot qualify
+a tiny production server. Measure free disk, memory, CPU, process counts
+and simultaneous engine use. Reserve room for updates, backups and logs.
+
+3. Linux desktop host
+----------------------
+
+See docs/byo-vps.md and docs/verification/shared-vps-desktop.md. The OpenBot
+server needs the Docker CLI and a verified SSH config alias. The remote host
+runs Docker. Docker access is highly privileged. Use a dedicated trusted host,
+strict host keys, non-interactive access and no public VNC, Docker or CDP.
+Configure the default vps.sshAlias under the server identity. Keep SSH keys
+and passphrases with SSH. Do not interpolate arbitrary input into commands.
+
+An initial Self-hosted VPS selection defaults to shared when the bot has no
+prior VPS selection or saved mode. Existing per-bot selections keep their own
+routing. Shared mode uses the installation's default host alias. Preserve each
+bot's private browser profile, and grant named profile sharing explicitly.
+Check isolation and immutable identity before every destructive operation.
+
+The managed container uses Cua Driver 0.37.0 and layer 9. Per-bot memory
+defaults to 4 GiB. A shared desktop can use 6 GiB with at least 1.5 GiB
+of host headroom. Preserve larger or unlimited settings. A managed startup
+can create or wake a container when permitted. A powered-off VPS, an expired
+SSH key or a stopped OpenBot server requires separate operational attention.
+The existing Auto selection and per-bot auto-start option have different
+semantics from deliberately provisioning a VPS. Never silently move a
+scheduled remote task onto the user's own desktop.
+
+Read-only inspection and the writer's lease are separate. Obtain current
+state before acting. Use text-first inspection and foreground verification
+for visible browser tasks. Use a fresh image when coordinates are needed.
+Keep human interruption, five-minute idle handback, queue order, fresh
+observations after handover and persistent unknown-operation barriers.
+A desktop reset is a confirmed stop/start of the same managed container.
+For an outdated managed image, recovery confirms a stop only.
+Sleep/start preserves its writable layer. Removing or replacing it can
+erase files, applications and browser logins. Store durable output elsewhere.
+No automatic repair may replace an unverified container or replay input.
+
+4. Phone and laptop
+--------------------
+
+Pair each device to the intended server. Preserve revocation and replacesToken
+when rotating credentials. Android device identity, viewer grants, local
+notifications and deep links must target the correct connection. Paired
+Electron uses the selected server for task and viewer operations. Selecting
+a different bot or task must not release another session's lease.
+
+Android uses a scoped viewer handoff and Custom Tabs. Keep paired bearers
+out of Intents and external URLs. The private local relay checks Host and
+WebSocket Origin. Device access can be revoked at any moment. Revalidate
+before joining or returning an image. Preserve explicit Stop and foreground
+service behavior during browser transitions. Reconnection can restore
+durable messages. A phone without a live connection cannot be assumed to
+receive every alert immediately. No standing FCM or SMTP requirement.
+
+5. Failure triage and recovery
+------------------------------
+
+  Chat missing           Check the selected server, device, task ID, transport
+                         and snapshot states. Chat can load before providers.
+  Bot unavailable        Check service account, CLI, driver, model and auth.
+  Scheduled job absent   Check schedule, server uptime, catch-up, waiting
+                         for input, effective surface and provider readiness.
+  Desktop unavailable    Check SSH, Docker, managed identity, image and probe
+                         stage. Inspect server errors before proposing reset.
+  Viewer blank           Separate grant, viewer connection, first frame and
+                         input. Confirm the current viewer and lease first.
+  Bot waiting            Check queue, human activity, journal and checkpoint.
+  Login lost             Check the assigned profile, actor and container
+                         lifecycle before asking for another sign-in.
+  High usage             Compare matching turns and reported counter deltas,
+                         cache subsets, tools and images per handoff.txt `7.
+
+Use the isolated launcher and tests in handoff.txt section 10. Never verify
+a mutation against the person's live deployment. Test shutdown, reconnect,
+a pending approval, a dropped write, a queued bot and a stale viewer handle
+with disposable state. A fake Docker/SSH path cannot prove a remote deployment.
+
+6. Proposals and boundaries
+----------------------------
+
+Earlier proposals discussed a global routine concurrency cap, optional
+outbound push notifications and a host wake integration. These are design
+ideas, not standing work. Confirm what exists before planning changes.
+Do not activate hosted services, run recovery, create a tunnel, deploy
+software, replace a desktop or change a user's credentials based on this
+document. Follow handoff.txt section 8 and the current owner request.

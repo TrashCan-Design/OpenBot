@@ -14,14 +14,14 @@ shared control surface. Stop that fixture with Ctrl-C.
 Build the candidate Podman image from the same checkout. On Windows, enter the
 selected machine with `podman machine ssh MACHINE`, then run the Linux commands
 below. `repo` must be the candidate checkout's absolute Linux path, for example
-`/mnt/c/Projects/OpenMausBot`:
+`/mnt/c/Projects/OpenBot`:
 
 ```sh
 cd "$repo"
 podman build -f deploy/podman/Containerfile -t localhost/openmausbot-podman:verify .
 fixture=$(mktemp -d /tmp/omb-podman-verify-XXXXXXXX)
 mkdir -m 700 "$fixture/.openmausbot"
-cp server/testing/fake-claude-cli.ts "$fixture/fake-claude-cli.ts"
+cp server/testing/fake-claude-cli.ts server/testing/launch-note.ts server/testing/room-handoff-agent.ts server/testing/cleanup.ts "$fixture/"
 # Windows checkouts may have CRLF; the fake is executed via its shebang on Linux.
 sed -i 's/\r$//' "$fixture/fake-claude-cli.ts"
 chmod 700 "$fixture/fake-claude-cli.ts"

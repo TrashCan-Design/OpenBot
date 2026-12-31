@@ -59,7 +59,11 @@ export function unsupportedCallsIn(text: string | Buffer): string[] {
 
 /** The tools codex refused since `mark`; none when the file cannot be read. */
 export function unsupportedCallsSince(mark: RolloutMark | null, maxBytes = ROLLOUT_SCAN_MAX_BYTES): string[] {
-  if (!mark) return [];
+  const chunk = mark && readRollout(mark, maxBytes);
+  return chunk ? unsupportedCallsIn(chunk.bytes) : [];
+}
+
+export function readRollout(mark: RolloutMark, maxBytes: number) {
   let fd: number | undefined;
   try {
     fd = openSync(mark.path, "r");
@@ -67,12 +71,12 @@ export function unsupportedCallsSince(mark: RolloutMark | null, maxBytes = ROLLO
     // A file that shrank was replaced (compaction or a rebuild): read it from the top.
     const from = end < mark.offset ? 0 : mark.offset;
     const length = Math.min(end - from, maxBytes);
-    if (length <= 0) return [];
+    if (length <= 0) return;
     const bytes = Buffer.alloc(length);
     const read = readSync(fd, bytes, 0, length, from);
-    return unsupportedCallsIn(bytes.subarray(0, read));
+    return { bytes: bytes.subarray(0, read), from };
   } catch {
-    return [];
+    return;
   } finally {
     if (fd !== undefined) closeSync(fd);
   }

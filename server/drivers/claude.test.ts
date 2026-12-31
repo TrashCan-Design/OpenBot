@@ -6,6 +6,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { TurnOptimization } from "../turn-optimization.ts";
 import { DATA_DIR, ensureDirs, instanceConfigs, NATIVE_DIR, type AppConfig } from "../config.ts";
 import { TurnAuthenticationRefusedError, type ProviderInstance } from "../contracts.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
@@ -210,7 +211,7 @@ describe("ClaudeDriver.decodeConfig", () => {
 
   it.skipIf(process.platform !== "win32")("names permission pipes per harness process", () => {
     expect(permissionSocketPath("thread-abc")).toMatch(
-      new RegExp(`^\\\\\\\\\\.\\\\pipe\\\\openmausbot-perm-${process.pid}-thre[0-9a-f]{4}$`),
+      new RegExp(`^\\\\\\\\\\.\\\\pipe\\\\openbot-perm-${process.pid}-thre[0-9a-f]{4}$`),
     );
   });
 
@@ -477,6 +478,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
 
   afterEach(async () => {
     delete process.env.FAKE_CLAUDE_MODE;
+    delete process.env.FAKE_CLAUDE_EXIT_STDERR;
     delete process.env.FAKE_CLAUDE_AUTO_UNAVAILABLE_MODELS;
     delete process.env.FAKE_CLAUDE_DUMP;
     delete process.env.FAKE_CLAUDE_PROMPTS;
@@ -1318,6 +1320,29 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(sent[1].message.content.endsWith("two")).toBe(true);
   });
 
+  it("updates only changed surface instructions in a warm session and delivers memory changes in full", async () => {
+    await create();
+    const prompts = join(scratch, "section-prompts.jsonl");
+    process.env.FAKE_CLAUDE_PROMPTS = prompts;
+    const send = async (plan: string, memory: string) => {
+      const sections = [{ id: "memory", text: memory }, { id: "plan", text: plan }].map(p => ({ ...p, label: p.id, bytes: p.text.length }));
+      const stable = "Standing rules.", volatile = memory + plan;
+      const optimization = new TurnOptimization("test", { stable, volatile, sections }, false);
+      const { turnId } = await instance.adapter.sendTurn({ threadId: "sections", text: "hello", system: stable + volatile,
+        systemStable: stable, systemVolatile: volatile, optimization });
+      await recorder.until(e => e.type === "turn.completed" && e.turnId === turnId);
+      return optimization.delivery.context;
+    };
+    const memory = "User preferences ".repeat(40);
+    expect(await send("initial", memory)).toBe("full");
+    expect(await send("next", memory)).toBe("delta");
+    expect(await send("next", memory + "new preference")).toBe("full");
+    const sent = readFileSync(prompts, "utf8").trim().split("\n").map(line => JSON.parse(line).message.content);
+    expect(sent[1]).toContain("[plan] next");
+    expect(sent[1]).not.toContain("User preferences");
+    expect(sent[2]).toContain("new preference");
+  });
+
   it("redelivers unchanged mention context on every tagged turn", async () => {
     await create();
     const dump = join(scratch, "mention.json");
@@ -1566,7 +1591,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
       return { bot, thread, file };
     };
 
-    it("reaches a turn in a thread's own folder, beside OpenMausBot's own settings", async () => {
+    it("reaches a turn in a thread's own folder, beside OpenBot's own settings", async () => {
       const dump = join(scratch, "bot-settings.json");
       process.env.FAKE_CLAUDE_DUMP = dump;
       await create();
@@ -1811,7 +1836,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(after.settings.env.ANTHROPIC_API_KEY).toBe("synthetic-new");
   });
 
-  it("loads third-party MCP tools on demand and keeps OpenMausBot's own servers loaded", async () => {
+  it("loads third-party MCP tools on demand and keeps OpenBot's own servers loaded", async () => {
     await create();
     const dump = join(scratch, "tool-search.json");
     process.env.FAKE_CLAUDE_DUMP = dump;
@@ -2396,7 +2421,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(seen.mcpConfig.mcpServers.computer).toEqual({
       command: "/opt/cua driver/cua-driver",
       args: ["mcp", "--embedded", "--socket", "/run/user/1000/driver.sock"],
-      env: { CUA_DRIVER_EMBEDDED: "1" },
+      env: { CUA_DRIVER_EMBEDDED: "1", OMB_TOOL_BYTES: "16000" },
     });
     const allowed = seen.argv[seen.argv.indexOf("--allowedTools") + 1];
     expect(allowed).not.toContain("mcp__computer");
@@ -2546,7 +2571,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
       await expect(pendingAnswer).resolves.toMatchObject({ id: "before-stop", behavior: "deny" });
       const lateAnswer = nextAnswer();
       conn.write(JSON.stringify({ t: "ask", id: "after-stop", tool: "Bash", input: { command: "echo too late" } }) + "\n");
-      await expect(lateAnswer).resolves.toMatchObject({ id: "after-stop", behavior: "deny", message: "OpenMausBot: the turn ended" });
+      await expect(lateAnswer).resolves.toMatchObject({ id: "after-stop", behavior: "deny", message: "OpenBot: the turn ended" });
       expect(recorder.events.filter((e) => e.type === "request.opened")).toHaveLength(openedBefore);
       await expect(instance.adapter.respondToRequest(threadId, "after-stop", { behavior: "allow" })).resolves.toBe("unavailable");
     } finally {
@@ -3033,7 +3058,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(dumpedPid(dump)).not.toBe(failedLaunch);
   });
 
-  it("reports which of the turn's own MCP servers did not connect, and none of OpenMausBot's", async () => {
+  it("reports which of the turn's own MCP servers did not connect, and none of OpenBot's", async () => {
     await create(undefined, { FAKE_CLAUDE_MCP_FAILED: "agents,blender,stranger" });
     const custom = { blender: { command: "/usr/bin/python3", args: ["/srv/blender.py"], env: {} }, notes: { command: "npx", args: ["notes-mcp"], env: {} } };
     const turn = await instance.adapter.sendTurn({ threadId: "t-custom-failed", text: "one", integrations: { custom } });
@@ -3137,7 +3162,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     await expect(answer).resolves.toMatchObject({
       id: "ask-between",
       behavior: "deny",
-      message: "OpenMausBot: the turn ended",
+      message: "OpenBot: the turn ended",
     });
     expect(recorder.events.filter((e) => e.type === "request.opened")).toHaveLength(opensBefore);
     await expect(
@@ -3202,6 +3227,17 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(done).toMatchObject({ ok: false, stopReason: "exit_before_result" });
     const error = recorder.events.find((e) => e.type === "runtime.error")!;
     expect(error.message).toContain("simulated crash");
+  });
+
+  it("redacts a credential in stderr before reporting an early exit", async () => {
+    process.env.FAKE_CLAUDE_EXIT_STDERR = "Error: --token=abcdefghijklmnop\n";
+    await create("exit-early");
+    await instance.adapter.sendTurn({ threadId: "t-secret-crash", text: "go" });
+    const done = await recorder.until((e) => e.type === "turn.completed");
+    expect(done).toMatchObject({ ok: false, stopReason: "exit_before_result" });
+    const errors = recorder.events.filter((e) => e.type === "runtime.error").map((e) => e.message);
+    expect(errors.join(" ")).not.toContain("abcdefghijklmnop");
+    expect(errors.join(" ")).toContain("redacted");
   });
 
   it("auto-retries transient exits, then completes with exactly one final message", async () => {
@@ -3634,7 +3670,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(await nextAnswer()).toMatchObject({
       id: "dup-1",
       behavior: "deny",
-      message: "OpenMausBot: duplicate ask id — skipping this request.",
+      message: "OpenBot: duplicate ask id — skipping this request.",
     });
     expect(recorder.events.filter((e) => e.type === "request.opened" && e.requestId === "dup-1")).toHaveLength(1);
 
@@ -3663,7 +3699,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(await conn2Answer).toMatchObject({
       id: "dup-2",
       behavior: "deny",
-      message: "OpenMausBot: duplicate ask id — skipping this request.",
+      message: "OpenBot: duplicate ask id — skipping this request.",
     });
     expect(recorder.events.filter((e) => e.type === "request.opened" && e.requestId === "dup-2")).toHaveLength(1);
 
@@ -3716,7 +3752,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(await nextAnswer()).toMatchObject({
       id: "dup-4",
       behavior: "deny",
-      message: "OpenMausBot: duplicate ask id — skipping this request.",
+      message: "OpenBot: duplicate ask id — skipping this request.",
     });
     expect(recorder.events.filter((e) => e.type === "request.opened" && e.requestId === "dup-4")).toHaveLength(1);
 
@@ -3753,7 +3789,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(await reply).toMatchObject({
       id: "ask-late",
       behavior: "deny",
-      message: "OpenMausBot: the turn ended",
+      message: "OpenBot: the turn ended",
     });
     expect(recorder.events.filter((e) => e.type === "request.opened")).toHaveLength(opensBefore);
     await expect(instance.adapter.respondToRequest("t-perm-late", "ask-late", { behavior: "allow" })).resolves.toBe(
@@ -3786,7 +3822,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(await reply).toMatchObject({
       id: "q-late",
       behavior: "answer",
-      message: "OpenMausBot: the turn is ending — wrap up.",
+      message: "OpenBot: the turn is ending — wrap up.",
     });
     expect(recorder.events.filter((e) => e.type === "request.opened")).toHaveLength(opensBefore);
     await expect(
@@ -3849,6 +3885,66 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(seen.argv[seen.argv.indexOf("--output-format") + 1]).toBe("text");
   });
 
+  it("only offers side questions with all isolation flags supported and applied", async () => {
+    await create(undefined, { FAKE_CLAUDE_VERSION: "2.1.296" });
+    expect(instance.isolatedText).toBeUndefined();
+    await instance.snapshot();
+    const dump = join(scratch, "side-question.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await expect(instance.isolatedText!("question", { model: "claude-sonnet-5" })).resolves.toBe("fake generated text");
+    const { argv } = JSON.parse(readFileSync(dump, "utf8"));
+    expect(argv.slice(argv.indexOf("--tools"), argv.indexOf("--tools") + 2)).toEqual(["--tools", ""]);
+    expect(argv[argv.indexOf("--model") + 1]).toBe("claude-sonnet-5");
+    expect(argv).toEqual(expect.arrayContaining(["--strict-mcp-config", "--setting-sources", "--no-session-persistence"]));
+  });
+  it("keeps an isolated laptop chat out of argv, user settings and sessions", async () => {
+    await create(undefined, { FAKE_CLAUDE_VERSION: "2.1.296" });
+    expect(instance.isolatedChat).toBeUndefined();
+    await instance.snapshot();
+    const dump = join(scratch, "laptop-chat.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    const opts = { model: "claude-sonnet-5" };
+    await expect(instance.isolatedChat!({ system: "private instructions", text: "private message", effort: "high" }, opts)).resolves.toBe("fake generated text");
+    const { argv, prompt } = JSON.parse(readFileSync(dump, "utf8"));
+    expect(prompt).toBe("private instructions\n\nprivate message");
+    expect(argv.slice(argv.indexOf("--effort"), argv.indexOf("--effort") + 2)).toEqual(["--effort", "high"]);
+    expect(argv.join(" ")).not.toContain("private");
+    expect(argv).toEqual(expect.arrayContaining(["--strict-mcp-config", "--setting-sources", "--no-session-persistence", "--tools", opts.model]));
+    await expect(instance.isolatedChat!({ text: "new", transcript: [{ role: "user", text: "old" }] }, opts)).rejects.toThrow("turn text");
+  });
+  it("sends an approved laptop image as an isolated tool-free stdin block", async () => {
+    await create(undefined, { FAKE_CLAUDE_VERSION: "2.1.296", FAKE_CLAUDE_TOOL_CALLS: "[]" });
+    await instance.snapshot();
+    expect(instance.workerImages?.("claude-sonnet-5")).toBe(true);
+    const bytes = Buffer.alloc(33);
+    Buffer.from("89504e470d0a1a0a", "hex").copy(bytes);
+    bytes.write("IHDR", 12, "ascii");
+    const data = bytes.toString("base64");
+    const dump = join(scratch, "laptop-image.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    const onUsage = vi.fn();
+    await expect(instance.isolatedChat!({ system: "private instructions", text: "describe",
+      images: [{ mimeType: "image/png", data }] }, { model: "claude-sonnet-5", onUsage })).resolves.toBe("hello from fake claude");
+    const seen = JSON.parse(readFileSync(dump, "utf8"));
+    expect(seen.argv).toEqual(expect.arrayContaining(["--input-format", "stream-json", "--output-format", "--verbose",
+      "--strict-mcp-config", "--no-session-persistence", "--tools", ""]));
+    expect(seen.argv.join(" ")).not.toContain(data);
+    expect(seen.prompt.message.content).toEqual([
+      { type: "image", source: { type: "base64", media_type: "image/png", data } },
+      { type: "text", text: "private instructions\n\ndescribe" },
+    ]);
+    expect(seen.mcpConfig).toBeNull();
+    expect(existsSync(seen.cwd)).toBe(false);
+    expect(onUsage).toHaveBeenCalledWith(expect.objectContaining({ model: "claude-sonnet-5", input: 10, output: 5 }));
+    await expect(instance.isolatedChat!({ text: "invalid", images: [{ mimeType: "image/png", data: "AAAA" }] },
+      { model: "claude-sonnet-5" })).rejects.toThrow(/Image bytes/);
+  });
+  it.each([["1.0.122", "0"], ["2.1.296", "1"]])("hides side questions on %s with user config flag %s", async (version, inherit) => {
+    await create(undefined, { FAKE_CLAUDE_VERSION: version, OMB_CLAUDE_INHERIT_USER_CONFIG: inherit });
+    await instance.snapshot();
+    expect(instance.isolatedText).toBeUndefined();
+    expect(instance.isolatedChat).toBeUndefined();
+  });
   it("runs helper calls tool-free and isolated, in an empty folder it then removes", async () => {
     await create(undefined, { FAKE_CLAUDE_VERSION: "2.1.296" });
     const dump = join(scratch, "isolated-helper.json");

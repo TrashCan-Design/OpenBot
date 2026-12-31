@@ -179,12 +179,9 @@ export async function uploadPreviewStreamFiles(
     credentials: chooser.credentials ? "include" : "omit",
   });
   if (!response.ok) {
-    const text = await response.text();
-    let message = text;
-    try {
-      message = (JSON.parse(text) as { error?: string }).error ?? text;
-    } catch {}
-    throw new Error(message || "The upload was refused.");
+    const detail = await response.json().catch(() => null) as { error?: unknown } | null;
+    const fallback = response.status === 413 ? "That's too large to send. Try a smaller file or a shorter message." : "The upload was refused.";
+    throw new Error(typeof detail?.error === "string" && detail.error.trim() ? detail.error : fallback);
   }
 }
 
@@ -481,7 +478,7 @@ export function createPreviewStreamClient(
 }
 
 export interface PreviewFramePainter {
-  readonly paint: (jpeg: ArrayBuffer) => void;
+  readonly paint: (image: ArrayBuffer) => void;
   readonly stop: () => void;
 }
 
@@ -494,9 +491,12 @@ export function createPreviewFramePainter(
   let stopped = false;
   let decoding = false;
   let waiting: ArrayBuffer | null = null;
-  const draw = (jpeg: ArrayBuffer) => {
+  const draw = (image: ArrayBuffer) => {
+    const bytes = new Uint8Array(image, 0, Math.min(image.byteLength, 8));
+    const png = bytes.length === 8 && bytes.every((byte, index) => byte === [137, 80, 78, 71, 13, 10, 26, 10][index]);
+    if (!png && !(bytes[0] === 255 && bytes[1] === 216)) return;
     decoding = true;
-    void createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }))
+    void createImageBitmap(new Blob([image], { type: png ? "image/png" : "image/jpeg" }))
       .then((bitmap) => {
         if (stopped || !context) {
           bitmap.close();
@@ -520,10 +520,10 @@ export function createPreviewFramePainter(
       });
   };
   return {
-    paint: (jpeg) => {
+    paint: (image) => {
       if (stopped) return;
-      if (decoding) waiting = jpeg;
-      else draw(jpeg);
+      if (decoding) waiting = image;
+      else draw(image);
     },
     stop: () => {
       stopped = true;

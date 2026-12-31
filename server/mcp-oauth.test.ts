@@ -349,6 +349,34 @@ describe("a sign-in app registered in advance", () => {
     expect(oauth.lastAuthorize?.has("client_secret")).toBe(false);
   });
 
+  it("keeps a secret the server issues at registration and proves it on sign-in, refresh and sign-out", async () => {
+    await setup({ registerConfidential: "client_secret_basic", expiresIn: 60 });
+    const started = await manager.start("docs", mcp.url);
+    await approve(started);
+    expect((await settled("docs", started.flowId)).phase).toBe("succeeded");
+    const token = await manager.accessToken("docs", mcp.url);
+    expect(oauth.counts.refresh).toBe(1);
+    expect(oauth.isValid(`Bearer ${token}`)).toBe(true);
+    await manager.signOut("docs", mcp.url);
+    expect(oauth.counts.revoke).toBe(1);
+    expect(oauth.clientAuths).toEqual([
+      { method: "basic", clientId: "client_1" },
+      { method: "basic", clientId: "client_1" },
+      { method: "basic", clientId: "client_1" },
+    ]);
+  });
+
+  it("sends an issued secret in the form when the registration asks for that", async () => {
+    await setup({ registerConfidential: "client_secret_post" });
+    const started = await manager.start("docs", mcp.url);
+    await approve(started);
+    expect((await settled("docs", started.flowId)).phase).toBe("succeeded");
+    expect(oauth.clientAuths).toEqual([{ method: "post", clientId: "client_1" }]);
+    const stored = JSON.parse(readFileSync(join(dir, "mcp-oauth.json"), "utf8")).servers.docs;
+    expect(stored).toMatchObject({ clientId: "client_1", tokenAuth: "client_secret_post" });
+    expect(stored.clientSecret).toMatch(/^secret_/);
+  });
+
   it("sends the secret in the form when the server only takes that", async () => {
     const secret = "app-secret-never-stored";
     await setup({ noRegistration: true, preRegistered: { corp: secret }, tokenAuthMethods: ["client_secret_post"] });
@@ -591,7 +619,7 @@ describe("McpOAuthManager sign-in from a browser on another computer", () => {
     const callback = await returnAddress(started);
     expect(callback.origin + callback.pathname).toBe("https://cloud.example/mcp-oauth/callback");
     const page = await manager.publicCallback("cloud.example", callback.search);
-    expect(page).toEqual({ status: 200, text: "Signed in. You can close this tab and return to OpenMausBot." });
+    expect(page).toEqual({ status: 200, text: "Signed in. You can close this tab and return to OpenBot." });
     expect(manager.status("docs", started.flowId, "alice")?.phase).toBe("succeeded");
     expect(oauth.isValid(`Bearer ${await manager.accessToken("docs", mcp.url)}`)).toBe(true);
 
@@ -608,7 +636,7 @@ describe("McpOAuthManager sign-in from a browser on another computer", () => {
     const forged = new URLSearchParams(callback.search);
     forged.set("state", "forged");
     for (const [host, search] of [["cloud.example", `?${forged}`], ["attacker.example", callback.search], [undefined, callback.search], ["cloud.example", ""]] as const) {
-      expect(await manager.publicCallback(host, search)).toEqual({ status: 400, text: "Invalid sign-in callback. Return to OpenMausBot and try again." });
+      expect(await manager.publicCallback(host, search)).toEqual({ status: 400, text: "Invalid sign-in callback. Return to OpenBot and try again." });
     }
     expect(manager.status("docs", started.flowId, "alice")?.phase).toBe("waiting");
     expect(oauth.counts.token).toBe(0);

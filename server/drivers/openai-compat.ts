@@ -77,13 +77,21 @@ function positiveTokens(value: unknown): number | undefined {
 }
 
 /** The window a /models row advertises: OpenRouter's context_length and top_provider.context_length, vLLM's
- * max_model_len and the like. A serving provider may cap the usable window below the model's nominal one. */
+ * max_model_len and the like. A serving provider may cap the usable window below the model's nominal one.
+ * LiteLLM reports only max_input_tokens, on the row or under model_info; its max_tokens is the output budget. */
 export function advertisedContextWindow(row: Record<string, unknown>): number | undefined {
   const limits = ["context_length", "context_window", "max_model_len", "max_context_length", "contextWindow"].map((key) => positiveTokens(row[key]));
   const provider = row.top_provider;
   if (provider && typeof provider === "object") limits.push(positiveTokens((provider as Record<string, unknown>).context_length));
+  const metadata = row.metadata;
+  if (metadata && typeof metadata === "object" && !Array.isArray(metadata)) {
+    const nested = metadata as Record<string, unknown>;
+    limits.push(positiveTokens(nested.context_window), positiveTokens(nested.context_length));
+  }
   const valid = limits.filter((value): value is number => value !== undefined);
-  return valid.length ? Math.min(...valid) : undefined;
+  if (valid.length) return Math.min(...valid);
+  const info = row.model_info;
+  return positiveTokens(row.max_input_tokens) ?? (info && typeof info === "object" ? positiveTokens((info as Record<string, unknown>).max_input_tokens) : undefined);
 }
 
 function isOpenRouterUrl(url: string): boolean {
@@ -178,6 +186,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
         }
       : seeded;
     const openRouter = Boolean(apiKey) && !config.managedModels && isOpenRouterOrigin(config.url);
+    const textOnlyModels = new Set<string>();
     const freeTier = () => openRouter ? openRouterFreeTier(apiKey, config.url) : Promise.resolve(null);
 
     const fetchModels = async () => {
@@ -200,7 +209,10 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
                 parsed = null;
               }
               if (parsed?.ids.length) {
-                const options = parsed.ids.map((id) => ({ id, label: id, custom: true as const }));
+                const options: ModelCatalog["options"] = parsed.ids.map((id) => {
+                  const contextWindow = positiveTokens(parsed.windows.get(id));
+                  return { id, label: id, custom: true, ...(contextWindow ? { contextWindow } : {}) };
+                });
                 if (config.model && !options.some((model) => model.id === config.model)) {
                   options.unshift({ id: config.model, label: config.model, custom: true });
                 }
@@ -236,6 +248,9 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
           if (!id || seen.has(id)) continue;
           seen.add(id);
           const label = typeof row.name === "string" && row.name.trim() ? row.name : id;
+          const architecture = row.architecture;
+          const modalities = architecture && typeof architecture === "object" ? (architecture as { input_modalities?: unknown }).input_modalities : undefined;
+          if (openRouter && Array.isArray(modalities) && !modalities.includes("image")) textOnlyModels.add(id);
           const contextWindow = advertisedContextWindow(row);
           options.push({
             id,
@@ -246,6 +261,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
         }
         if (!options.length) return;
         // llama.cpp serves its configured slot size, which can be below the model's training window; never autoload.
+        const servingWindows = new Map<string, number>();
         for (const selected of rows.filter((row) => row.owned_by === "llamacpp" && typeof row.id === "string")) {
           try {
             const url = new URL(config.url);
@@ -257,13 +273,18 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
             const json = await props.json() as { default_generation_settings?: { n_ctx?: unknown } };
             const window = positiveTokens(json.default_generation_settings?.n_ctx);
             const option = options.find((option) => option.id === selected.id);
-            if (window && option) option.contextWindow = window;
+            if (window && option) {
+              option.contextWindow = window;
+              servingWindows.set(option.id, window);
+            }
           } catch {}
         }
         const freeTools = await freeTier() ? freeToolModels(rows) : [];
         const ordered = freeToolsFirst(options, freeTools);
         if (config.model && !ordered.some((model) => model.id === config.model)) {
-          ordered.unshift({ id: config.model, label: config.model, custom: true });
+          // A single-model llama.cpp server answers any model name with the one model it serves.
+          const contextWindow = rows.length === 1 && rows[0].owned_by === "llamacpp" ? servingWindows.get(String(rows[0].id)) : undefined;
+          ordered.unshift({ id: config.model, label: config.model, ...(contextWindow ? { contextWindow } : {}), custom: true });
         }
         catalog = { default: config.model ?? freeDefault(freeTools) ?? ordered[0].id, options: ordered };
       } catch {}
@@ -283,6 +304,8 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       tools: config.tools,
       computerUse: true,
       nudgeAnnouncedAction: true,
+      retryScale: Number(process.env.FAKE_OPENAI_COMPAT_RETRY_SCALE ?? "1"),
+      imageInput: (model) => !textOnlyModels.has(model),
       models: () => catalog,
       refreshModels: fetchModels,
       requestBody: (model, messages, stream) => ({

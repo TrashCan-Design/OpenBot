@@ -3,8 +3,9 @@
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { TurnOptimization } from "../turn-optimization.ts";
 import { ensureDirs, NATIVE_DIR } from "../config.ts";
 import type { RuntimeEvent, SendTurnInput } from "../contracts.ts";
 import { GrokDriver } from "./grok.ts";
@@ -19,7 +20,7 @@ afterEach(() => vi.unstubAllGlobals());
 const sse = (body: string) => new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
 
 /** `body` is every request's stream, or a factory per chat completion (the catalog fetch then gets a 404). */
-async function runTurn(body: string | (() => Response), driver: "openai-compat" | "minimax" = "openai-compat") {
+async function runTurn(body: string | (() => Response), driver: "openai-compat" | "minimax" = "openai-compat", optimization?: TurnOptimization) {
   vi.stubGlobal("fetch", vi.fn(async (url: string | URL) => typeof body === "string" ? sse(body)
     : String(url).endsWith("/chat/completions") ? body() : new Response("", { status: 404 })));
   const instance = driver === "minimax"
@@ -35,13 +36,26 @@ async function runTurn(body: string | (() => Response), driver: "openai-compat" 
       });
   const events: RuntimeEvent[] = [];
   instance.adapter.onEvent((event) => events.push(event));
-  await instance.adapter.sendTurn({ threadId: "thread", text: "hi" });
+  await instance.adapter.sendTurn({ threadId: "thread", text: "hi", optimization });
   await vi.waitFor(() => {
     if (!events.some((event) => event.type === "turn.completed")) throw new Error("turn still running");
   });
   await instance.dispose();
   return events;
 }
+
+it.each([100, 0, 121, undefined])("carries only valid prompt cache counts on normal chat turns (%s)", async cached => {
+  const optimization = new TurnOptimization("a", { sections: [], stable: "", volatile: "" }, false);
+  const events = await runTurn(() => Response.json({
+    choices: [{ message: { content: "done" }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 120, completion_tokens: 20, prompt_tokens_details: { cached_tokens: cached } },
+  }), "openai-compat", optimization);
+  expect(optimization.usage().optimization.context).toMatchObject({ chatPasses: 1, lastChat: { bytes: { user: 2 }, images: 0 } });
+  const update = events.find(e => e.type === "thread.token-usage.updated");
+  expect(update).toMatchObject({ input: 120, output: 20, contextTokens: 140 });
+  if (cached === undefined || cached > 120) expect(update).not.toHaveProperty("cachedInput");
+  else expect(update).toMatchObject({ cachedInput: cached });
+});
 
 describe("createOpenAIChatRuntime one-shot usage", () => {
   const fixture = async (body: unknown) => {
@@ -56,6 +70,39 @@ describe("createOpenAIChatRuntime one-shot usage", () => {
   };
   const choices = [{ message: { content: "helper result" }, finish_reason: "stop" }];
 
+  it.each(["length", "content_filter"])("rejects incomplete one-shot replies ending with %s and preserves usage", async reason => {
+    const instance = await fixture({
+      choices: [{ message: { content: "unfinished" }, finish_reason: reason }],
+      usage: { prompt_tokens: 10, completion_tokens: 3 },
+    });
+    const options = { model: "grok-4.7", onUsage: vi.fn() };
+    try {
+      await expect(instance.isolatedChat!({ text: "ask" }, options)).rejects.toThrow("did not finish");
+      await expect(instance.isolatedText!("ask", options)).rejects.toThrow("did not finish");
+      await expect(instance.generateText!("ask", options)).rejects.toThrow("did not finish");
+      expect(options.onUsage).toHaveBeenCalledTimes(3);
+      expect(options.onUsage).toHaveBeenCalledWith(expect.objectContaining({ input: 10, output: 3 }));
+    } finally { await instance.dispose(); }
+  });
+
+  it("keeps one-shot providers that omit a finish reason compatible", async () => {
+    const instance = await fixture({ choices: [{ message: { content: "answer" } }] });
+    try {
+      await expect(instance.isolatedChat!({ text: "ask" }, { model: "grok-4.7" })).resolves.toBe("answer");
+      await expect(instance.isolatedText!("ask", { model: "grok-4.7" })).resolves.toBe("answer");
+    } finally { await instance.dispose(); }
+  });
+
+  it("keeps side questions on the chosen model with no tools, redirects or hidden reasoning in the answer", async () => {
+    const instance = await fixture({ choices: [{ message: { content: "", reasoning_content: "private" }, finish_reason: "stop" }] });
+    await expect(instance.isolatedText!("ask", { model: "grok-4.7" })).resolves.toBe("");
+    const request = vi.mocked(fetch).mock.calls[0]![1]!;
+    expect(request.redirect).toBe("error");
+    const payload = JSON.parse(request.body as string);
+    expect(payload).toMatchObject({ model: "grok-4.7", messages: [{ role: "user", content: "ask" }] });
+    expect(payload).not.toHaveProperty("tools");
+    await instance.dispose();
+  });
   it("reports the actual helper model and known provider usage once, preserving the text result", async () => {
     const instance = await fixture({
       model: "grok-3-mini-actual", choices,
@@ -897,6 +944,8 @@ describe("createOpenAIChatRuntime HTTP error text", () => {
 });
 
 describe("createOpenAIChatRuntime rejected keys", () => {
+  beforeEach(() => { process.env.FAKE_OPENAI_COMPAT_RETRY_SCALE = "0.001"; });
+  afterEach(() => { delete process.env.FAKE_OPENAI_COMPAT_RETRY_SCALE; });
   const create = (key: string) => OpenAICompatDriver.create({
     instanceId: "openaiCompat", displayName: "Other", enabled: true,
     config: OpenAICompatDriver.decodeConfig({ url: "https://rejected-key.invalid/v1" }),
@@ -915,6 +964,36 @@ describe("createOpenAIChatRuntime rejected keys", () => {
   const answer = (respond: () => Response) =>
     vi.stubGlobal("fetch", vi.fn(async (url: string | URL) =>
       String(url).endsWith("/chat/completions") ? respond() : new Response("", { status: 404 })));
+
+  it.each([
+    ["3600", "Rate limit reached", 90_000],
+    ["", "Rate limit reached, try again in 1.25s", 1_250],
+  ] as const)("counts provider-supplied waits toward the retry limit (%s)", async (header, message, delayMs) => {
+    const instance = await create("limited-key");
+    let requests = 0;
+    answer(() => ++requests > 3 ? new Response("", { status: 400 }) :
+      new Response(JSON.stringify({ error: { message } }), { status: 429, headers: { "retry-after": header } }));
+    try {
+      const events = await turn(instance);
+      expect(requests).toBe(3);
+      expect(events.filter(event => event.type === "turn.retrying")).toMatchObject([{ attempt: 1, delayMs }, { attempt: 2, delayMs }]);
+      expect(events.at(-1)).toMatchObject({ type: "turn.completed", ok: false });
+    } finally { await instance.dispose(); }
+  });
+
+  it.each([false, true])("only retries an embedded 429 before output (partial=%s)", async partial => {
+    const instance = await create("fixture-embedded-limit");
+    let requests = 0;
+    const delta = 'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n';
+    answer(() => ++requests === 1
+      ? sse((partial ? delta : "") + 'data: {"error":{"code":"rate_limit_exceeded","message":"Slow down"}}\n\n')
+      : sse('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+    try {
+      const events = await turn(instance);
+      expect(requests).toBe(partial ? 1 : 2);
+      expect(events.at(-1)).toMatchObject({ type: "turn.completed", ok: !partial });
+    } finally { await instance.dispose(); }
+  });
 
   it("a 401 marks the key until a later request with it succeeds; a new key is never marked", async () => {
     const instance = await create("fixture-revoked-key");

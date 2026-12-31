@@ -5,6 +5,7 @@
 import { audienceEquals, narrowestAudience, roomFeeds, routineRunVisible, routineVisible, SEES_EVERYTHING, VisibleSet, type PathSubject, type ThreadAudiences, type ThreadOwner, type Viewer } from "../bot-visibility.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import type { RoutineManager } from "../routines.ts";
+import type { PublicSession } from "../sessions.ts";
 import type { BotRecord, GroupRecord, Store } from "../store.ts";
 
 export interface VisibilityHostDeps {
@@ -17,10 +18,14 @@ export interface VisibilityHostDeps {
   threadsReferencing(name: string): readonly string[];
 }
 
+export type ViewerIdentity = Pick<RequestAuth, "scopes"> & (
+  { kind: "loopback" } | { kind: "session"; session: PublicSession }
+);
+
 export function createVisibilityHost(deps: VisibilityHostDeps) {
   const store = { get bots() { return deps.store().bots; }, get groups() { return deps.store().groups; }, bot: (id: string) => deps.store().bot(id),
     group: (id: string) => deps.store().group(id), botByThread: (id: string) => deps.store().botByThread(id), groupByThread: (id: string) => deps.store().groupByThread(id) };
-  function viewerFor(auth: RequestAuth): Viewer {
+  function viewerFor(auth: ViewerIdentity): Viewer {
     if (auth.kind === "loopback" || (auth.scopes.includes("admin") && !deps.team)) return SEES_EVERYTHING;
     if (auth.scopes.includes("admin")) return { kind: "all", email: auth.session.email ?? "" };
     return { kind: "member", ...(auth.session.email ? { email: auth.session.email } : {}) };

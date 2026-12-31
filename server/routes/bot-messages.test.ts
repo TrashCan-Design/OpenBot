@@ -516,3 +516,13 @@ describe("POST /api/bots/:id/messages from a registered phone", () => {
     expect(state.phoneSends).toEqual([]);
   });
 });
+
+it("requests speech only for an explicit boolean on this direct turn, keeping the original transcript", async () => {
+  const f = await fixture();
+  for (const voiceReply of [true, false, "true", undefined]) {
+    const result = await f.post({ text: "Report", threadId: f.threadId, voiceReply });
+    expect(result.status).toBe(202);
+    expect(f.state.accepted.at(-1)?.voiceReply).toBe(voiceReply === true ? true : undefined);
+    expect(result.body.message.text).toBe("Report");
+  }
+});

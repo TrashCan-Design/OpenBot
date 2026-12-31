@@ -10,8 +10,10 @@ import type * as DuckDB from "@duckdb/node-api";
 import { DATA_LIMITS, DATA_RESULTS_SCHEMA } from "../../shared/data-surface.ts";
 import { botFolder as defaultBotFolder } from "../bot-folder.ts";
 import { DATA_DIR } from "../config.ts";
+import { lightweightLinux } from "../execution/host-pressure.ts";
 import {
   DataFailure,
+  ResultNameTaken,
   type BotDatabase,
   type DataColumn,
   type DataColumnStats,
@@ -165,7 +167,7 @@ function missingTableName(message: string): string | null {
 
 type InterruptCause = "timeout" | "cancelled";
 
-type RunState = { interrupted: InterruptCause | null; retry?: NodeJS.Timeout };
+type RunState = { interrupted: InterruptCause | null; deadline: number; retry?: NodeJS.Timeout };
 
 function failureFrom(error: unknown, sql: string, interrupted: InterruptCause | null, timeoutMs: number): DataFailure {
   if (error instanceof DataFailure) return error;
@@ -195,27 +197,10 @@ export class Lane {
   private async execute<T>(sql: string, options: { timeoutMs?: number; signal?: AbortSignal }, work: (connection: DuckDB.DuckDBConnection) => Promise<T>): Promise<T> {
     const timeoutMs = options.timeoutMs ?? DATA_LIMITS.sqlTimeoutMs;
     if (options.signal?.aborted) throw new DataFailure({ code: "cancelled", message: "Cancelled before it ran.", sql });
-    const state: RunState = { interrupted: null };
-    const deadline = Date.now() + timeoutMs;
+    const state: RunState = { interrupted: null, deadline: Date.now() + timeoutMs };
     this.running = state;
-    // DuckDB honours an interrupt only once its statement is dispatched, so a cause keeps re-delivering
-    // until the statement settles: one that lands first is not lost, and no cause blocks the next.
-    const interrupt = (cause: InterruptCause) => {
-      state.interrupted ??= cause;
-      this.connection.interrupt();
-      if (state.retry || Date.now() >= deadline) return;
-      const retry = setInterval(() => {
-        if (Date.now() >= deadline) {
-          clearInterval(retry);
-          state.retry = undefined;
-          return;
-        }
-        this.connection.interrupt();
-      }, INTERRUPT_DELIVERY_MS);
-      state.retry = retry;
-    };
-    const timer = setTimeout(() => interrupt("timeout"), timeoutMs);
-    const onAbort = () => interrupt("cancelled");
+    const timer = setTimeout(() => this.stop(state, "timeout"), timeoutMs);
+    const onAbort = () => this.stop(state, "cancelled");
     options.signal?.addEventListener("abort", onAbort, { once: true });
     try {
       return await work(this.connection);
@@ -230,9 +215,24 @@ export class Lane {
   }
 
   interrupt(): void {
-    if (!this.running) return;
-    this.running.interrupted ??= "cancelled";
+    if (this.running) this.stop(this.running, "cancelled");
+  }
+
+  // DuckDB honours an interrupt only once its statement is dispatched, so a cause keeps re-delivering
+  // until the statement settles: one that lands first is not lost, and no cause blocks the next.
+  private stop(state: RunState, cause: InterruptCause): void {
+    state.interrupted ??= cause;
     this.connection.interrupt();
+    if (state.retry || Date.now() >= state.deadline) return;
+    const retry = setInterval(() => {
+      if (Date.now() >= state.deadline) {
+        clearInterval(retry);
+        state.retry = undefined;
+        return;
+      }
+      this.connection.interrupt();
+    }, INTERRUPT_DELIVERY_MS);
+    state.retry = retry;
   }
 }
 
@@ -394,14 +394,16 @@ class BotDb implements BotDatabase {
     await this.statement(options.connection, label, { timeoutMs: EXTENSION_INSTALL_TIMEOUT_MS, signal: options.signal }, (_open, conn) => loadExtensions(conn, extensions));
   }
 
-  async materialise(sql: string, name: string, options: RunOptions): Promise<MaterialiseResult> {
+  async materialise(sql: string, name: string, options: RunOptions & { createOnly?: boolean }): Promise<MaterialiseResult> {
     if (!RESULT_NAME.test(name)) throw new DataFailure({ code: "invalid_input", message: `Result name "${name}" must be a plain identifier (letters, digits, underscore).` });
     const table = `${DATA_RESULTS_SCHEMA}.${name}`;
     const body = sql.trim().replace(/;+\s*$/, "");
-    const create = `CREATE OR REPLACE TABLE ${table} AS ${body}`;
+    const create = `${options.createOnly ? "CREATE TABLE IF NOT EXISTS" : "CREATE OR REPLACE TABLE"} ${table} AS ${body}`;
     return this.statement(options.connection, sql, options, async (open, conn) => {
       const started = performance.now();
       const created = await this.read(open, conn, create);
+      // DuckDB returns one count row even for an empty SELECT, and none for a skipped CREATE.
+      if (options.createOnly && !created.rows.length) throw new ResultNameTaken({ code: "invalid_input", message: "Result name in use." });
       const described = await this.read(open, conn, `DESCRIBE ${table}`);
       return {
         table,
@@ -775,6 +777,11 @@ class Engine implements DataEngine {
 }
 
 export function createDataEngine(options: DataEngineOptions = {}): DataEngine {
+  if (lightweightLinux(options.env)) {
+    const message = "Data queries are disabled on this lightweight installation. Saved cards are read-only.";
+    const unavailable = async (): Promise<never> => { throw new DataFailure({ code: "engine_unavailable", message }); };
+    return { metadataOnly: true, unavailable: () => message, forBot: unavailable, deleteBot: unavailable, closeAll: async () => {} };
+  }
   return new Engine(options);
 }
 

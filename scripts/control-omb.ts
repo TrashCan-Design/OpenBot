@@ -2,9 +2,10 @@
 // The openmausbot headless verbs for verifying an isolated fixture. A verb that
 // changes something never runs on a server it merely found.
 import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 
@@ -196,9 +197,6 @@ export function verificationServerEnvironment(parentEnv: NodeJS.ProcessEnv, data
     childEnv.OMB_CLOUD_X_URL = xUrl;
     if (parentEnv.OMB_CLOUD_X_TOKEN) childEnv.OMB_CLOUD_X_TOKEN = parentEnv.OMB_CLOUD_X_TOKEN;
   }
-  // @devs reports reach a loopback fake only, else a closed port: never the OpenBot team.
-  const bugReportUrl = parentEnv.OMB_BUG_REPORT_URL?.trim() ?? "";
-  childEnv.OMB_BUG_REPORT_URL = /^http:\/\/127\.0\.0\.1:\d{1,5}\/[A-Za-z0-9/_-]*$/.test(bugReportUrl) ? bugReportUrl : "http://127.0.0.1:9/api/bug-reports";
   const tregUrl = parentEnv.OMB_TREG_URL?.trim() ?? "";
   if (/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(tregUrl)) childEnv.OMB_TREG_URL = tregUrl;
   // Loopback only, for harness mechanics: a fake ElevenLabs the measurement
@@ -219,8 +217,6 @@ export function verificationServerEnvironment(parentEnv: NodeJS.ProcessEnv, data
   if (/^\d{1,6}$/.test(parentEnv.OMB_FIRST_REPLY_NOTICE_MS ?? "")) childEnv.OMB_FIRST_REPLY_NOTICE_MS = parentEnv.OMB_FIRST_REPLY_NOTICE_MS;
   // How long a tool call may hold the person's message unread, in ms, so a check need not sit through a minute.
   if (/^\d{1,6}$/.test(parentEnv.OMB_PERSON_FIRST_MS ?? "")) childEnv.OMB_PERSON_FIRST_MS = parentEnv.OMB_PERSON_FIRST_MS;
-  // How often @devs reports are asked about, in ms, so a check sees a fix arrive without an hour's wait.
-  if (/^\d{1,7}$/.test(parentEnv.OMB_DEVS_STATUS_MS ?? "")) childEnv.OMB_DEVS_STATUS_MS = parentEnv.OMB_DEVS_STATUS_MS;
   // The quiet-status knobs in ms, so a long tool call shows its sign of life without a minute's wait.
   for (const knob of ["OMB_ACP_QUIET_NOTICE_MS", "OMB_ACP_QUIET_TICK_MS"] as const) {
     if (/^\d{1,7}$/.test(parentEnv[knob] ?? "")) childEnv[knob] = parentEnv[knob];
@@ -251,12 +247,27 @@ export function verificationServerArgs(childEnv: NodeJS.ProcessEnv): string[] {
   ];
 }
 
+export interface VerificationBrowser {
+  binaryPath: string;
+  executablePath: string;
+  native?: { obscuraBinaryPath: string; resourcesPath: string; runtimeBinaryPath: string };
+}
+
+export function verificationBrowserEnvironment(browser: VerificationBrowser): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { OMB_AGENT_BROWSER_PATH: browser.binaryPath, AGENT_BROWSER_EXECUTABLE_PATH: browser.executablePath };
+  if (browser.native) {
+    for (const path of Object.values(browser.native)) if (!isAbsolute(path) || path.includes("\0")) throw new ControlOmbError("Native verification requires explicitly selected absolute component paths");
+    Object.assign(env, { OPENBOT_OBSCURA_BIN: browser.native.obscuraBinaryPath, OPENBOT_RESOURCES_PATH: browser.native.resourcesPath, OPENBOT_AGENT_BROWSER_PATH: browser.binaryPath, OMB_EXTRA_PATH: dirname(browser.native.runtimeBinaryPath) });
+  }
+  return env;
+}
+
 /** Start one foreground-owned, fake-engine server with no access to user data. */
 export async function launchVerificationServer(
   parentEnv: NodeJS.ProcessEnv = process.env,
   signal?: AbortSignal,
   localVm?: { binDir: string; host: string; sshKey: string; staticDir: string },
-  browser?: { binaryPath: string; executablePath: string },
+  browser?: VerificationBrowser,
   /** A stand-in enterprise layer (the folder shape core loads) and the key
    * it should accept, so a recipe can prove entitled behaviour offline. */
   enterprise?: { dir: string; licenseKey: string },
@@ -286,71 +297,77 @@ export async function launchVerificationServer(
   const port = range ? await freePortBlock([0, 1], Number(range[1]), Number(range[2]) - Number(range[1])) : await freePortBlock([0, 1]);
   if (signal?.aborted) throw new ControlOmbError("verification launch cancelled");
   const url = `http://127.0.0.1:${port}`;
+  const browserEnv = browser && verificationBrowserEnvironment(browser);
   // Native browser daemons use UNIX sockets, and a macOS temp home can exceed
   // their path limit.
   const dataDir = mkdtempSync(join(browser && process.platform !== "win32" ? "/tmp" : tmpdir(), "openmausbot-verify-data-"));
   const fixtureTemp = join(dataDir, "tmp");
   const fixtureDumpPath = join(dataDir, "fake-claude-dump.json");
-  mkdirSync(fixtureTemp, { recursive: true });
   const evidenceDir = join(tmpdir(), "openmausbot-verification-evidence");
-  mkdirSync(evidenceDir, { recursive: true });
   const logPath = join(evidenceDir, `server-${Date.now()}-${process.pid}.log`);
-  writeFileSync(join(dataDir, "config.json"), JSON.stringify({
-    ...(boatFixtureApi ? { box: { token: "box_verification_fixture" } } : {}),
-    // A setup card's answers would be one more engine call at every new bot, taking replies a test scripts for its turns.
-    features: { smartSetupChoices: false },
-    instances: {
-      ...(extraProviders.includes("codex") ? { codex: {
-        driver: "codex", displayName: "Verification Codex", config: { cli: fileURLToPath(new URL("../server/testing/fake-codex-app-server.ts", import.meta.url)) },
-      } } : {}),
-      ...(extraProviders.includes("cline") ? { cline: {
-        driver: "clineAgent", displayName: "Verification Cline",
-        config: { cli: fileURLToPath(new URL("../server/testing/fake-acp-cli.ts", import.meta.url)) },
-        environment: { CLINE_PROVIDER: "openai-compatible", CLINE_MODEL: "fixture-model", CLINE_API_KEY: "fixture-only",
-          FAKE_ACP_DUMP: join(dataDir, "cline-launch.json") },
-      } } : {}),
-      ...(extraProviders.includes("copilot") ? { githubCopilot: {
-        driver: "copilotAgent", displayName: "Verification Copilot",
-        config: { cli: fileURLToPath(new URL("../server/testing/fake-acp-cli.ts", import.meta.url)) },
-        environment: { FAKE_ACP_MODELS: "auto,claude-haiku-4.5,gpt-5.6-luna", FAKE_ACP_DUMP: join(dataDir, "copilot-launch.json") },
-      } } : {}),
-      ...(extraProviders.includes("customAcp") ? { myAgent: {
-        driver: "customAcp", displayName: "Verification custom ACP",
-        config: { cli: fileURLToPath(new URL("../server/testing/fake-acp-cli.ts", import.meta.url)) },
-        environment: { FAKE_ACP_MODELS: "fixture-fast,fixture-deep", FAKE_ACP_DUMP: join(dataDir, "custom-acp-launch.json") },
-      } } : {}),
-      claude: {
-        driver: "claudeAgent",
-        displayName: "Verification fixture",
-        config: { cli: FAKE_CLI },
-        ...(room?.scripted ? { environment: { FAKE_CLAUDE_ROOM_PLAN: join(dataDir, "room-plan.json") } } : {}),
+  let child: ChildProcess;
+  try {
+    mkdirSync(fixtureTemp, { recursive: true });
+    mkdirSync(evidenceDir, { recursive: true });
+    writeFileSync(join(dataDir, "config.json"), JSON.stringify({
+      ...(boatFixtureApi ? { box: { token: "box_verification_fixture" } } : {}),
+      // A setup card's answers would be one more engine call at every new bot, taking replies a test scripts for its turns.
+      features: { smartSetupChoices: false },
+      instances: {
+        ...(extraProviders.includes("codex") ? { codex: {
+          driver: "codex", displayName: "Verification Codex", config: { cli: fileURLToPath(new URL("../server/testing/fake-codex-app-server.ts", import.meta.url)) },
+        } } : {}),
+        ...(extraProviders.includes("cline") ? { cline: {
+          driver: "clineAgent", displayName: "Verification Cline",
+          config: { cli: fileURLToPath(new URL("../server/testing/fake-acp-cli.ts", import.meta.url)) },
+          environment: { CLINE_PROVIDER: "openai-compatible", CLINE_MODEL: "fixture-model", CLINE_API_KEY: "fixture-only",
+            FAKE_ACP_DUMP: join(dataDir, "cline-launch.json") },
+        } } : {}),
+        ...(extraProviders.includes("copilot") ? { githubCopilot: {
+          driver: "copilotAgent", displayName: "Verification Copilot",
+          config: { cli: fileURLToPath(new URL("../server/testing/fake-acp-cli.ts", import.meta.url)) },
+          environment: { FAKE_ACP_MODELS: "auto,claude-haiku-4.5,gpt-5.6-luna", FAKE_ACP_DUMP: join(dataDir, "copilot-launch.json") },
+        } } : {}),
+        ...(extraProviders.includes("customAcp") ? { myAgent: {
+          driver: "customAcp", displayName: "Verification custom ACP",
+          config: { cli: fileURLToPath(new URL("../server/testing/fake-acp-cli.ts", import.meta.url)) },
+          environment: { FAKE_ACP_MODELS: "fixture-fast,fixture-deep", FAKE_ACP_DUMP: join(dataDir, "custom-acp-launch.json") },
+        } } : {}),
+        claude: {
+          driver: "claudeAgent",
+          displayName: "Verification fixture",
+          config: { cli: FAKE_CLI },
+          ...(room?.scripted ? { environment: { FAKE_CLAUDE_ROOM_PLAN: join(dataDir, "room-plan.json") } } : {}),
+        },
       },
-    },
-  }, null, 2));
+    }, null, 2));
 
-  const log = openSync(logPath, "a", 0o600);
-  const childEnv = verificationServerEnvironment(parentEnv, dataDir, port);
-  // Opt-in live Local VM fixture: keep the temporary home and fake engine,
-  // granting only the explicitly selected machine connection and static UI.
-  if (localVm) Object.assign(childEnv, {
-    OMB_EXTRA_PATH: [localVm.binDir, ...(process.platform === "win32" ? [join(childEnv.SYSTEMROOT || "C:\\Windows", "System32")] : [])].join(delimiter),
-    CONTAINER_HOST: localVm.host,
-    CONTAINER_SSHKEY: localVm.sshKey,
-    OMB_STATIC_DIR: localVm.staticDir,
-  });
-  if (enterprise) Object.assign(childEnv, { OMB_ENTERPRISE_DIR: enterprise.dir, OMB_LICENSE_KEY: enterprise.licenseKey });
-  if (browser) Object.assign(childEnv, {
-    OMB_AGENT_BROWSER_PATH: browser.binaryPath,
-    AGENT_BROWSER_EXECUTABLE_PATH: browser.executablePath,
-  });
-  if (boatFixtureApi) childEnv.OMB_BOAT_API = boatFixtureApi;
-  if (staticDir) childEnv.OMB_STATIC_DIR = staticDir;
-  const child = spawn(process.execPath, verificationServerArgs(childEnv), {
-    cwd: ROOT,
-    env: childEnv,
-    stdio: ["ignore", log, log],
-  });
-  closeSync(log);
+    const childEnv = verificationServerEnvironment(parentEnv, dataDir, port);
+    // Opt-in live Local VM fixture: keep the temporary home and fake engine,
+    // granting only the explicitly selected machine connection and static UI.
+    if (localVm) Object.assign(childEnv, {
+      OMB_EXTRA_PATH: [localVm.binDir, ...(process.platform === "win32" ? [join(childEnv.SYSTEMROOT || "C:\\Windows", "System32")] : [])].join(delimiter),
+      CONTAINER_HOST: localVm.host,
+      CONTAINER_SSHKEY: localVm.sshKey,
+      OMB_STATIC_DIR: localVm.staticDir,
+    });
+    if (enterprise) Object.assign(childEnv, { OMB_ENTERPRISE_DIR: enterprise.dir, OMB_LICENSE_KEY: enterprise.licenseKey });
+    if (browserEnv) Object.assign(childEnv, browserEnv);
+    if (boatFixtureApi) childEnv.OMB_BOAT_API = boatFixtureApi;
+    if (staticDir) childEnv.OMB_STATIC_DIR = staticDir;
+    const log = openSync(logPath, "a", 0o600);
+    try {
+      child = spawn(process.execPath, verificationServerArgs(childEnv), {
+        cwd: ROOT,
+        env: childEnv,
+        stdio: ["ignore", log, log],
+      });
+    } finally { closeSync(log); }
+    await once(child, "spawn");
+  } catch (error) {
+    await removeTempDir(dataDir);
+    throw error;
+  }
 
   // A CI runner's temporary folder goes with the runner, so a failed start carries the end of the server's log.
   const logTail = () => {
@@ -373,7 +390,7 @@ export async function launchVerificationServer(
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
         const body = response.ok ? await response.json() as { app?: string } : null;
-        if (body?.app === "openmausbot") break;
+        if (body?.app === "openbot" || body?.app === "openmausbot") break;
       } catch {
       }
       if (Date.now() >= deadline) throw new Error(`verification server did not become ready; see ${logPath}${logTail()}`);
@@ -412,16 +429,13 @@ export async function launchVerificationServer(
     throw error;
   }
 
-  let closed = false;
+  let closing: Promise<void> | undefined;
   return {
     info: { url, pid: child.pid!, dataDir, logPath },
     fixtureDumpPath,
     child,
-    async close() {
-      if (closed) return;
-      closed = true;
-      await waitForExit(child, { signal: "SIGTERM" });
-      await removeTempDir(dataDir);
+    close() {
+      return closing ??= waitForExit(child, { signal: "SIGTERM" }).then(() => removeTempDir(dataDir));
     },
   };
 }

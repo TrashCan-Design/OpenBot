@@ -67,6 +67,16 @@ const found = async (bridge: ReturnType<typeof createToolBridge>, query: string)
 const reportedAs = (name: string) => [name, `mcp__agents__${name}`, `agents__${name}`, `agents_${name}`];
 
 describe("what a bridged turn is listed", () => {
+  it("makes AGY a named tool only on the configured personal server", () => {
+    const env = { OPENBOT_AGY_DELEGATION: "1" };
+    const bridge = createToolBridge(availableTools(catalogProfileFromEnv(env)) as BridgeTool[]);
+    expect(names(bridge.listed)).toContain("delegate_agy");
+    expect(bridge.use({ name: "delegate_agy", arguments: {} })).toMatchObject({ answer: { isError: true } });
+    for (const key of ["OMB_CLOUD_HOME", "OMB_ROOM", "OMB_TEAM_PEOPLE", "OMB_EXTERNAL_RUNTIME"]) {
+      expect(names(availableTools(catalogProfileFromEnv({ ...env, [key]: "1" })))).not.toContain("delegate_agy");
+    }
+  });
+
   it("keeps the hot tools, in catalog order, then find_tool and use_tool", () => {
     // A bot that is not a Chief, with nothing optional on: the smallest turn.
     expect(names(bridgeFor().listed)).toEqual([

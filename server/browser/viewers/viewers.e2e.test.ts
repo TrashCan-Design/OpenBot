@@ -285,7 +285,13 @@ suite("a phone's v1 live view on real Chrome", () => {
         open: (res) => live.open({ botId: "bot", session: target.session, owner: "local-owner", isCurrent: () => true, res }),
         action: (viewerId, body) => live.action({ viewerId, botId: "bot", owner: "local-owner", body }),
       }, pages.origin, { shown: (record) => v1StepShown(normalizeV1([record], pages.origin)[0]!) });
-      expect(v1Differences(normalizeV1(records, pages.origin))).toEqual([]);
+      const legacyRecords = records.map((record) => ({ ...record, events: record.events.map((event) => {
+        if (event.type !== "ready") return event;
+        expect(event.data).toEqual({ viewerId: expect.any(String), backend: "chrome" });
+        const { backend: _backend, ...data } = event.data;
+        return { ...event, data };
+      }) }));
+      expect(v1Differences(normalizeV1(legacyRecords, pages.origin))).toEqual([]);
     } finally {
       live.closeAll();
       await real.close();

@@ -121,8 +121,14 @@ it is switched on, so the opt-in is never implicit.
 | `OMB_COMPANION_PORT` | `8810` | where devices connect |
 | `OMB_CONTROL_PORT` | `8811` | the pairing page, loopback only, behind a per-launch token |
 | `OMB_CONTROL_TOKEN` | random | that token (43 base64url characters), for a script that starts the sidecar; the desktop app ignores it |
-| `OMB_COMPANION_DIR` | `~/.openmausbot-companion` | paired devices live here |
+| `OPENBOT_COMPANION_DIR` or `OMB_COMPANION_DIR` | `~/.openbot-companion` | paired devices live here. An existing `~/.openmausbot-companion` is used if the new directory is absent. |
 | `OMB_COMPANION_NAME` | your name, from the harness | what the phone calls this computer |
+
+If the saved phone list cannot be read, restore access to the original
+`devices.json` in the companion directory. Leave the file in place and keep
+the pairing on your phone. The companion blocks changes and returns HTTP 503
+to a phone presenting its token while the list is unavailable. Once restored,
+the next request can use the existing pairing and its saved permissions.
 
 `OMB_COMPANION_NAME` overrides a name the sidecar otherwise asks the harness
 for at startup — the profile from onboarding, as *"Ada's computer"*. It falls

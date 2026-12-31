@@ -201,3 +201,5 @@ export function transcriptText(stored: Message, messagesById: ReadonlyMap<string
     ? `[answering ${replySpeaker(target, userName)}'s widget: “${excerpt}”]\n${message.text}`
     : `[replying to ${replySpeaker(target, userName)}: “${excerpt}”]\n${message.text}`;
 }
+
+export const voiceReplyPrompt = "[For this reply only, the listener will hear your answer aloud. Give one to three short plain-English bullet points. Lead with the result or what is still blocked. Preserve important numbers, uncertainties and warnings. End with one clear question only if you need a decision. Avoid tables, links, code and decorative formatting in the spoken summary.]\n";

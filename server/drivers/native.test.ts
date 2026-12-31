@@ -36,6 +36,19 @@ describe("appendNative", () => {
     expect(log).toContain("boat-7");
   });
 
+  it("masks cookie headers in objects, repeated fields and protocol name-value pairs", () => {
+    appendNative("t-headers", {
+      dir: "in", source: "acp",
+      msg: {
+        headers: { Cookie: "session=fixture-cookie", "Set-Cookie": ["a=fixture-one", "b=fixture-two"] },
+        request: [{ name: "cookie", value: "sid=fixture-three" }, { name: "accept", value: "text/plain" }],
+      },
+    });
+    const log = readFileSync(join(NATIVE_DIR, "t-headers.ndjson"), "utf8");
+    expect(log).not.toContain("fixture-");
+    expect(log).toContain("text/plain");
+  });
+
   it("keeps the length of inline screenshots and files, never their bytes", () => {
     const png = "iVBORw0KGgo".padEnd(150_000, "A");
     const pdf = "JVBERi0xLjQ".padEnd(5_000, "B");

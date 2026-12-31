@@ -27,6 +27,13 @@ export function platformLabel(platform?: string): string | null {
   return (platform && PLATFORM_NAMES[platform]) ?? null;
 }
 
+export function safeHttpUrl(value: string): string | null {
+  try {
+    const url = new URL(value);
+    return (url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password ? url.href : null;
+  } catch { return null; }
+}
+
 export async function openExternalLink(url: string): Promise<void> {
   if (window.ogb?.openExternal) {
     await window.ogb.openExternal(url);

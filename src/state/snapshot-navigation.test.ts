@@ -181,3 +181,68 @@ describe("navigation while a reconnect snapshot is in flight", () => {
     expect(state.groups[0]?.messages.map(message => message.id)).toEqual(["fresh-room-b"]);
   });
 });
+
+describe("chat acknowledgements", () => {
+  it.each(["bot", "room"])("bounds the %s send and restores only a still-unconfirmed draft", async (target) => {
+    const onError = vi.fn();
+    const post = vi.fn(async () => json({ threadId: "wrong", queued: true, queueId: "q" }));
+    vi.stubGlobal("fetch", post);
+    flushSync(() => dispatch(target === "room"
+      ? { type: "sendGroup", groupId: "room", sendId: "receipt", text: "Next", onError }
+      : { type: "send", botId: "bot", sendId: "receipt", text: "Next", onError }));
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    expect(post).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ signal: expect.anything() }));
+    expect(state.pendingQueued).toEqual({});
+    expect([shown(), state.groups[0]!].flatMap(item => item.messages.map(message => message.id))).not.toContain("optimistic-receipt");
+  });
+
+  it.each(["bot", "room"])("trusts a matching live %s receipt when the POST response is missing", async (target) => {
+    const onError = vi.fn();
+    const reply = deferred();
+    const post = vi.fn(() => reply.promise);
+    vi.stubGlobal("fetch", post);
+    const threadId = target === "room" ? "room-a" : "a";
+    const row = { id: "confirmed", role: "user", kind: "text", at: 10, text: "Next", sendId: "live" };
+    flushSync(() => dispatch(target === "room"
+      ? { type: "sendGroup", groupId: "room", sendId: "live", text: "Next", onError }
+      : { type: "send", botId: "bot", sendId: "live", text: "Next", onError }));
+    await vi.waitFor(() => expect(post).toHaveBeenCalledOnce());
+    FixtureEventSource.current.send({ kind: "message", threadId, message: row });
+    const messages = () => target === "room" ? state.groups[0]!.messages : shown().messages;
+    await vi.waitFor(() => expect(messages().some(item => item.id === row.id)).toBe(true));
+    reply.resolve(json({}));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(onError).not.toHaveBeenCalled();
+    expect(messages().filter(item => item.sendId === "live")).toEqual([row]);
+  });
+
+  it.each(["second", "cancelled", "switched"])("rejects a %s room queue head before calling the server", async (reason) => {
+    const onError = vi.fn();
+    const post = vi.fn(async () => json({}));
+    flushSync(() => dispatch({ type: "pendingQueued", threadId: "room-a", queueId: "head", text: "First" }));
+    if (reason === "second") flushSync(() => dispatch({ type: "pendingQueued", threadId: "room-a", queueId: "other", text: "Second" }));
+    if (reason === "cancelled") flushSync(() => dispatch({ type: "consumePendingQueued", threadId: "room-a", queueId: "head" }));
+    if (reason === "switched") {
+      flushSync(() => dispatch({ type: "switchGroupTask", groupId: "room", threadId: "room-b" }));
+      await vi.waitFor(() => expect(state.groups[0]?.threadId).toBe("room-b"));
+    }
+    vi.stubGlobal("fetch", post);
+    flushSync(() => dispatch({ type: "steerGroupQueued", groupId: "room", threadId: "room-a", queueId: reason === "second" ? "other" : "head", onError }));
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each(["held", "images", "other"])("retains a queued message on a %s steer response", async (response) => {
+    const onError = vi.fn();
+    vi.stubGlobal("fetch", async () => json(response === "other"
+      ? { steered: true, threadId: "b", messages: [line("other")], queueIds: ["head"] }
+      : { queued: true, threadId: "a", ...(response === "images" ? { blockedBy: "images" } : {}) }));
+    flushSync(() => dispatch({ type: "pendingQueued", threadId: "a", queueId: "head", text: "First" }));
+    flushSync(() => dispatch({ type: "steerQueued", botId: "bot", threadId: "a", queueId: "head", onError }));
+    if (response === "other") await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    else if (response === "images") await vi.waitFor(() => expect(state.notice?.kind).toBe("steer-images"));
+    else await vi.waitFor(() => expect(state.pendingQueued.a?.[0]?.held).toBe(true));
+    expect(state.pendingQueued.a).toMatchObject([{ queueId: "head", text: "First" }]);
+    expect(state.backgroundThreadEvents.b).toBeUndefined();
+  });
+});

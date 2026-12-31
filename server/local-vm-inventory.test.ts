@@ -92,4 +92,24 @@ describe("Local VM inventory", () => {
     expect(found).toEqual([]);
     expect(exists).toHaveBeenCalledTimes(1);
   });
+
+  it("deduplicates shared profile VM targets across multiple bots in inventory discovery", async () => {
+    const bots = [
+      { id: "bot-a", name: "Bot A" },
+      { id: "bot-b", name: "Bot B" },
+      { id: "bot-c", name: "Bot C" },
+    ];
+    const sharedProfileTarget = perBotLocalVmTarget("openbot-browser-profile-shared");
+    const targetsByBot = new Map<string, ReturnType<typeof perBotLocalVmTarget>[]>([
+      ["bot-a", [perBotLocalVmTarget("bot-a"), sharedProfileTarget]],
+      ["bot-b", [perBotLocalVmTarget("bot-b"), sharedProfileTarget]],
+      ["bot-c", [perBotLocalVmTarget("bot-c")]],
+    ]);
+    const exists = vi.fn(async (_runtime, target) => target.key === sharedProfileTarget.key || target.key === perBotLocalVmTarget("bot-c").key);
+
+    const found = await discoverExistingPerBotLocalVms(bots, "docker", exists, (bot) => targetsByBot.get(bot.id) ?? []);
+
+    expect(found.map(({ target }) => target.key)).toEqual([sharedProfileTarget.key, perBotLocalVmTarget("bot-c").key]);
+    expect(exists).toHaveBeenCalledTimes(4);
+  });
 });

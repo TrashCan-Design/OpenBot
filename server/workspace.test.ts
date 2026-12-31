@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -201,7 +202,8 @@ describe("workspace", () => {
     expect(readMemoryFile(BOT).text).toBe('- 2026-09-10 · from chat "Setup" · Preferred package manager: pnpm · updated 2026-09-12\n');
     writeMemoryFile(BOT, "- Edited by the user");
     expect(updateMemory(BOT, { action: "append", text: "Another thread's fact" }, opts)).toEqual({
-      ok: true, truncated: false, entry: '- 2026-09-10 · from chat "Setup" · Another thread\'s fact', moved: [],
+      ok: true, revision: createHash("sha256").update(readMemoryFile(BOT).text).digest("hex"),
+      truncated: false, entry: '- 2026-09-10 · from chat "Setup" · Another thread\'s fact', moved: [],
     });
     expect(readMemoryFile(BOT).text).toBe('- Edited by the user\n- 2026-09-10 · from chat "Setup" · Another thread\'s fact\n');
   });
@@ -381,6 +383,21 @@ describe("workspace", () => {
     writeMemoryFile(BOT, `${[...dated, ...hand].join("\n")}\n`);
     expect(updateMemory(BOT, { action: "append", text: "also saved" }, { now })).toMatchObject({ ok: true, truncated: true, moved: [] });
     expect(readMemoryFile(BOT).text.startsWith(`${dated.join("\n")}\n`)).toBe(true);
+    expect(archive()).toBe("");
+  });
+
+  it.each(["\n", "\r\n"])("keeps a newly appended %j code block when the remaining space is too small", (newline) => {
+    const now = new Date(2026, 9, 3, 12);
+    const hand = Array.from({ length: MEMORY_MAX_LINES - 1 }, (_, i) => `- project note ${i}`).join("\n") + "\n";
+    writeMemoryFile(BOT, hand);
+    const text = ["Deploy command:", "```sh", "pnpm deploy --prod", "```"].join(newline);
+    expect(updateMemory(BOT, { action: "append", text }, { now }))
+      .toMatchObject({ ok: true, truncated: true, moved: [] });
+    const saved = readMemoryFile(BOT).text;
+    expect(saved.startsWith(hand)).toBe(true);
+    expect(saved).toContain("- 2026-10-03 · Deploy command:");
+    expect(saved).toContain("  pnpm deploy --prod");
+    expect(memoryLineCount(saved)).toBe(MEMORY_MAX_LINES + 3);
     expect(archive()).toBe("");
   });
 

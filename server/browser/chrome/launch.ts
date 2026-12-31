@@ -126,6 +126,7 @@ export async function launchChrome(options: LaunchOptions): Promise<ChromeProces
     if (pid !== undefined) options.registry?.add({ pid, startTime: null, userDataDir: options.userDataDir, ownerPid: process.pid, launchedAt: new Date().toISOString() });
     version = await handshake(transport, exited, options.handshakeTimeoutMs ?? 60_000);
   } catch (error) {
+    transport.close();
     killTree(child, "SIGKILL");
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 2_000))]);
     const diagnosis = await diagnoseLaunchFailure({ executable: options.executablePath, output, env }).catch(() => null);
@@ -133,19 +134,24 @@ export async function launchChrome(options: LaunchOptions): Promise<ChromeProces
   }
   const wait = (ms: number) => Promise.race([exited, new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))]);
   const stop = async (graceMs: number): Promise<ChromeExit> => {
-    const polite = await wait(graceMs);
-    if (polite) return polite;
-    // Chrome quits when its pipe closes.
-    transport.close();
-    const unpiped = await wait(2_000);
-    if (unpiped) return unpiped;
-    killTree(child, "SIGTERM");
-    const terminated = await wait(2_000);
-    if (terminated) return terminated;
-    killTree(child, "SIGKILL");
-    return exited;
+    try {
+      const polite = await wait(graceMs);
+      if (polite) return polite;
+      // Chrome quits when its pipe closes.
+      transport.close();
+      const unpiped = await wait(2_000);
+      if (unpiped) return unpiped;
+      killTree(child, "SIGTERM");
+      const terminated = await wait(2_000);
+      if (terminated) return terminated;
+      killTree(child, "SIGKILL");
+      return exited;
+    } finally {
+      transport.close();
+    }
   };
   const kill = async (): Promise<ChromeExit> => {
+    transport.close();
     killTree(child, "SIGKILL");
     return exited;
   };

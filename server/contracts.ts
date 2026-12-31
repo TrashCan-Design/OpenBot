@@ -35,6 +35,9 @@ export class ProviderError extends Error {
   }
 }
 
+/** A process may still be alive. Retain the execution hold until its termination is verified. */
+export class UnverifiedStopError extends Error {}
+
 /** The attempt never reached a prompt or client-side action and its process stopped, so the harness may recover it. */
 export class TurnNotStartedError extends Error {
   readonly turnId: TurnId;
@@ -110,10 +113,16 @@ export type RequestOutcome = "allowed-once" | "rejected" | "answered" | "unavail
 
 // Sessions start implicitly on the first turn; resumeCursor carries the provider-native continuation (e.g. a Claude session id).
 export interface SendTurnInput {
+  /** The server reservation acquired before computer setup. The adapter consumes it once. */
+  preparation?: import("./execution/preparation.ts").TurnPreparation;
+  /** Recheck the execution site after a wait and before starting another operation. */
+  executionAllowed?: () => boolean;
   threadId: ThreadId;
   /** Drivers namespace process-level resources (broker socket, CLI session) by botId too: threadIds may coincide across bots. */
   botId?: string;
   text: string;
+  /** Derived before recall, transcript replay and quoted replies are added to the prompt. */
+  screenshotRequested?: boolean;
   /** The recall block the harness put in front of `text`; it informs this turn only, so a replay can leave it out. */
   recalled?: string;
   /** Reasserted every turn so a resumed native session cannot keep a stale, more permissive mode. */
@@ -121,6 +130,8 @@ export interface SendTurnInput {
   /** The conversation's level right now, which the person may change while the turn runs. A driver that gates its own
    * tool calls reads it before each one; a native engine keeps `approvalMode` until its next turn. */
   approvalModeNow?: () => ApprovalMode;
+  /** Only for an in-process, sequential tool loop with no work in flight. No continuation may run before this resolves. */
+  waitForToolApproval?: (ask: () => Promise<boolean>, signal: AbortSignal) => Promise<boolean>;
   /** Fresh owner selection, independent of execution approval and resume state. */
   toolScope?: ToolScope;
   /** A guest turn: no shell or command execution, no reads outside its folder. Sent only to drivers whose guestTurns is "confined". */
@@ -129,6 +140,7 @@ export interface SendTurnInput {
   confinedWhy?: string;
   /** Images for this user turn only; kept out of replay transcripts. */
   images?: TurnImageInput[];
+  laptopDocuments?: import("./execution/laptop-documents.ts").LaptopDocuments;
   model?: string;
   effort?: EffortLevel;
   variant?: string;
@@ -151,10 +163,13 @@ export interface SendTurnInput {
    * carry the volatile half in the newest user message so the cached prefix stays byte-identical. */
   systemStable?: string;
   systemVolatile?: string;
+  optimization?: import("./turn-optimization.ts").TurnOptimization;
   /** The message tags teammates, so digest-based delivery must not suppress the mentions note even when it is unchanged. */
   mentionTurn?: boolean;
   /** The bot will likely browse, so a driver may load browser tools up front rather than behind tool search. */
   preloadBrowserTools?: boolean;
+  /** A web lookup on a turn with both browser and desktop tools. */
+  browserLookup?: boolean;
   /** Per-bot integrations the driver may hand to the agent as tools. */
   integrations?: {
     /** A harness-owned stdio bridge to Composio, so connection requests become trusted chat cards. */
@@ -549,6 +564,17 @@ export interface ProviderInstance {
   snapshot(): Promise<ProviderSnapshot>;
   /** Cheap one-shot text call (titles, summaries); the signal is a best-effort cap. */
   generateText?(prompt: string, options?: TextGenerationOptions): Promise<string>;
+  /** One request on the specified model with no tools, transcript, hooks or session reuse. */
+  isolatedText?(prompt: string, options: TextGenerationOptions & { model: string }): Promise<string>;
+  /** A tool-free CLI invocation restricted to an enrolled worker or the opted-in coordinator. */
+  workerText?(prompt: string, options: TextGenerationOptions & { model: string }): Promise<string>;
+  /** A private runtime for a single enrolled laptop turn. The supplied computer transport authorizes each call with Main. */
+  workerDesktop?(computer: import("./drivers/mcp-lazy-catalog.ts").ChatTransport): ProviderInstance;
+  /** A private runtime limited to the read-only Data transport with per-call authorization on Main. */
+  workerData?(data: import("./drivers/mcp-lazy-catalog.ts").ChatTransport): ProviderInstance;
+  workerImages?(model: string): boolean;
+  /** One tool-free completion using the supplied context without opening a persistent session. */
+  isolatedChat?(input: Pick<SendTurnInput, "system" | "transcript" | "text" | "effort"> & { images?: import("../shared/execution-worker.ts").WorkerImage[] }, options: TextGenerationOptions & { model: string }): Promise<string>;
   /** One-shot text for background steps only, on engines whose turns are whole agent processes; never for titles or compaction. */
   generateMemoryText?(prompt: string, options?: TextGenerationOptions): Promise<string>;
   /** Isolated, tool-free permission review; separate from generateText so no security capability is inferred from a generic helper. */

@@ -25,7 +25,7 @@ import { TurnPresence } from "./TurnPresence";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { CompactionChip, DigestChip } from "./DigestChip";
 import { roomActivityVisible } from "@/lib/room-activity";
-import { StatusActivityRow } from "@/components/StatusActivityRow"; import { BugReportNote } from "@/components/BugReportNote";
+import { StatusActivityRow } from "@/components/StatusActivityRow";
 import { normalizeState } from "@/lib/mascot";
 import { botTextShowsSpeaker, laterTextOwns, runShowsSpeaker } from "@/lib/room-speaker";
 import { defaultResponderName, groupResponseHint, jevRoomRoutingOn } from "@/lib/group-routing";
@@ -88,6 +88,7 @@ import { highlightCitationSource } from "@/lib/citations-dom";
 import { latestFailure, latestReply, type TranscriptSnapshot } from "@/lib/transcript-announcer";
 import { pendingApprovals } from "./PendingApproval";
 import { DataResultChip } from "./DataResultChip"; import { PublishedPageCard } from "./PublishedPageCard";
+import { EarlierMessages } from "./EarlierMessages";
 import { TranscriptAnnouncer } from "./TranscriptAnnouncer";
 import { dayLabel, localDay } from "@/lib/transcript-derivations";
 import { roomThreadSpeakerId, roomThreadWorking } from "@/lib/room-threads";
@@ -95,6 +96,7 @@ import { RoomQueueList, RoutedByLine } from "./RoomQueueList";
 import { JumpToLatestButton } from "./JumpToLatestButton";
 import { HandoffChip } from "./HandoffReply"; import { TeammateChip } from "./TeammateChip"; import { useTeammates } from "@/state/team-people";
 import { RoomWorkingFolder } from "./RoomWorkingFolder";
+import { RoomPlan } from "./ConversationDocuments";
 import { RoomBulletin } from "./RoomBulletin";
 import { RoomHeader } from "./RoomHeader";
 import { useChatFindRequests } from "@/lib/chat-find";
@@ -184,6 +186,7 @@ function RoomTextMessage({
     tts: state.config?.tts,
     localVoice: localSystemVoiceActive(),
     canSpeak: true,
+    reply: !user && m.kind === "text" && speakerBot && !roomThreadWorking(group, group.threadId) ? { author: speakerBot.name, at: m.at } : undefined,
     viewRaw,
     onToggleRaw: () => setViewRaw((raw) => !raw),
     pin,
@@ -252,7 +255,7 @@ function RoomTextMessage({
                 data-citation-thread={group.threadId}
               >
                 <ThreadRefText text={display} peers={peers} everyone={!group.dm} />
-              </div>{m.bugReport && <BugReportNote report={m.bugReport} />}
+              </div>
               {cited && <SentCitations
                 citations={cited.citations}
                 onNavigate={async (citation: CitationAttachment) => {
@@ -984,7 +987,8 @@ export function GroupView({ group }: { group: Group }) {
     transcriptKey,
     following,
     windowedMessages,
-    hiddenCount,
+    hasEarlier,
+    showEarlier,
     laterCount,
     olderPending,
     showLater,
@@ -1047,7 +1051,10 @@ export function GroupView({ group }: { group: Group }) {
 
       {!setupPending && !group.dm && <RoomHoldsBanner group={group} members={members} />}
 
-      {!setupPending && !simpleHeader && <RoomBulletin group={group} remoteClient={remoteClient} />}
+      {!setupPending && <div className="flex items-center pr-4">
+        {!simpleHeader && <div className="min-w-0 flex-1"><RoomBulletin group={group} remoteClient={remoteClient} /></div>}
+        <RoomPlan key={group.threadId} group={group} />
+      </div>}
 
       {!setupPending && folderOpen && !group.dm && (
         <div className="w-full px-5">
@@ -1127,14 +1134,10 @@ export function GroupView({ group }: { group: Group }) {
               </div>
             </div>
           )}
-          {olderPending ? (
-            <div className="flex items-center justify-center gap-2 py-3 text-xs text-ink-secondary">
-              <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-accent border-t-transparent" />
-              <span>{t("chat.loadingEarlier")}</span>
-            </div>
-          ) : hiddenCount > 0 || group.hasMore ? (
-            <div ref={topSentinelRef} className="h-2 w-full pointer-events-none" aria-hidden="true" />
-          ) : null}
+          <EarlierMessages
+            pending={olderPending} hasEarlier={hasEarlier} onLoad={showEarlier}
+            sentinelRef={topSentinelRef} loadingColor="text-ink-secondary"
+          />
           <Transcript
             group={group}
             members={members}
@@ -1203,16 +1206,10 @@ export function GroupView({ group }: { group: Group }) {
       )}
 
       <div ref={composerDockRef} className="absolute inset-x-0 bottom-0 z-[2] chat-column-dock">
-      <RoomComposer
-        key={group.threadId}
-        group={group}
-        members={members}
-        locked={setupPending}
-        replyTo={replyTo}
-        onClearReply={clearReply}
-        onConsumeReply={consumeReply}
-        onRestoreReply={restoreReply}
-      />
+      {group.tasks?.some(task => task.threadId === group.threadId && task.closedAt !== undefined)
+        ? <p role="status" className="bg-panel p-3 text-center text-sm text-ink-secondary">{t("room.thread.closed")}</p>
+        : <RoomComposer key={group.threadId} group={group} members={members} locked={setupPending} replyTo={replyTo}
+            onClearReply={clearReply} onConsumeReply={consumeReply} onRestoreReply={restoreReply} />}
       <CitationSelectionToolbar
         key={`${group.id}:${group.threadId}`}
         viewportRef={scrollRef}

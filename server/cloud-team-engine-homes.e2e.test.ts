@@ -11,6 +11,7 @@ import { audienceHome } from "./engine-homes/layout.ts";
 import { claudeProjectSlug } from "./engine-homes/migrate.ts";
 import { personKey } from "./person-key.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
+import { fixtureEngineInputs, fixtureOutputFile, clearFixtureOutput, fixtureOutputRows } from "./testing/cloud-engine-fixture.ts";
 
 const posix = process.platform !== "win32";
 const TOKEN = `ops_fake-team-homes-${randomBytes(8).toString("hex")}`;
@@ -40,21 +41,24 @@ const teamToken = () => JSON.parse(readFileSync(join(team.home, ".claude", ".cre
 type Dump = { env: Record<string, string>; argv: string[]; cwd: string; signedInAs?: string | null };
 const dumpOf = (home: string) => JSON.parse(readFileSync(join(home, "dump.json"), "utf8")) as Dump;
 const scriptToolCalls = (calls: unknown[] | null) => {
-  const file = join(team.home, "tool-calls.json");
+  const file = join(fixtureEngineInputs(team.home), "tool-calls.json");
   if (calls) writeFileSync(file, JSON.stringify(calls)); else rmSync(file, { force: true });
 };
-const shellLog = () => readFileSync(join(team.home, "shell.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { command: string; output: string });
+const shellLog = () => fixtureOutputRows<{ botId: string; threadId: string; command: string; output: string }>(team.home, "shell.jsonl", { botId: bot.id });
 const messages = async (token: string, threadId: string) => (await team.as(token, "GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as Array<{ role: string; kind?: string; text?: string }>;
 const idle = async (token: string) => ((await team.as(token, "GET", "/api/bots")).body.bots as Array<{ activity?: string; busy?: boolean }>)
   .every((entry) => entry.activity !== "working" && !entry.busy);
 async function turn(token: string, threadId: string, text: string): Promise<Dump> {
-  rmSync(join(team.home, "dump.json"), { force: true });
+  const actor = { botId: bot.id, threadId };
+  clearFixtureOutput(team.home, "dump.json", actor);
   const before = (await messages(token, threadId)).length;
   const sent = await team.as(token, "POST", `/api/bots/${bot.id}/messages`, { text, threadId });
   expect(sent.status, JSON.stringify(sent.body)).toBe(202);
-  await expect.poll(async () => await idle(token) && (await messages(token, threadId)).length >= before + 2 && existsSync(join(team.home, "dump.json")),
+  await expect.poll(async () => await idle(token) && (await messages(token, threadId)).length >= before + 2 && existsSync(fixtureOutputFile(team.home, "dump.json", actor)),
     { timeout: 60_000, interval: 100 }).toBe(true);
-  return dumpOf(team.home);
+  const dump = JSON.parse(readFileSync(fixtureOutputFile(team.home, "dump.json", actor), "utf8")) as Dump & { mcpConfig: any };
+  expect(dump.mcpConfig.mcpServers.agents.env).toMatchObject({ OMB_BOT_ID: bot.id, OMB_THREAD_ID: threadId });
+  return dump;
 }
 const newThread = async (token: string, title: string) => {
   const created = await team.as(token, "POST", `/api/bots/${bot.id}/tasks`, { title });
@@ -116,7 +120,7 @@ it.runIf(posix)("each person's private chat runs in their own engine home, signe
 }, hostTimeout(180_000));
 
 it.runIf(posix)("a shell in the Owner's chat, or an Admin's, lists and reads none of Bob's transcripts", async () => {
-  const look = `ls -aR "$HOME"; echo "MATCHES=$(grep -rl sardine "$HOME" "${team.home}/.claude" 2>/dev/null | wc -l | tr -d ' ')"`;
+  const look = `ls -aR "$HOME"; echo "MATCHES=$(grep -rl --exclude-dir=.fixture-engine-output sardine "$HOME" "${team.home}/.claude" 2>/dev/null | wc -l | tr -d ' ')"`;
   scriptToolCalls([{ name: "Bash", input: { command: look } }]);
   try {
     await turn(owner, await newThread(owner, "Olive looks around"), "What is in your home folder?");
@@ -146,7 +150,7 @@ it.runIf(posix)("Bob's conversation resumes from his own home", async () => {
 it.runIf(posix)("a sign-in refreshed in Bob's chat becomes the team's and every other chat's", async () => {
   credentials(team.home, "tok-1", Date.now() - 1_000);
   expect((await turn(bob, bobThread, "Still there?")).signedInAs).toBe("tok-1+");
-  expect(JSON.parse(readFileSync(join(bobHome, ".claude", ".credentials.json"), "utf8")).claudeAiOauth.accessToken).toBe("tok-1+");
+  expect(teamToken()).toBe("tok-1+");
   // Once his engine's write has settled, the next spawn anywhere takes it back for the team.
   await new Promise((resolve) => setTimeout(resolve, 2_500));
   expect((await turn(owner, bot.mainThreadId, "And you?")).signedInAs).toBe("tok-1+");

@@ -1,3 +1,4 @@
+import { imageSafeText } from "./image-text.ts";
 // Redacted before it is cut: a key sliced in half would slip past the shapes redaction knows.
 import { MAX_QUESTION_TEXT } from "../shared/ask-question.ts";
 import { HELD_SECRET_MASK, redactSecrets, redactSecretsInText } from "./redact.ts";
@@ -16,7 +17,7 @@ export function toolDetailPreview(value: unknown): string | undefined {
         catch {}
       }
       textBudget -= item.length;
-      return item;
+      return imageSafeText(item);
     }
     if (typeof item === "bigint") return String(item);
     if (item === null || typeof item !== "object") return item;
@@ -42,7 +43,7 @@ export function toolDetailPreview(value: unknown): string | undefined {
 export const COMMAND_SUMMARY_MAX = 200;
 const LIMIT = COMMAND_SUMMARY_MAX;
 
-const NOT_SHOWN = /\[(?:redacted|(?:binary|large) content omitted|additional (?:data|items|fields) omitted|… preview shortened)\]|«redacted \d+ chars»/;
+const NOT_SHOWN = /\[(?:redacted|inline image omitted from text|(?:binary|large) content omitted|additional (?:data|items|fields) omitted|… preview shortened)\]|«redacted \d+ chars»/;
 
 /** Two previews that read the same prove the same call only when neither masked, left out or cut a value. */
 export function previewIsPartial(preview: string): boolean {

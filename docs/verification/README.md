@@ -1,7 +1,7 @@
-# Verifying OpenMausBot
+# Verifying OpenBot
 
-OpenMausBot has one development control surface: `pnpm control:omb`. It runs
-the published `openmausbot` verbs (docs/headless-cli.md), which call the MCP
+OpenBot has one development control surface: `pnpm control:omb`. It runs
+the published `openbot` verbs (docs/headless-cli.md), which call the MCP
 tools in `scripts/mcp-server.ts`, so verification uses the same URL
 validation, task pinning, bounded transcripts, wait states, and redaction as
 external MCP clients and scripts.
@@ -20,7 +20,7 @@ it receives Ctrl-C and can stop its child before removing the temporary data.
 It gives the child a temporary data directory and home, chooses a free
 harness/webhook port pair, installs only the repository's fake engine, prints
 the URL, PID, data directory, and persistent log path, then stays attached to
-that exact child. The parent shell and the user's OpenMausBot data are
+that exact child. The parent shell and the user's OpenBot data are
 untouched. Only `FAKE_CLAUDE_*` variables cross from the launcher's
 environment into that child, so a recipe can script the fake engine's mode,
 replies and tool calls without writing a wrapper CLI. Live calls add one
@@ -63,6 +63,7 @@ Use only mapped, tested commands:
 - [Computer panel focus hand-off](computer-panel-focus.md)
 - [Taking control of a bot's computer](take-control.md)
 - [Saved steps: repeating a computer task without AI](saved-steps.md)
+- [Execution trajectories](trajectories.md)
 - [Native dictation retention and send-to-stop](dictation.md)
 - [Proactive routines and the brief](proactive-routines.md)
 - [Waits: tell me when, with no AI while waiting](waits.md)
@@ -98,6 +99,7 @@ Use only mapped, tested commands:
 - [Shared-workspace governance: bot visibility and admin activity](shared-workspace-governance.md)
 - [Who can see, chat with and change each team bot](team-bot-access.md)
 - [Usage ledger](usage-ledger.md)
+- [Browser observations and working context](browser-observations.md)
 - [Bounded built-in tool results](tool-results.md)
 - [Memory: recall, upkeep and the tidy-up](memory-layer.md)
 - [Spend cap and sell prices](spend-cap.md)
@@ -115,6 +117,9 @@ The [switchable local environments recipe](local-environments.md) verifies
 creating, switching between and recovering named local environments by hand on
 a packaged desktop install; the control surface cannot drive it, so it is not
 in the map above.
+
+The [local speech recipe](local-voice.md) covers Windows setup, Android assets,
+mic capture, spoken replies and separation from OpenAI Live.
 
 The [talk shortcut recipe](talk-shortcut.md) checks hold-to-talk from any app, the
 reply box and the Quick asks chat by hand on a packaged side-by-side build; the
@@ -184,6 +189,9 @@ against an isolated server for image decoding, loading, and recovery UI checks.
 
 The [VPS recovery fixtures](vps-recovery.md) reproduce preview/startup contention
 and Docker-over-SSH timeout cleanup without contacting a real server.
+
+The [Shared VPS Desktop fixture](shared-vps-desktop.md) checks shared identity,
+queued control, SSH failure/retry, viewer access, and bot deletion in an isolated server.
 
 The [live browser fixture](browser-live.md) mounts the real Browser panel with
 an explicitly selected native engine and Chrome in a disposable home, covering
@@ -317,6 +325,49 @@ The [Group and Goal Local VM recipe](group-local-vm.md) checks per-speaker
 desktop routing, cancellation, and computer authority cleanup.
 
 ## Evidence
+
+The [Windows packaging guide](windows-cross-package.md) covers the unsigned installer and the three-machine pilot with bundled Linux packages.
+
+[Laptop model and Data permissions](laptop-capabilities.md) covers signed model calls, grants and revocation.
+
+The [owner feature checks](owner-features-2026-12-30.md) cover scheduled message edits, execution history, VPS action receipts and public branch checks.
+
+The [0.1.162 audit](release-0.1.162-audit.md) covers local voice sending, duplicate requests, recorder recovery and a 100,000-episode export check.
+
+The [31 December release audit](release-0.1.161-audit.md) records test coverage, fixes, timing and token measurements for 0.1.161.
+
+The [30 December always-on checks](always-on-2026-12-30.md) cover paired folder permissions, interrupted file changes, execution holds, installation defaults and the isolated chat fixture.
+
+The [29 December always-on development record](always-on-2026-12-29.md) records the isolated chat, reviewed shared-file actions, package checks and remaining hardware qualification.
+
+The [OpenBot 0.1.160 verification record](openbot-0.1.160.md) maps release
+changes to regression tests, reproduction steps and platform limitations.
+
+The [Android pairing and viewer URL core record](android-pairing-viewer-core-2026-12-04.md) records exhaustive credential handling, route-bound pairing, complete875-case core execution and remaining app/device/noVNC work.
+
+The [named-profile Vault and private transport record](named-profile-vault-transport-2026-12-04.md) records exact context export, independent correction cycles, real byte-channel/native checks and remaining provider gates.
+
+The [4 December executor and native component record](codespaces-recovery-2026-12-04.md) records verified publication, real native failures/successes, restored resources, current test-run limits and remaining activation gates.
+
+The [German credential-card record](german-credential-cards-2026-12-03.md) records the missing-resource correction, duplicate-dispatch review cycle and focused verification with publication limits.
+
+The [portable engine-install fixture record](portable-install-fixtures-2026-12-03.md) records real subprocess and canonical-path corrections, complete focused executions and remaining full-suite gates.
+
+The [upload and prompt-preview contract record](upload-contract-2026-12-03.md) records exact upload boundaries, assertion-preserving fixture corrections and the second restart's complete-suite limitations.
+
+The [executor recovery record](codespaces-recovery-2026-12-03.md) distinguishes restored facilities, fresh checks, preserved work and the new immutable complete test run from lost temporary evidence.
+
+The [driver fixture contract record](driver-fixtures-2026-12-03.md) records canonical permission identities, bounded retries and text-only capability tests with exact execution limits.
+
+The [browser view admission record](browser-view-admission-2026-12-03.md) records the lifecycle correction, independent review cycles, executed checks and remaining native verification.
+
+The [index failure triage](index-failure-triage-2026-12-03.md) separates removed-provider fixture conflicts from individually unresolved failures in the ongoing full run.
+
+The [native prerequisite record](native-prerequisites-2026-12-03.md) records measured archive identities and independently reviewed compatibility blockers without native activation.
+
+The [dual-browser foundation record](dual-browser-foundation-2026-12-03.md) preserves the earlier guarded implementation evidence and open native gates.
+
+The [Codespaces continuation record](codespaces-resume-2026-12-03.md) records fixture corrections, executor capabilities and remaining qualification gates.
 
 The [persistence responsiveness benchmark](persistence-performance.md) measures
 synthetic message/log bursts and history scans, with isolated chat, visibility

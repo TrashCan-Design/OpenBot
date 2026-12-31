@@ -1,3 +1,4 @@
+import { excludeToolGroup, OPTIONAL_TOOL_GROUPS } from "../../../shared/tool-groups";
 import { useEffect, useRef, useState } from "react";
 import { t } from "@/lib/i18n";
 import type { Bot } from "@/state/store";
@@ -76,10 +77,17 @@ export function ToolSelectionCard({ bot, engineKind }: { bot: Bot; engineKind?: 
           className={`${inputCls} mt-1 font-mono text-[12px] disabled:opacity-50`} placeholder={example} value={fields.allow} onChange={event => change({ allow: event.target.value })} />
       </label>
       {fields.onlyListed && lines(fields.allow).length === 0 && <p className="text-[12px] text-ink-secondary">{t("botAccess.tools.emptyHint")}</p>}
-      <label className="text-[13px] text-ink-secondary">{t("botAccess.tools.exclude")}
-        <textarea aria-label={t("botAccess.tools.exclude")} rows={2} spellCheck={false} className={`${inputCls} mt-1 font-mono text-[12px]`}
-          placeholder="mcp:mail:send" value={fields.deny} onChange={event => change({ deny: event.target.value })} />
-      </label>
+      <div className="flex flex-wrap items-center gap-2 text-[13px] text-ink-secondary">
+        <label htmlFor={`denied-tools-${bot.id}`}>{t("botAccess.tools.exclude")}</label>
+        {(["data", "pages"] as const).map(group => <button key={group} type="button"
+          className="rounded-lg bg-control px-2 py-1 hover:bg-raised-hover disabled:opacity-50"
+          disabled={OPTIONAL_TOOL_GROUPS[group].every(name => lines(fields.deny).includes(name))}
+          onClick={() => change({ deny: excludeToolGroup(lines(fields.deny), group).join("\n") })}>
+          {group === "data" ? t("computer.tab.data") : t("botPanel.library.pages")}
+        </button>)}
+      </div>
+      <textarea id={`denied-tools-${bot.id}`} aria-label={t("botAccess.tools.exclude")} rows={2} spellCheck={false} className={`${inputCls} mt-1 font-mono text-[12px]`}
+        placeholder="mcp:mail:send" value={fields.deny} onChange={event => change({ deny: event.target.value })} />
       <p className="text-[12px] text-ink-secondary">{t("botAccess.tools.syntax")}</p>
       {engineKind === "grokAgent" && <p className="text-[12px] text-ink-secondary">{t("botAccess.tools.grok")}</p>}
     </fieldset>}

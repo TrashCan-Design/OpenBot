@@ -1,3 +1,4 @@
+import { readShare, TOOL_BYTES_HEADER } from "../tool-list-budget.ts";
 // OpenBot's own MCP servers (agents, browser, computer, data, HighLevel) over MCP's Streamable HTTP transport, JSON
 // responses only, for engines that reach MCP servers by URL: one endpoint in this process instead of a stdio proxy
 // process per server in every session. The turn's capability rides the Authorization header, and the endpoints behind
@@ -42,7 +43,7 @@ export async function ownMcpHttpRoutes({ req, res, path, method, json, readBody 
   const harness = `http://127.0.0.1:${req.socket.localPort}/`;
   const answer: (frame: Json) => Promise<unknown> = kind === "agents"
     ? agentsMcp(agentsEnv(req.headers, token, harness.slice(0, -1)))
-    : (frame) => harnessMcpRequest(frame, { url: harness, token, kind, toolLimit: parseToolLimit(req.headers[TOOL_LIMIT_HEADER]) });
+    : (frame) => harnessMcpRequest(frame, { url: harness, token, kind, toolBytes: readShare(req.headers[TOOL_BYTES_HEADER]), toolLimit: parseToolLimit(req.headers[TOOL_LIMIT_HEADER]) });
   const frames: Json[] = Array.isArray(body) ? body : [body];
   const replies = (await Promise.all(frames.map(async (frame) => {
     const reply = await answer(frame) as { result?: { protocolVersion?: unknown } } | undefined;

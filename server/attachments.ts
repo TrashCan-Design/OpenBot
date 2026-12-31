@@ -1,20 +1,21 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  createReadStream,
   linkSync,
+  lstatSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { link, open, unlink } from "node:fs/promises";
-import { join, extname } from "node:path";
-import { FILE_MAX_BYTES } from "../shared/upload-limits.ts";
+import { basename, dirname, extname, join, resolve } from "node:path";
+import { FILE_MAX_BYTES, PREVIEW_MAX_BYTES } from "../shared/upload-limits.ts";
 import { DATA_DIR } from "./config.ts";
+import { readStoredAttachment, storedAttachment, withStoredAttachment } from "./attachment-containment.ts";
+import { dropKeptOriginals, keepUploadedOriginal } from "./attachment-originals.ts";
 
-export { FILE_MAX_BYTES } from "../shared/upload-limits.ts";
+export { FILE_MAX_BYTES, PREVIEW_MAX_BYTES } from "../shared/upload-limits.ts";
 export const ATTACHMENTS_DIR = join(DATA_DIR, "attachments");
 
 export const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
@@ -177,7 +178,11 @@ export function deleteAttachment(path: string): void {
     if (committedAttachmentBytes !== null) {
       committedAttachmentBytes = Math.max(0, committedAttachmentBytes - size);
     }
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+  }
+  if (resolve(dirname(path)) === resolve(ATTACHMENTS_DIR)) {
+    dropKeptOriginals([basename(path)]);
   }
 }
 
@@ -274,7 +279,7 @@ const KNOWN_ATTACHMENT_EXTENSIONS = Array.from(
 
 function statSizeIfFile(path: string): number | null {
   try {
-    const stat = statSync(path);
+    const stat = lstatSync(path);
     return stat.isFile() ? stat.size : null;
   } catch {
     return null;
@@ -294,10 +299,14 @@ function committedPathForUpload(uploadId: string, extension: string): string | n
   return null;
 }
 
-async function digestFile(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
-  return hash.digest("hex");
+async function digestFile(path: string, expectedBytes: number): Promise<string | null> {
+  return withStoredAttachment(ATTACHMENTS_DIR, path, expectedBytes, async (handle, size) => {
+    if (size !== expectedBytes || !size) return null;
+    const hash = createHash("sha256");
+    const stream = handle.createReadStream({ autoClose: false, start: 0, end: size - 1 });
+    for await (const chunk of stream) hash.update(chunk);
+    return stream.bytesRead === size ? hash.digest("hex") : null;
+  });
 }
 
 export interface SavedAttachment {
@@ -357,7 +366,7 @@ export async function saveFile(
   chunks: AsyncIterable<Uint8Array>,
   originalName: string,
   mime: string,
-  options: { uploadId?: string; expectedBytes?: number } = {},
+  options: { uploadId?: string; expectedBytes?: number; keepOriginal?: boolean } = {},
 ): Promise<SavedFile> {
   const normalized = normalizedMime(mime);
   if (!normalized || !extensionForFileMime(normalized)) {
@@ -393,7 +402,7 @@ export async function saveFile(
         bytes += chunk.byteLength;
       }
       if (bytes === 0) throw statusError(400, "empty file");
-      if (statSync(existing).size !== bytes || await digestFile(existing) !== incomingHash.digest("hex")) {
+      if (await digestFile(existing, bytes) !== incomingHash.digest("hex")) {
         throw statusError(409, "uploadId was already used for different file bytes");
       }
       return { path: existing, name, mime: normalized, bytes };
@@ -439,11 +448,13 @@ export async function saveFile(
         await unlink(partialPath);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        if (statSync(path).size !== bytes || await digestFile(path) !== await digestFile(partialPath)) {
+        const committed = await digestFile(path, bytes);
+        if (!committed || committed !== await digestFile(partialPath, bytes)) {
           throw statusError(409, "uploadId was already used for different file bytes");
         }
         await unlink(partialPath);
       }
+      if (options.keepOriginal) await keepUploadedOriginal(path);
       return { path, name, mime: normalized, bytes };
     } catch (error) {
       if (file && !closed) await file.close().catch(() => undefined);
@@ -512,8 +523,7 @@ export function saveImage(bytes: Buffer, mime: string, requestedUploadId?: strin
   ensureAttachmentsDir();
   const existing = uploadId ? committedPathForUpload(uploadId, ext) : null;
   if (existing) {
-    const saved = readFileSync(existing);
-    if (!saved.equals(bytes)) {
+    if (!readStoredAttachment(ATTACHMENTS_DIR, existing, bytes.length)?.equals(bytes)) {
       throw statusError(409, "uploadId was already used for different image bytes");
     }
     return { path: existing, mime: mime.split(";")[0]!.trim().toLowerCase(), bytes: bytes.byteLength };
@@ -534,8 +544,7 @@ export function saveImage(bytes: Buffer, mime: string, requestedUploadId?: strin
       addCommittedBytes(bytes.byteLength);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const saved = readFileSync(path);
-      if (!saved.equals(bytes)) {
+      if (!readStoredAttachment(ATTACHMENTS_DIR, path, bytes.length)?.equals(bytes)) {
         throw statusError(409, "uploadId was already used for different image bytes");
       }
     }
@@ -569,8 +578,8 @@ export function saveAudio(bytes: Buffer, mime: string): SavedAttachment {
     throw Object.assign(new Error("unsupported audio type"), { status: 400 });
   }
   if (bytes.byteLength === 0) throw Object.assign(new Error("empty audio"), { status: 400 });
-  if (bytes.byteLength > FILE_MAX_BYTES) {
-    throw Object.assign(new Error(`audio exceeds ${FILE_MAX_BYTES} bytes`), { status: 413 });
+  if (bytes.byteLength > PREVIEW_MAX_BYTES) {
+    throw Object.assign(new Error(`audio exceeds ${PREVIEW_MAX_BYTES} bytes`), { status: 413 });
   }
   ensureAttachmentsDir();
   const reservation = new AttachmentReservation();
@@ -588,8 +597,7 @@ export function saveAudio(bytes: Buffer, mime: string): SavedAttachment {
       addCommittedBytes(bytes.byteLength);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const saved = readFileSync(path);
-      if (!saved.equals(bytes)) {
+      if (!readStoredAttachment(ATTACHMENTS_DIR, path, bytes.length)?.equals(bytes)) {
         throw Object.assign(new Error("audio destination already exists with different bytes"), { status: 409 });
       }
     }
@@ -624,11 +632,7 @@ export async function saveImageUpload(
 
 export function attachmentExists(name: string): boolean {
   if (!/^[A-Za-z0-9-]+\.(png|jpg|gif|webp)$/.test(name)) return false;
-  try {
-    return statSync(join(ATTACHMENTS_DIR, name)).isFile();
-  } catch {
-    return false;
-  }
+  return storedAttachment(ATTACHMENTS_DIR, join(ATTACHMENTS_DIR, name), IMAGE_MAX_BYTES) !== null;
 }
 
 /** Only a bare filename inside ATTACHMENTS_DIR resolves: the route must never become a file server for the data dir. */
@@ -636,11 +640,9 @@ export function readAttachment(name: string): { bytes: Buffer; mime: string } | 
   if (!/^[A-Za-z0-9-]+\.(png|jpg|jpeg|gif|webp|mp3|wav)$/.test(name)) return null;
   const path = join(ATTACHMENTS_DIR, name);
   if (extname(path) === ".jpeg") return null;
-  try {
-    return { bytes: readFileSync(path), mime: mimeForExt(extname(path)) };
-  } catch {
-    return null;
-  }
+  const mime = mimeForExt(extname(path));
+  const bytes = readStoredAttachment(ATTACHMENTS_DIR, path, mime.startsWith("audio/") ? PREVIEW_MAX_BYTES : IMAGE_MAX_BYTES);
+  return bytes ? { bytes, mime } : null;
 }
 
 function mimeForExt(ext: string): string {

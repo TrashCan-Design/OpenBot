@@ -195,10 +195,15 @@ it("survives a real server crash: queued sends keep receipts, cancellation and u
       claim.run("claimed_before_append_legacy", unappended.id, unappended.threadId, JSON.stringify({ text: "Claimed by an older build" }));
       claim.run("claimed_before_append_call", unappended.id, unappended.threadId, JSON.stringify({ text: "Claimed from a call", via: "call", callId: "call-restart-fixture" }));
       claim.run("claimed_before_append_stray", unappended.id, unappended.threadId, JSON.stringify({ text: "Typed, with a stray call id", callId: "call-stray" }));
+      claim.run("claimed_original_steered", bot.id, bot.threadId, JSON.stringify({ text: "Working before restart", rowId: replyToId }));
       crashed.prepare("UPDATE messages SET json = json_set(json, '$.text', '') WHERE thread_id = ? AND id = ?")
         .run(lost.threadId, lostTarget.message.id);
     } finally { crashed.close(); }
     await restart();
+    expect((await messages(bot.threadId)).filter((message) => message.role === "user" && message.text === "Working before restart").map((message) => message.id)).toEqual([replyToId]);
+    expect((await messages(bot.threadId)).filter((message) => message.queueId === "claimed_original_steered")).toEqual([
+      expect.objectContaining({ kind: "activity", tool: { name: expect.stringContaining("Review the result"), ok: false } }),
+    ]);
     expect((await messages(stoppedTask.threadId)).some((message) => message.queueId === stoppedReceipt.queueId && message.kind === "activity")).toBe(false);
     expect(prompts(stoppedTask.threadId)).toHaveLength(1);
     await expect.poll(async () => (await messages(bot.threadId)).filter((message) => message.sendId === body.sendId).length, { timeout: 15_000 }).toBe(1);
@@ -238,6 +243,7 @@ it("survives a real server crash: queued sends keep receipts, cancellation and u
     expect(prompts(later.threadId)).toHaveLength(1);
     await waitForExit(restarted, { signal: "SIGTERM" });
     await restart();
+    expect((await messages(bot.threadId)).filter((message) => message.role === "user" && message.text === "Working before restart").map((message) => message.id)).toEqual([replyToId]);
     expect((await messages(later.threadId)).filter((message) => message.queueId === claimed.queueId)).toEqual(interrupted.filter((message) => message.queueId === claimed.queueId));
     expect(prompts(later.threadId)).toHaveLength(1);
     evidence.push({ settled, channelSettled, journal: journal(), recoveredBot: await messages(bot.threadId), recoveredChannel: await messages(channel.threadId), interrupted });

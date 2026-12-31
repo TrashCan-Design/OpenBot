@@ -9,15 +9,18 @@
 // MCP servers) and then holds the turn open, so the turn's capability is
 // still good while this test starts the dumped agents server itself and
 // talks to it the way the engine would. Nothing here touches a person's
-// OpenMausBot: the server, its data and its home are the fixture's.
+// OpenBot: the server, its data and its home are the fixture's.
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb } from "../scripts/control-omb.ts";
 import type { WireMessage } from "../shared/wire.ts";
 import { createToolBridge, type BridgeTool } from "./drivers/agents-bridge.ts";
+import { availableTools, catalogProfileFromEnv } from "./drivers/agents-catalog.ts";
+import { DEFER_TOOLS_ENV, withDeferMarks } from "./drivers/agents-claude-defer.ts";
 import { gateServer } from "./mcp-gate-config.ts";
 import { AGENTS_TOOL_BRIDGE_PROMPT } from "./system-prompt.ts";
+import { BUILTIN_TOOL_BYTES, definitionListBytes, fitDefinitions, TOOL_BYTES_ENV } from "./tool-list-budget.ts";
 import { turnEvidence } from "./turn-outcome.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
@@ -92,6 +95,12 @@ async function withServer(server: McpServer, run: (ask: Ask) => Promise<void>): 
 }
 
 const namesOf = (answer: Answer) => answer.result!.tools!.map((tool) => tool.name);
+function expectClaudeCatalog(server: McpServer, list: Answer, catalog: readonly BridgeTool[]) {
+  expect(server.env[TOOL_BYTES_ENV]).toBe(String(BUILTIN_TOOL_BYTES));
+  expect(namesOf(list)).toEqual(catalog.map(tool => tool.name));
+  const advertised = fitDefinitions(catalog, BUILTIN_TOOL_BYTES, true).tools;
+  expect(JSON.stringify(list.result!.tools)).toBe(JSON.stringify(advertised));
+}
 const textOf = (answer: Answer) => answer.result!.content![0]!.text;
 const call = (ask: Ask, name: string, args: unknown) => ask("tools/call", { name, arguments: args });
 const use = (ask: Ask, name: string, args?: unknown) => call(ask, "use_tool", { name, ...(args === undefined ? {} : { arguments: args }) });
@@ -114,12 +123,15 @@ it("keeps a turn on the whole catalog until the switch is on, then mounts the br
     const unbridged = before.mcpConfig.mcpServers.agents!;
     expect(unbridged.env.OMB_AGENTS_TOOL_BRIDGE).toBe("0");
     expect(before.systemPrompt).not.toContain("find_tool");
-    let whole: BridgeTool[] = [];
+    expect(unbridged.env[DEFER_TOOLS_ENV]).toBe("1");
+    const whole = availableTools(catalogProfileFromEnv(unbridged.env));
     await withServer(unbridged, async (ask) => {
-      whole = (await ask("tools/list")).result!.tools!;
-      expect(whole.map((tool) => tool.name)).toEqual(expect.arrayContaining(["coordinate_bots", "trigger", "trigger_info", "session_search"]));
-      expect(whole.map((tool) => tool.name)).not.toEqual(expect.arrayContaining(["find_tool"]));
-      expect(whole.length).toBeGreaterThan(25);
+      const list = await ask("tools/list");
+      expectClaudeCatalog(unbridged, list, withDeferMarks(whole, false));
+      expect(definitionListBytes(list.result!.tools!)).toBeLessThan(definitionListBytes(whole));
+      expect(namesOf(list)).toEqual(expect.arrayContaining(["coordinate_bots", "trigger", "trigger_info", "session_search"]));
+      expect(namesOf(list)).not.toContain("find_tool");
+      expect(namesOf(list).length).toBeGreaterThan(25);
       // the bridge's two names mean nothing to a turn that does not have it
       expect((await call(ask, "use_tool", { name: "list_triggers" })).error).toEqual({ code: -32602, message: "Unknown tool: use_tool" });
     });
@@ -145,8 +157,7 @@ it("keeps a turn on the whole catalog until the switch is on, then mounts the br
     // was handed answers through the fixture's own harness.
     await withServer(bridged, async (ask) => {
       const list = await ask("tools/list");
-      // exactly what the bridge makes of this turn's own unbridged list
-      expect(JSON.stringify(list.result!.tools)).toBe(JSON.stringify(createToolBridge(whole).listed));
+      expectClaudeCatalog(bridged, list, createToolBridge(whole).listed);
       expect(namesOf(list).slice(-2)).toEqual(["find_tool", "use_tool"]);
       expect(namesOf(list)).toEqual(expect.arrayContaining(["coordinate_bots", "post_to_room", "memory_update", "request_sign_in"]));
       expect(namesOf(list)).not.toEqual(expect.arrayContaining(["trigger"]));

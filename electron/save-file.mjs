@@ -82,7 +82,7 @@ async function openSavableFile(rawPath, { home, fsp, platform }) {
     if (platform === "win32" && !isSameFile(source.stats, openedStats)) {
       throw new Error("That file changed while it was being opened");
     }
-    return { handle, filePath: source.filePath };
+    return { handle, filePath: source.filePath, stats: openedStats };
   } catch (error) {
     await handle.close();
     throw error;
@@ -94,16 +94,36 @@ export async function withSavableFile(
   { home, fsp = fs.promises, platform = process.platform } = {},
   operation,
 ) {
-  const { handle, filePath } = await openSavableFile(rawPath, { home, fsp, platform });
+  const { handle, filePath, stats } = await openSavableFile(rawPath, { home, fsp, platform });
   try {
     return await operation({
       filePath,
       defaultName: path.basename(filePath),
       copyTo: async (destination) => {
-        await pipeline(
-          handle.createReadStream({ autoClose: false, start: 0 }),
-          fs.createWriteStream(destination),
-        );
+        // A destination can become a link to the source during Save As. Only truncate the checked handle.
+        let out;
+        try {
+          out = await fsp.open(destination, fs.constants.O_WRONLY | fs.constants.O_CREAT);
+        } catch (error) {
+          if (error?.code === "EACCES" || error?.code === "EPERM") {
+            const destinationStats = await fsp.stat(destination, { bigint: true }).catch(() => null);
+            if (destinationStats && isSameFile(stats, destinationStats)) return;
+          }
+          throw error;
+        }
+        let writing = false;
+        try {
+          const target = await out.stat({ bigint: true });
+          assertRegularFile(target);
+          if (isSameFile(stats, target)) return;
+          await out.truncate(0);
+          const sourceStream = handle.createReadStream({ autoClose: false, start: 0 });
+          const destinationStream = out.createWriteStream({ start: 0 });
+          writing = true;
+          await pipeline(sourceStream, destinationStream);
+        } finally {
+          if (!writing) await out.close();
+        }
       },
     });
   } finally {

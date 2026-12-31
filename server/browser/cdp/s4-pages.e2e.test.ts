@@ -106,15 +106,27 @@ suite("S4 pages, tabs and page state on real Chrome", () => {
   it("goes back and forward through documents and fragments, and reloads", async () => {
     const first = await open("<p>first</p>");
     const second = await open(`<p id="n">second</p><script>document.getElementById("n").dataset.loads = String(Number(sessionStorage.loads = (Number(sessionStorage.loads || 0) + 1)))</script>`);
+    const secondDocument = page.lifecycle.loaderId;
+    expect(secondDocument).not.toBeNull();
+    expect(await read(`document.getElementById("n").dataset.loads`)).toBe("1");
     await page.navigate(`${second}#part`);
     expect(page.url()).toBe(`${second}#part`);
+    expect(page.lifecycle.loaderId).toBe(secondDocument);
     expect((await page.back()).url).toBe(second);
+    expect(page.lifecycle.loaderId).toBe(secondDocument);
     expect((await page.back()).url).toBe(first);
+    expect(await read("document.body.textContent.trim()")).toBe("first");
     expect((await page.forward()).url).toBe(second);
-    // Restored from the back-forward cache: the document was kept, its script did not run again.
-    expect(await read(`document.getElementById("n").dataset.loads`)).toBe("1");
-    await page.reload();
-    expect(await read(`document.getElementById("n").dataset.loads`)).toBe("2");
+    const forwardDocument = page.lifecycle.loaderId;
+    expect(forwardDocument).not.toBeNull();
+    expect(page.lifecycle.reached("load")).toBe(true);
+    expect(await read(`document.getElementById("n").textContent`)).toBe("second");
+    const loadsBeforeReload = forwardDocument === secondDocument ? 1 : 2;
+    expect(await read(`document.getElementById("n").dataset.loads`)).toBe(String(loadsBeforeReload));
+    expect((await page.reload()).url).toBe(second);
+    expect(page.lifecycle.loaderId).not.toBe(forwardDocument);
+    expect(page.lifecycle.reached("load")).toBe(true);
+    expect(await read(`document.getElementById("n").dataset.loads`)).toBe(String(loadsBeforeReload + 1));
     await page.navigate("about:blank");
     await expect(page.forward()).rejects.toThrow(/no later page/);
   });

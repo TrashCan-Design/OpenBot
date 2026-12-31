@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { json, readBody } from "../harness/http.ts";
 import { dispatchRoutes } from "../routes/table.ts";
@@ -12,6 +12,7 @@ import { createDataRoutes, dataErrorStatus, type DataRouteDeps } from "./routes.
 import { createDataEngine } from "./engine.ts";
 import { DataSheetRegistry } from "./sheet.ts";
 import { DataFailure } from "./types.ts";
+import { validateVegaLite } from "./vega-lite-validator.ts";
 
 const servers: Server[] = [];
 const dirs: string[] = [];
@@ -63,6 +64,21 @@ async function serve(overrides: Partial<DataRouteDeps> = {}) {
 }
 
 describe("the Data routes", () => {
+  it("serves only a matching bot's bounded laptop preview", async () => {
+    const run = vi.fn(async () => ({ tables: [{ name: "orders", rowCount: 2, columns: [] }] }));
+    const { call } = await serve({ preview: {
+      choices: (_auth, botId) => botId === "bot-1" ? [{ target: "a".repeat(64), label: "Orders" }] : [],
+      run,
+    } });
+    const sheet = await call("GET", "/api/bots/bot-1/data");
+    expect(sheet.body.laptopPreviews).toEqual([{ target: "a".repeat(64), label: "Orders" }]);
+    const input = { botId: "bot-1", target: "a".repeat(64), table: "orders" };
+    expect((await call("POST", "/api/bots/bot-1/data/laptop-preview", input)).body.tables[0].name).toBe("orders");
+    expect(run).toHaveBeenCalledOnce();
+    expect((await call("POST", "/api/bots/bot-1/data/laptop-preview", { ...input, botId: "other" })).status).toBe(400);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
   it("passes on other paths and answers the sheet with the loaded tables", async () => {
     const { call } = await serve();
     expect((await call("GET", "/api/bots/bot-1/memory")).body).toEqual({ from: "inline routes" });
@@ -91,6 +107,56 @@ describe("the Data routes", () => {
     expect(reply.status).toBe(503);
     expect(reply.body).toEqual({ error: { code: "engine_unavailable", message: "the DuckDB binding did not load" } });
     expect(database.calls).toEqual([]);
+  });
+
+  it("shows saved cards without a native engine and keeps all query and write routes closed", async () => {
+    const engine = {
+      metadataOnly: true, unavailable: () => "Saved cards are read-only.",
+      forBot: async (): Promise<never> => { throw new Error("no queries"); },
+    };
+    const { call, sheets, database, frames } = await serve({ engine });
+    const sheet = sheets.for("bot-1");
+    const chart = await sheet.addCard({ kind: "chart", title: "Orders", by: "person", chart: { type: "bar", x: "id" },
+      sql: "select id from orders", status: "ready", result: "c_1", rowCount: 3 });
+    const text = await sheet.addCard({ kind: "text", title: "Notes", by: "bot", text: "Saved notes", status: "ready" });
+    sheet.recordSource({ name: "orders", source: "orders.csv", kind: "csv", rowCount: 3, columns: [], loadedAt: new Date().toISOString() });
+    const before = structuredClone(sheet.sheet());
+    frames.length = 0;
+    const base = "/api/bots/bot-1/data";
+    expect((await call("GET", "/api/bots/nobody/data")).status).toBe(404);
+    const reply = await call("GET", base);
+    expect(reply.status).toBe(200);
+    expect(reply.body).toMatchObject({ tables: [], executionAvailable: false, sheet: {
+      readOnly: true, sources: before.sources, cards: [
+        { sql: chart.sql, chart: chart.chart, result: null, status: "failed", error: { code: "engine_unavailable" } }, text,
+      ],
+    } });
+    for (const [method, path] of [["POST", "run"], ["POST", "page"], ["POST", "export"], ["POST", "cancel"],
+      ["PATCH", "cards/c_1"], ["DELETE", "cards/c_1"], ["GET", "cards/c_1/image"], ["GET", "tables/orders/stats"]]) {
+      const response = await call(method, `${base}/${path}`);
+      expect(response.status).toBe(503);
+      expect(response.body.error.code).toBe("engine_unavailable");
+    }
+    expect(sheet.sheet()).toEqual(before);
+    expect(frames).toEqual([]);
+    expect(database.calls).toEqual([]);
+  });
+
+  it("skips dependency discovery and preserves inaccessible databases only on lightweight Linux", async () => {
+    const engine = createDataEngine({
+      env: { OPENBOT_LIGHTWEIGHT: "1", get OMB_DUCKDB_DIR(): string { throw new Error("tried to load native code"); } },
+      botFolder: () => { throw new Error("tried to touch database files"); },
+    });
+    if (process.platform !== "linux") {
+      expect(engine.metadataOnly).toBeUndefined();
+      return;
+    }
+    expect(engine.metadataOnly).toBe(true);
+    expect(engine.unavailable()).toContain("read-only");
+    for (const op of [() => engine.forBot("bot-1"), () => engine.deleteBot("bot-1")]) {
+      await expect(op()).rejects.toMatchObject({ error: { code: "engine_unavailable" } });
+    }
+    await engine.closeAll();
   });
 
   it("turns the person's SQL into a card on the panel's connection, then edits, pages and deletes it", async () => {
@@ -197,6 +263,25 @@ describe("the Data routes", () => {
       expect(frames.length - before).toBe(1);
     }
     expect((await call("POST", "/api/bots/bot-1/data/run", { sql: "SELECT 1", live: true })).status).toBe(400);
+  });
+
+  it("edits a stored chart without reusing embed options and rejects them on new input", async () => {
+    const { call, sheets } = await serve({ validateVegaLite });
+    const sheet = sheets.for("bot-1");
+    const usermeta = { author: "Cedar", embedOptions: { ast: false } };
+    const vegaLite = { usermeta: { ...usermeta, nested: { usermeta } }, layer: [{ mark: "point" }] };
+    const saved = await sheet.addCard({
+      kind: "chart", title: "Legacy", sql: "SELECT 1", by: "bot", vegaLite, result: "c_1", status: "ready",
+    });
+    const edit = { cardId: saved.id, sql: "SELECT 2", live: true };
+    const edited = await call("POST", "/api/bots/bot-1/data/run", edit);
+    expect(edited.status).toBe(200);
+    expect(edited.body.card.vegaLite.usermeta).toEqual({ author: "Cedar", nested: { usermeta: { author: "Cedar" } } });
+    expect(saved.vegaLite?.usermeta).toHaveProperty("embedOptions");
+    const ready = sheet.card(saved.id);
+    const refused = await call("POST", "/api/bots/bot-1/data/run", { ...edit, vegaLite });
+    expect(refused.body.error).toMatchObject({ code: "spec_invalid" });
+    expect(sheet.card(saved.id)).toBe(ready);
   });
 
   it("cancels superseded native queries and disconnected edits while preserving the last committed result", async () => {

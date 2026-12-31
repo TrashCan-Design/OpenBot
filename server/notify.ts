@@ -32,6 +32,7 @@ export function buildNoticeNotification(bot: Pick<NotifyBot, "id" | "name">, thr
 
 const TITLE: Partial<Record<NotifyKind, ServerLineKey>> = {
   approval: "server.notify.approval",
+  "approval-grace": "server.notify.approval",
   question: "server.notify.question",
   "routine-failed": "server.notify.routineFailed",
   "routine-deferred": "server.notify.routineDeferred",

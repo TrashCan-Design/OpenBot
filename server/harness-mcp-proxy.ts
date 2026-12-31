@@ -1,3 +1,4 @@
+import { readShare, TOOL_BYTES_ENV } from "./tool-list-budget.ts";
 // Only a turn-scoped capability crosses into the agent process; engine commands, session names and provider credentials stay in OMB.
 import { pathToFileURL } from "node:url";
 
@@ -10,7 +11,7 @@ export { harnessMcpRequest } from "./harness-mcp-request.ts";
 const MAX_PENDING = 16;
 
 function run(kind: HarnessMcpKind): void {
-  const connection = { url: process.env.OMB_HARNESS_URL ?? "", token: process.env[harnessMcpTokenEnv(kind)] ?? "", kind, toolLimit: toolLimitFromEnv() };
+  const connection = { url: process.env.OMB_HARNESS_URL ?? "", token: process.env[harnessMcpTokenEnv(kind)] ?? "", kind, toolLimit: toolLimitFromEnv(), toolBytes: readShare(process.env[TOOL_BYTES_ENV]) };
   let input = Buffer.alloc(0);
   let pending = 0;
   const output = (message: unknown) => {

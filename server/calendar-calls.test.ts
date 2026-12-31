@@ -146,6 +146,8 @@ describe("CalendarCallManager", () => {
     expect(() => calls.create(input({ durationMinutes: 4 }))).toThrow(
       "Call duration must be between 5 and 240 minutes",
     );
+    expect(() => calls.create(input({ schedule: { type: "once", at: -1 } }))).toThrow(/valid call schedule/i);
+    expect(() => calls.create(input({ schedule: { type: "once", at: Number.MAX_SAFE_INTEGER } }))).toThrow(/valid call schedule/i);
     expect(() => calls.create(input({
       schedule: { type: "daily", time: "25:00", weekdays: [1] },
     }))).toThrow(/valid call schedule/i);
@@ -153,6 +155,17 @@ describe("CalendarCallManager", () => {
       attachments: [{ id: "bad", name: "Bad", path: "bad\0path", size: 1, kind: "file" }],
     }))).toThrow(/valid attachment/i);
     expect(calls.list()).toEqual([]);
+  });
+
+  it("refuses a malformed imported record before it can make the calendar unreadable on restart", () => {
+    const file = tempFile();
+    const calls = manager(file);
+    const valid = calls.create(input());
+    expect(() => calls.adopt({ ...valid, id: "import", createdAt: -1 })).toThrow();
+    expect(() => calls.linkRoom(valid.id, "")).toThrow();
+    const loaded = manager(file);
+    expect(loaded.list()).toEqual([valid]);
+    expect(loaded.remove(valid.id)).toBe(true);
   });
 
   it("normalizes and preserves selected-weekday recurrence data", () => {
@@ -220,9 +233,84 @@ describe("CalendarCallManager", () => {
     persisted.calls.unshift({ id: "broken", name: 42, botIds: [] });
     writeFileSync(file, JSON.stringify(persisted));
 
-    expect(manager(file).list()).toEqual([
+    const loaded = manager(file);
+    expect(loaded.list()).toEqual([
       expect.objectContaining({ id: valid.id, name: "Planning call" }),
     ]);
+    expect(() => loaded.remove(valid.id)).toThrow(/repair/i);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(persisted);
+  });
+
+  it.each(["{", '{"version":2,"calls":[]}'])("refuses to replace an unreadable calendar %s", async contents => {
+    const file = tempFile();
+    writeFileSync(file, contents);
+    const calls = manager(file);
+    expect(() => calls.create(input())).toThrow(/repair/i);
+    await calls.tick();
+    expect(readFileSync(file, "utf8")).toBe(contents);
+  });
+
+  it("pauses delivery and migration when two records share a call ID", async () => {
+    const file = tempFile();
+    const call = manager(file).create(input({ schedule: { type: "once", at: 2_000 } }));
+    const persisted = JSON.stringify({ version: 1, calls: [call, { ...call, nextRunAt: undefined }] });
+    writeFileSync(file, persisted);
+    const onDue = vi.fn();
+    const loaded = new CalendarCallManager({ file, now: () => 2_000, botExists: () => true, onDue });
+    await loaded.tick();
+    expect(onDue).not.toHaveBeenCalled();
+    expect(() => loaded.remove(call.id)).toThrow(/repair/i);
+    expect(readFileSync(file, "utf8")).toBe(persisted);
+  });
+
+  it("checks the live roster and expiry after awaiting another delivery", async () => {
+    const file = tempFile();
+    let now = 2_000;
+    const delivered: string[][] = [];
+    const calls = new CalendarCallManager({
+      file, now: () => now, botExists: () => true,
+      onDue: async call => {
+        delivered.push(call.botIds);
+        if (call.name === "First") {
+          await Promise.resolve();
+          calls.removeBot("writer");
+          now += 5 * 60_000;
+        }
+      },
+    });
+    const schedule = { type: "once", at: now } as const;
+    calls.create(input({ name: "First", schedule, botIds: ["chief", "researcher"] }));
+    calls.create(input({ schedule, botIds: ["writer", "chief", "researcher"] }));
+    calls.create(input({ schedule, durationMinutes: 5 }));
+    await calls.tick();
+    expect(delivered).toEqual([["chief", "researcher"], ["chief", "researcher"]]);
+    expect(manager(file).list().map(call => call.nextRunAt)).toEqual([null, null, null]);
+  });
+
+  it("retains the same occurrence for retry after failing to persist its completion", async () => {
+    const file = tempFile();
+    const onDue = vi.fn();
+    const calls = new CalendarCallManager({ file, now: () => 2_000, botExists: () => true, onDue });
+    const created = calls.create(input({ schedule: { type: "once", at: 2_000 } }));
+    rmSync(file);
+    mkdirSync(file);
+    await expect(calls.tick()).rejects.toThrow();
+    expect(calls.get(created.id)?.nextRunAt).toBe(2_000);
+    rmSync(file, { recursive: true });
+    await calls.tick();
+    expect(onDue.mock.calls.map(([, time]) => time)).toEqual([2_000, 2_000]);
+    expect(manager(file).get(created.id)?.nextRunAt).toBeNull();
+  });
+
+  it("does not rearm a recurring call switched off during delivery", async () => {
+    const file = tempFile();
+    let now = 1_000;
+    const calls = new CalendarCallManager({ file, now: () => now, botExists: () => true,
+      onDue: call => { calls.switchOff(call.id); } });
+    const created = calls.create(input({ schedule: { type: "daily", time: "09:00", weekdays: [1] } }));
+    now = created.nextRunAt!;
+    await calls.tick();
+    expect(manager(file).get(created.id)?.nextRunAt).toBeNull();
   });
 
   it("rolls back memory if the atomic persistence step fails", () => {

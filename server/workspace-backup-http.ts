@@ -41,6 +41,18 @@ export function createWorkspaceBackupRoutes(options: {
 }) {
   const artifacts = new Map<string, Artifact>();
   let operating = false;
+  let expiry: NodeJS.Timeout | undefined;
+  function scheduleExpiry() {
+    clearTimeout(expiry);
+    if (!artifacts.size || operating) return;
+    const next = Math.min(...Array.from(artifacts.values(), artifact => artifact.expires));
+    expiry = setTimeout(() => { expire(); scheduleExpiry(); }, Math.max(0, next - Date.now()));
+    expiry.unref?.();
+  }
+  function remember(id: string, artifact: Artifact) {
+    artifacts.set(id, artifact);
+    scheduleExpiry();
+  }
   const json = (res: ServerResponse, status: number, body: unknown) => {
     res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
     res.end(JSON.stringify(body));
@@ -83,9 +95,9 @@ export function createWorkspaceBackupRoutes(options: {
     for (const [id, artifact] of artifacts) if (artifact.owner === owner(auth) && kinds.includes(artifact.kind)) remove(id, artifact);
   }
   const get = (id: unknown, auth: RequestAuth, kind: Artifact["kind"]) => {
-    expire();
+    if (!operating) expire();
     const artifact = typeof id === "string" ? artifacts.get(id) : undefined;
-    if (!artifact || artifact.owner !== owner(auth) || artifact.kind !== kind) {
+    if (!artifact || artifact.expires <= Date.now() || artifact.owner !== owner(auth) || artifact.kind !== kind) {
       throw failure("This backup has expired or belongs to another session. Select the file again.", 404);
     }
     return artifact;
@@ -93,7 +105,8 @@ export function createWorkspaceBackupRoutes(options: {
   async function operate<T>(work: () => Promise<T>): Promise<T> {
     if (operating) throw failure("Another backup operation is in progress. Wait for it to finish.", 409);
     operating = true;
-    try { return await work(); } finally { operating = false; }
+    clearTimeout(expiry);
+    try { return await work(); } finally { operating = false; scheduleExpiry(); }
   }
   return async (req: IncomingMessage, res: ServerResponse, path: string, auth: RequestAuth): Promise<boolean> => {
     if (!path.startsWith(`${PREFIX}/`)) return false;
@@ -102,6 +115,7 @@ export function createWorkspaceBackupRoutes(options: {
     try {
       check(req, auth);
       if (method === "GET" && path === `${PREFIX}/status`) {
+        if (!operating) expire();
         json(res, 200, {
           ...options.status(),
           lastRestoreId: options.restored.restored ? options.restored.id : null,
@@ -127,7 +141,7 @@ export function createWorkspaceBackupRoutes(options: {
           return createWorkspaceBackup(options.dataDir, { password: body.password, clientState, appVersion: options.appVersion });
         }));
         try { check(req, auth); } catch (error) { removeWorkspaceBackupJob(options.dataDir, result.id); throw error; }
-        artifacts.set(result.id, { owner: owner(auth), kind: "download", path: result.path, summary: result.summary, expires: Date.now() + EXPIRES_MS });
+        remember(result.id, { owner: owner(auth), kind: "download", path: result.path, summary: result.summary, expires: Date.now() + EXPIRES_MS });
         json(res, 200, { id: result.id, filename: `OpenBot-${result.summary.createdAt.slice(0, 10)}.ombbackup`, bytes: statSync(result.path).size, summary: result.summary });
         return true;
       }
@@ -167,7 +181,7 @@ export function createWorkspaceBackupRoutes(options: {
             await pipeline(req.iterator({ destroyOnReturn: false }), limit, createWriteStream(file, { flags: "wx", mode: 0o600 }));
             if (bytes !== length) throw failure("The upload was incomplete. Select the file again.");
             check(req, auth);
-            artifacts.set(id, { owner: owner(auth), kind: "upload", path: file, expires: Date.now() + EXPIRES_MS });
+            remember(id, { owner: owner(auth), kind: "upload", path: file, expires: Date.now() + EXPIRES_MS });
             json(res, 200, { id });
           } catch (error) { try { unlinkSync(file); } catch {} throw error; }
         });
@@ -180,7 +194,7 @@ export function createWorkspaceBackupRoutes(options: {
         try { check(req, auth); } catch (error) { removeWorkspaceBackupJob(options.dataDir, result.id); throw error; }
         try { unlinkSync(artifact.path!); } catch {}
         artifacts.delete(body.id);
-        artifacts.set(result.id, { owner: owner(auth), kind: "staged", summary: result.summary, expires: Date.now() + EXPIRES_MS });
+        remember(result.id, { owner: owner(auth), kind: "staged", summary: result.summary, expires: Date.now() + EXPIRES_MS });
         json(res, 200, { id: result.id, summary: result.summary });
         return true;
       }

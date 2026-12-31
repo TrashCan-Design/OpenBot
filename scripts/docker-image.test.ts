@@ -7,9 +7,6 @@ import { parse } from "yaml";
 import { cloudHomeConfiguration } from "../server/cloud-home.ts";
 import { cloudHomeChildEnvironments } from "../server/cloud-home-start.ts";
 
-// The published images: the self-hosted server (the default target) and the
-// Cloud home. A pull downloads every layer whose digest changed, and a layer's
-// digest changes when anything beneath it does.
 const dockerfile = readFileSync(new URL("../Dockerfile", import.meta.url), "utf8");
 const workflow = parse(readFileSync(new URL("../.github/workflows/docker.yml", import.meta.url), "utf8"));
 
@@ -34,6 +31,7 @@ function stages(text: string): Stage[] {
 }
 
 const all = stages(dockerfile);
+const podman = stages(readFileSync(new URL("../deploy/podman/Containerfile", import.meta.url), "utf8"));
 /** Every instruction a target's image is built from, its parents' first. */
 function chain(target: string): Step[] {
   const stage = all.find(s => s.name === target);
@@ -70,7 +68,7 @@ describe("container images", () => {
       // (and the Cloud home's Caddyfile)
       expect(heavy, target).toHaveLength(target === "cloud-home" ? 3 : 2);
       const fromBuild = steps.flatMap((step, i) => (step.op === "COPY" && step.args.includes("--from=build") ? [i] : []));
-      expect(fromBuild, target).toHaveLength(4);
+      expect(fromBuild, target).toHaveLength(5);
       expect(Math.max(...heavy), target).toBeLessThan(Math.min(...app));
       // The Data engine's native tree (DuckDB, resvg) changes on a version bump,
       // not per commit, so it is copied before the per-commit app files.
@@ -107,7 +105,7 @@ describe("container images", () => {
     expect(home.findIndex(step => step.args.startsWith("--from=edge "))).toBeLessThan(home.findLastIndex(npmInstall));
     expect(home.filter(step => step.op === "RUN" && /\b(cp|mv)\b[^&]*caddy/.test(step.args))).toEqual([]);
     expect(home.filter(step => step.args.includes("--from=build")).map(step => step.args)).toEqual([
-      "/src/dist-native/duckdb/linux-x64 ./duckdb", "/src/dist-server ./dist-server", "/src/dist ./dist", "/src/skills ./skills",
+      "/src/dist-native/duckdb/linux-x64 ./duckdb", "/src/dist-server ./dist-server", "/src/third_party/browser ./third_party/browser", "/src/dist ./dist", "/src/skills ./skills",
     ].map(path => `--from=build ${path}`));
     expect(chain("server").filter(step => step.args.includes("--from=build")).every(step => step.args.startsWith("--from=build --chown=maus:maus "))).toBe(true);
   });
@@ -130,15 +128,15 @@ describe("container images", () => {
     expect(grokRun(chain("server"))).toBe(-1);
   });
 
-  it("scans the saved images for every throwaway build directory, and for one Grok", () => {
+  it("scans the saved server image for every throwaway build directory", () => {
     const scan = (workflow.jobs["build-and-smoke"].steps as { name?: string; run?: string }[])
-      .find(step => step.name?.startsWith("Prove each image ships its files once"))!.run!;
+      .find(step => step.name?.startsWith("Check server image layers"))!.run!;
     const cache = new RegExp(/cache = re\.compile\(r"(.*)"\)/.exec(scan)![1]);
     const removed = shipped().flatMap(step => [...step.args.matchAll(/\brm -rf ([^;&|]+)/g)].flatMap(match => match[1].trim().split(/\s+/)));
     const throwaway = [...new Set(removed.filter(path => path.startsWith("/tmp/")))].sort();
     expect(throwaway).toEqual(["/tmp/grok-install", "/tmp/node-compile-cache", "/tmp/npm-cache", "/tmp/omb-build-home"]);
     for (const path of throwaway) expect(cache.test(`${path.slice(1)}/leftover`), path).toBe(true);
-    expect(scan).toContain('grok = files["usr/local/bin/grok"]');
+    expect(scan).toContain('assert len(files["app/dist-server/index.js"]) == 1');
   });
 
   it("keeps each image's runtime contract", () => {
@@ -211,47 +209,28 @@ describe("container images", () => {
     expect(script.left).toEqual(script.names);
   });
 
-  it("builds Cloud home from the same Dockerfile in CI, with its own layer cache", () => {
-    const smoke = workflow.jobs["build-and-smoke"].steps.map((step: { run?: string }) => step.run ?? "").join("\n");
-    expect(smoke).toContain("docker build --target cloud-home --build-arg CLOUD_HOME_ENGINES= -t omb-cloud-home:ci .");
-    const steps = workflow.jobs.publish.steps as { id?: string; uses?: string; with?: Record<string, string> }[];
-    const server = steps.find(step => step.uses?.startsWith("docker/build-push-action@") && step.id !== "home")!;
-    const home = steps.find(step => step.id === "home")!;
-    expect(home.with).not.toHaveProperty("file");
-    expect(home.with!.target).toBe("cloud-home");
-    expect(home.with!["build-args"]).not.toContain("BASE_IMAGE");
-    expect(home.with!["cache-from"].split("\n")).toEqual(expect.arrayContaining(["type=gha", "type=gha,scope=cloud-home"]));
-    expect(home.with!["cache-to"]).toBe("type=gha,scope=cloud-home,mode=max");
-    // Both builds key the browser layer on the same Chrome, so they share it.
-    for (const build of [server, home]) expect(build.with!["build-args"]).toContain("CHROME_CACHE_TAG=${{ steps.keys.outputs.chrome }}");
-    expect(home.with!["build-args"]).toContain("CLOUD_HOME_ENGINES=${{ steps.keys.outputs.engines }}");
-    expect(home.with!["build-args"]).toContain("ENGINES_CACHE_TAG=${{ steps.keys.outputs.engines_tag }}");
-  });
-
-  it("keys the browser and engine layers on the versions they install, so a release rebuilds them", () => {
+  it("publishes only the self-hosted server with a versioned Chrome cache", () => {
+    const builds = (workflow.jobs.publish.steps as { uses?: string; with?: Record<string, unknown> }[])
+      .filter(step => step.uses?.startsWith("docker/build-push-action@"));
+    expect(builds).toHaveLength(1);
+    expect(builds[0]?.with).toMatchObject({ push: true, "cache-from": "type=gha", "cache-to": "type=gha,mode=max" });
+    expect(builds[0]?.with?.target ?? "server").toBe("server");
+    expect(builds[0]?.with?.["build-args"]).toContain("CHROME_CACHE_TAG=${{ steps.keys.outputs.chrome }}");
     const runtime = all.find(s => s.name === "runtime")!.steps;
     const declared = runtime.findIndex(step => step.op === "ARG" && step.args.startsWith("CHROME_CACHE_TAG="));
     // declared after the apt step, so a Chrome release rebuilds only the browser layer
     expect(declared).toBeGreaterThan(runtime.findIndex(step => step.op === "RUN" && step.args.startsWith("apt-get update")));
     expect(declared).toBeLessThan(runtime.indexOf(browserRun()));
     expect(browserRun().args).toContain("${CHROME_CACHE_TAG");
-    const home = all.find(s => s.name === "cloud-home")!.steps;
-    expect(home).toContainEqual({ op: "ARG", args: 'CLOUD_HOME_ENGINES="@anthropic-ai/claude-code @openai/codex"' });
-    // the engines' install, not the tools layer's pinned pnpm beneath it
-    const engines = home.find(step => npmInstall(step) && step.args.includes("$CLOUD_HOME_ENGINES"));
-    expect(engines?.args).toContain("${ENGINES_CACHE_TAG");
-    const keys = (workflow.jobs.publish.steps as { id?: string; env?: Record<string, string> }[]).find(step => step.id === "keys")!;
-    expect(keys.env!.CLOUD_HOME_ENGINES).toBe("@anthropic-ai/claude-code @openai/codex");
   });
 
-  it.skipIf(!jq)("resolves the current Chrome and engine releases, and keys on the date when a lookup fails", () => {
+  it.skipIf(!jq)("resolves the current Chrome release, and keys on the date when a lookup fails", () => {
     const keys = (workflow.jobs.publish.steps as { id?: string; run?: string; env?: Record<string, string> }[]).find(step => step.id === "keys")!;
     const resolve = (ok: boolean) => {
       const root = mkdtempSync(join(tmpdir(), "omb-docker-keys-"));
       temporaryDirectories.push(root);
       const fake = (name: string, body: string) => writeFileSync(join(root, name), `#!/bin/sh\n${ok ? body : "exit 1"}\n`, { mode: 0o755 });
       fake("curl", `echo '{"channels":{"Stable":{"version":"154.0.8037.92","downloads":{}}}}'`);
-      fake("npm", `case "$2" in @anthropic-ai/claude-code@latest) echo 2.1.291;; @openai/codex@latest) echo 0.160.1;; *) exit 1;; esac`);
       const output = join(root, "output");
       writeFileSync(output, "");
       const result = spawnSync("bash", ["-e", "-c", keys.run!], {
@@ -260,22 +239,69 @@ describe("container images", () => {
       expect(result.status, result.stderr).toBe(0);
       return Object.fromEntries(readFileSync(output, "utf8").trim().split("\n").map(line => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
     };
-    expect(resolve(true)).toEqual({
-      chrome: "154.0.8037.92",
-      engines: "@anthropic-ai/claude-code@2.1.291 @openai/codex@0.160.1",
-      engines_tag: "",
-    });
+    expect(resolve(true)).toEqual({ chrome: "154.0.8037.92" });
     const today = `date-${new Date().toISOString().slice(0, 10)}`;
-    expect(resolve(false)).toEqual({ chrome: today, engines: "@anthropic-ai/claude-code @openai/codex", engines_tag: today });
+    expect(resolve(false)).toEqual({ chrome: today });
   });
 
   // An init collects browser processes whose parents exit, and Chrome gets the
-  // shared memory OpenMausBot's desktop containers give it.
+  // shared memory OpenBot's desktop containers give it.
   it("runs every compose service of the server image with an init and Chrome's shared memory", () => {
     for (const file of ["../compose.yaml", "../deploy/docker-compose.yml", "../deploy/podman/compose.yaml"]) {
       const service = parse(readFileSync(new URL(file, import.meta.url), "utf8")).services.omb;
       expect(service.init, file).toBe(true);
       expect(service.shm_size, file).toBe("512m");
+    }
+  });
+
+  it("keeps the local image, project and volume defaults aligned with the example environment", () => {
+    const compose = parse(readFileSync(new URL("../compose.yaml", import.meta.url), "utf8"));
+    const example = readFileSync(new URL("../.env.example", import.meta.url), "utf8");
+    const defaults = Object.fromEntries(example.split(/\r?\n/).filter(line => /^[A-Z_]+=/.test(line)).map(line => line.split("=")));
+    const fallback = (key: string) => "${" + key + ":-" + defaults[key] + "}";
+    expect(compose.name).toBe(fallback("COMPOSE_PROJECT_NAME"));
+    expect(compose.services.omb.image).toBe(fallback("OMB_LOCAL_IMAGE"));
+    expect(compose.services.omb.build.args.BASE_IMAGE).toBe(fallback("OMB_BASE_IMAGE"));
+    expect(compose.volumes.data.name).toBe("${OMB_DATA_VOLUME:-" + compose.name + "_data}");
+    expect(readFileSync(new URL("../deploy/local/Dockerfile", import.meta.url), "utf8").split(/\r?\n/)[0])
+      .toBe("ARG BASE_IMAGE=" + defaults.OMB_BASE_IMAGE);
+  });
+
+  it.each(["../compose.yaml", "../deploy/podman/compose.yaml"])("checks the HTTP status and exact app identity in %s", file => {
+    const probe = parse(readFileSync(new URL(file, import.meta.url), "utf8")).services.omb.healthcheck.test;
+    expect(probe.slice(0, 3)).toEqual(["CMD", "node", "-e"]);
+    const check = (status: number, body: string) => {
+      const stub = `globalThis.fetch = async url => {
+        if (url !== "http://127.0.0.1:9711/api/health") throw new Error("wrong URL");
+        return new Response(${JSON.stringify(body)}, {status:${status}});
+      };`;
+      return spawnSync(process.execPath, ["-e", stub + probe[3]], { env: { ...process.env, OMB_PORT: "9711" } }).status;
+    };
+    expect(check(200, '{"app":"openbot"}')).toBe(0);
+    expect(check(503, '{"app":"openbot"}')).toBe(1);
+    expect(check(200, '{"app":"other","name":"openbot"}')).toBe(1);
+    expect(check(200, 'openbot')).toBe(1);
+  });
+
+  it("copies the prepare hook into the Podman build before pnpm install", () => {
+    const build = podman[0];
+    const install = build.steps.findIndex(step => step.op === "RUN" && step.args.startsWith("pnpm install"));
+    expect(install).toBeGreaterThan(0);
+    expect(build.steps.slice(0, install)).toContainEqual({ op: "COPY", args: "scripts/install-git-hooks.mjs ./scripts/install-git-hooks.mjs" });
+  });
+
+  it("includes the browser notices for managed desktop builds and bundled skills in the Podman runtime", () => {
+    const assets = (steps: Step[]) => steps.filter(step => step.op === "COPY" && step.args.startsWith("--from=build "))
+      .map(step => step.args.replace(/^--from=build (?:--chown=\S+ )?/, "")).sort();
+    expect(assets(podman.at(-1)!.steps)).toEqual(assets(chain("server")));
+  });
+
+  it("keeps engine installation caches out of local images and their data volumes", () => {
+    const local = stages(readFileSync(new URL("../deploy/local/Dockerfile", import.meta.url), "utf8"))[0];
+    for (const image of [local, podman.at(-1)!]) {
+      const install = image.steps.find(npmInstall)!.args;
+      expect(install).toContain("HOME=/tmp/omb-build-home npm install");
+      expect(install).toContain("rm -rf /tmp/omb-build-home /tmp/node-compile-cache");
     }
   });
 });

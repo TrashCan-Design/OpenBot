@@ -15,7 +15,14 @@ import {
   IMAGE,
   IMAGE_LAYER_LABEL,
   IMAGE_LAYER_VERSION,
+  imageLabelsMatch,
   MANAGED_LABEL,
+  OPENBOT_BASE_IMAGE_LABEL,
+  OPENBOT_DRIVER_LABEL,
+  OPENBOT_IMAGE_LAYER_LABEL,
+  OPENBOT_MANAGED_LABEL,
+  OPENBOT_TARGET_LABEL,
+  OPENBOT_WORKSPACE_LABEL,
   TARGET_LABEL,
   VM_WORKSPACE_DIR,
   VM_WORKSPACE_GUEST,
@@ -28,6 +35,7 @@ import {
   containerRuntimeStatus,
   containerRunArgs,
   dockerSecurityIsHardened,
+  dockerWorkspaceMountIsSafe,
   localVmRecreatableOnDemand,
   localVmResumable,
   localVmWorkspaceExists,
@@ -35,6 +43,7 @@ import {
   perBotLocalVmTarget,
   podmanSecurityIsHardened,
   SHARED_LOCAL_VM_TARGET,
+  SCREENSHOT_TRANSFER,
   setupCommands,
   type CommandRunner,
   type LocalVmTarget,
@@ -57,7 +66,7 @@ function runner(responses: Record<string, string | Error>) {
 }
 
 it("recognizes only a durable VM workspace directory as prior provisioning evidence", () => {
-  const root = mkdtempSync(join(tmpdir(), "omb-vm-workspace-"));
+  const root = mkdtempSync(join(tmpdir(), "openbot-vm-workspace-"));
   const target = { ...perBotLocalVmTarget("workspace-fixture"), workspaceDir: join(root, "workspace") };
   try {
     expect(localVmWorkspaceExists(target)).toBe(false);
@@ -265,11 +274,12 @@ function readyInspect(overrides: Record<string, unknown> = {}) {
   ]);
 }
 
-function perBotReadyInspect(botId: string, viewerPort: number, targetLabel?: string) {
-  const target = perBotLocalVmTarget(botId);
+function perBotReadyInspect(botId: string, viewerPort: number, targetLabel?: string, platform: NodeJS.Platform = process.platform) {
+  const target = perBotLocalVmTarget(botId, undefined, platform);
   const detail = JSON.parse(readyInspect())[0];
   detail.Config.Labels[TARGET_LABEL] = targetLabel ?? target.label;
   detail.Mounts[0].Source = target.workspaceDir;
+  if (target.quteProfile) detail.Mounts.push({ Type: "bind", Source: target.quteProfile.source, Destination: target.quteProfile.destination, RW: true });
   detail.HostConfig.PortBindings["6901/tcp"][0].HostPort = String(viewerPort);
   detail.NetworkSettings = {
     Ports: { "6901/tcp": [{ HostIp: "127.0.0.1", HostPort: String(viewerPort) }] },
@@ -278,6 +288,14 @@ function perBotReadyInspect(botId: string, viewerPort: number, targetLabel?: str
 }
 
 describe("containerComputerStatus", () => {
+  it("requires exactly the scoped workspace and native profile mounts in either inspect order", () => {
+    const target = perBotLocalVmTarget("mount-order", undefined, "linux");
+    const mounts = [{ Type: "bind", Source: target.workspaceDir, Destination: VM_WORKSPACE_GUEST, RW: true }, { Type: "bind", Source: target.quteProfile!.source, Destination: target.quteProfile!.destination, RW: true }];
+    expect(dockerWorkspaceMountIsSafe(mounts, "linux", target.workspaceDir, "docker", target.quteProfile)).toBe(true);
+    expect(dockerWorkspaceMountIsSafe([...mounts].reverse(), "linux", target.workspaceDir, "docker", target.quteProfile)).toBe(true);
+    expect(dockerWorkspaceMountIsSafe(mounts.slice(0, 1), "linux", target.workspaceDir, "docker", target.quteProfile)).toBe(false);
+    expect(dockerWorkspaceMountIsSafe([...mounts, { Type: "bind", Source: "/foreign", Destination: "/foreign", RW: true }], "linux", target.workspaceDir, "docker", target.quteProfile)).toBe(false);
+  });
   it("prefers the supported Podman image store when Docker is also healthy on Windows", async () => {
     const fake = runner({
       "where.exe podman": "C:\\Program Files\\RedHat\\Podman\\podman.exe\n",
@@ -297,12 +315,12 @@ describe("containerComputerStatus", () => {
 
   it.each(["exact", "legacy", "missing-effective", "missing-bounding", "extra-effective", "extra-bounding"])(
     "checks Podman-on-Windows readiness with %s capabilities and a WSL-translated durable mount", async (caps) => {
-    const derived = perBotLocalVmTarget("bot-win");
+    const derived = perBotLocalVmTarget("bot-win", undefined, "win32");
     const target: LocalVmTarget = {
       ...derived,
       workspaceDir: "C:\\Users\\light\\.openmausbot\\vm-homes\\win-target",
     };
-    const detail = JSON.parse(perBotReadyInspect("bot-win", 41629))[0];
+    const detail = JSON.parse(perBotReadyInspect("bot-win", 41629, undefined, "win32"))[0];
     detail.Mounts[0].Source = "/mnt/c/Users/light/.openmausbot/vm-homes/win-target";
     detail.HostConfig = {
       ...detail.HostConfig,
@@ -473,7 +491,7 @@ describe("containerComputerStatus", () => {
 
     expect(status.managed).toBe(false);
     expect(status.ready).toBe(false);
-    expect(status.problem).toContain("not created by OpenMausBot");
+    expect(status.problem).toContain("not created by OpenBot");
   });
 
   it("prefers a running runtime over an earlier installed but stopped one", async () => {
@@ -534,6 +552,36 @@ describe("containerComputerStatus", () => {
     expect(status.container).toBe("running");
     expect(status.network).toBe("loopback");
     expect(fake.calls).not.toContain("container info --format {{.ServerVersion}}");
+  });
+
+  it("handles a null image field in Apple container inspect without dropping ownership or security checks", async () => {
+    const fake = runner({
+      ...appleRuntime,
+      [`container image inspect ${IMAGE}`]: appleImageInspect([appleImageVariant(preparedLabels)]),
+      [`container inspect ${CONTAINER}`]: JSON.stringify([
+        {
+          configuration: {
+            image: null,
+            resources: { cpus: 2, memoryInBytes: 4 * 1024 * 1024 * 1024 },
+            publishedPorts: [{ hostAddress: "127.0.0.1", containerPort: 6901 }],
+            labels: {
+              [OPENBOT_MANAGED_LABEL]: "1",
+              [OPENBOT_WORKSPACE_LABEL]: "1",
+            },
+            mounts: [{ source: VM_WORKSPACE_DIR, destination: VM_WORKSPACE_GUEST, options: [] }],
+          },
+          status: { state: "running" },
+        },
+      ]),
+    });
+
+    const status = await containerComputerStatus(fake.run, "darwin");
+
+    expect(status.managed).toBe(true);
+    expect(status.imageMatches).toBe(false);
+    expect(status.persistence).toBe("durable");
+    expect(status.security).toBe("hardened");
+    expect(status.ready).toBe(false);
   });
 
   it("does not report a running container as ready when its viewer is public", async () => {
@@ -649,6 +697,25 @@ describe("containerComputerStatus", () => {
       driver_version: "0.37.0",
     });
     expect(status.viewer_url).toContain("#autoconnect=true&resize=scale&password=secret123");
+  });
+
+  it("accepts cua-driver 0.41.3 and newer semver releases during readiness probe", async () => {
+    const fake = runner({
+      "/usr/bin/which docker": "docker\n",
+      "/usr/bin/which podman": new Error("missing"),
+      "docker info --format {{.ServerVersion}}": "29\n",
+      [`docker image inspect ${IMAGE}`]: preparedImageInspect(),
+      [`docker inspect ${CONTAINER}`]: readyInspect(),
+      [versionProbe]: "cua-driver 0.41.3\n",
+      [statusProbe]: "running\n",
+      [healthProbe]: JSON.stringify({ schema_version: "1", overall: "ok", checks: [] }),
+      [readinessProbe]: "{}\n",
+      [readinessRead]: validPng.toString("base64"),
+    });
+
+    const status = await containerComputerStatus(fake.run, "linux");
+    expect(status.desktopReady).toBe(true);
+    expect(status.ready).toBe(true);
   });
 
   it("can inspect the viewer without waiting for CUA health or screenshots", async () => {
@@ -835,7 +902,7 @@ describe("Cua integration", () => {
     expect(dockerfile).toContain('migrate_profile "$HOME/.config/chromium" chromium');
     expect(dockerfile).toContain('migrate_profile "$HOME/.mozilla" mozilla');
     expect(dockerfile).toContain("SingletonLock");
-    expect(dockerfile).toContain(`${IMAGE_LAYER_LABEL}="${IMAGE_LAYER_VERSION}"`);
+    expect(dockerfile).toContain(`${OPENBOT_IMAGE_LAYER_LABEL}="${IMAGE_LAYER_VERSION}"`);
     expect(dockerfile).toContain("did not become ready within 45 seconds");
     expect(dockerfile).not.toContain("while ! DISPLAY=:1 xset q");
   });
@@ -847,7 +914,7 @@ describe("Cua integration", () => {
     expect(dockerfile).toContain("6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2");
     expect(dockerfile).toContain("/usr/local/share/licenses/noto-cjk/OFL.txt");
     expect(dockerfile).toContain("fc-cache -f");
-    expect(IMAGE_LAYER_VERSION).toBe("7");
+    expect(IMAGE_LAYER_VERSION).toBe("9");
   });
 
   it("rejects a zero-byte OpenSSL base image before the wheel download needs curl", () => {
@@ -865,7 +932,7 @@ describe("Cua integration", () => {
   it("captures the preview through Cua Driver rather than xdotool or VNC", async () => {
     const screenshotCall =
       `${driverExec} call get_desktop_state {} --socket ${CUA_SOCKET} ` +
-      "--screenshot-out-file /tmp/openmausbot-preview.png";
+      "--screenshot-out-file /tmp/openbot-preview.png";
     const png = validPng;
     const fake = runner({
       "/usr/bin/which docker": "docker\n",
@@ -879,7 +946,7 @@ describe("Cua integration", () => {
       [readinessProbe]: "{}\n",
       [readinessRead]: png.toString("base64"),
       [screenshotCall]: "{}\n",
-      [`docker exec ${CONTAINER} base64 -w0 /tmp/openmausbot-preview.png`]: png.toString("base64"),
+      [`docker exec ${CONTAINER} sh -c ${SCREENSHOT_TRANSFER} openbot-preview /tmp/openbot-preview.png`]: png.toString("base64"),
     });
 
     const image = await containerComputerScreenshot(fake.run, "linux");
@@ -906,19 +973,165 @@ describe("Cua integration", () => {
       [readinessProbe]: "{}\n",
       [readinessRead]: png.toString("base64"),
       [`${driverExec} call get_desktop_state {} --socket ${CUA_SOCKET} ` +
-        "--screenshot-out-file /tmp/openmausbot-preview.png"]: "{}\n",
-      [`docker exec ${CONTAINER} base64 -w0 /tmp/openmausbot-preview.png`]: png.toString("base64"),
+        "--screenshot-out-file /tmp/openbot-preview.png"]: "{}\n",
+      [`docker exec ${CONTAINER} sh -c ${SCREENSHOT_TRANSFER} openbot-preview /tmp/openbot-preview.png`]: "jpeg:" + png.toString("base64"),
     });
 
     const frame = await containerComputerFrame(fake.run, "linux");
 
-    expect(frame).toEqual({ png: png.toString("base64"), format: "png" });
+    expect(frame).toEqual({ png: png.toString("base64"), format: "jpeg" });
     expect(frame.png.startsWith("data:")).toBe(false);
+  });
+
+  it("does not share frame captures across uncacheable or different runner/platform args", async () => {
+    const png = validPng;
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const capturing = new Promise<void>((resolve) => { entered = resolve; });
+    const fake = runner({
+      "/usr/bin/which docker": "docker\n",
+      "/usr/bin/which podman": new Error("missing"),
+      "docker info --format {{.ServerVersion}}": "29\n",
+      [`docker image inspect ${IMAGE}`]: preparedImageInspect(),
+      [`docker inspect ${CONTAINER}`]: readyInspect(),
+      [versionProbe]: `cua-driver ${CUA_DRIVER_VERSION}\n`,
+      [statusProbe]: "running\n",
+      [healthProbe]: JSON.stringify({ schema_version: "1", overall: "degraded", checks: [] }),
+      [readinessProbe]: "{}\n",
+      [readinessRead]: png.toString("base64"),
+      [`${driverExec} call get_desktop_state {} --socket ${CUA_SOCKET} ` +
+        "--screenshot-out-file /tmp/openbot-preview.png"]: "{}\n",
+      [`docker exec ${CONTAINER} sh -c ${SCREENSHOT_TRANSFER} openbot-preview /tmp/openbot-preview.png`]: "jpeg:" + png.toString("base64"),
+    });
+    const run: CommandRunner = async (cmd, args, timeout) => {
+      if (args.includes("get_desktop_state")) {
+        entered();
+        await gate;
+      }
+      return fake.run(cmd, args, timeout);
+    };
+
+    const first = containerComputerFrame(run, "linux");
+    await capturing;
+    const second = containerComputerFrame(run, "linux");
+    release();
+
+    const frames = await Promise.all([first, second]);
+    expect(frames[0]).toEqual(frames[1]);
+    expect(fake.calls.filter((c) => c.includes("get_desktop_state"))).toHaveLength(2);
+    expect(fake.calls.filter((c) => c.includes(SCREENSHOT_TRANSFER))).toHaveLength(2);
+  });
+
+  it("awaits in-flight frame capture before probing desktop health via CUA driver socket", async () => {
+    const png = validPng;
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const capturing = new Promise<void>((resolve) => { entered = resolve; });
+    let frameDone = false;
+    let probedAfterFrame = false;
+    const fake = runner({
+      "/usr/bin/which docker": "docker\n",
+      "/usr/bin/which podman": new Error("missing"),
+      "docker info --format {{.ServerVersion}}": "29\n",
+      [`docker image inspect ${IMAGE}`]: preparedImageInspect(),
+      [`docker inspect ${CONTAINER}`]: readyInspect(),
+      [versionProbe]: `cua-driver ${CUA_DRIVER_VERSION}\n`,
+      [statusProbe]: "running\n",
+      [healthProbe]: JSON.stringify({ schema_version: "1", overall: "degraded", checks: [] }),
+      [readinessProbe]: "{}\n",
+      [readinessRead]: png.toString("base64"),
+      [`${driverExec} call get_desktop_state {} --socket ${CUA_SOCKET} ` +
+        "--screenshot-out-file /tmp/openbot-preview.png"]: "{}\n",
+      [`docker exec ${CONTAINER} sh -c ${SCREENSHOT_TRANSFER} openbot-preview /tmp/openbot-preview.png`]: "jpeg:" + png.toString("base64"),
+    });
+    const run: CommandRunner = async (cmd, args, timeout) => {
+      if (args.includes("get_desktop_state")) {
+        entered();
+        await gate;
+      }
+      if (args.includes("health_report")) {
+        if (frameDone) probedAfterFrame = true;
+      }
+      return fake.run(cmd, args, timeout);
+    };
+
+    const frame = containerComputerFrame(run, "linux").finally(() => { frameDone = true; });
+    await capturing;
+    const statusPromise = containerComputerStatus(run, "linux");
+    release();
+
+    await Promise.all([frame, statusPromise]);
+    expect(probedAfterFrame).toBe(true);
+  });
+
+  it("awaits all overlapping uncacheable frame captures even when a later capture finishes first", async () => {
+    const png = validPng;
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    let firstEntered!: () => void;
+    let secondEntered!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    const firstCapturing = new Promise<void>((resolve) => { firstEntered = resolve; });
+    const secondCapturing = new Promise<void>((resolve) => { secondEntered = resolve; });
+    let firstDone = false;
+    let probedAfterFirst = false;
+    const fake = runner({
+      "/usr/bin/which docker": "docker\n",
+      "/usr/bin/which podman": new Error("missing"),
+      "docker info --format {{.ServerVersion}}": "29\n",
+      [`docker image inspect ${IMAGE}`]: preparedImageInspect(),
+      [`docker inspect ${CONTAINER}`]: readyInspect(),
+      [versionProbe]: `cua-driver ${CUA_DRIVER_VERSION}\n`,
+      [statusProbe]: "running\n",
+      [healthProbe]: JSON.stringify({ schema_version: "1", overall: "degraded", checks: [] }),
+      [readinessProbe]: "{}\n",
+      [readinessRead]: png.toString("base64"),
+      [`${driverExec} call get_desktop_state {} --socket ${CUA_SOCKET} ` +
+        "--screenshot-out-file /tmp/openbot-preview.png"]: "{}\n",
+      [`docker exec ${CONTAINER} sh -c ${SCREENSHOT_TRANSFER} openbot-preview /tmp/openbot-preview.png`]: "jpeg:" + png.toString("base64"),
+    });
+    let captureCalls = 0;
+    const run: CommandRunner = async (cmd, args, timeout) => {
+      if (args.includes("get_desktop_state")) {
+        captureCalls += 1;
+        if (captureCalls === 1) {
+          firstEntered();
+          await firstGate;
+        } else if (captureCalls === 2) {
+          secondEntered();
+          await secondGate;
+        }
+      }
+      if (args.includes("health_report")) {
+        probedAfterFirst = firstDone;
+      }
+      return fake.run(cmd, args, timeout);
+    };
+
+    const first = containerComputerFrame(run, "linux").finally(() => { firstDone = true; });
+    await firstCapturing;
+    const second = containerComputerFrame(run, "linux");
+    await secondCapturing;
+
+    // Finish the second capture before starting status so only the first capture remains in flight.
+    releaseSecond();
+    await second;
+
+    const statusPromise = containerComputerStatus(run, "linux");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(probedAfterFirst).toBe(false);
+    releaseFirst();
+
+    await Promise.all([first, statusPromise]);
+    expect(probedAfterFirst).toBe(true);
   });
 });
 
 describe("containerComputerAction", () => {
-  it("never removes an exact-name container without OpenMausBot ownership labels", async () => {
+  it("never removes an exact-name container without OpenBot ownership labels", async () => {
     const fake = runner({
       "/usr/bin/which docker": "docker\n",
       "/usr/bin/which podman": new Error("missing"),
@@ -930,12 +1143,12 @@ describe("containerComputerAction", () => {
     });
 
     await expect(containerComputerAction("remove", fake.run, "linux")).rejects.toThrow(
-      /not created by OpenMausBot.*remove it manually/i,
+      /not created by OpenBot.*remove it manually/i,
     );
     expect(fake.calls).not.toContain(`docker rm -f ${CONTAINER}`);
   });
 
-  it("removes a verified OpenMausBot container even when its version labels are stale", async () => {
+  it("removes a verified OpenBot container even when its version labels are stale", async () => {
     const fake = runner({
       "/usr/bin/which docker": "docker\n",
       "/usr/bin/which podman": new Error("missing"),
@@ -960,6 +1173,57 @@ describe("containerComputerAction", () => {
     await containerComputerAction("remove", fake.run, "linux");
 
     expect(fake.calls).toContain(`docker rm -f ${CONTAINER}`);
+  });
+
+  it("removes a container created with OpenBot labels (com.openbot.*)", async () => {
+    const fake = runner({
+      "/usr/bin/which docker": "docker\n",
+      "/usr/bin/which podman": new Error("missing"),
+      "docker info --format {{.ServerVersion}}": "29\n",
+      [`docker image inspect ${IMAGE}`]: preparedImageInspect(),
+      [`docker inspect ${CONTAINER}`]: readyInspect({
+        Config: {
+          Image: IMAGE,
+          Labels: {
+            [OPENBOT_MANAGED_LABEL]: "1",
+            [OPENBOT_DRIVER_LABEL]: CUA_DRIVER_VERSION,
+            [OPENBOT_BASE_IMAGE_LABEL]: BASE_IMAGE_DIGEST,
+            [OPENBOT_IMAGE_LAYER_LABEL]: IMAGE_LAYER_VERSION,
+            [OPENBOT_WORKSPACE_LABEL]: "1",
+          },
+          Env: [],
+        },
+      }),
+      [`docker rm -f ${CONTAINER}`]: "",
+    });
+
+    await containerComputerAction("remove", fake.run, "linux");
+
+    expect(fake.calls).toContain(`docker rm -f ${CONTAINER}`);
+  });
+
+  it("matches image labels with OpenBot or legacy OpenMausBot keys", () => {
+    expect(imageLabelsMatch({
+      [OPENBOT_MANAGED_LABEL]: "1",
+      [OPENBOT_DRIVER_LABEL]: CUA_DRIVER_VERSION,
+      [OPENBOT_BASE_IMAGE_LABEL]: BASE_IMAGE_DIGEST,
+      [OPENBOT_IMAGE_LAYER_LABEL]: IMAGE_LAYER_VERSION,
+    })).toBe(true);
+
+    expect(imageLabelsMatch({
+      [MANAGED_LABEL]: "1",
+      [DRIVER_LABEL]: CUA_DRIVER_VERSION,
+      [BASE_IMAGE_LABEL]: BASE_IMAGE_DIGEST,
+      [IMAGE_LAYER_LABEL]: IMAGE_LAYER_VERSION,
+    })).toBe(true);
+
+    expect(imageLabelsMatch({
+      [OPENBOT_MANAGED_LABEL]: "0",
+      [MANAGED_LABEL]: "1",
+      [DRIVER_LABEL]: CUA_DRIVER_VERSION,
+      [BASE_IMAGE_LABEL]: BASE_IMAGE_DIGEST,
+      [IMAGE_LAYER_LABEL]: IMAGE_LAYER_VERSION,
+    })).toBe(false);
   });
 
   it("fails closed instead of giving Apple container an invalid dynamic-port spec", async () => {
@@ -1012,6 +1276,54 @@ describe("containerComputerAction", () => {
     expect(fake.calls).toContain(`docker start ${CONTAINER}`);
     expect(fake.calls.some(call => call.includes(" rm ") || call.includes(" run "))).toBe(false);
   });
+
+  it("awaits in-flight frame capture before clearing frame map and evaluating lifecycle action", async () => {
+    const png = validPng;
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const capturing = new Promise<void>((resolve) => { entered = resolve; });
+    let frameDone = false;
+    let actionRanBeforeFrameCompleted = false;
+    const fake = runner({
+      "/usr/bin/which docker": "docker\n",
+      "/usr/bin/which podman": new Error("missing"),
+      "docker info --format {{.ServerVersion}}": "29\n",
+      [`docker image inspect ${IMAGE}`]: preparedImageInspect(),
+      [`docker inspect ${CONTAINER}`]: readyInspect(),
+      [versionProbe]: `cua-driver ${CUA_DRIVER_VERSION}\n`,
+      [statusProbe]: "running\n",
+      [healthProbe]: JSON.stringify({ schema_version: "1", overall: "degraded", checks: [] }),
+      [readinessProbe]: "{}\n",
+      [readinessRead]: png.toString("base64"),
+      [`${driverExec} call get_desktop_state {} --socket ${CUA_SOCKET} ` +
+        "--screenshot-out-file /tmp/openbot-preview.png"]: "{}\n",
+      [`docker exec ${CONTAINER} sh -c ${SCREENSHOT_TRANSFER} openbot-preview /tmp/openbot-preview.png`]: "jpeg:" + png.toString("base64"),
+      [`docker stop ${CONTAINER}`]: "",
+    });
+    let frameStarted = false;
+    const run: CommandRunner = async (cmd, args, timeout) => {
+      if (args.includes("get_desktop_state")) {
+        frameStarted = true;
+        entered();
+        await gate;
+      }
+      if (frameStarted && (args.includes("health_report") || args.includes("stop"))) {
+        if (!frameDone) actionRanBeforeFrameCompleted = true;
+      }
+      return fake.run(cmd, args, timeout);
+    };
+
+    const frame = containerComputerFrame(run, "linux").finally(() => { frameDone = true; });
+    await capturing;
+    const actionPromise = containerComputerAction("stop", run, "linux");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(actionRanBeforeFrameCompleted).toBe(false);
+    release();
+
+    await Promise.all([frame, actionPromise]);
+    expect(actionRanBeforeFrameCompleted).toBe(false);
+  });
 });
 
 describe("setupCommands", () => {
@@ -1027,15 +1339,16 @@ describe("setupCommands", () => {
     expect(a.workspaceDir).not.toContain("bot-a");
   });
 
-  it("asks Docker for an ephemeral loopback viewer port for each per-bot VM", () => {
-    const target = perBotLocalVmTarget("bot-a");
+  it("keeps per-bot viewers private and mounts only their scoped browser profiles", () => {
+    const target = perBotLocalVmTarget("bot-a", undefined, "linux");
     const args = containerRunArgs("docker", "secret", target);
     const command = ["docker", ...args].join(" ");
 
     expect(command).toContain(`--name ${target.containerName}`);
-    expect(command).toContain(`--label ${TARGET_LABEL}=${target.label}`);
+    expect(command).toContain(`--label ${OPENBOT_TARGET_LABEL}=${target.label}`);
     expect(command).toContain(`source=${target.workspaceDir},target=${VM_WORKSPACE_GUEST}`);
-    expect(command).toContain("-p 127.0.0.1::6901");
+    expect(args).not.toContain("-p");
+    expect(command).toContain(`source=${target.quteProfile!.source},target=${target.quteProfile!.destination}`);
     expect(command).not.toContain("127.0.0.1:6080:6901");
     expect(args).not.toContain("--userns");
     expect(args).not.toContain("--user");
@@ -1069,9 +1382,9 @@ describe("setupCommands", () => {
     expect(command).toContain("--cpus 2 --pids-limit 4096");
     expect(command).toContain("--ipc private --cgroupns private");
     expect(command).toContain("--cap-drop ALL --cap-add SETUID --cap-add SETGID");
-    expect(command).toContain(`--label ${MANAGED_LABEL}=1`);
-    expect(command).toContain(`--label ${DRIVER_LABEL}=${CUA_DRIVER_VERSION}`);
-    expect(command).toContain(`--label ${WORKSPACE_LABEL}=1`);
+    expect(command).toContain(`--label ${OPENBOT_MANAGED_LABEL}=1`);
+    expect(command).toContain(`--label ${OPENBOT_DRIVER_LABEL}=${CUA_DRIVER_VERSION}`);
+    expect(command).toContain(`--label ${OPENBOT_WORKSPACE_LABEL}=1`);
     expect(command).toContain(`--hostname ${CONTAINER}`);
     expect(command).toContain(
       `--mount type=bind,source=${VM_WORKSPACE_DIR},target=${VM_WORKSPACE_GUEST}`,
@@ -1093,14 +1406,15 @@ describe("setupCommands", () => {
 
   it("keeps per-bot Podman workspaces separate without recursively changing their owner", () => {
     for (const id of ["podman-a", "podman-b"]) {
-      const target = perBotLocalVmTarget(id);
+      const target = perBotLocalVmTarget(id, undefined, "linux");
       const args = containerRunArgs("podman", "secret", target);
       expect(args.slice(args.indexOf("--userns"), args.indexOf("--userns") + 4))
         .toEqual(["--userns", "keep-id:uid=1000,gid=1000", "--user", "0:0"]);
       expect(args[args.indexOf("--mount") + 1]).toBe(
         `type=bind,source=${target.workspaceDir},target=${VM_WORKSPACE_GUEST},relabel=private`,
       );
-      expect(args).toContain("127.0.0.1::6901");
+      expect(args).not.toContain("-p");
+      expect(args).toContain(`type=bind,source=${target.quteProfile!.source},target=${target.quteProfile!.destination},relabel=private`);
     }
   });
 
@@ -1110,8 +1424,9 @@ describe("setupCommands", () => {
   });
 
   it("uses an explicit local image name so Podman never resolves the managed build on Docker Hub", () => {
-    expect(IMAGE).toMatch(/^localhost\/openmausbot\/cua-local-vm:/);
+    expect(IMAGE).toMatch(/^localhost\/openbot\/cua-local-vm:/);
     expect(setupCommands("podman", "darwin").run).toContain(IMAGE);
+    expect(setupCommands("podman", "darwin").run).not.toContain("docker.io/openbot");
     expect(setupCommands("podman", "darwin").run).not.toContain("docker.io/openmausbot");
   });
 

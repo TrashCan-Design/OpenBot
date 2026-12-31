@@ -9,11 +9,12 @@ import {
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { browserBundlePaths, browserBundleSpec } from "../server/browser-bundle-release.ts";
+import { browserBundlePaths, browserBundleSpec, OBSCURA_RELEASE } from "../server/browser-bundle-release.ts";
 import { executableTarget } from "./prepare-cloudflared.mjs";
 
+export const OBSCURA_LICENSE_FILES = OBSCURA_RELEASE.notices.map(({ file }) => file);
 export const BROWSER_LICENSE_FILES = [
-  "agent-browser-LICENSE.txt", "LICENSE-axe-core.txt", "LICENSE-axe-core-THIRD-PARTY.txt", "README.md",
+  "agent-browser-LICENSE.txt", "LICENSE-axe-core.txt", "LICENSE-axe-core-THIRD-PARTY.txt", "README.md", ...OBSCURA_LICENSE_FILES,
 ];
 const sourceRoot = fileURLToPath(new URL("../", import.meta.url));
 
@@ -99,6 +100,17 @@ export function verifyBrowserBundle(directory, target) {
   verifyAssetBytes(engine, spec.engine);
   if (sha256(chrome) !== spec.chrome.executableSha256) throw new Error("Browser executable failed pinned SHA-256 verification");
   if (executableTarget(engine) !== target || executableTarget(chrome) !== target) throw new Error(`Browser executable architecture does not match ${target}`);
+  if (spec.obscura) {
+    for (const [file, bytes, hash] of [[paths.obscura, spec.obscura.executableBytes, spec.obscura.executableSha256], [paths.obscuraWorker, spec.obscura.workerBytes, spec.obscura.workerSha256]]) {
+      regularFile(file);
+      const binary = readFileSync(file);
+      if (binary.length !== bytes || sha256(binary) !== hash || executableTarget(binary) !== target) throw new Error("Obscura executable failed pinned size/SHA-256/architecture verification");
+    }
+  }
+  for (const notice of OBSCURA_RELEASE.notices) {
+    const path = join(paths.licenses, notice.file); regularFile(path);
+    if (sha256(readFileSync(path)) !== notice.sha256) throw new Error("Obscura notice failed pinned SHA-256 verification");
+  }
   verifyBundleInventory(directory, files);
   return manifest;
 }
@@ -176,6 +188,16 @@ export async function stageBrowserTarget(root, target, { cacheDirectory = proces
     if (process.platform !== "win32") {
       chmodSync(paths.engine, 0o755);
       chmodSync(paths.chrome, 0o755);
+    }
+    if (spec.obscura) {
+      const archive = join(scratch, spec.obscura.asset);
+      writeFileSync(archive, await releaseBytes(spec.obscura, cacheDirectory));
+      const extracted = join(scratch, "obscura"); mkdirSync(extracted);
+      const result = spawnSync("tar", ["-xzf", archive, "-C", extracted], { encoding: "utf8", timeout: 120_000 });
+      if (result.error || result.status !== 0) throw new Error("Obscura archive extraction failed");
+      for (const name of [spec.obscura.executable, spec.obscura.worker]) {
+        regularFile(join(extracted, name)); copyFileSync(join(extracted, name), join(stage, name)); chmodSync(join(stage, name), 0o755);
+      }
     }
     mkdirSync(paths.licenses);
     for (const name of BROWSER_LICENSE_FILES) copyFileSync(join(sourceRoot, "third_party", "browser", name), join(paths.licenses, name));

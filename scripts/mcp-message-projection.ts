@@ -4,6 +4,13 @@ export function isRecord(value: unknown): value is Record<string, any> {
 }
 
 export function projectMessage(message: Record<string, any>) {
+  const files = message.role === "bot" && Array.isArray(message.attachments)
+    ? message.attachments.flatMap(item => {
+        if (!isRecord(item) || !["file", "image"].includes(item.kind) || typeof item.name !== "string") return [];
+        const name = item.name.trim();
+        return name && name.length <= 255 && !/[\\/:\p{Cc}\p{Cf}\p{Cs}]/u.test(name) && name !== "." && name !== ".." ? [name] : [];
+      })
+    : [];
   const card = isRecord(message.card)
     ? {
         title: message.card.title,
@@ -61,6 +68,7 @@ export function projectMessage(message: Record<string, any>) {
     role: message.role,
     kind: message.kind,
     text: message.text,
+    ...(files.length ? { files } : {}),
     from: message.from,
     replyToId: message.replyToId,
     reactions: message.reactions,

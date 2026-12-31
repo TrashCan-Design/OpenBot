@@ -20,6 +20,8 @@ export class DataFailure extends Error {
   }
 }
 
+export class ResultNameTaken extends DataFailure {}
+
 export type DataConnection = "bot" | "panel";
 export type DataExtension = "httpfs" | "excel" | "azure" | "postgres" | "mysql" | "sqlite";
 
@@ -56,7 +58,7 @@ export interface DescribeResult {
 export interface BotDatabase {
   readonly botId: string;
   run(sql: string, options: RunOptions): Promise<RunResult>;
-  materialise(sql: string, name: string, options: RunOptions): Promise<MaterialiseResult>;
+  materialise(sql: string, name: string, options: RunOptions & { createOnly?: boolean }): Promise<MaterialiseResult>;
   /** A missing table is not an error. */
   dropResult(name: string, connection?: DataConnection): Promise<void>;
   page(target: string, options: { offset: number; limit: number; sort?: { column: string; direction: "asc" | "desc" }; filter?: string; filterColumn?: string; signal?: AbortSignal }): Promise<DataPage>;
@@ -71,6 +73,7 @@ export interface BotDatabase {
 }
 
 export interface DataEngine {
+  readonly metadataOnly?: boolean;
   unavailable(): string | null;
   forBot(botId: string): Promise<BotDatabase>;
   deleteBot(botId: string): Promise<void>;
@@ -88,7 +91,7 @@ export interface CompiledChart {
 export type ChartCompiler = (spec: OmbChartSpec, columns: DataColumn[], from: string) => CompiledChart;
 
 /** The JSON schema, no inline data, then one headless render; throws DataFailure(spec_invalid) with the validator's message. */
-export type VegaLiteValidator = (spec: unknown) => Promise<Record<string, unknown>>;
+export type VegaLiteValidator = (spec: unknown, source?: "stored" | "input") => Promise<Record<string, unknown>>;
 
 export interface ChartRenderer {
   svg(vegaLite: Record<string, unknown>, rows: RunResult["rows"], columns: DataColumn[], options: { theme: "light" | "dark"; width?: number }): Promise<string>;

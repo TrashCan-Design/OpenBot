@@ -31,8 +31,8 @@ export function validateBaseUrl(url: string): string {
   return parsed.origin;
 }
 
-const configuredUrl = process.env.OPENMAUSBOT_URL ||
-  (process.env.OMB_PORT ? `http://127.0.0.1:${process.env.OMB_PORT}` : undefined);
+const configuredPort = process.env.OPENBOT_PORT ?? process.env.OMB_PORT;
+const configuredUrl = process.env.OPENBOT_URL ?? process.env.OPENMAUSBOT_URL ?? (configuredPort ? `http://127.0.0.1:${configuredPort}` : undefined);
 
 export const OMB_BASE_URL = validateBaseUrl(configuredUrl || "http://127.0.0.1:8799");
 const DISCOVERY_URLS = configuredUrl
@@ -52,7 +52,7 @@ function requestTimeoutMs(): number {
 }
 
 function requestHeaders(options: RequestInit): NonNullable<RequestInit["headers"]> {
-  const token = process.env.OPENMAUSBOT_TOKEN?.trim();
+  const token = (process.env.OPENBOT_TOKEN ?? process.env.OPENMAUSBOT_TOKEN)?.trim();
   const headers = new Headers(options.headers);
   if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   if (token && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
@@ -98,7 +98,7 @@ export async function probeBaseUrls(candidates: string[]): Promise<string> {
       const health = await fetchJson(`${candidate}/api/health`, {
         signal: AbortSignal.timeout(Math.min(requestTimeoutMs(), 2_000)),
       });
-      if (health?.app !== "openmausbot") {
+      if (health?.app !== "openbot" && health?.app !== "openmausbot") {
         failures.push(`${candidate} answered, but it was not OpenBot`);
         continue;
       }
@@ -112,7 +112,7 @@ export async function probeBaseUrls(candidates: string[]): Promise<string> {
 
 export async function resolveBaseUrl(): Promise<string> {
   if (discoveredBaseUrl) return discoveredBaseUrl;
-  if (process.env.OPENMAUSBOT_TOKEN?.trim() && !configuredUrl) {
+  if ((process.env.OPENBOT_TOKEN ?? process.env.OPENMAUSBOT_TOKEN)?.trim() && !configuredUrl) {
     throw new Error("Set OPENMAUSBOT_URL or OMB_PORT when using OPENMAUSBOT_TOKEN so credentials are never sent during port discovery");
   }
   discoveredBaseUrl = await probeBaseUrls(DISCOVERY_URLS);
@@ -337,7 +337,7 @@ export const TOOLS: McpToolDefinition[] = [
       properties: {
         target_type: { type: "string", enum: ["bot", "channel"] },
         target_id: { type: "string" },
-        title: { type: "string", description: "Optional task title." },
+        title: { type: "string", description: "Optional task title." }, send_id: { ...SEND_ID_SCHEMA, description: "The same id as the message that follows. A retry returns the conversation this id already opened." },
       },
       required: ["target_type", "target_id"],
       additionalProperties: false,
@@ -665,12 +665,9 @@ function messageNeedsInput(message: Record<string, any>): boolean {
 function dispatchFailedAfterLatestUser(messages: Array<Record<string, any>>): boolean {
   const lastUser = messages.findLastIndex((message) => message.role === "user");
   const turnMessages = messages.slice(lastUser + 1);
-  // Only an explicit terminal receipt overrides prose. Existing providers
-  // also emit diagnostics on intentional cancellation, which remain settled.
   if (turnMessages.some((message) => message.tool?.terminal === true && message.tool.ok === false)) return true;
-  if (turnMessages.some((message) => message.role === "bot" && message.kind === "text" && message.text?.trim())) {
-    return false;
-  }
+  if (turnMessages.some((message) => message.role === "bot" && message.kind === "text" &&
+    (message.text?.trim() || message.attachments?.length))) return false;
   return turnMessages.some(
     (message) =>
       message.kind === "activity" &&
@@ -805,11 +802,11 @@ export async function handleToolCall(
   switch (name) {
     case "get_system_health": {
       const res = await fetcher("/api/health");
-      if (res?.app !== "openmausbot") throw new Error("The configured endpoint is not an OpenBot server");
+      if (res?.app !== "openbot" && res?.app !== "openmausbot") throw new Error("The configured endpoint is not an OpenBot server");
       return {
         status: "connected",
         endpoint: discoveredBaseUrl ?? OMB_BASE_URL,
-        app: "openmausbot",
+        app: res.app,
         packaged: Boolean(res.static),
       };
     }
@@ -996,7 +993,7 @@ export async function handleToolCall(
       const targetId = idArg(args, "target_id");
       const title = optionalStringArg(args, "title", { max: 80 });
       const route = taskRoute(args.target_type, targetId);
-      const result = await fetcher(route, { method: "POST", body: JSON.stringify(title ? { title } : {}) });
+      const result = await fetcher(route, { method: "POST", body: JSON.stringify({ ...(title ? { title } : {}), ...sendIdArg(args) }) });
       if (!isRecord(result?.task) || typeof result.task.threadId !== "string") {
         throw new Error("OpenBot did not return the created task");
       }
@@ -1153,7 +1150,10 @@ export async function handleToolCall(
           instanceId: instance.instanceId,
           driverKind: instance.driverKind,
           displayName: instance.displayName,
-          snapshot: { state: instance.snapshot?.state },
+          snapshot: {
+            state: instance.snapshot?.state,
+            ...(typeof instance.snapshot?.authenticated === "boolean" ? { authenticated: instance.snapshot.authenticated } : {}),
+          },
           models: instance.models,
           capabilities: instance.capabilities,
           access: instance.access,

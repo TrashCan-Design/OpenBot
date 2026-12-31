@@ -94,14 +94,14 @@ async function adminPairing(): Promise<string> {
 const turnDumps = () => join(home, "turns");
 type Turn = { mcpConfig: { mcpServers: Record<string, { command: string; args: string[]; env: Record<string, string> }> } };
 /** The newest turn of `botId` whose engine was started after `before`. */
-async function turnOf(botId: string, before: Set<string>): Promise<Turn> {
+async function turnOf(botId: string, threadId: string, before: Set<string>): Promise<Turn> {
   let found: Turn | undefined;
   await expect.poll(() => {
     for (const name of readdirSync(turnDumps())) {
       if (before.has(name) || !name.endsWith(".json")) continue;
       try {
         const turn = JSON.parse(readFileSync(join(turnDumps(), name), "utf8")) as Turn;
-        if (turn.mcpConfig?.mcpServers?.agents?.env?.OMB_BOT_ID === botId) { found = turn; return true; }
+        if (turn.mcpConfig?.mcpServers?.agents?.env?.OMB_BOT_ID === botId && turn.mcpConfig.mcpServers.agents.env.OMB_THREAD_ID === threadId) { found = turn; return true; }
       } catch {}
     }
     return false;
@@ -111,13 +111,18 @@ async function turnOf(botId: string, before: Set<string>): Promise<Turn> {
 
 /** The egress gate of a bot's own browser on My Cloud, as the server hands it to the browser engine. */
 async function gateOf(botId: string): Promise<number> {
+  const lines = () => {
+    try { return readFileSync(join(home, "gates.txt"), "utf8").trim().split("\n").filter(Boolean); } catch { return []; }
+  };
+  const before = lines().length;
   // Asked while its Chrome counts as running, the engine is handed that Chrome's settings, the gate among them.
   writeFileSync(join(home, "browser-running"), "");
-  await api("GET", `/api/browser-sites?bot=${botId}`, { token: owner }).finally(() => rmSync(join(home, "browser-running"), { force: true }));
+  const response = await api("GET", `/api/browser-sites?bot=${botId}`, { token: owner }).finally(() => rmSync(join(home, "browser-running"), { force: true }));
+  expect(response.status, JSON.stringify(response.body)).toBe(200);
   let gatePort = 0;
   await expect.poll(() => {
-    const lines = (() => { try { return readFileSync(join(home, "gates.txt"), "utf8").trim().split("\n"); } catch { return []; } })();
-    const found = lines.map((line) => /^bot-\S+ socks5:\/\/127\.0\.0\.1:(\d+)$/.exec(line)).filter(Boolean).at(-1);
+    const found = lines().slice(before).filter(line => line.startsWith(`bot-${botId} `))
+      .map(line => /^bot-\S+ socks5:\/\/127\.0\.0\.1:(\d+)$/.exec(line)).filter(Boolean).at(-1);
     gatePort = Number(found?.[1] ?? 0);
     return gatePort > 0;
   }, { timeout: 10_000 }).toBe(true);
@@ -129,7 +134,7 @@ async function botTurn(name: string) {
   const bot = (await api("POST", "/api/bots", { token: owner, body: { name, modelSelection: { instanceId: "claude", model: "claude-sonnet-5" } } })).body.bot;
   const before = new Set(readdirSync(turnDumps()));
   expect((await api("POST", `/api/bots/${bot.id}/messages`, { token: owner, body: { text: "Open instagram and read my Mac." } })).status).toBe(202);
-  const turn = await turnOf(bot.id, before);
+  const turn = await turnOf(bot.id, bot.threadId, before);
   const agents = turn.mcpConfig.mcpServers.agents!;
   const spawned = spawn(agents.command, agents.args, { env: { PATH: process.env.PATH, HOME: home, ...agents.env }, stdio: ["pipe", "pipe", "pipe"] });
   proxies.push(spawned);
@@ -222,7 +227,7 @@ beforeAll(async () => {
   writeFileSync(cli, `#!/usr/bin/env node
 if (process.argv[2] === "auth") { console.log(JSON.stringify({ loggedIn: true, email: "person@example.test" })); process.exit(0); }
 process.env.FAKE_CLAUDE_VERSION = "2.1.284";
-if (process.argv[2] !== "--version") { process.env.FAKE_CLAUDE_DUMP = ${JSON.stringify(turnDumps())} + "/" + process.pid + ".json"; process.env.FAKE_CLAUDE_TEXT_DUMP = ${JSON.stringify(join(home, "one-shot.json"))}; process.env.FAKE_CLAUDE_MODE = "hang"; }
+if (process.argv[2] !== "--version") { process.env.FAKE_CLAUDE_DUMP = ${JSON.stringify(turnDumps())} + "/" + process.getBuiltinModule("node:crypto").randomUUID() + ".json"; process.env.FAKE_CLAUDE_TEXT_DUMP = ${JSON.stringify(join(home, "one-shot.json"))}; process.env.FAKE_CLAUDE_MODE = "hang"; }
 await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-claude-cli.ts")).href)});
 `, { mode: 0o755 });
   // The bot's browser engine as the server finds it: it names the Chrome its turns would drive, through the gate.
@@ -232,6 +237,7 @@ const args = process.argv.slice(2).filter((arg) => arg !== "--json" && arg !== "
 if (args[0] === "--version") { console.log("agent-browser 0.37.0"); process.exit(0); }
 if (process.env.AGENT_BROWSER_PROXY) require("node:fs").appendFileSync(${JSON.stringify(join(home, "gates.txt"))}, process.env.AGENT_BROWSER_SESSION + " " + process.env.AGENT_BROWSER_PROXY + "\\n");
 const running = require("node:fs").existsSync(${JSON.stringify(join(home, "browser-running"))});
+if (args[0] === "state" && args[1] === "save") require("node:fs").writeFileSync(args[2], JSON.stringify({ cookies: [], origins: [] }));
 process.stdout.write(JSON.stringify({ success: true, data: args[0] === "session" ? { sessions: running ? [process.env.AGENT_BROWSER_SESSION] : [] } : {} }));
 `, { mode: 0o755 });
   chmodSync(join(home, "agent-browser"), 0o755);

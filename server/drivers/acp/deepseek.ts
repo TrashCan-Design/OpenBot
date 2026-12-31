@@ -32,6 +32,7 @@ import { parse as parseYaml } from "yaml";
 import type { ModelCatalog } from "../../contracts.ts";
 import { harnessHome } from "../../env-path.ts";
 import { resolveCli } from "../../procs.ts";
+import { enableDirectWorker } from "../direct-worker.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
 
 export const DEEPSEEK_MODELS: ModelCatalog = {
@@ -331,4 +332,12 @@ export const deepseekSupport: AcpSupport = {
   buildPromptText: (turn) => (turn.system ? `${turn.system}\n\n${turn.text}` : turn.text),
 };
 
-export const DeepSeekAgentDriver = createAcpDriver(deepseekSupport);
+const driver = createAcpDriver(deepseekSupport);
+export const DeepSeekAgentDriver: typeof driver = {
+  ...driver,
+  async create(input) {
+    const instance = await driver.create(input);
+    enableDirectWorker(instance, input.environment);
+    return instance;
+  },
+};

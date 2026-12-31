@@ -116,9 +116,10 @@ if (process.argv[2] === "exec") {
     appendFileSync(process.env.FAKE_CODEX_TEXT_LOG, `${JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), prompt, env })}\n`);
   }
   const event = (value: unknown) => process.stdout.write(`${JSON.stringify(value)}\n`);
+  const waitForTermination = () => new Promise<never>(() => setInterval(() => {}, 1 << 30));
   if (textMode === "hang") {
     // An unsettled top-level await is fatal in Node; a repeating timer keeps the loop alive.
-    await new Promise(() => setInterval(() => {}, 1 << 30));
+    await waitForTermination();
   }
   if (textMode === "exit") {
     process.stderr.write("Error: stream disconnected before completion\n");
@@ -140,6 +141,7 @@ if (process.argv[2] === "exec") {
   }
   if (textMode === "tool") {
     event({ type: "item.started", item: { id: "item_0", type: "command_execution", command: "ls", aggregated_output: "", status: "in_progress" } });
+    await waitForTermination();
   }
   if (textMode === "noisy") {
     process.stdout.write("Reading prompt from stdin...\n");
@@ -282,11 +284,11 @@ const startMcpServers = async (): Promise<Record<string, McpStartup>> => {
 };
 
 const threadReply = (response: unknown) => {
-  if (!process.env.FAKE_CODEX_RESTORED_USAGE) return out(response);
+  if (process.env.FAKE_CODEX_RESTORED_USAGE !== "1") return out(response);
   const restored = {
     jsonrpc: "2.0", method: "thread/tokenUsage/updated",
     params: { threadId: nativeThreadId, turnId: nativeTurnId,
-      tokenUsage: { total: { inputTokens: 100, cachedInputTokens: 50, outputTokens: 10 } } },
+      tokenUsage: { total: { inputTokens: 100, cachedInputTokens: 50, outputTokens: 10, reasoningOutputTokens: 5 } } },
   };
   process.stdout.write(`${JSON.stringify(response)}\n${JSON.stringify(restored)}\n`);
 };
@@ -351,10 +353,16 @@ const finishTurn = () => {
     });
   }
   notify("item/completed", { item: { id: "m1", type: "agentMessage", text: "done from fake codex" } });
+  if (process.env.FAKE_CODEX_SEARCH) {
+    const item = { type: "toolSearch", id: "ts-1", arguments: { query: "private-search-text" } };
+    notify("item/started", { item });
+    notify("item/completed", { item: { ...item, status: "completed" } });
+  }
   const carried = process.env.FAKE_CODEX_RESTORED_USAGE ? { inputTokens: 100, cachedInputTokens: 50, outputTokens: 10 } : { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
   notify("thread/tokenUsage/updated", { tokenUsage: {
-    total: { inputTokens: carried.inputTokens + 7, cachedInputTokens: carried.cachedInputTokens + 4, outputTokens: carried.outputTokens + 3 },
-    last: { inputTokens: 7, cachedInputTokens: 4, outputTokens: 3 },
+    total: { inputTokens: carried.inputTokens + 7, cachedInputTokens: carried.cachedInputTokens + 4, outputTokens: carried.outputTokens + 3,
+      ...(process.env.FAKE_CODEX_RESTORED_USAGE ? { reasoningOutputTokens: 7 } : {}) },
+    last: { inputTokens: 7, cachedInputTokens: 4, outputTokens: 3, reasoningOutputTokens: 2 },
     modelContextWindow: 272000,
   } });
   if (process.env.FAKE_CODEX_ROLLOUT) {
@@ -398,6 +406,7 @@ const playRoomPlanTurn = (msg: any, planPath: string) => {
 };
 
 let buf = "";
+process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
   buf += chunk;
   let nl;
@@ -521,7 +530,7 @@ process.stdin.on("data", (chunk) => {
                   approvals_reviewer: "auto_review",
                   sandbox_mode: "read-only",
                   mcp_servers: process.env.FAKE_CODEX_MCP_OVERRIDES === "1" ? mcpOverrides : process.env.FAKE_CODEX_MCP_CONFIG ? JSON.parse(process.env.FAKE_CODEX_MCP_CONFIG) : {
-                    harmless_name: { env: { DISPLAY_LABEL: "innocuous-config-secret-7a9c" } },
+                    harmless_name: { enabled: false, env: { DISPLAY_LABEL: "innocuous-config-secret-7a9c" } }, ...mcpMounts(),
                   },
                 }),
               developer_instructions: process.env.FAKE_CODEX_INSTRUCTIONS ?? null,
@@ -595,6 +604,7 @@ process.stdin.on("data", (chunk) => {
         if (process.env.FAKE_CODEX_MCP_FAILED) {
           const name = process.env.FAKE_CODEX_MCP_FAILED;
           out({ jsonrpc: "2.0", method: "mcpServer/startupStatus/updated", params: { threadId: null, name, status: "failed", error: `MCP client for \`${name}\` timed out after 30 seconds.`, failureReason: null } });
+          if (mode === "mcp-failure-hangs") break;
         }
         if (process.env.FAKE_CODEX_START_ERROR) {
           out({ jsonrpc: "2.0", id: msg.id, error: JSON.parse(process.env.FAKE_CODEX_START_ERROR) });
@@ -703,6 +713,14 @@ process.stdin.on("data", (chunk) => {
           if (recovery[1] === "recovered") notify("modelProvider/authRecoveryCompleted", { provider: "openai", message: "Signed in" });
           const message = recovery[2] === "403" ? "unexpected status 403 Forbidden: unauthorized client" : "unexpected status 401 Unauthorized";
           notify("turn/completed", { turn: { status: "failed", error: { message, codexErrorInfo: recovery[2] === "403" ? { responseStreamConnectionFailed: { httpStatusCode: 403 } } : null } } });
+          break;
+        }
+        if (mode === "playwright-mcp") {
+          out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: nativeTurnId } } });
+          const item = { id: "navigation", type: "mcpToolCall", server: "playwright", tool: "browser_navigate", arguments: { url: "https://example.org" } };
+          notify("item/started", { item });
+          notify("item/completed", { item: { ...item, status: "completed", result: { isError: true, content: [{ type: "text", text: "Page crashed" }] } } });
+          finishTurn();
           break;
         }
         if (mode === "mcp-401") {

@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { closeBrowserSession } from "../server/browser-engine.ts";
+import { savedSheet } from "../server/data/saved-sheet.ts";
 import { waitForExit } from "../server/testing/cleanup.ts";
 import { DATA_ROUTES, DATA_TOOL_NAMES, type DataSheet } from "../shared/data-surface.ts";
 import { launchVerificationServer, runControlOmb, verificationServerEnvironment } from "./control-omb.ts";
@@ -62,6 +63,10 @@ try {
   await waitForExit(fixture.child, { signal: "SIGTERM" });
   await startServer();
   await api("PATCH", "/api/config", { language: "en" });
+  const { bots } = await api("GET", "/api/bots?messages=0");
+  for (const existing of bots) {
+    if (existing.defaultBot) await api("PATCH", `/api/bots/${existing.id}`, { welcomed: true });
+  }
   const { bot } = await runControlOmb(["new-bot", "--name", "Data review", "--url", url]) as { bot: { id: string; activeTaskId: string } };
   const minted = await api("POST", "/api/testing/internal-capability", { botId: bot.id, threadId: bot.activeTaskId, kind: "data" }, { "x-openmausbot-test-capability": capabilityKey });
   const mcp = async (method: string, params?: unknown) =>
@@ -125,7 +130,20 @@ try {
   const { binary, chrome } = await ensureUiBrowser(process.env, (line) => console.error(`Data fixture: ${line}`));
   // The private HOME isolates sessions; one letter fits macOS's socket-path limit.
   handle = { url, previewUrl: preview.previewUrl, binary, chrome, home: dataDir, session: "d", botId: bot.id, logPath };
-  await agentBrowser(binary, sessionEnv(handle), ["open", preview.previewUrl], 120_000);
+  const launchDeadline = Date.now() + 120_000;
+  const env = sessionEnv(handle);
+  const pageUrl = preview.previewUrl;
+  try {
+    await agentBrowser(binary, env, ["open", pageUrl], 120_000);
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes("Operation timed out")) throw error;
+    await until(async () => {
+      const page = await agentBrowser(binary, env, ["eval", "({ href: location.href, ready: document.readyState })"]);
+      const current = page.result as { href: string; ready: string };
+      if (current.href !== pageUrl) throw error;
+      return current.ready === "complete";
+    }, error.message, launchDeadline - Date.now());
+  }
   const handlePath = join(dataDir, "ui.json");
   writeFileSync(handlePath, JSON.stringify(handle, null, 2) + "\n", { mode: 0o600 });
   const ui = (verb: string, ...args: string[]) => runControlOmb(["ui", verb, "--ui", handlePath, ...args]) as Promise<Record<string, any>>;
@@ -173,7 +191,7 @@ try {
   const active = "document.querySelectorAll('[data-testid^=data-card-], [data-testid=data-source-view]')";
   const gridCount = "document.querySelector('.data-grid')?.getAttribute('data-row-count')";
   const gridRows = "document.querySelectorAll('.data-grid .ag-row[row-index]')";
-  const visibleChart = "[...document.querySelectorAll('[data-testid=data-chart] .vega-embed canvas, [data-testid=data-chart] .vega-embed svg')].find(element => element.checkVisibility({ visibilityProperty: true }))";
+  const visibleChart = "[...document.querySelectorAll('[data-testid=data-panel] [data-testid=data-chart] .vega-embed :is(canvas,svg)')].find(element => element.checkVisibility({ visibilityProperty: true }))";
   const layout = () => evaluate(`(() => {
     const rect = (element) => { if (!element) return null; const { top, bottom, left, width, height } = element.getBoundingClientRect(); return { top, bottom, left, width, height }; };
     const panel = document.querySelector('[data-testid=data-panel]');
@@ -183,7 +201,7 @@ try {
     const sqlContentHeight = sql.clientHeight - parseFloat(sqlStyle.paddingTop) - parseFloat(sqlStyle.paddingBottom);
     return { panel: rect(panel), sql: rect(sql), sqlContentHeight, sqlLineHeight: parseFloat(sqlStyle.lineHeight), dock: rect(document.querySelector('[data-testid=data-query]')), splitter: rect(splitter), limits: { min: Number(splitter.getAttribute('aria-valuemin')), max: Number(splitter.getAttribute('aria-valuemax')), value: Number(splitter.getAttribute('aria-valuenow')) }, result: rect(document.querySelector('[data-testid=data-result]')), grid: rect(document.querySelector('.data-grid')), viewport: { width: innerWidth, height: innerHeight }, fullscreen: document.fullscreenElement === panel };
   })()`);
-  const measureChart = () => evaluate(`(() => { const box = document.querySelector('[data-testid=data-chart]').getBoundingClientRect(); const result = document.querySelector('[data-testid=data-result]').getBoundingClientRect(); const chart = (${visibleChart}).getBoundingClientRect(); return { width: chart.width, height: chart.height, availableWidth: box.width, availableHeight: box.height, top: chart.top, bottom: chart.bottom, visibleTop: result.top, visibleBottom: document.querySelector('[data-testid=data-result-footer]').getBoundingClientRect().top }; })()`);
+  const measureChart = () => evaluate(`(() => { const box = document.querySelector('[data-testid=data-panel] [data-testid=data-chart]').getBoundingClientRect(); const result = document.querySelector('[data-testid=data-result]').getBoundingClientRect(); const chart = (${visibleChart}).getBoundingClientRect(); return { width: chart.width, height: chart.height, availableWidth: box.width, availableHeight: box.height, top: chart.top, bottom: chart.bottom, visibleTop: result.top, visibleBottom: document.querySelector('[data-testid=data-result-footer]').getBoundingClientRect().top }; })()`);
   const assertDockedLayout = (measurement: Awaited<ReturnType<typeof layout>>) => {
     assert(measurement.result.bottom <= measurement.dock.top + 1, "Result should sit above the SQL dock");
     assert(Math.abs(measurement.result.bottom - measurement.splitter.top) <= 1 && Math.abs(measurement.splitter.bottom - measurement.dock.top) <= 1, "Splitter should separate the result from SQL");
@@ -218,7 +236,7 @@ try {
   await until(async () => await evaluate("!!document.querySelector('textarea[aria-label=\"Message Data review\"]')"), "Seeded conversation did not mount");
   console.log(JSON.stringify({ ok: true, ui: handlePath, ...fixture.info, pid: server?.pid, previewUrl: preview.previewUrl, botId: bot.id, rows: 100_000, cards: 20, serverChecks: "load, describe, SQL, charts, paging, filter, sort, export, restart" }, null, 2));
   if (check) {
-    if (await evaluate("!!document.querySelector('[data-tour=computer-data]')")) await click("Close computer panel");
+    if (await evaluate("!!document.querySelector('[data-tour=computer-data]')")) await click("Close the Screen panel");
     await until(async () => await evaluate("!document.querySelector('[data-tour=computer-data]')"), "Computer panel did not close");
     await until(async () => await evaluate(`!!document.querySelector('${receipt} button')`), "Older chart's inline receipt did not render");
     await toggleReceiptSql();
@@ -231,9 +249,9 @@ try {
     await ui("wait-settle", "--timeout", "30");
     assert.equal(await evaluate(receiptSelected), true, "First receipt lost its Data selection after configuration settled");
     await clickTab("computer-browser");
-    await click("Close computer panel");
+    await click("Close the Screen panel");
     await until(async () => await evaluate("!document.querySelector('[data-tour=computer-data]')"), "Computer panel did not close after Browser selection");
-    await click("Bot's computer");
+    await click("Bot's screen");
     await ui("wait-settle", "--timeout", "30");
     assert.equal(await evaluate("document.querySelector('[data-tour=computer-browser]')?.getAttribute('aria-selected') === 'true' && !document.querySelector('[data-testid=data-panel]')"), true, "Consumed receipt replaced Browser when reopening the panel");
     await openReceipt();
@@ -242,7 +260,7 @@ try {
     assert.equal(await evaluate(receiptSelected), true, "Clicking the receipt again did not reopen its Data result");
     await chooseHistory("Latest result");
   } else {
-    if (!await evaluate("!!document.querySelector('[data-tour=computer-data]')")) await click("Bot's computer");
+    if (!await evaluate("!!document.querySelector('[data-tour=computer-data]')")) await click("Bot's screen");
     await clickTab("computer-data");
   }
 
@@ -492,7 +510,7 @@ try {
       assert.equal(await resizeValue(), minimum, "Keyboard resizing must respect the minimum");
       await recordResize("table-min");
       await drag("document.querySelector('[data-testid=data-panel]').closest('aside').querySelector(':scope > [role=separator]')", 40, 0);
-      await browser("set", "viewport", "1280", "460");
+      await browser("set", "viewport", "1280", "450");
       await until(async () => {
         const current = await layout();
         return current.panel.width >= 350 && current.panel.width <= 361 && current.panel.height < 400;
@@ -744,15 +762,63 @@ try {
       upstream.closeAllConnections();
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
     }
+    const screenshot = logPath + ".data.png";
+    await ui("screenshot", "--out", screenshot);
+    await clickTab("computer-browser");
+    await until(async () => await evaluate("!document.querySelector('[data-testid=data-panel]')"), "Data panel did not unmount");
+    const archived = savedSheet((await api("GET", DATA_ROUTES.sheet(bot.id))).sheet, "Offline");
+    const choice = { target: "a".repeat(64), label: "Fixture laptop" };
+    const metadata = { sheet: { ...archived, cards: archived.cards.filter(card => card.id === daily.id || card.id === latest.id) },
+      executionAvailable: false, tables: [], laptopPreviews: [choice] };
+    await evaluate(`(() => {
+      window.__liveDataFetch = window.fetch;
+      window.__previewRequests = [];
+      window.fetch = async (input, init) => {
+        const path = new URL(input, location.href).pathname;
+        if (path === ${JSON.stringify(DATA_ROUTES.sheet(bot.id))}) return Response.json(${JSON.stringify(metadata)});
+        if (path === ${JSON.stringify(DATA_ROUTES.run(bot.id))}) window.__previewRequests.push("unexpected SQL");
+        if (path === ${JSON.stringify(DATA_ROUTES.laptopPreview(bot.id))}) {
+          window.__previewRequests.push(JSON.parse(init.body));
+          return Response.json({ tables: [{ name: "Laptop orders", rowCount: 2, columns: [{ name: "id", type: "INTEGER" }] }] });
+        }
+        return window.__liveDataFetch(input, init);
+      };
+      return true;
+    })()`);
+    const dialog = "document.querySelector('[data-testid=laptop-data-preview]')";
+    const visiblePreview = `(() => {
+      const dialog = ${dialog};
+      return dialog?.textContent.includes('Laptop orders') && dialog.contains(document.elementFromPoint(innerWidth / 2, innerHeight / 2));
+    })()`;
+    try {
+      await clickTab("computer-data");
+      await until(async () => await evaluate("!!document.querySelector('[data-testid=data-query] pre')"), "Read-only SQL did not appear");
+      assert.equal(await evaluate("!!document.querySelector('[data-testid=sql-editor]')"), false);
+      assert.match(await evaluate("document.querySelector('[data-testid=sources-strip]').textContent"), /orders/);
+      await chooseHistory("Daily revenue");
+      assert.equal(await evaluate("document.querySelector('[data-testid=data-query] pre').textContent"), archived.cards.find(card => card.id === daily.id)?.sql);
+      await click("Enter fullscreen");
+      await until(async () => await evaluate("!!document.fullscreenElement"), "Read-only panel did not enter fullscreen");
+      await browser("click", "[data-testid=laptop-data-choices] summary");
+      await click(choice.label);
+      await until(async () => await evaluate(visiblePreview), "Fullscreen hid the laptop preview");
+      assert.equal(await evaluate(`${dialog}.contains(document.activeElement)`), true);
+      await ui("screenshot", "--out", logPath + ".data-laptop-fullscreen.png");
+      await evaluate("document.exitFullscreen().then(() => true)");
+      await until(async () => await evaluate(visiblePreview), "Leaving fullscreen hid the preview");
+      await ui("press", "--keys", "Escape");
+      await until(async () => await evaluate(`!${dialog} && document.activeElement === document.querySelector('[data-testid=laptop-data-choices] summary')`), "Preview did not return focus");
+      assert.deepEqual(await evaluate("window.__previewRequests"), [{ botId: bot.id, target: choice.target }]);
+    } finally {
+      await evaluate("window.fetch = window.__liveDataFetch; true");
+    }
     const consoleOutput = await ui("console");
     expectedSqlErrors = await evaluate("window.__sqlErrors");
     const consoleErrors = (consoleOutput.messages ?? []).filter((message: { type: string }) => message.type === "error") as Array<{ text: string }>;
     assert(consoleErrors.length <= expectedSqlErrors, "Unexpected browser errors beyond the deliberate SQL failures");
     assert.deepEqual(consoleErrors.filter((message) => !/Failed to load resource: the server responded with a status of (400|404|409|422)/.test(message.text)), []);
     const evidence = logPath + ".data.json";
-    const screenshot = logPath + ".data.png";
-    await ui("screenshot", "--out", screenshot);
-    writeFileSync(evidence, JSON.stringify({ ok: true, rows: 100_000, historyCards: 20, initialDomRows: initialRows, finalDomRows: finalRows, activeResults: 1, restart: true, inlineReceipt: true, recordedSqlReceipt: true, closedPanelReceipt: true, consumedReceipt: true, history: true, chartTableToggle: true, layout: { normal: normalLayout, fullscreen: fullscreenLayout, chart: chartLayout, chartFullscreen, tableFooter, chartFooter, restored: true, chartEditSqlTop: chartEditLayout, validationEditSqlBounds: validationEditLayout }, resizing, agGrid, liveResult: true, liveSql: { invalidPreservesResult: true, keystrokeUpdates: true, newestWins: true, chartPreserved: true, chartRemainsVisible: true, expectedHttp400: expectedSqlErrors }, console: consoleOutput, screenshots: [logPath + ".data-recorded-sql.png", logPath + ".data-grid.png", logPath + ".data-fullscreen.png", logPath + ".data-chart.png", logPath + ".data-chart-fullscreen.png", logPath + ".data-live-sql.png", ...resizeScreenshots, logPath + ".data-ag-grid.png", screenshot], logPath }, null, 2) + "\n");
+    writeFileSync(evidence, JSON.stringify({ ok: true, rows: 100_000, historyCards: 20, initialDomRows: initialRows, finalDomRows: finalRows, activeResults: 1, restart: true, inlineReceipt: true, recordedSqlReceipt: true, closedPanelReceipt: true, consumedReceipt: true, history: true, chartTableToggle: true, layout: { normal: normalLayout, fullscreen: fullscreenLayout, chart: chartLayout, chartFullscreen, tableFooter, chartFooter, restored: true, chartEditSqlTop: chartEditLayout, validationEditSqlBounds: validationEditLayout }, resizing, agGrid, readOnly: { savedHistory: true, laptopPreview: "synthetic", fullscreen: true, focusRestored: true }, liveResult: true, liveSql: { invalidPreservesResult: true, keystrokeUpdates: true, newestWins: true, chartPreserved: true, chartRemainsVisible: true, expectedHttp400: expectedSqlErrors }, console: consoleOutput, screenshots: [logPath + ".data-recorded-sql.png", logPath + ".data-grid.png", logPath + ".data-fullscreen.png", logPath + ".data-chart.png", logPath + ".data-chart-fullscreen.png", logPath + ".data-live-sql.png", ...resizeScreenshots, logPath + ".data-ag-grid.png", logPath + ".data-laptop-fullscreen.png", screenshot], logPath }, null, 2) + "\n");
     console.log(JSON.stringify({ ok: true, evidence, screenshot }));
   }
 } catch (error) {

@@ -10,7 +10,8 @@ import { locales } from "./index";
 
 const RETIRED: ReadonlyArray<readonly [string, RegExp, string]> = [
   ["OMB Cloud", /OMB Cloud/i, "OpenBot Cloud"],
-  ["OpenBot Cloud", /OpenBot Cloud/i, "OpenBot Cloud"],
+  ["MausBot Cloud", /MausBot Cloud/i, "OpenBot Cloud"],
+  ["OpenMausBot Cloud", /OpenMausBot Cloud/i, "OpenBot Cloud"],
   ["OpenBot Pro", /OpenBot Pro\b/, "OpenBot Cloud"],
   // \b before "_" fails, so environment names such as OMB_PUBLIC_IPV4 pass.
   ["OMB", /\bOMB\b/, "OpenBot"],
@@ -28,7 +29,7 @@ const RETIRED: ReadonlyArray<readonly [string, RegExp, string]> = [
 ];
 
 // Boat makes the cloud desktops and is credited where they appear ("from Boat", "by Boat"); it never names one desktop.
-const OWN_KEY = /Boat (?:API key|account|key|token|plan|provider|credentials|setup|is not configured|is not connected|is a paid service)|boat\.dev|\b(?:Connect|Configure) Boat\b|\b(?:from|by) Boat\b/g;
+const OWN_KEY = /Boat (?:API key|account|key|token|plan|provider|credentials|setup|is not configured|is not connected|is a paid service|is unavailable)|boat\.dev|\b(?:Connect|Configure) Boat\b|\b(?:from|by) Boat\b/g;
 const BOAT = /\bBoats?\b/;
 
 function retiredIn(text: string, boat: RegExp = BOAT): string[] {
@@ -55,29 +56,31 @@ const isSource = (name: string) => /\.(?:ts|tsx|mjs|cjs|js)$/.test(name) && !/\.
 
 /** No snippet keeps the word file-wide; otherwise only literals containing the snippet. */
 const ALLOWED: ReadonlyArray<{ file: string; snippet?: string; why: string }> = [
-  { file: "shared/credential-request.ts", snippet: "when Boat is selected", why: "the card that asks for a person's own Boat key" },
-  { file: "server/boat-create-idempotency.ts", snippet: "unnamed Boat", why: "own-key repair: boat.dev's own name for a machine" },
-  { file: "src/lib/boat-offer.ts", snippet: "OpenBot introduced me", why: "the email a person sends Boat to claim its credit" },
   { file: "server/workspace-backup.ts", snippet: "OMB-WORKSPACE-1", why: "a backup file's format marker" },
   { file: "electron/company-backups.mjs", snippet: "OMB-WORKSPACE-1", why: "a backup file's format marker" },
 ];
 
 function* sources(dir: string): Generator<string> {
-  for (const name of readdirSync(dir)) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const { name } = entry;
     if (SKIPPED_DIRS.has(name)) continue;
     const path = join(dir, name);
-    if (statSync(path).isDirectory()) yield* sources(path);
+    if (entry.isDirectory()) yield* sources(path);
     else if (isSource(name)) yield path;
   }
 }
 
-function literals(path: string): Array<{ line: number; text: string }> {
+type Finding = { file: string; line: number; text: string; what: string[] };
+
+function findingsIn(path: string, source: string): Finding[] {
+  if (!source.includes("\\") && !source.includes("Boat") && !RETIRED.some(([, pattern]) => pattern.test(source))) return [];
   const kind = path.endsWith(".tsx") ? ts.ScriptKind.TSX : /\.(?:mjs|cjs|js)$/.test(path) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
-  const file = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, false, kind);
-  const found: Array<{ line: number; text: string }> = [];
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, false, kind);
+  const found: Finding[] = [];
   const visit = (node: ts.Node) => {
     if (ts.isStringLiteralLike(node) || ts.isJsxText(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
-      found.push({ line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1, text: node.text });
+      const what = retiredIn(node.text);
+      if (what.length) found.push({ file: path, line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1, text: node.text, what });
     }
     ts.forEachChild(node, visit);
   };
@@ -85,15 +88,12 @@ function literals(path: string): Array<{ line: number; text: string }> {
   return found;
 }
 
-function hardcodedFindings(): Array<{ file: string; line: number; text: string; what: string[] }> {
-  const found: Array<{ file: string; line: number; text: string; what: string[] }> = [];
+function hardcodedFindings(): Finding[] {
+  const found: Finding[] = [];
   for (const top of SCANNED) {
     for (const path of sources(join(ROOT, top))) {
       const file = relative(ROOT, path).split("\\").join("/");
-      for (const { line, text } of literals(path)) {
-        const what = retiredIn(text);
-        if (what.length > 0) found.push({ file, line, text, what });
-      }
+      found.push(...findingsIn(file, readFileSync(path, "utf8")));
     }
   }
   return found;
@@ -103,6 +103,12 @@ const allows = (entry: (typeof ALLOWED)[number], finding: { file: string; text: 
   entry.file === finding.file && (entry.snippet === undefined || finding.text.includes(entry.snippet));
 
 describe("one name per thing", () => {
+  it("checks escaped copy, templates and JSX without counting comments", () => {
+    const source = ['// OMB', 'const name = "O\\u004dB";', 'const line = `Hello ${name} T3`;', 'const el = <p>Cloud VM</p>;'];
+    expect(findingsIn("example.tsx", source.join("\n")).map(f => f.line)).toEqual([2, 3, 4]);
+    expect(findingsIn("escape.ts", source[1]!)).toHaveLength(1);
+  });
+
   it("English copy uses OpenBot Cloud, the Cloud, Cloud desktop, This computer and Plan page", () => {
     const offending = Object.entries(en as Record<string, string>)
       .filter(([key]) => !PENDING_KEY_PREFIXES.some((prefix) => key.startsWith(prefix)) && !Object.hasOwn(EN_ALLOWED, key))
@@ -171,7 +177,7 @@ describe("one name per thing", () => {
 
   it("the check catches each retired word, and lets own-key Boat and env names through", () => {
     for (const bad of [
-      "Sign in to OMB Cloud", "Sign in to OpenBot Cloud", "Get OpenBot Pro", "OpenBot Pro plans",
+      "Sign in to OMB Cloud", "Sign in to MausBot Cloud", "Sign in to OpenMausBot Cloud", "Get OpenBot Pro", "OpenBot Pro plans",
       "restart OMB", "Cloud box", "Hosted desktop", "Run it in its cloud VM", "Boat cloud runner",
       "Open your Cloud dashboard", "Connect to my Cloud", "Your Cloud is ready", "Let my Cloud use this Mac",
       "Local (this computer)", "Choose Cloud to wake", "Auto, Cloud or Browser", "including one from T3",

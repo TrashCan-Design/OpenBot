@@ -1,4 +1,4 @@
-// From cua-driver 0.12.6 `describe` schemas, keeping only arguments that observe or operate the screen: nothing that names
+// From cua-driver 0.41.3 `describe` schemas, keeping only arguments that observe or operate the screen: nothing that names
 // a path, command line, port or system prompt. Unlisted tools and arguments are refused, so a newer driver lends nothing new.
 const ID = { type: "string", max: 200 };
 const LABEL = { type: "string", max: 1000 };

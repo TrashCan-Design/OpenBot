@@ -2,7 +2,9 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, sep } from "node:path";
+import { Window } from "happy-dom";
 import { describe, expect, it } from "vitest";
+import { SKIN_IDS } from "../lib/skins";
 
 const src = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -42,6 +44,32 @@ function attribute(tag: string, name: string): string {
 const LAYOUT = /^(?:sm:)?(?:w-\S+|flex-1|shrink-0|hidden|font-mono|max-w-\S+|min-w-\S+|m[trblxy]?-\S+)$/;
 
 describe("dropdowns", () => {
+  it("keeps open options and group labels on an opaque menu background when the skin changes", async () => {
+    const window = new Window({ settings: { disableCSSFileLoading: true } });
+    try {
+      const { document } = window;
+      const style = document.createElement("style");
+      style.textContent = readFileSync(join(src, "styles.css"), "utf8");
+      document.head.append(style);
+      document.body.innerHTML = `<select><option selected>Medium</option><optgroup label="More">
+        <option>High</option><option disabled>Unavailable</option></optgroup></select>`;
+      for (const skin of SKIN_IDS) {
+        document.documentElement.dataset.skin = skin;
+        const theme = window.getComputedStyle(document.documentElement);
+        const menu = theme.getPropertyValue("--color-menu");
+        expect(menu, skin).toMatch(/^#[\da-f]{6}$/i);
+        for (const row of document.querySelectorAll("option, optgroup")) {
+          const actual = window.getComputedStyle(row);
+          const ink = row.matches(":disabled") ? "--color-ink-secondary" : "--color-ink";
+          expect(actual.backgroundColor, skin).toBe(menu);
+          expect(actual.color, skin).toBe(theme.getPropertyValue(ink));
+        }
+      }
+    } finally {
+      await window.happyDOM.close();
+    }
+  });
+
   it("use <Select> rather than a native <select>", () => {
     const raw = tags.filter(({ native, file, text }) => native && file !== join("components", "Select.tsx")
       // An invisible <select> laid over a custom button shows no arrow to align.

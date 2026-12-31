@@ -67,6 +67,77 @@ function harness(options: { bot?: () => "ready" | "busy" | "missing"; turn?: () 
 const past = (h: ReturnType<typeof harness>, ms: number) => { h.advance(ms); return h.tick(); };
 
 describe("routines with checks", () => {
+  it.each(["finish", "pause", "edit", "delete"])("honors the final interval check across %s", async action => {
+    const h = harness();
+    const routine = h.watch({ checks: ["mail"], schedule: {
+      type: "interval", everyMinutes: 5, anchorAt: h.now() + 5 * MINUTE, endsAt: h.now() + 6 * MINUTE,
+    } });
+    let finish!: () => void;
+    h.gate.wait = new Promise(resolve => { finish = resolve; });
+    h.answers.push({ run: { key: "last", prompt: "Final mail" }, wakeAt: h.now() + 10 * MINUTE });
+    await past(h, 5 * MINUTE);
+    expect(h.asked).toHaveLength(1);
+    expect(h.manager.listRoutines()[0]?.nextRunAt).toBe(h.now());
+    await h.tick();
+    expect(h.asked).toHaveLength(1);
+    if (action === "pause") h.manager.update(routine.id, { enabled: false });
+    if (action === "edit") h.manager.update(routine.id, { name: "New definition" });
+    if (action === "delete") h.manager.remove(routine.id);
+    finish();
+    await h.settle();
+    await h.tick();
+    expect(h.released).toEqual(action === "finish" ? [] : ["last"]);
+    expect(h.started.map(run => run.prompt)).toEqual(action === "finish" ? [expect.stringContaining("Final mail")] : []);
+    expect(h.manager.listRoutines()[0]?.wakeAt).toBeUndefined();
+    if (action !== "delete") expect(h.manager.listRoutines()[0]?.enabled).toBe(false);
+  });
+
+  it("retries the final interval check on restart if its result could not be saved", async () => {
+    const h = harness();
+    const routine = h.watch({ schedule: {
+      type: "interval", everyMinutes: 5, anchorAt: h.now() + 5 * MINUTE, endsAt: h.now() + 9 * MINUTE,
+    } });
+    let finish!: () => void;
+    h.gate.wait = new Promise(resolve => { finish = resolve; });
+    h.answers.push({ run: { key: "lost", prompt: "First delivery" } });
+    await past(h, 5 * MINUTE);
+    const save = vi.spyOn(h.manager as unknown as { save(): void }, "save").mockImplementation(() => { throw new Error("disk full"); });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      finish();
+      await h.settle();
+      expect(h.released).toEqual(["lost"]);
+      expect(h.started).toEqual([]);
+    } finally {
+      save.mockRestore();
+      logged.mockRestore();
+    }
+    h.manager.close();
+    h.restart();
+    expect(h.manager.listRoutines()[0]).toMatchObject({ id: routine.id, enabled: true, nextRunAt: h.now() });
+    h.answers.push({ run: { key: "recovered", prompt: "Retry" } });
+    await past(h, CHECK_BOOT_HOLD_MS);
+    expect(h.manager.listRuns()).toEqual([expect.objectContaining({ checkKey: "recovered", status: "running" })]);
+    expect(h.manager.listRoutines()[0]).toMatchObject({ enabled: false, nextRunAt: null });
+  });
+
+  it("waits for a rescheduled check instead of rechecking immediately when the old result arrives", async () => {
+    const h = harness();
+    const routine = h.watch();
+    let finish!: () => void;
+    h.gate.wait = new Promise(resolve => { finish = resolve; });
+    h.answers.push({ run: { key: "old", prompt: "Discard this" } }, { run: { key: "new", prompt: "Delayed" } });
+    await past(h, 15 * MINUTE);
+    h.manager.update(routine.id, { schedule: { type: "interval", everyMinutes: 15, anchorAt: h.now() + 30 * MINUTE } });
+    finish();
+    await h.settle();
+    expect(h.released).toEqual(["old"]);
+    expect(h.asked).toHaveLength(1);
+    expect(h.started).toEqual([]);
+    await past(h, 30 * MINUTE);
+    expect(h.manager.listRuns()).toEqual([expect.objectContaining({ checkKey: "new" })]);
+  });
+
   it.each(["manual", "scheduled"])("drops a %s check that finishes after close without changing its receipt", async (mode) => {
     const h = harness();
     const routine = h.watch();

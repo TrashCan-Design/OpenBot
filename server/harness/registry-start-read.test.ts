@@ -208,6 +208,26 @@ describe("the start-up read", () => {
     probe.open();
     await read;
   });
+
+  it("never exposes a persisted account on antigravityAgent startup seeds", async () => {
+    const file = statusFile();
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({
+      v: 1,
+      engines: [{
+        instanceId: "antigravityAgent",
+        driverKind: "antigravityAgent",
+        cli: "antigravityAgent-cli",
+        snapshot: { state: "available", authenticated: true, account: { email: "old@example.test", method: "login" } },
+      }],
+    }));
+    const probe = gate();
+    const { registry } = await engines({ antigravityAgent: { holdSnapshot: probe.promise } }, { statusFile: file });
+    const read = registry.readAtStart(["antigravityAgent"]);
+    expect(registry.knownSnapshot("antigravityAgent")).toEqual({ state: "available", authenticated: true });
+    probe.open();
+    await read;
+  });
 });
 
 describe("the engines' recorded status", () => {

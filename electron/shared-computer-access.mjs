@@ -9,6 +9,8 @@ import { lentScreenArguments, lentScreenToolListing } from "./lent-screen-tools.
 import { typeOneCharacterAtATime, typesInOneBurst } from "./paced-typing.mjs";
 import { helperMissing } from "./lent-screen-failures.mjs";
 import { commandPath } from "./shell-path.mjs";
+import { textRequest, validTextRequest, visibleTextPath } from "./shared-text-rules.mjs";
+import { replaceWholeFile } from "./shared-atomic-replace.mjs";
 
 /** Reads stay under the 4 MB body that carries a result to the server (base64 of 2 MiB is 2.8 MB); writes stay small. */
 const READ_LIMIT = 2 * 1024 * 1024;
@@ -65,12 +67,36 @@ export const insideHomeSettings = relative => {
 };
 const hash = data => createHash("sha256").update(data).digest("hex");
 
-function editedText(current, oldText, newText) {
+async function readOpenedFile(file) {
+  const buffer = Buffer.alloc(READ_LIMIT + 1);
+  let total = 0;
+  while (total < buffer.length) {
+    const { bytesRead } = await file.read(buffer, total, buffer.length - total, total);
+    if (!bytesRead) break;
+    total += bytesRead;
+  }
+  if (total > READ_LIMIT) throw new Error("File grew beyond the 2 MiB limit");
+  return buffer.subarray(0, total);
+}
+
+function editedText(current, oldText, newText, keepStyle) {
   const before = current.toString("utf8");
-  if (!Buffer.from(before, "utf8").equals(current)) throw new Error("edit_file changes text files only: read it and write it whole with write_file");
+  if (current.includes(0) || !Buffer.from(before, "utf8").equals(current)) throw new Error("edit_file changes text files only: read it and write it whole with write_file");
   const at = before.indexOf(oldText);
   if (at < 0) throw new Error("old_text was not found in the file: read it again and copy the passage exactly");
   if (before.indexOf(oldText, at + 1) >= 0) throw new Error("old_text occurs more than once: include more of the surrounding text");
+  if (keepStyle) {
+    if (newText.includes("\0") || !newText.isWellFormed()) throw new Error("new_text must be UTF-8 text");
+    if (before.startsWith("\uFEFF") && oldText.startsWith("\uFEFF")) throw new Error("Leave the byte order mark out of old_text");
+    if (before.includes("\r\n") && !/(?:^|[^\r])\n/u.test(before)) newText = newText.replace(/\r?\n/gu, "\r\n");
+    const startsInside = before[at - 1] === "\r" && oldText.startsWith("\n");
+    const endsInside = oldText.endsWith("\r") && before[at + oldText.length] === "\n";
+    if (startsInside && newText.startsWith("\r\n")) newText = newText.slice(1);
+    if ((startsInside && !newText.startsWith("\n")) || (endsInside && !newText.endsWith("\r"))) {
+      throw new Error("Include the complete line ending in old_text before replacing it");
+    }
+    if (Buffer.byteLength(newText) > WRITE_LIMIT) throw new Error("new_text is limited to 256 KiB");
+  }
   return Buffer.from(before.slice(0, at) + newText + before.slice(at + oldText.length), "utf8");
 }
 const absent = error => error.code === "ENOENT" || error.code === "ENOTDIR";
@@ -290,9 +316,161 @@ export function createSharedCua(connection, { platform = process.platform } = {}
   };
 }
 
+const TEXT_BYTES = 64 * 1024;
+const SEARCH_SKIP = new Set(["node_modules", "__pycache__", "dist", "build", "target"]);
+const FILE_CHANGED = "The file changed while reading it. Inspect the folder before retrying.";
+const regular = stat => stat.isFile() && stat.nlink === 1n && stat.size <= READ_LIMIT;
+const unchanged = (a, b) => a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.ctimeNs === b.ctimeNs && a.mtimeNs === b.mtimeNs;
+const supportsText = folder => folder.fileText && !folder.home && !folder.name?.startsWith(".") && !insideGitInternals(folder.path, "");
+
+async function textEntryName(directory, entry) {
+  const normalized = entry.name.normalize("NFC");
+  if (normalized === entry.name || !visibleTextPath(normalized) || entry.isSymbolicLink()) return entry.name;
+  // A decomposed spelling can name a different file on a normalization-sensitive volume.
+  try {
+    const listed = await fs.lstat(path.join(directory, entry.name), { bigint: true });
+    if (listed.ino === 0n || !(listed.isDirectory() || (listed.isFile() && listed.nlink === 1n))) return entry.name;
+    const canonical = await fs.lstat(path.join(directory, normalized), { bigint: true });
+    if (unchanged(listed, canonical)) return normalized;
+  } catch {}
+  return entry.name;
+}
+
+async function textTarget(folder, relative, protectedRoots, expected) {
+  const target = await sharedPath(folder, relative);
+  await assertOutsideProtected(protectedRoots, target);
+  const stat = await fs.lstat(target, { bigint: true });
+  if (stat.isSymbolicLink() || (expected && !unchanged(stat, expected))) throw new Error(FILE_CHANGED);
+  if (protectedRoots.has(`${stat.dev}:${stat.ino}`)) throw new Error(PROTECTED);
+  return { target, stat };
+}
+
+async function readText(folder, relative, protectedRoots, entry, signal) {
+  if (!regular(entry.stat)) throw new Error("Only regular, single-link files up to 2 MiB can be shared");
+  signal.throwIfAborted();
+  const handle = await fs.open(entry.target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (!regular(stat) || !unchanged(stat, entry.stat)) throw new Error(FILE_CHANGED);
+    await textTarget(folder, relative, protectedRoots, stat);
+    const bytes = Buffer.alloc(Number(stat.size));
+    for (let offset = 0; offset < bytes.length;) {
+      signal.throwIfAborted();
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) throw new Error(FILE_CHANGED);
+      offset += bytesRead;
+    }
+    if (!unchanged(stat, await handle.stat({ bigint: true }))) throw new Error(FILE_CHANGED);
+    await textTarget(folder, relative, protectedRoots, stat);
+    signal.throwIfAborted();
+    if (bytes.includes(0)) throw new Error("Only UTF-8 text can be searched or read by line");
+    let body;
+    try { body = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+    catch { throw new Error("Only UTF-8 text can be searched or read by line"); }
+    return { body, bytes };
+  } finally { await handle.close(); }
+}
+
+function* textLines(body) {
+  for (const match of body.matchAll(/[^\r\n]*(?:\r\n|[\r\n]|$)/gu)) {
+    if (match[0]) yield match[0];
+  }
+}
+
+function selectedLines({ body, bytes }, operation) {
+  const first = operation.start_line ?? 1;
+  const last = Math.min(operation.end_line ?? Infinity, first + 199);
+  let line = 0, size = 0, truncated = false;
+  const lines = [];
+  for (const raw of textLines(body)) {
+    if (++line < first) continue;
+    size += Buffer.byteLength(raw);
+    if (line > last || size > TEXT_BYTES) {
+      if (!lines.length) throw new Error("This line exceeds 64 KiB. Read the file without a line range.");
+      truncated = true;
+      break;
+    }
+    lines.push(raw);
+  }
+  return text({ content: lines.join(""), encoding: "utf8", bytes: bytes.length, sha256: hash(bytes),
+    start_line: first, end_line: first + lines.length - 1, truncated });
+}
+
+function excerpt(line, at) {
+  if (line.length <= 220) return line;
+  let start = Math.max(0, Math.min(at - 80, line.length - 218));
+  let end = start + 218;
+  const low = index => line.charCodeAt(index) >= 0xdc00 && line.charCodeAt(index) <= 0xdfff;
+  if (low(start)) start++;
+  if (low(end)) end--;
+  return (start ? "…" : "") + line.slice(start, end) + (end < line.length ? "…" : "");
+}
+
+async function searchText(folder, operation, protectedRoots, signal) {
+  const root = operation.path && operation.path !== "." ? operation.path : "";
+  const selected = await textTarget(folder, root, protectedRoots);
+  const matches = [], sources = new Map();
+  const deadline = performance.now() + 5000;
+  const queue = [root];
+  let files = 0, entries = 0, bytes = 0, output = 0, truncated = false;
+  const expired = () => {
+    signal.throwIfAborted();
+    return performance.now() >= deadline;
+  };
+  const scan = async (relative, entry) => {
+    if (!regular(entry.stat) && relative !== root) return;
+    bytes += Number(entry.stat.size);
+    if (++files > 256 || bytes > 16 * 1024 * 1024) { truncated = true; return; }
+    const { body } = await readText(folder, relative, protectedRoots, entry, signal);
+    let line = 0;
+    for (const raw of textLines(body)) {
+      if (++line % 512 === 0 && expired()) { truncated = true; return; }
+      const at = raw.indexOf(operation.pattern);
+      if (at < 0) continue;
+      const hit = { path: relative, line, excerpt: excerpt(raw.replace(/(\r\n?|\n)$/u, ""), at) };
+      output += Buffer.byteLength(JSON.stringify(hit)) + 1;
+      if (matches.length >= (operation.max_matches ?? 50) || output > TEXT_BYTES) { truncated = true; return; }
+      matches.push(hit);
+      sources.set(relative, entry.stat);
+    }
+  };
+  if (!selected.stat.isDirectory()) await scan(root, selected);
+  else for (const directory of queue) {
+    if (truncated || expired()) { truncated = true; break; }
+    try {
+      const { target, stat } = await textTarget(folder, directory, protectedRoots);
+      if (!stat.isDirectory()) continue;
+      const handle = await fs.opendir(target);
+      for await (const entry of handle) {
+        if (expired() || ++entries > 2048) { truncated = true; break; }
+        const name = await textEntryName(target, entry);
+        const relative = directory ? directory + "/" + name : name;
+        if (!visibleTextPath(relative) || entry.isSymbolicLink()) continue;
+        if (entry.isDirectory()) {
+          if (!SEARCH_SKIP.has(entry.name.toLowerCase())) queue.push(relative);
+        } else if (entry.isFile()) {
+          try { await scan(relative, await textTarget(folder, relative, protectedRoots)); }
+          catch { signal.throwIfAborted(); }
+          if (truncated) break;
+        }
+      }
+    } catch (error) {
+      signal.throwIfAborted();
+      if (directory === root) throw error;
+    }
+  }
+  for (const [relative, source] of sources) {
+    signal.throwIfAborted();
+    await textTarget(folder, relative, protectedRoots, source);
+  }
+  signal.throwIfAborted();
+  return text({ matches, truncated });
+}
+
 export async function executeSharedOperation(grant, operation, signal, cua) {
   signal.throwIfAborted();
   if (grant.enabled !== true) throw new Error("Computer sharing is off");
+  if (!validTextRequest(operation)) throw new Error("Invalid shared text request");
   if (operation.action === "run_command") {
     if (grant.terminal !== true) throw new Error("Terminal access is not enabled for this server");
     return sharedCommand(operation.command, grant.folders[0]?.path ?? process.env.HOME ?? process.env.USERPROFILE, signal, operation.timeout_seconds);
@@ -301,9 +479,18 @@ export async function executeSharedOperation(grant, operation, signal, cua) {
     if (grant.computer !== true) throw new Error("Computer control is not enabled for this server");
     return (await cua()).call(operation, signal);
   }
-  if (!["list_files", "read_file", "write_file", "edit_file", "append_file", "delete_file"].includes(operation.action)) throw new Error("Unsupported shared-computer operation");
+  if (!["list_files", "read_file", "search_text", "write_file", "edit_file", "append_file", "delete_file"].includes(operation.action)) throw new Error("Unsupported shared-computer operation");
   const folder = grant.folders.find(entry => entry.id === operation.folder_id);
   if (!folder) throw new Error("This folder has not been shared with this server");
+  if (textRequest(operation)) {
+    if (!supportsText(folder)) throw new Error("Select a shared project folder that supports text requests");
+    const protectedRoots = await protectedIdentities(grant.protectedPaths);
+    const response = operation.action === "search_text" ? await searchText(folder, operation, protectedRoots, signal)
+      : selectedLines(await readText(folder, operation.path, protectedRoots, await textTarget(folder, operation.path, protectedRoots), signal), operation);
+    signal.throwIfAborted();
+    if (!grant.enabled || !grant.folders.includes(folder) || !folder.fileText) throw new Error("The folder grant changed");
+    return response;
+  }
   const target = await sharedPath(folder, operation.path);
   const protectedRoots = await protectedIdentities(grant.protectedPaths);
   await assertOutsideProtected(protectedRoots, target);
@@ -315,7 +502,8 @@ export async function executeSharedOperation(grant, operation, signal, cua) {
       let identity;
       try { identity = await identify(path.join(target, entry.name)); } catch {}
       if (identity !== undefined && protectedRoots.has(identity)) return { name: entry.name, type: "protected" };
-      return { name: entry.name, type: entry.isDirectory() ? "directory" : "file" };
+      const name = supportsText(folder) ? await textEntryName(target, entry) : entry.name;
+      return { name, type: entry.isDirectory() ? "directory" : "file" };
     }));
     return text({ entries: shown, truncated: entries.length > 200 });
   }
@@ -348,6 +536,7 @@ export async function executeSharedOperation(grant, operation, signal, cua) {
   else if (append) opening = constants.O_RDWR | constants.O_CREAT;
   const flags = opening | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
   const file = await fs.open(target, flags, 0o600);
+  let fileClosed = false;
   try {
     const stat = await file.stat({ bigint: true });
     if (!stat.isFile() || stat.nlink !== 1n || stat.size > READ_LIMIT) throw new Error("Only regular, single-link files up to 2 MiB can be shared");
@@ -359,15 +548,7 @@ export async function executeSharedOperation(grant, operation, signal, cua) {
     await assertOutsideProtected(protectedRoots, target);
     let current = Buffer.alloc(0);
     if (!write || operation.expected_sha256) {
-      const buffer = Buffer.alloc(READ_LIMIT + 1);
-      let total = 0;
-      while (total < buffer.length) {
-        const { bytesRead } = await file.read(buffer, total, buffer.length - total, total);
-        if (!bytesRead) break;
-        total += bytesRead;
-      }
-      if (total > READ_LIMIT) throw new Error("File grew beyond the 2 MiB limit");
-      current = buffer.subarray(0, total);
+      current = await readOpenedFile(file);
     }
     if (changes && operation.expected_sha256 && hash(current) !== operation.expected_sha256) throw new Error("File changed since it was read. Read it again first.");
     if (remove) {
@@ -379,10 +560,37 @@ export async function executeSharedOperation(grant, operation, signal, cua) {
       await fs.unlink(target);
       return text({ deleted: true });
     }
-    if (edit) data = editedText(current, operation.old_text, operation.new_text);
+    if (edit) {
+      data = editedText(current, operation.old_text, operation.new_text, folder.fileText && operation.expected_sha256);
+      await textTarget(folder, operation.path, protectedRoots, stat);
+      if (folder.write !== true || !grant.enabled || !grant.folders.includes(folder)) throw new Error("The folder grant changed");
+    }
     // An append writes only its own bytes, after what is there.
     const at = append ? current.length : 0;
     if (data && at + data.length > READ_LIMIT) throw new Error("A file changed here is limited to 2 MiB");
+    if (process.platform === "win32" && ((write && operation.expected_sha256) || edit)) {
+      const expected = operation.expected_sha256 ?? hash(current);
+      const result = await replaceWholeFile({ target, data, original: stat, expected, signal,
+        async verify() {
+          signal.throwIfAborted();
+          if (folder.write !== true || !grant.enabled || !grant.folders.includes(folder)) throw new Error("The folder grant changed");
+          if (await sharedPath(folder, operation.path) !== target) throw new Error("The shared folder changed");
+          const nowProtected = await protectedIdentities(grant.protectedPaths);
+          await assertOutsideProtected(nowProtected, target);
+          const opened = await file.stat({ bigint: true });
+          const named = await fs.lstat(target, { bigint: true });
+          if (!opened.isFile() || opened.nlink !== 1n || opened.dev !== stat.dev || opened.ino !== stat.ino ||
+              named.dev !== stat.dev || named.ino !== stat.ino || named.isSymbolicLink() ||
+              opened.mode !== stat.mode || opened.uid !== stat.uid || opened.gid !== stat.gid ||
+              nowProtected.has(`${opened.dev}:${opened.ino}`) ||
+              hash(await readOpenedFile(file)) !== expected) {
+            throw new Error("File changed since it was read. Read it again first.");
+          }
+        },
+        async releaseOriginal() { await file.close(); fileClosed = true; },
+      });
+      return text(result);
+    }
     if (data) {
       signal.throwIfAborted();
       for (let offset = 0; offset < data.length;) {
@@ -400,5 +608,5 @@ export async function executeSharedOperation(grant, operation, signal, cua) {
     // Text full of quotes or control characters grows when escaped twice; base64 never does.
     if (Buffer.byteLength(JSON.stringify(read)) > RESULT_LIMIT) throw new Error("This file is too big to read as text. Read it with encoding base64.");
     return read;
-  } finally { await file.close(); }
+  } finally { if (!fileClosed) await file.close(); }
 }

@@ -4,6 +4,7 @@ import { api, type InstanceInfo, useStore } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { copyText } from "@/lib/copy-text";
+import { safeHttpUrl } from "@/lib/app-links";
 import { DEVICE_SIGN_IN_COPY, DeviceSignIn, deviceSignInProvider } from "./DeviceSignIn";
 import { ClaudeSignIn } from "./ClaudeSignIn";
 import { RefreshEngines } from "./EngineLibrary";
@@ -307,8 +308,10 @@ function ManagedEngineSetup({ instance, signInOnly }: { instance: InstanceInfo; 
     }
     if (!auth.flowId || !auth.authorizationUrl) throw new Error(t("engineSetup.googleNoLink"));
     setFlow({ flowId: auth.flowId, authorizationUrl: auth.authorizationUrl });
-    if (window.ogb?.openExternal) await window.ogb.openExternal(auth.authorizationUrl);
-    else window.open(auth.authorizationUrl, "_blank", "noopener,noreferrer");
+    const safe = safeHttpUrl(auth.authorizationUrl);
+    if (!safe) throw new Error(t("engineSetup.googleNoLink"));
+    if (window.ogb?.openExternal) await window.ogb.openExternal(safe);
+    else window.open(safe, "_blank", "noopener,noreferrer");
   });
 
   const complete = () => run("complete", async () => {

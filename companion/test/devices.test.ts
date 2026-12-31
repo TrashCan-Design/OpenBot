@@ -7,6 +7,7 @@ import {
   bearerToken,
   cleanDeviceName,
   DeviceRegistry,
+  MAX_DEVICES,
   MAX_PAIRING_ATTEMPTS,
   PAIRING_TTL_MS,
 } from "../src/devices.ts";
@@ -258,23 +259,69 @@ describe("DeviceRegistry", () => {
     expect(new DeviceRegistry().authenticate(phone.token)).toBeNull();
   });
 
-  it("treats a corrupt devices.json as no paired devices", () => {
-    pair(new DeviceRegistry());
-    writeFileSync(join(DATA_DIR, "devices.json"), "{ not json");
-    expect(new DeviceRegistry().count()).toBe(0);
+  it("restores a phone's identity and grants on its first request without a control page visit", () => {
+    const initial = new DeviceRegistry();
+    const { token, device } = pair(initial);
+    initial.setBrowserControlAccess(device.id, true);
+    const file = join(DATA_DIR, "devices.json");
+    const saved = readFileSync(file, "utf8");
+    writeFileSync(file, "{ not json");
+    const registry = new DeviceRegistry();
+    expect(registry.authenticate(token)).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe("{ not json");
+    writeFileSync(file, saved);
+    expect(registry.authenticate(token)).toMatchObject({ id: device.id, browserControlAccess: true, cloudDesktopAccess: false });
+    expect(registry.authenticate("wrong")).toBeNull();
+    expect(registry.count()).toBe(1);
   });
 
-  it("says when its empty list is only an unreadable file, until it saves again", () => {
+  it("leaves a damaged registry alone after startup, even during pairing or a last-seen update", () => {
+    const registry = new DeviceRegistry();
+    const { token, device } = pair(registry);
+    const { code } = registry.openPairing();
+    const file = join(DATA_DIR, "devices.json");
+    const saved = readFileSync(file, "utf8");
+    const damaged = JSON.stringify({ devices: [...JSON.parse(saved).devices, { id: "broken" }] });
+    writeFileSync(file, damaged);
+    expect(registry.redeem(code, "other")).toMatchObject({ code: "pairing_unavailable" });
+    expect(registry.pairing()).toBeNull();
+    expect(() => registry.revoke(device.id)).toThrow(/restore/i);
+    expect(() => registry.setBrowserControlAccess(device.id, true)).toThrow(/restore/i);
+    expect(() => registry.setCloudDesktopAccess(device.id, true)).toThrow(/restore/i);
+    expect(readFileSync(file, "utf8")).toBe(damaged);
+    writeFileSync(file, saved);
+    expect(registry.count()).toBe(1);
+    writeFileSync(file, damaged);
+    expect(registry.authenticate(token)).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(damaged);
+    writeFileSync(file, saved);
+    expect(registry.authenticate(token)).toMatchObject({ id: device.id, browserControlAccess: false, cloudDesktopAccess: false });
+  });
+
+  it("preserves a restored phone even if the registry appeared during an open pairing", () => {
+    const registry = new DeviceRegistry();
+    const { code } = registry.openPairing();
+    const first = pair(new DeviceRegistry());
+    expect(registry.redeem(code, "second")).toHaveProperty("token");
+    const reloaded = new DeviceRegistry();
+    expect(reloaded.authenticate(first.token)?.id).toBe(first.device.id);
+    expect(reloaded.count()).toBe(2);
+  });
+
+  it("protects unreadable pairings until the registry can be read again", () => {
     const file = join(DATA_DIR, "devices.json");
     expect(new DeviceRegistry().devicesUnreadable()).toBe(false);
 
-    pair(new DeviceRegistry());
+    const first = pair(new DeviceRegistry());
+    const saved = readFileSync(file, "utf8");
     expect(new DeviceRegistry().devicesUnreadable()).toBe(false);
-    for (const contents of ["{ not json", "null", '{"devices":"none"}']) {
+    for (const contents of ["{ not json", "null", '{"devices":"none"}', '{"devices":[{}]}']) {
       writeFileSync(file, contents);
       const registry = new DeviceRegistry();
       expect(registry.count()).toBe(0);
       expect(registry.devicesUnreadable()).toBe(true);
+      expect(() => registry.openPairing()).toThrow(/restore/i);
+      expect(readFileSync(file, "utf8")).toBe(contents);
     }
     rmSync(file);
     mkdirSync(file);
@@ -284,9 +331,15 @@ describe("DeviceRegistry", () => {
     writeFileSync(file, "{ not json");
     const registry = new DeviceRegistry();
     expect(registry.devicesUnreadable()).toBe(true);
-    pair(registry);
+    rmSync(file);
+    expect(() => registry.openPairing()).toThrow(/restore/i);
+    writeFileSync(file, saved);
+    const second = pair(registry, "second phone");
     expect(registry.devicesUnreadable()).toBe(false);
-    expect(new DeviceRegistry().devicesUnreadable()).toBe(false);
+    const recovered = new DeviceRegistry();
+    expect(recovered.count()).toBe(2);
+    expect(recovered.authenticate(first.token)?.id).toEqual(first.device.id);
+    expect(recovered.authenticate(second.token)?.id).toEqual(second.device.id);
   });
 });
 
@@ -444,5 +497,107 @@ describe("browser control capability", () => {
 
     expect(new DeviceRegistry().list()[0].browserControlAccess).toBe(true);
     expect(registry.setBrowserControlAccess("nobody", true)).toBe(false);
+  });
+});
+
+describe("re-pairing with the token a phone already holds", () => {
+  beforeEach(() => {
+    rmSync(DATA_DIR, { recursive: true, force: true });
+  });
+
+  const repair = (registry: DeviceRegistry, replacesToken?: unknown, name = "iPhone") => {
+    const { token: credential } = registry.openPairing();
+    const result = registry.redeem(credential, name, undefined, replacesToken);
+    if ("error" in result) throw new Error(`pairing failed: ${result.error}`);
+    return result;
+  };
+  const savedIds = () => (JSON.parse(readFileSync(join(DATA_DIR, "devices.json"), "utf8")).devices as Array<{ id: string }>).map((d) => d.id);
+
+  it("replaces that device in the same save: the count stays and the old token stops working", () => {
+    const registry = new DeviceRegistry();
+    const replaced: string[] = [];
+    registry.onReplaced((id) => replaced.push(id));
+    const other = pair(registry, "iPad");
+    const first = pair(registry);
+    const second = repair(registry, first.token);
+
+    expect(registry.count()).toBe(2);
+    expect(registry.authenticate(first.token)).toBeNull();
+    expect(registry.authenticate(second.token)?.id).toBe(second.device.id);
+    expect(registry.authenticate(other.token)?.id).toBe(other.device.id);
+    expect(second.device.id).not.toBe(first.device.id);
+    expect(savedIds()).toEqual([other.device.id, second.device.id]);
+    expect(replaced).toEqual([first.device.id]);
+  });
+
+  it("starts the new device with a fresh pairing's grants", () => {
+    const registry = new DeviceRegistry();
+    const first = pair(registry);
+    registry.setCloudDesktopAccess(first.device.id, true);
+    registry.setBrowserControlAccess(first.device.id, true);
+
+    const { device } = repair(registry, first.token);
+    expect(device).toMatchObject({ cloudDesktopAccess: false, browserControlAccess: false });
+  });
+
+  it("ignores an unknown or malformed token, with the same reply as a pairing without one", () => {
+    const registry = new DeviceRegistry();
+    const kept = pair(registry);
+    const replaced: string[] = [];
+    registry.onReplaced((id) => replaced.push(id));
+    const plain = repair(registry);
+    for (const unknown of [`omb_${"A".repeat(43)}`, "", 42, { token: kept.token }, null]) {
+      const result = repair(registry, unknown);
+      expect(Object.keys(result).sort()).toEqual(Object.keys(plain).sort());
+      expect(Object.keys(result.device).sort()).toEqual(Object.keys(plain.device).sort());
+    }
+    expect(registry.count()).toBe(7);
+    expect(registry.authenticate(kept.token)?.id).toBe(kept.device.id);
+    expect(replaced).toEqual([]);
+  });
+
+  it("never reaches the device cap however often the same phone re-pairs", () => {
+    const registry = new DeviceRegistry();
+    for (let i = 0; i < MAX_DEVICES - 1; i++) pair(registry, `Phone ${i}`);
+    let current = pair(registry, "Re-pairing phone");
+    for (let i = 0; i < 25; i++) current = repair(registry, current.token, "Re-pairing phone");
+    expect(registry.count()).toBe(MAX_DEVICES);
+    expect(registry.authenticate(current.token)?.id).toBe(current.device.id);
+  });
+
+  it("still refuses a new phone at the cap with a code the phone can show", () => {
+    const registry = new DeviceRegistry();
+    for (let i = 0; i < MAX_DEVICES; i++) pair(registry, `Phone ${i}`);
+    const { token: credential } = registry.openPairing();
+    expect(registry.redeem(credential, "One too many")).toEqual({
+      error: "too many paired devices — remove an old phone on your computer first",
+      code: "pairing_device_limit",
+    });
+    expect(registry.redeem(credential, "One too many", undefined, `omb_${"B".repeat(43)}`)).toMatchObject({ code: "pairing_device_limit" });
+    expect(registry.count()).toBe(MAX_DEVICES);
+  });
+
+  it("replays a lost reply without replacing again", () => {
+    const registry = new DeviceRegistry();
+    const first = pair(registry);
+    const { token: credential } = registry.openPairing();
+    const requestId = "4c825d5b-cf40-4db7-aac5-2455f805a8ec";
+    const once = registry.redeem(credential, "iPhone", requestId, first.token);
+    const again = registry.redeem(credential, "iPhone", requestId, first.token);
+    expect(again).toEqual(once);
+    expect(registry.count()).toBe(1);
+  });
+
+  it("keeps the old device when the save fails", () => {
+    const registry = new DeviceRegistry();
+    const first = pair(registry);
+    const writable = registry as unknown as { persist: () => void };
+    writable.persist = () => {
+      throw new Error("ENOSPC: no space left on device");
+    };
+    const { token: credential } = registry.openPairing();
+    expect(registry.redeem(credential, "iPhone", undefined, first.token)).toMatchObject({ code: "pairing_failed" });
+    expect(registry.count()).toBe(1);
+    expect(registry.authenticate(first.token)?.id).toBe(first.device.id);
   });
 });

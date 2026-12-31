@@ -4,7 +4,7 @@
 const { app, utilityProcess } = require("electron");
 const assert = require("node:assert/strict");
 const { randomUUID, createHash } = require("node:crypto");
-const { mkdtempSync, mkdirSync, copyFileSync, chmodSync, writeFileSync, readFileSync, rmSync } = require("node:fs");
+const { mkdtempSync, mkdirSync, copyFileSync, chmodSync, writeFileSync, readFileSync, realpathSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 const { createServer } = require("node:net");
@@ -13,7 +13,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { createTrustedApprovalModeCoordinator } = require("../electron/approval-trusted-mode.cjs");
 
 const root = resolve(__dirname, "..");
-const home = mkdtempSync(join(tmpdir(), "omb-approval-smoke-"));
+const home = mkdtempSync(join(realpathSync(tmpdir()), "omb-approval-smoke-"));
 app.setPath("userData", join(home, "electron"));
 let child;
 let logs = "";
@@ -49,7 +49,7 @@ app.whenReady().then(async () => {
   for (const instanceId of ["agy", "agy-question"]) {
     const auth = join(home, "providers/antigravity", createHash("sha256").update(instanceId).digest("hex"), "antigravity-acp");
     mkdirSync(auth, { recursive: true });
-    writeFileSync(join(auth, "acp_token.json"), "{}");
+    writeFileSync(join(auth, "acp_token.json"), "{}", { mode: 0o600 });
   }
   const agyDump = join(home, "agy.json");
   const agyRpc = join(home, "agy-rpc.json");

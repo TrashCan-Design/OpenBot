@@ -3,11 +3,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { createComputerSharing } from "../electron/computer-sharing.mjs";
 import { cloudPairingSignature } from "./cloud-home.ts";
 import { WATCHER_OPTIONS_CARD_BOT_ID } from "../shared/options-card.ts";
@@ -42,7 +42,7 @@ async function api(method: string, path: string, options: { body?: unknown; toke
 }
 
 async function adminPairing(): Promise<string> {
-  const body = JSON.stringify({ label: "OpenMausBot app (Cloud)", ttlSeconds: 300 });
+  const body = JSON.stringify({ label: "OpenBot app (Cloud)", ttlSeconds: 300 });
   const timestamp = String(Math.floor(Date.now() / 1000)), nonce = randomBytes(16).toString("base64url");
   const response = await fetch(`${base}/api/cloud/pairing`, { method: "POST", headers: {
     host: HOST, "x-forwarded-for": "203.0.113.9", "x-forwarded-proto": "https", "content-type": "application/json",
@@ -115,14 +115,14 @@ function lend(env: { id: string; name: string; origin: string }, desktop: Pick<P
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "omb-cloud-lending-"));
   const dataDir = join(home, ".openmausbot");
-  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   mkdirSync(turnDumps());
   const cli = join(home, "fixture-claude.mjs");
   writeFileSync(cli, `#!/usr/bin/env node
 if (process.argv[2] === "auth") { console.log(JSON.stringify({ loggedIn: true, email: "person@example.test" })); process.exit(0); }
 process.env.FAKE_CLAUDE_VERSION = "2.1.284";
 // One-shot runs (a new chat's title) dump elsewhere, so they never take the place of the turn a test is waiting for.
-if (process.argv[2] !== "--version") { process.env.FAKE_CLAUDE_DUMP = ${JSON.stringify(join(home, "turns"))} + "/" + process.pid + ".json"; process.env.FAKE_CLAUDE_TEXT_DUMP = ${JSON.stringify(join(home, "one-shot.json"))}; process.env.FAKE_CLAUDE_MODE = "hang"; }
+if (process.argv[2] !== "--version") { process.env.FAKE_CLAUDE_DUMP = ${JSON.stringify(join(home, "turns"))} + "/" + crypto.randomUUID() + ".json"; process.env.FAKE_CLAUDE_TEXT_DUMP = ${JSON.stringify(join(home, "one-shot.json"))}; process.env.FAKE_CLAUDE_MODE = "hang"; }
 await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-claude-cli.ts")).href)});
 `, { mode: 0o755 });
   // No `features` block: the maintainer flag is off, as on every Cloud home.
@@ -231,6 +231,10 @@ it("the person's Mac, lent by itself through the real connector, is usable by th
   const run = (routine: { id: string; botId: string }) => proxyFor(async () => {
     expect((await api("POST", `/api/routines/${routine.id}/run`, { token: owner })).status).toBe(201);
   }, routine.botId);
+  const stopHeldTurn = async () => {
+    const { OMB_BOT_ID: botId, OMB_THREAD_ID: threadId } = turn.mcpConfig.mcpServers.agents.env;
+    expect((await api("POST", `/api/bots/${botId}/interrupt`, { token: owner, body: { threadId } })).status).toBe(200);
+  };
   const newAcpBot = async (name: string) => {
     const created = (await api("POST", "/api/bots", { token: owner, body: { name, modelSelection: { instanceId: "grok", model: "fake-model" } } })).body.bot;
     return { id: created.id as string, threadId: created.threadId as string };
@@ -250,6 +254,7 @@ it("the person's Mac, lent by itself through the real connector, is usable by th
 
   const ownersRoutine = await routineFor("Nightly");
   expect(await sees(await run(ownersRoutine))).toBe(1);
+  await stopHeldTurn();
 
   const guestCall = await proxyFor(async () => {
     expect((await api("POST", `/api/bots/${shared.id}/messages`, { token: owner, body: { text: "Read plan.md from my Mac.", threadId: guestOpened } })).status).toBe(202);
@@ -260,6 +265,7 @@ it("the person's Mac, lent by itself through the real connector, is usable by th
   const blocked = await reads(guestCall);
   expect(blocked.isError).toBe(true);
   expect(blocked.content[0].text).toContain("Start a new conversation to use it");
+  await stopHeldTurn();
 
   // The owner's own line in a group chat they opened reaches the lent computer, like their own conversation does.
   const writer = await newBot("Writer");
@@ -271,6 +277,7 @@ it("the person's Mac, lent by itself through the real connector, is usable by th
   expect(inRoom.computers.map((entry: any) => entry.id)).toEqual([status[0].id]);
   expect(inRoom.say).toBeUndefined();
   expect(JSON.parse((await reads(roomCall)).content[0].text).content).toBe("from the Mac");
+  expect((await api("POST", `/api/groups/${room.id}/interrupt`, { token: owner, body: {} })).status).toBe(200);
   // A group chat someone else opened never does, and its bot says why instead of offering Use my Mac.
   const guestRoomCall = await proxyFor(async () => {
     expect((await api("POST", `/api/groups/${guestsRoom.id}/messages`, { token: owner, body: { text: "Read plan.md from my Mac." } })).status).toBe(202);
@@ -282,6 +289,7 @@ it("the person's Mac, lent by itself through the real connector, is usable by th
   const guestRoomRead = await reads(guestRoomCall);
   expect(guestRoomRead.isError).toBe(true);
   expect(guestRoomRead.content[0].text).toContain("Start a new thread in this group chat");
+  expect((await api("POST", `/api/groups/${guestsRoom.id}/interrupt`, { token: owner, body: {} })).status).toBe(200);
 
   const newHook = async (botId: string, delivery: "run" | "post" = "run") => {
     const hook = await api("POST", "/api/webhooks", { token: owner, body: { name: "Inbox", prompt: "Handle the event.", botId, delivery } });
@@ -308,6 +316,7 @@ it("the person's Mac, lent by itself through the real connector, is usable by th
   expect(hookTurn.argv).not.toContain("--restricted");
   expect(await sees(hookCall)).toBe(0);
   expect((await reads(hookCall)).isError).toBe(true);
+  await stopHeldTurn();
   const router = await newAcpBot("Router bot");
   const routerHook = await newHook(router.id);
   await deliver(routerHook, "Route this issue.");
@@ -335,13 +344,17 @@ it("the person's Mac, lent by itself through the real connector, is usable by th
   expect(await sees(updatesCall)).toBe(0);
   expect(JSON.parse((await updatesCall("list_shared_computers")).content[0].text).unavailable).toContain("Someone else wrote in this conversation");
   expect((await reads(updatesCall)).isError).toBe(true);
+  await stopHeldTurn();
 
   expect(await sees(await run(rewritten))).toBe(0);
+  await stopHeldTurn();
   const ownRetimed = await routineFor("Owner retimed");
   expect((await api("PATCH", `/api/routines/${ownRetimed.id}`, { token: owner, body: { schedule: { type: "interval", everyMinutes: 30, anchorAt: Date.now() + 60_000 } } })).status).toBe(200);
   expect(await sees(await run(ownRetimed))).toBe(1);
+  await stopHeldTurn();
   expect((await api("PATCH", `/api/routines/${rewritten.id}`, { token: owner, body: { prompt: "Read plan.md from my Mac again." } })).status).toBe(200);
   expect(await sees(await run(rewritten))).toBe(1);
+  await stopHeldTurn();
 
   const freshTask = await api("POST", `/api/bots/${shared.id}/tasks`, { token: owner, body: { title: "Just me" } });
   expect(freshTask.status, JSON.stringify(freshTask.body)).toBe(201);
@@ -357,6 +370,7 @@ it("the person's Mac, lent by itself through the real connector, is usable by th
     await expect.poll(async () => (await api("POST", `/api/bots/${shared.id}/messages/${ownLine.id}/edit`, { token: owner, body: { text: "Read plan.md from my Mac, please.", threadId: freshThread } })).status, { timeout: 10_000 }).toBe(202);
   }, shared.id, freshThread);
   expect(await sees(edited)).toBe(1);
+  await stopHeldTurn();
 
   const questions = await newAcpBot("Asking bot");
   const asked = async () => {
@@ -493,7 +507,7 @@ it("My Cloud remembers a lent computer across its restart, says it is offline by
   expect(away.say, "on the person's own Cloud the bot asks with a card instead of explaining the fix").toContain("If the request needs it, call ask_for_computer");
   const refused = await call("shared_computer", { computer_id: id, action: "list_files", folder_id: randomUUID(), path: "." });
   expect(refused.isError).toBe(true);
-  expect(JSON.stringify(refused)).toContain(`is offline: OpenMausBot on that ${device} is closed, or the ${device} is asleep or off.`);
+  expect(JSON.stringify(refused)).toContain(`is offline: OpenBot on that ${device} is closed, or the ${device} is asleep or off.`);
   for (const text of [away.say, JSON.stringify(refused)]) if (device !== "Mac") expect(text).not.toMatch(/\bMac\b/u);
 
   // Lent again from the same computer, then paused there: no longer lent, not merely offline.
@@ -504,7 +518,7 @@ it("My Cloud remembers a lent computer across its restart, says it is offline by
   await expect.poll(async () => (await api("GET", "/api/shared-computers", { token: owner })).body.known, { timeout: 5000 })
     .toEqual([expect.objectContaining({ online: false, lent: false, scopes: { folders: 0, terminal: false, screen: true, internet: false, chrome: false } })]);
   call = await ask();
-  expect(JSON.parse((await call("list_shared_computers")).content[0].text).say).toMatch(new RegExp(`^Their ${device} .+ no longer shares itself with the Cloud: OpenMausBot on it is paused`, "u"));
+  expect(JSON.parse((await call("list_shared_computers")).content[0].text).say).toMatch(new RegExp(`^Their ${device} .+ no longer shares itself with the Cloud: OpenBot on it is paused`, "u"));
   connector.close();
   connector = undefined;
   rmSync(join(home, "desktop-profile"), { recursive: true, force: true });
@@ -538,10 +552,15 @@ it("a computer lending while My Cloud restarts waits for it, never asks to open 
   rmSync(folderPath, { recursive: true, force: true });
 }, hostTimeout(60_000));
 
-it("a Mac signed in to My Cloud is lent by itself, its home folder with editing, and the menu bar's Pause takes it back until Resume", async () => {
+it("a Mac signed in to My Cloud is lent by itself, its home folder with editing, and the menu bar's Pause takes it back until Resume", async ({ onTestFinished }) => {
   const env = { id: "my-cloud", name: "My Cloud", origin: base };
   connector?.close();
   const macHome = realpathSync(mkdtempSync(join(tmpdir(), "omb-automatic-home-")));
+  const homeDir = vi.spyOn(os, "homedir").mockReturnValue(macHome);
+  onTestFinished(() => {
+    homeDir.mockRestore();
+    rmSync(macHome, { recursive: true, force: true });
+  });
   mkdirSync(join(macHome, "Documents"));
   rmSync(join(home, "desktop-profile"), { recursive: true, force: true });
   connector = createComputerSharing({
@@ -554,13 +573,12 @@ it("a Mac signed in to My Cloud is lent by itself, its home folder with editing,
   lending.start();
   const lentNow = async () => (await api("GET", "/api/shared-computers", { token: owner })).body;
   await expect.poll(async () => (await lentNow()).computers[0]?.scopes, { timeout: 8000 })
-    .toEqual({ folders: [{ id: expect.any(String), name: expect.any(String), write: true }], terminal: false, screen: false, internet: true, chrome: true });
+    .toEqual({ folders: [{ id: expect.any(String), name: expect.any(String), write: true, fileText: false }], terminal: false, screen: false, internet: true, chrome: true });
   lending.pause();
   await expect.poll(async () => (await lentNow()).known.every((computer: { lent: boolean }) => !computer.lent), { timeout: 5000 }).toBe(true);
   expect((await lentNow()).computers).toEqual([]);
   await lending.resume();
   await expect.poll(async () => (await lentNow()).computers.length, { timeout: 8000 }).toBe(1);
-  rmSync(macHome, { recursive: true, force: true });
 }, hostTimeout(60_000));
 
 it("paused, the PC still hears a bot that needs it: one card in the chat, the app's own prompt once, and Turn on on the card turns it on so the bot's call carries on", async () => {

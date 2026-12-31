@@ -15,14 +15,14 @@ import { ownTurnText } from "./testing/room-handoff-agent.ts";
 import { withAnswer } from "./testing/your-computer.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const RERUN_NOTE = "OpenMausBot restarted while your previous turn here was running";
+const RERUN_NOTE = "OpenBot restarted while your previous turn here was running";
 const RERUN_CHIP = "Resuming after a restart";
-const SECRET_PROVIDED = "OpenMausBot credential update: the user securely provided";
+const SECRET_PROVIDED = "credential update: the user securely provided";
 const SEAT_FREE = "the computer this conversation waited for is free again";
-const INTERRUPTED_OUTWARD = "Interrupted by an OpenMausBot restart after it already";
+const INTERRUPTED_OUTWARD = "Interrupted by an OpenBot restart after it already";
 const SETTLED = "Your downstream room requests have settled.";
 const GOAL_RUN_ENDED = "The goal run this step belonged to ended with the restart.";
-const INTERRUPTED_LINE = "turn interrupted — OpenMausBot restarted";
+const INTERRUPTED_LINE = "turn interrupted — OpenBot restarted";
 
 const jsonl = (path: string): any[] => existsSync(path)
   ? readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
@@ -90,6 +90,10 @@ async function scenario(test: (f: any) => Promise<void>, options: { fake?: Recor
       (plan[botId] ??= { script: [] }).script.push(...entries);
       writeFileSync(planPath, JSON.stringify(plan));
     };
+    const replaceScript = (botId: string, ...entries: unknown[]) => {
+      plan[botId] = { script: [] };
+      script(botId, ...entries);
+    };
     writeFileSync(planPath, JSON.stringify(plan));
 
     const room = async (name: string, memberIds: string[], defaultResponder: Responder) => {
@@ -127,7 +131,7 @@ async function scenario(test: (f: any) => Promise<void>, options: { fake?: Recor
     const ready = (name: string) => join(dataDir, `${name}.ready`);
     const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     try {
-      await test({ api, cli, bot, clive, dataDir, script, room, post, roomView, bots, db, roots, roomRoots, eventsOf, turns, turn, own, messages, chips, said, final,
+      await test({ api, cli, bot, clive, dataDir, script, replaceScript, room, post, roomView, bots, db, roots, roomRoots, eventsOf, turns, turn, own, messages, chips, said, final,
         gate, open, ready, settle, restart });
     } catch (error) {
       const summary = {
@@ -249,6 +253,8 @@ it("R3 parks a member's root on its credential card, keeps the room taking messa
   expect(f.eventsOf(parked.id)).toEqual(expect.arrayContaining(["parked", "answered", "started", "settled"]));
   expect(f.turns(f.clive.id).map((record: any) => record.planKey)).toEqual(["C0", "C-TYPED", "C1"]);
   expect(f.own(f.turn("C1"))).toContain(SECRET_PROVIDED);
+  expect(f.own(f.turn("C1"))).toContain("Continue the task that paused for it. You do not receive the secret and must not ask them to paste it into chat.");
+  expect(JSON.stringify(f.turns())).not.toContain("xai-fixture-key");
   expect((await f.messages(room.threadId)).find((message: any) => message.id === card.id).secret).toMatchObject({ provided: true, resumed: true });
   expect((await f.api("POST", `/api/bots/${f.clive.id}/secret-cards/${card.id}/provided`, { threadId: room.threadId })).status).toBe(200);
   await f.settle(500);
@@ -534,14 +540,19 @@ it("R7 a goal step the watchdog stops after it posted a credential card fails as
   const card = (await messages()).find((message) => message.kind === "secret")!;
   const step = f.roomRoots(room.threadId)[0];
   expect(step).toMatchObject({ status: "running", goalRunId: expect.any(String) });
+  f.replaceScript(f.clive.id, { key: "C-RETRY", match: ["R7S-GOAL"], reply: "R7S-RETRY: no coordination decision." });
   writeFileSync(join(f.dataDir, "stall-turns"), "now");
   try { await expect.poll(() => f.roomRoots(room.threadId)[0]?.status, { timeout: 20_000 }).toBe("failed"); } finally { rmSync(join(f.dataDir, "stall-turns"), { force: true }); }
   expect(f.roomRoots(room.threadId)[0]).toMatchObject({ id: step.id, status: "failed", outcome: "stalled", executions: 1 });
   expect(f.roomRoots(room.threadId)[0].cards).toBeUndefined();
   expect((await messages()).find((message) => message.id === card.id)?.secret).toMatchObject({ stopped: true });
-  // The run retries a stalled step once: that attempt ends without a decision, and so does the run.
   f.open("step");
-  await expect.poll(async () => (await messages()).find((message) => message.kind === "goal.run")?.goalRun?.status, { timeout: 30_000 }).not.toBe("working");
+  await expect.poll(async () => (await messages()).find((message) => message.kind === "goal.run")?.goalRun?.status, { timeout: 30_000 }).toBe("blocked");
+  expect(f.roomRoots(room.threadId).map((row: any) => [row.status, row.outcome, row.executions]))
+    .toEqual([["failed", "stalled", 1], ["completed", "done", 1]]);
+  expect(f.turns(f.clive.id).filter((record: any) => record.planKey !== "C-STEP").map((record: any) => record.planKey)).toEqual(["C-RETRY"]);
+  expect((await messages()).filter((message) => message.kind === "secret").map((message) => message.id)).toEqual([card.id]);
+  expect(await f.said(room.threadId, "R7S-LATE")).toBe(0);
   expect(nothingLive(f)).toEqual([]);
 }, { fake: { OMB_TEST_STALL_CLOCK: "1" } }), hostTimeout(60_000));
 

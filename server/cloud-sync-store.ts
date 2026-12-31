@@ -106,6 +106,7 @@ export class CloudSyncStore {
       CREATE TABLE IF NOT EXISTS trash(id TEXT PRIMARY KEY, folder TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, deleted_at INTEGER NOT NULL, cloud_path TEXT);`);
     const columns = (this.db.prepare("PRAGMA table_info(trash)").all() as Array<{ name: string }>).map((column) => column.name);
     if (!columns.includes("cloud_path")) this.db.exec("ALTER TABLE trash ADD COLUMN cloud_path TEXT");
+    this.recoverTrashMoves();
   }
 
   syncDir(): string { return join(this.dataDir, "sync"); }
@@ -230,16 +231,43 @@ export class CloudSyncStore {
     return { pc, bot };
   }
 
+  private recoverTrashMoves(): void {
+    for (const row of this.db.prepare("SELECT id FROM trash WHERE deleted_at < 0").all()) {
+      const id = String(row.id);
+      if (!ID.test(id)) continue;
+      const target = join(this.syncDir(), "trash", id);
+      if (lstatSync(target, { throwIfNoEntry: false })?.isFile()) this.finishTrashMove(id);
+      else this.db.prepare("DELETE FROM trash WHERE id = ?").run(id);
+    }
+  }
+
+  private finishTrashMove(id: string): void {
+    this.db.prepare("UPDATE trash SET deleted_at = -deleted_at - 1 WHERE id = ? AND deleted_at < 0").run(id);
+  }
+
   toTrash(folder: SyncFolder, path: string, file: string): TrashEntry {
     const entry: TrashEntry = { id: randomUUID(), folderId: folder.id, path, size: lstatSync(file).size, deletedAt: this.now() };
-    renameSync(file, join(this.syncDir(), "trash", entry.id));
-    this.db.prepare("INSERT INTO trash (id, folder, path, size, deleted_at, cloud_path) VALUES (?, ?, ?, ?, ?, ?)").run(entry.id, entry.folderId, entry.path, entry.size, entry.deletedAt, folder.cloudPath);
-    this.forget(folder, path);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare("INSERT INTO trash (id, folder, path, size, deleted_at, cloud_path) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(entry.id, entry.folderId, entry.path, entry.size, -entry.deletedAt - 1, folder.cloudPath);
+      this.forget(folder, path);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw error;
+    }
+    try { renameSync(file, join(this.syncDir(), "trash", entry.id)); }
+    catch (error) {
+      this.db.prepare("DELETE FROM trash WHERE id = ?").run(entry.id);
+      throw error;
+    }
+    this.finishTrashMove(entry.id);
     return entry;
   }
 
   trash(): TrashEntry[] {
-    return (this.db.prepare("SELECT * FROM trash ORDER BY deleted_at DESC LIMIT 200").all() as TrashRow[]).map(trashEntryOf);
+    return (this.db.prepare("SELECT * FROM trash WHERE deleted_at >= 0 ORDER BY deleted_at DESC LIMIT 200").all() as TrashRow[]).map(trashEntryOf);
   }
 
   /** A deleted file, where it is kept, and the folder it came from (which may no longer sync, or be empty). */
@@ -255,7 +283,7 @@ export class CloudSyncStore {
 
   sweepTrash(): void {
     const cutoff = this.now() - TRASH_DAYS * 86_400_000;
-    for (const row of this.db.prepare("SELECT id FROM trash WHERE deleted_at < ?").all(cutoff) as Array<{ id: string }>) this.dropTrash(row.id);
+    for (const row of this.db.prepare("SELECT id FROM trash WHERE deleted_at >= 0 AND deleted_at < ?").all(cutoff) as Array<{ id: string }>) this.dropTrash(row.id);
   }
 
   trashBytes(): number {

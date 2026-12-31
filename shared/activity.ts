@@ -28,5 +28,7 @@ export interface ActivityRow {
   label: string;
   /** the arguments the decision log recorded, already redacted */
   summary?: string;
+  /** Execution method and fallback reason, without a URL or account details. */
+  method?: string;
   outcome: ActivityOutcome;
 }

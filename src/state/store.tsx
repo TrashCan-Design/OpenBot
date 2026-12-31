@@ -11,18 +11,20 @@ import {
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
-import type { BotMovedTo, BotVisibility, CardAnswerer, CloudBackend, ConnectorToolGrant, EffortLevel, InstalledPackageMetadata, LiveCallState, ServerFrame, GroupThreadUsage, SteerQueueReason, WireBot, WireGroup, WireTask, OptionCardData as WireOptionCard } from "../../shared/wire";
+import type { BotMovedTo, BotQueuedMessage, BotVisibility, CardAnswerer, CloudBackend, ConnectorToolGrant, EffortLevel, InstalledPackageMetadata, LiveCallState, ServerFrame, GroupThreadUsage, SteerQueueReason, WireBot, WireGroup, WireTask, OptionCardData as WireOptionCard } from "../../shared/wire";
 import { movesThreadToTop } from "../../shared/wire"; import type { DefaultBotFields } from "../../shared/default-bot";
 import { reorderStable } from "../../shared/bot-order";
 import { withOneChief } from "../../shared/bot-owner";
 import { DATA_ROUTES, type DataSheet, type DataTable } from "../../shared/data-surface";
+import type { DataPreviewChoice } from "../../shared/data-preview";
 import type { NotificationLogEntry } from "../../shared/notification";
 import { isNotificationFeedAction, reduceNotificationFeed, type NotificationFeedAction } from "./notification-feed";
 import { bumpThreadUpdatedAt, mergeTaskStamps, rewindThreadUpdatedAt } from "./thread-stamps";
 import { botOpensTo, openBot, openNotificationTarget, visibleNotificationThread } from "./thread-navigation";
 import { patchGroupTask } from "./thread-edits";
 import type { EngineInstall } from "./engine-install";
-import { optimisticMessageId, optimisticUserMessage, sendArrived, sendReconciled } from "./optimistic-send";
+import { optimisticMessageId, optimisticUserMessage } from "./optimistic-send";
+import { steerQueued, submitChat } from "./send-receipt";
 import { patchedGroups, roomAnswers, snapshotPatch } from "./room-frames";
 import { savedStateAction, type SavedOwner, type SavedSnapshot } from "./saved-state";
 import { keepBotNavigation, keepGroupNavigation, navigatedSince, visibleMessages } from "./snapshot-navigation";
@@ -125,7 +127,7 @@ export type SecretRequestCardData = Omit<import("../../shared/wire").SecretReque
 
 export type ComputerControlState = { held: boolean; helpReason: string | null; help?: import("../../shared/wire").ComputerHelpRef | null };
 
-export interface Message extends Pick<import("../../shared/wire").WireMessage, "widget" | "app" | "fromApp" | "pointed" | "routedBy" | "quickModel" | "automation" | "publishedPage" | "sender" | "setupSuggestion" | "helperIntro" | "helperFollowup" | "setupOffer" | "savedSteps" | "setupChoices" | "setupChoicesPending" | "setupChoicesUpdating" | "setupRequest" | "relay" | "inbox" | "sentDirectly" | "doneWhen" | "bugReport"> {
+export interface Message extends Pick<import("../../shared/wire").WireMessage, "taskProgress" | "widget" | "app" | "fromApp" | "pointed" | "routedBy" | "quickModel" | "automation" | "publishedPage" | "sender" | "setupSuggestion" | "helperIntro" | "helperFollowup" | "setupOffer" | "savedSteps" | "setupChoices" | "setupChoicesPending" | "setupChoicesUpdating" | "setupRequest" | "relay" | "inbox" | "sentDirectly" | "doneWhen"> {
   id: string;
   role: "bot" | "user";
   kind: "text" | "options" | "activity" | "screen" | "connector" | "secret" | "signin" | "routine.run" | "goal.run" | "digest" | "compaction" | "call" | "widget" | "app";
@@ -148,6 +150,7 @@ export interface Message extends Pick<import("../../shared/wire").WireMessage, "
   requestMessageId?: string;
   turnId?: string;
   turnTerminal?: boolean;
+  turnSucceeded?: boolean;
   turnCompletedAt?: number;
   optimisticThreadOrderAt?: number;
   hasImage?: boolean;
@@ -201,19 +204,7 @@ export interface Group extends Pick<WireGroup, "memberContext" | "queue"> {
   hasMore?: boolean;
 }
 
-export interface GroupTask {
-  threadId: string;
-  title: string;
-  createdAt: number;
-  pinnedCwd?: string | null;
-  pinnedMessageId?: string;
-  pinned?: boolean;
-  updatedAt?: number;
-  turnTimeoutMinutes?: number;
-  lastThreadOrderAt?: number;
-  working?: boolean;
-  busyBotId?: string | null;
-}
+export type GroupTask = import("../../shared/wire").GroupTask;
 
 export interface ModelSelection {
   instanceId: string;
@@ -307,7 +298,7 @@ export interface Bot extends DefaultBotFields, Pick<WireBot, "mascotFaceColor" |
   modelSelection: ModelSelection;
   computer?: "cloud" | "vm" | "local" | "browser" | "off";
   cloudBackend?: CloudBackend;
-  autoStartVps?: boolean;
+  autoStartVps?: boolean; vpsDesktopMode?: "per-bot" | "shared";
   vpsAlias?: string;
   cwd?: string;
   autoApprove?: boolean;
@@ -330,7 +321,7 @@ export interface Bot extends DefaultBotFields, Pick<WireBot, "mascotFaceColor" |
   composio?: boolean;
   connectorTools?: Record<string, ConnectorToolGrant>;
   connectorScopes?: { apps: Record<string, "read" | "write"> }; phoneApps?: import("../../shared/phone-apps").PhoneApps;
-  outbound?: { policy: "ask" | "allow"; dailyCap: number };
+  outbound?: { policy: "ask" | "allow" };
   fallback?: Array<{ instanceId: string; model: string }>;
   browser?: boolean;
   recordBrowserSteps?: boolean;
@@ -567,6 +558,7 @@ export interface AppState {
   groups: Group[];
   sections?: string[];
   instances: InstanceInfo[];
+  instancesReady?: true;
   modelVariantSessions: Record<string, ModelVariantSession>;
   config: ConfigStatus | null;
   liveCall: LiveCallState | null;
@@ -612,6 +604,8 @@ export interface AppState {
   computerControl: Record<string, ComputerControlState>;
   dataSheets: Record<string, DataSheet>;
   dataTables: Record<string, DataTable[]>;
+  dataExecutionAvailable: Record<string, boolean>;
+  dataLaptopPreviews: Record<string, Array<Pick<DataPreviewChoice, "target" | "label">>>;
   dataResultFocus: { botId: string; id: string; requestId: number; consumed: boolean } | null;
   signInFocus: { botId: string; messageId: string; url: string; site: string; place: import("../../shared/wire").Surface; requestId: number; consumed: boolean } | null;
   dataView: import("@/lib/composer-attachments").DataViewContext | null;
@@ -627,7 +621,7 @@ export interface AppState {
     nonce: number;
     kind: Exclude<MausMotion, "none">;
   } | null;
-  pendingQueued: Record<string, Array<{ queueId: string; text: string; reason?: SteerQueueReason }>>;
+  pendingQueued: Record<string, Array<BotQueuedMessage & { held?: boolean }>>;
   consumedQueueIds: Record<string, true>;
   backgroundThreadEvents: Record<string, Array<Extract<Action, { type: "messageAdded" | "messagePatched" | "threadActive" | "optimisticMessageRemoved" }>>>;
   loadingOlder: Record<string, true>;
@@ -719,6 +713,7 @@ export type Action =
   | { type: "select"; id: string }
   | {
       type: "send";
+      voiceReply?: boolean;
       botId: string;
       text: string;
       sendId?: string;
@@ -728,6 +723,7 @@ export type Action =
       onError?: () => void;
     }
   | { type: "pendingQueued"; threadId: string; queueId: string; text: string; reason?: SteerQueueReason }
+  | { type: "queuedHeld"; threadId: string; queueId: string }
   | { type: "consumePendingQueued"; threadId: string; queueId: string }
   | { type: "cancelQueued"; botId: string; queueId: string; threadId?: string; onCancelled?: () => void }
   | { type: "steerQueued"; botId: string; queueId: string; threadId?: string; onError?: () => void; onSettled?: () => void }
@@ -780,9 +776,9 @@ export type Action =
   | { type: "optimisticMessageRemoved"; threadId: string; sendId: string; restoreLeafId?: string | null }
   | { type: "computerStart"; botId: string; start: ComputerStart | null }
   | ({ type: "computerControl"; botId: string } & ComputerControlState)
-  | { type: "dataSheet"; sheet: DataSheet; tables?: DataTable[] }
+  | { type: "dataSheet"; sheet: DataSheet; tables?: DataTable[]; executionAvailable?: boolean; laptopPreviews?: Array<Pick<DataPreviewChoice, "target" | "label">> }
   | { type: "dataView"; view: AppState["dataView"] }
-  | { type: "loadDataSheet"; botId: string; onError?: (message: string) => void }
+  | { type: "loadDataSheet"; botId: string; onLoaded?: (sheet: DataSheet) => void; onError?: (message: string) => void }
   | { type: "modelVariantRuntime"; event: RuntimeEvent }
   | { type: "setModel"; botId: string; selection: ModelSelection; threadId?: string; updateBotDefault?: boolean; resetApprovalToAsk?: boolean }
   | { type: "interrupt"; botId: string; threadId?: string; onError?: () => void }
@@ -1070,7 +1066,7 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, groups, selectedId };
     }
     case "instances":
-      return { ...state, instances: action.instances };
+      return { ...state, instances: action.instances, instancesReady: true };
     case "configStatus":
       return { ...state, config: action.config };
     case "liveCall":
@@ -1417,7 +1413,8 @@ export function reducer(state: AppState, action: Action): AppState {
       })));
     }
     case "connected":
-      return { ...state, connected: action.value };
+      return { ...state, connected: action.value,
+        dataLaptopPreviews: action.value ? state.dataLaptopPreviews : {} };
     case "error":
       return {
         ...(action.message && state.selectedId
@@ -1650,6 +1647,12 @@ export function reducer(state: AppState, action: Action): AppState {
         },
       };
     }
+    case "queuedHeld": {
+      const items = state.pendingQueued[action.threadId];
+      if (!items?.some(entry => entry.queueId === action.queueId)) return state;
+      const held = items.map(entry => entry.queueId === action.queueId ? { ...entry, held: true } : entry);
+      return { ...state, pendingQueued: { ...state.pendingQueued, [action.threadId]: held } };
+    }
     case "consumePendingQueued": {
       const prev = state.pendingQueued[action.threadId] ?? [];
       const at = prev.findIndex((entry) => entry.queueId === action.queueId);
@@ -1815,7 +1818,9 @@ export function reducer(state: AppState, action: Action): AppState {
       return {
         ...state,
         dataSheets: { ...state.dataSheets, [action.sheet.botId]: action.sheet },
+        ...(action.executionAvailable !== undefined ? { dataExecutionAvailable: { ...state.dataExecutionAvailable, [action.sheet.botId]: action.executionAvailable } } : {}),
         ...(action.tables ? { dataTables: { ...state.dataTables, [action.sheet.botId]: action.tables } } : {}),
+        ...(action.laptopPreviews && state.connected ? { dataLaptopPreviews: { ...state.dataLaptopPreviews, [action.sheet.botId]: action.laptopPreviews } } : {}),
       };
     case "dataView":
       return { ...state, dataView: action.view };
@@ -1848,6 +1853,14 @@ export function reducer(state: AppState, action: Action): AppState {
 export function dataTablesFromResponse(body: unknown): DataTable[] {
   const tables = body && typeof body === "object" && "tables" in body ? (body as { tables: unknown }).tables : undefined;
   return Array.isArray(tables) ? (tables as DataTable[]).filter((table) => table && typeof table.name === "string") : [];
+}
+
+export function dataLaptopPreviewsFromResponse(body: unknown): Array<Pick<DataPreviewChoice, "target" | "label">> {
+  const previews = body && typeof body === "object" && "laptopPreviews" in body ? (body as { laptopPreviews: unknown }).laptopPreviews : undefined;
+  if (!Array.isArray(previews)) return [];
+  return previews.filter((item): item is Pick<DataPreviewChoice, "target" | "label"> =>
+    !!item && typeof item === "object" && typeof item.target === "string" && /^[a-f0-9]{64}$/.test(item.target) &&
+    typeof item.label === "string" && item.label.length > 0 && item.label.length <= 256).slice(0, 32);
 }
 
 export function dataSheetFromResponse(body: unknown, botId: string): DataSheet {
@@ -1910,6 +1923,8 @@ export const initialState: AppState = {
   computerControl: {},
   dataSheets: {},
   dataTables: {},
+  dataExecutionAvailable: {},
+  dataLaptopPreviews: {},
   dataResultFocus: null,
   signInFocus: null,
   dataView: null,
@@ -2078,16 +2093,11 @@ export async function loadSnapshotBoundary<Key extends string>(
   peripherals: readonly PeripheralSnapshotLoad<Key>[],
   onPeripheralFailure: (part: PeripheralSnapshotLoad<Key>, error: Error) => void,
 ): Promise<boolean> {
-  const [chat, ...settledPeripherals] = await Promise.allSettled([
-    loadChat(),
-    ...peripherals.map((part) => part.load()),
-  ]);
-  settledPeripherals.forEach((result, index) => {
-    if (result.status === "rejected") {
-      onPeripheralFailure(peripherals[index]!, normalizeSnapshotFailure(result.reason));
-    }
-  });
-  return chat.status === "fulfilled";
+  const chat = loadChat();
+  for (const part of peripherals) {
+    void part.load().catch(error => onPeripheralFailure(part, normalizeSnapshotFailure(error)));
+  }
+  return chat.then(() => true, () => false);
 }
 
 export function runtimeFrameAction(event: RuntimeEvent): Action | null {
@@ -2384,7 +2394,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "loadDataSheet":
           api(DATA_ROUTES.sheet(action.botId))
-            .then((body) => rawDispatch({ type: "dataSheet", sheet: dataSheetFromResponse(body, action.botId), tables: dataTablesFromResponse(body) }))
+            .then((body) => {
+              const sheet = dataSheetFromResponse(body, action.botId);
+              const readOnly = "readOnly" in sheet && sheet.readOnly === true;
+              const unavailable = body && typeof body === "object" && "executionAvailable" in body && body.executionAvailable === false;
+              rawDispatch({ type: "dataSheet", sheet, tables: dataTablesFromResponse(body),
+                executionAvailable: !readOnly && !unavailable, laptopPreviews: dataLaptopPreviewsFromResponse(body) });
+              action.onLoaded?.(sheet);
+            })
             .catch((error) => (action.onError ?? showError)(error instanceof Error ? error.message : String(error)));
           break;
         case "markRoutineRunSeen":
@@ -2401,26 +2418,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             })
             .catch(showError);
           break;
-        case "steerQueued":
-          void api(`/api/bots/${action.botId}/queue/${action.queueId}/steer`, { method: "POST", body: JSON.stringify({ threadId: action.threadId }) })
-            .then((body) => {
-              if (body?.steered === true && Array.isArray(body.messages) && typeof body.threadId === "string") {
-                for (const message of body.messages) {
-                  rawDispatch({ type: "messageAdded", threadId: body.threadId, message });
-                }
-                for (const queueId of body.queueIds ?? []) {
-                  rawDispatch({ type: "consumePendingQueued", threadId: body.threadId, queueId });
-                }
-              } else if (body?.queued === true && body.blockedBy === "images") {
-                wrapped({ type: "notice", notice: { kind: "steer-images", botName: null } });
-              }
-              action.onSettled?.();
-            })
-            .catch((error) => {
-              showError(error);
-              action.onError?.();
-            });
-          break;
         case "cancelGroupQueued":
           void api(`/api/groups/${action.groupId}/queue/${action.queueId}`, { method: "DELETE" })
             .then(() => {
@@ -2429,69 +2426,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             })
             .catch(showError);
           break;
+        case "steerQueued":
         case "steerGroupQueued":
-          void api(`/api/groups/${action.groupId}/queue/${action.queueId}/steer`, {
-            method: "POST",
-            body: JSON.stringify({ threadId: action.threadId }),
-          })
-            .then((body) => {
-              if (body?.steered === true && Array.isArray(body.messages) && typeof body.threadId === "string") {
-                for (const message of body.messages) {
-                  rawDispatch({ type: "messageAdded", threadId: body.threadId, message });
-                }
-                for (const queueId of body.queueIds ?? []) {
-                  rawDispatch({ type: "consumePendingQueued", threadId: body.threadId, queueId });
-                }
-              } else if (body?.queued === true && body.blockedBy === "images") {
-                wrapped({ type: "notice", notice: { kind: "steer-images", botName: null } });
-              }
-              action.onSettled?.();
-            })
+          void steerQueued(action, stateRef.current, rawDispatch, wrapped)
+            .then(() => action.onSettled?.())
             .catch((error) => {
               showError(error);
               action.onError?.();
             });
           break;
+        case "sendGroup":
         case "send": {
-          if (quizBeforeSend) persistCard(action.botId, quizBeforeSend.id, { dismissed: true });
-          const threadId =
-            action.threadId ?? stateRef.current.bots.find((bot) => bot.id === action.botId)?.threadId;
+          if (action.type === "send" && quizBeforeSend) persistCard(action.botId, quizBeforeSend.id, { dismissed: true });
+          const threadId = action.threadId ?? (action.type === "send" ? botBeforeSend?.threadId
+            : stateRef.current.groups.find(group => group.id === action.groupId)?.threadId);
           const sendId = action.sendId ?? crypto.randomUUID();
-          const arrived = () => sendArrived(stateRef.current.bots.find((bot) => bot.id === action.botId && bot.threadId === threadId)?.messages, sendId);
-          void waitForExecutionSettings(botBeforeSend ? [botBeforeSend] : [], threadId)
-            .then(() => sendReconciled(() => api(`/api/bots/${action.botId}/messages`, {
-                method: "POST",
-                body: JSON.stringify({ text: action.text, replyToId: action.replyToId, threadId, sendId, ...(action.dataContext ? { dataContext: action.dataContext } : {}), ...(action.pointed?.length ? { pointed: action.pointed } : {}), ...(action.mode === "goal" ? { mode: "goal" } : {}) }),
-              }), arrived))
-            .then((sent) => {
-              if (!("body" in sent)) return;
-              const body = sent.body;
-              if (body?.message && typeof body.threadId === "string") {
-                rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message });
-              }
-              if (
-                body?.queued &&
-                typeof body.threadId === "string" &&
-                typeof body.queueId === "string"
-              ) {
-                rawDispatch({
-                  type: "optimisticMessageRemoved",
-                  threadId: body.threadId,
-                  sendId,
-                });
-                rawDispatch({
-                  type: "pendingQueued",
-                  threadId: body.threadId,
-                  queueId: body.queueId,
-                  text: action.text,
-                  reason: body.reason === "capacity" || body.reason === "group-turn" ? body.reason : undefined,
-                });
-              }
-            })
+          const ready = action.type === "send" ? waitForExecutionSettings(botBeforeSend ? [botBeforeSend] : [], threadId)
+            : waitForExecutionSettings(executionBotsBeforeAction);
+          void submitChat(action, threadId, sendId, ready, () => stateRef.current, rawDispatch)
             .catch((error) => {
-              if (threadId) {
-                rawDispatch({ type: "optimisticMessageRemoved", threadId, sendId });
-              }
+              if (threadId) rawDispatch({ type: "optimisticMessageRemoved", threadId, sendId });
               showError(error);
               action.onError?.();
             });
@@ -2699,52 +2653,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             })
             .catch(showError);
           break;
-        case "sendGroup": {
-          const threadId =
-            action.threadId ?? stateRef.current.groups.find((group) => group.id === action.groupId)?.threadId;
-          const sendId = action.sendId ?? crypto.randomUUID();
-          void waitForExecutionSettings(executionBotsBeforeAction)
-            .then(() => api(`/api/groups/${action.groupId}/messages`, {
-              method: "POST",
-              body: JSON.stringify({
-                text: action.text,
-                replyToId: action.replyToId,
-                threadId,
-                sendId,
-                mode: action.mode ?? "chat",
-              }),
-            }))
-            .then((body) => {
-              if (body?.message && typeof body.threadId === "string") {
-                rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message });
-              }
-              if (
-                body?.queued &&
-                typeof body.threadId === "string" &&
-                typeof body.queueId === "string"
-              ) {
-                rawDispatch({
-                  type: "optimisticMessageRemoved",
-                  threadId: body.threadId,
-                  sendId,
-                });
-                rawDispatch({
-                  type: "pendingQueued",
-                  threadId: body.threadId,
-                  queueId: body.queueId,
-                  text: action.text,
-                });
-              }
-            })
-            .catch((error) => {
-              if (threadId) {
-                rawDispatch({ type: "optimisticMessageRemoved", threadId, sendId });
-              }
-              showError(error);
-              action.onError?.();
-            });
-          break;
-        }
         case "patchGroup":
           api(`/api/groups/${action.groupId}`, {
             method: "PATCH",
@@ -2961,13 +2869,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       attempt: number;
       generation: number;
       timer: ReturnType<typeof setTimeout> | null;
-      version: number;
+      pending?: Action[];
+      reload?: boolean;
     };
     const peripheralRefresh = new Map<PeripheralKey, PeripheralRefresh>();
     const refreshState = (key: PeripheralKey) => {
       let current = peripheralRefresh.get(key);
       if (!current) {
-        current = { attempt: 0, generation: 0, timer: null, version: 0 };
+        current = { attempt: 0, generation: 0, timer: null };
         peripheralRefresh.set(key, current);
       }
       return current;
@@ -3023,40 +2932,48 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       refresh.attempt += 1;
       refresh.timer = setTimeout(() => {
         refresh.timer = null;
-        const retry = () => void loadPeripheral(part, true).catch((nextError) => schedulePeripheralRetry(part, nextError));
+        const retry = () => void loadPeripheral(part).catch((nextError) => schedulePeripheralRetry(part, nextError));
         // A Cloud home asleep: retry once it is awake again, never wake it for this.
         if (!cloudAsleep()) return retry();
         const stop = onCloudPower((asleep) => { if (!asleep) { stop(); if (alive) retry(); } });
       }, delay);
     };
-    const loadPeripheral = async (part: PeripheralPart, protectLiveFrames: boolean): Promise<void> => {
+    const loadPeripheral = async (part: PeripheralPart): Promise<void> => {
       const refresh = refreshState(part.key);
       if (refresh.timer) {
         clearTimeout(refresh.timer);
         refresh.timer = null;
       }
       const generation = ++refresh.generation;
-      const version = refresh.version;
+      const pending: Action[] = refresh.pending = [];
+      refresh.reload = false;
       try {
         const apply = await part.request();
         if (!alive || refresh.generation !== generation) return;
-        // A retry must never replace a live patch that arrived after its request began.
-        if (protectLiveFrames && refresh.version !== version) {
-          schedulePeripheralRetry(part);
-          return;
-        }
+        if (part.key === "config" && pending.length) return;
+        if (refresh.reload && (part.key !== "instances" || stateRef.current.instancesReady)) return;
         apply();
+        for (const action of pending) rawDispatch(action);
         refresh.attempt = 0;
       } catch (error) {
-        // A newer refresh owns this lane now.
-        if (!alive || refresh.generation !== generation) return;
-        throw normalizeSnapshotFailure(error);
+        if (alive && refresh.generation === generation) throw normalizeSnapshotFailure(error);
+      } finally {
+        if (refresh.generation === generation) {
+          refresh.pending = undefined;
+          if (alive && refresh.reload) schedulePeripheralRetry(part);
+        }
       }
     };
-    const bumpPeripheralVersion = (...keys: PeripheralKey[]) => {
-      for (const key of keys) refreshState(key).version += 1;
+    const livePatch = (key: PeripheralKey, action: Action) => {
+      const refresh = refreshState(key);
+      if (refresh.pending && !refresh.reload) {
+        if (key === "config") refresh.pending[0] = action;
+        else if (refresh.pending.length < 10_000) refresh.pending.push(action);
+        else refresh.reload = true;
+      }
+      rawDispatch(action);
     };
-    const loadAll = async (): Promise<boolean> => {
+    const loadChatAndStartPeripherals = async (): Promise<boolean> => {
       const navigationAtStart = selectionRevision.current;
       const navigationSince = stateRef.current.transcriptGeneration;
       const taskIdsAtStart = new Set([...stateRef.current.bots, ...stateRef.current.groups].flatMap(owner => owner.tasks?.map(task => task.threadId) ?? []));
@@ -3086,7 +3003,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         });
       const peripherals = peripheralParts.map((part) => ({
         key: part.key,
-        load: () => loadPeripheral(part, false),
+        load: () => loadPeripheral(part),
       }));
       const chatReady = await loadSnapshotBoundary(chat, peripherals, (failed, error) => {
         const part = partByKey.get(failed.key);
@@ -3111,7 +3028,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         let loaded = false;
         do {
           rehydrateRequested = false;
-          loaded = await loadAll();
+          loaded = await loadChatAndStartPeripherals();
         } while (alive && rehydrateRequested);
         if (!alive || !loaded) return false;
         hydrated = true;
@@ -3125,16 +3042,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const hydrationFallback = setTimeout(hydrate, 1_000);
 
     handleFrame = (frame) => {
-      if (frame.kind === "config") bumpPeripheralVersion("config", "instances");
-      else if (frame.kind === "routine" || frame.kind === "routine.deleted" || frame.kind === "routine.run") {
-        bumpPeripheralVersion("routines");
-      } else if (
-        frame.kind === "webhook" ||
-        frame.kind === "webhook.attempt" ||
-        frame.kind === "webhook.deleted"
-      ) {
-        bumpPeripheralVersion("webhooks");
-      }
       switch (frame.kind) {
         case "sections":
           rawDispatch({ type: "sections", sections: frame.sections });
@@ -3200,32 +3107,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             stateRef.current.bots.find((bot) => bot.id === frame.notification.botId)?.avatarUrl,
             visibleNotificationThread(stateRef.current),
           );
-          rawDispatch({ type: "notificationReceived", entry: frame.notification });
+          livePatch("notifications", { type: "notificationReceived", entry: frame.notification });
           break;
         case "notifications.read":
-          bumpPeripheralVersion("notifications");
-          rawDispatch({ type: "notificationsRead", ids: frame.ids });
+          livePatch("notifications", { type: "notificationsRead", ids: frame.ids });
           break;
         case "group.deleted":
           rawDispatch({ type: "groupDeleted", groupId: frame.groupId });
           break;
         case "routine":
-          rawDispatch({ type: "routinePatched", routine: frame.routine });
+          livePatch("routines", { type: "routinePatched", routine: frame.routine });
           break;
         case "routine.deleted":
-          rawDispatch({ type: "routineDeleted", routineId: frame.routineId });
+          livePatch("routines", { type: "routineDeleted", routineId: frame.routineId });
           break;
         case "routine.run":
-          rawDispatch({ type: "routineRunPatched", run: frame.run });
+          livePatch("routines", { type: "routineRunPatched", run: frame.run });
           break;
         case "webhook":
-          rawDispatch({ type: "webhookPatched", webhook: frame.webhook });
+          livePatch("webhooks", { type: "webhookPatched", webhook: frame.webhook });
           break;
         case "webhook.attempt":
-          rawDispatch({ type: "webhookAttempted", attempt: frame.attempt });
+          livePatch("webhooks", { type: "webhookAttempted", attempt: frame.attempt });
           break;
         case "webhook.deleted":
-          rawDispatch({ type: "webhookDeleted", webhookId: frame.webhookId });
+          livePatch("webhooks", { type: "webhookDeleted", webhookId: frame.webhookId });
           break;
         case "runtime": {
           spokenReplyStream.onRuntimeEvent(frame.event, speechOwner(stateRef.current, frame.event.threadId));
@@ -3268,14 +3174,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "config":
-          rawDispatch({
-            type: "configStatus",
-            config: configStatusFromFrame(frame as unknown as ConfigStatusFrame),
-          });
+          livePatch("config", { type: "configStatus", config: configStatusFromFrame(frame as unknown as ConfigStatusFrame) });
           {
             const instances = partByKey.get("instances");
-            if (instances) {
-              void loadPeripheral(instances, true).catch((error) =>
+            const refresh = refreshState("instances");
+            if (refresh.pending) refresh.reload = true;
+            else if (instances) {
+              void loadPeripheral(instances).catch((error) =>
                 schedulePeripheralRetry(instances, error),
               );
             }

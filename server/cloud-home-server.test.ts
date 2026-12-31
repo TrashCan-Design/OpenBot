@@ -65,7 +65,7 @@ beforeAll(async () => {
   // A signed-in Claude Code whose turns record the environment they were given.
   // While the hang marker exists, a new turn records itself elsewhere and
   // stays running, so its tool token stays live.
-  const cli = join(home, "fixture-claude.mjs");
+  const cli = join(dataDir, "fixture-claude.mjs");
   // While the failure marker exists, a turn fails the way it says.
   writeFileSync(cli, `#!/usr/bin/env node
 import { existsSync, readFileSync } from "node:fs";
@@ -84,7 +84,7 @@ await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-cl
     instances: {
       // Pin the fleet's other defaults so this never probes an installed CLI.
       ...Object.fromEntries(["codex", "cursor", "githubCopilot", "openaiCompat", "qwen", "hermes", "pi"].map((id) => [id, { driver: "not-a-real-driver" }])),
-      claude: { driver: "claudeAgent", displayName: "Claude", config: { cli } },
+      claude: { driver: "claudeAgent", displayName: "Claude", config: { cli: `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)}` } },
     },
   }));
   // Moved here from a Windows PC by a release that left the PC's data folder in memory.
@@ -94,7 +94,7 @@ await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-cl
   writeFileSync(join(dataDir, "workspaces", "moved", "MEMORY.md"), "The register is C:\\Users\\Ada\\.openmausbot\\files\\register.xlsx.\n");
   // The web UI's pages (a stand-in for the built app).
   mkdirSync(join(home, "web"));
-  writeFileSync(join(home, "web", "index.html"), "<!doctype html><title>OpenMausBot</title>");
+  writeFileSync(join(home, "web", "index.html"), "<!doctype html><title>OpenBot</title>");
   const port = await freePortBlock([0, 1]);
   base = `http://127.0.0.1:${port}`;
   const offlinePrelude = `data:text/javascript,${encodeURIComponent('globalThis.fetch = async () => new Response("offline fixture", { status: 503 });')}`;
@@ -129,7 +129,7 @@ await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-cl
 }, 30_000);
 
 async function ownerPairing(): Promise<string> {
-  const body = JSON.stringify({ label: "OpenMausBot app (Cloud)", ttlSeconds: 300 });
+  const body = JSON.stringify({ label: "OpenBot app (Cloud)", ttlSeconds: 300 });
   const timestamp = String(Math.floor(Date.now() / 1000)), nonce = randomBytes(16).toString("base64url");
   const granted = await api("POST", "/api/cloud/pairing", { remote: true, headers: {
     "content-type": "application/json", "x-omb-cloud-timestamp": timestamp, "x-omb-cloud-nonce": nonce,
@@ -160,7 +160,7 @@ it.skipIf(process.platform === "win32")("rewrites the data folder of the compute
 it("offers the included computers, voice and decisions with no key, and never shows or saves their tokens", async () => {
   const status = await api("GET", "/api/config");
   expect(status.status).toBe(200);
-  expect(status.body.box).toEqual({ configured: true, included: true });
+  expect(status.body.box).toEqual({ configured: false });
   expect(status.body.tts).toMatchObject({ configured: true, ready: true, provider: "elevenlabs", voice: "preset0voice0id", included: true });
   expect(status.body.decider).toEqual({ provider: "jev", configured: true, included: true, enabled: true, jobs: { roomRouting: true } });
   const saved = readFileSync(join(home, ".openmausbot", "config.json"), "utf8");
@@ -171,7 +171,7 @@ it("offers the included computers, voice and decisions with no key, and never sh
 });
 
 it("pairs the app on a signed request and tells it its first run is the engine sign-in; no gateway models are served", async () => {
-  const body = JSON.stringify({ label: "OpenMausBot app (Cloud)", ttlSeconds: 300 });
+  const body = JSON.stringify({ label: "OpenBot app (Cloud)", ttlSeconds: 300 });
   const timestamp = String(Math.floor(Date.now() / 1000)), nonce = randomBytes(16).toString("base64url");
   const granted = await api("POST", "/api/cloud/pairing", { remote: true, headers: {
     "content-type": "application/json", "x-omb-cloud-timestamp": timestamp, "x-omb-cloud-nonce": nonce,
@@ -277,13 +277,13 @@ it("serves its pages to no frame and with no Referer", async () => {
 it("never hands the included tokens or the signing secret to a CLI it probes", async () => {
   // POST /api/cli-test runs `<cli> --version` with a copy of the server's own env, less every shared-list credential.
   const dump = join(home, "cli-env.json");
-  const cli = join(home, "dump-env.mjs");
+  const cli = join(home, ".openmausbot", "dump-env.mjs");
   writeFileSync(cli, `#!/usr/bin/env node
 import { writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(dump)}, JSON.stringify(process.env));
 console.log("dump-env 1.0.0");
 `, { mode: 0o755 });
-  const probe = await api("POST", "/api/cli-test", { body: { cli } });
+  const probe = await api("POST", "/api/cli-test", { body: { cli: `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)}` } });
   expect(probe.body, JSON.stringify(probe.body)).toMatchObject({ ok: true, version: "dump-env 1.0.0" });
   const env = JSON.parse(readFileSync(dump, "utf8"));
   // Proves the dump is the server's environment, not an empty one.
@@ -353,7 +353,7 @@ it("records when a bot's turn first finished here, once, in the Cloud's own sett
   expect(await first()).toBe(recorded);
 });
 
-it("offers its bots the browser and cloud computers only, and tells them they cannot see the person's computer", async () => {
+it("reports unavailable cloud computers and refuses access to the person's computer", async () => {
   const status = await api("GET", "/api/config");
   expect(status.body).toMatchObject({ cloudHome: true, features: { browser: true } });
   writeFileSync(join(home, "hang"), "");
@@ -384,7 +384,10 @@ it("offers its bots the browser and cloud computers only, and tells them they ca
     const listed = await (await select()).json() as { canSelect: boolean; options: Array<{ surface: string }> };
     expect(listed.canSelect).toBe(true);
     expect(listed.options.map((option) => option.surface)).toEqual(["cloud", "browser"]);
-    expect(JSON.stringify(listed)).not.toMatch(/this computer|Local VM|container runtime/i);
+    expect(listed.options.find((option) => option.surface === "cloud")).toMatchObject({
+      available: false, ready: false, canStart: false, canCreate: false,
+      reason: "Managed cloud computers are unavailable. Choose VPS, Local VM, or this computer. Open Settings → Computers to choose a supported computer.",
+    });
     for (const surface of ["local", "vm"] as const) {
       const refused = await select(surface);
       expect(refused.status).toBe(409);

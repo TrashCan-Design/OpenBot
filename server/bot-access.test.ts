@@ -72,13 +72,15 @@ describe("what a request needs", () => {
     expect(levelNeeded("GET", "/api/threads/t1/messages")).toBe("view");
     expect(levelNeeded("POST", "/api/bots/b1/read")).toBe("view");
     expect(levelNeeded("POST", "/api/groups/g1/read")).toBe("view");
+    expect(levelNeeded("POST", "/api/bots/b1/data/page")).toBe("view");
+    expect(levelNeeded("POST", "/api/bots/b1/data/run")).toBe("chat");
     expect(levelNeeded("POST", "/api/bots/b1/tasks/t1")).toBe("view");
     expect(levelNeeded("POST", "/api/bots/b1/tasks/delete")).toBe("chat");
     expect(levelNeeded("POST", "/api/bots/b1/tasks")).toBe("chat");
     expect(levelNeeded("PATCH", "/api/bots/b1/tasks/t1")).toBe("chat");
     expect(levelNeeded("POST", "/api/bots/b1/messages")).toBe("chat");
     expect(levelNeeded("POST", "/api/threads/t1/respond")).toBe("chat");
-    expect(levelNeeded("PATCH", "/api/bots/b1/profile")).toBe("chat");
+    expect(levelNeeded("PATCH", "/api/bots/b1/profile")).toBe("edit");
     expect(levelNeeded("PUT", "/api/bots/b1/access")).toBe("edit");
     expect(levelNeeded("PATCH", "/api/bots/b1")).toBeNull();
     expect(levelNeeded("DELETE", "/api/routines/r1")).toBeNull();

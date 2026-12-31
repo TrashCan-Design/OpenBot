@@ -1,4 +1,5 @@
 import type { HandoffView, RoomAddress } from "../coordinator.ts";
+import { CLOSED_ROOM_THREAD, roomThreadClosed } from "../group-task-state.ts";
 import { peerAllowed, reachRefusal } from "../peer-roster.ts";
 import type { GroupRecord, Store } from "../store.ts";
 
@@ -18,6 +19,7 @@ export type RoomTalksVerdict =
   | { ok: false; problem: "dm" }
   | { ok: false; problem: "not-member" }
   | { ok: false; problem: "private" }
+  | { ok: false; problem: "closed" }
   | { ok: false; problem: "setup" };
 
 const NOT_A_MEMBER = "The addressed agent isn't a member of this room; work sent to it again goes to it directly, in a thread of its own";
@@ -29,6 +31,7 @@ export function createRoomAccess({ store, privateTo = () => null }: RoomAccessDe
     const bot = store.bot(node.botId);
     if (!bot || bot.hidden) return "The addressed agent no longer exists";
     if (!group || !(group.dm ? group.threadId === node.threadId : store.groupTaskByThread(group.id, node.threadId))) return "Destination room task no longer exists";
+    if (roomThreadClosed(group, node.threadId)) return CLOSED_ROOM_THREAD;
     if (!group.memberIds.includes(bot.id)) return "The addressed agent is no longer a member of this room";
     return undefined;
   }
@@ -39,16 +42,19 @@ export function createRoomAccess({ store, privateTo = () => null }: RoomAccessDe
     if (node.groupId && (!group || group.dm || !store.groupTaskByThread(group.id, node.threadId))) return "Destination room task no longer exists";
     if (!node.groupId && !store.taskByThread(bot.id, node.threadId)) return "Destination bot task no longer exists";
     if (group && parent && privateTo(parent.threadId)) return PRIVATE_CHAT_ROOM_WRITE;
+    if (group && roomThreadClosed(group, node.threadId)) return CLOSED_ROOM_THREAD;
     if (group && roomSetupPending(group)) return "Destination room setup is unfinished";
     if (group && !group.memberIds.includes(bot.id)) return NOT_A_MEMBER;
     // A room job in a thread of its own still answers to its room: a member who left it stops.
     const laneThread = laneRoomThread(node);
     const laneRoom = laneThread ? store.groupByThread(laneThread) : undefined;
+    if (laneRoom && roomThreadClosed(laneRoom, laneThread)) return CLOSED_ROOM_THREAD;
     if (laneRoom && !laneRoom.dm && !laneRoom.memberIds.includes(bot.id)) return LEFT_THE_ROOM;
     if (parent) {
       const from = store.bot(parent.botId);
       const source = parent.groupId ? store.group(parent.groupId) : undefined;
       if (!from || from.hidden || (parent.groupId ? !source || !source.memberIds.includes(from.id) || !store.groupTaskByThread(source.id, parent.threadId) : !store.taskByThread(from.id, parent.threadId))) return "Source membership or task was removed";
+      if (source && roomThreadClosed(source, parent.threadId)) return CLOSED_ROOM_THREAD;
       if (source && group && source.id === group.id && parent.threadId !== node.threadId) return "Same-room work must stay in the originating conversation";
       if (!peerAllowed(from, bot)) return reachRefusal(from, bot)!;
     }
@@ -60,7 +66,7 @@ export function createRoomAccess({ store, privateTo = () => null }: RoomAccessDe
     const group = node.groupId ? store.group(node.groupId) : undefined;
     const bot = store.bot(node.botId);
     if (!group || group.dm || !bot || bot.hidden || group.memberIds.includes(bot.id)) return node;
-    if ((parent && privateTo(parent.threadId)) || roomSetupPending(group)) return node;
+    if ((parent && privateTo(parent.threadId)) || roomSetupPending(group) || roomThreadClosed(group, node.threadId)) return node;
     return { botId: bot.id, threadId: bot.threadId };
   }
 
@@ -76,6 +82,7 @@ export function createRoomAccess({ store, privateTo = () => null }: RoomAccessDe
     if (!group.memberIds.includes(bot.id)) return { ok: false, problem: "not-member" };
     if (fromThreadId !== undefined && privateTo(fromThreadId)) return { ok: false, problem: "private" };
     if (roomSetupPending(group)) return { ok: false, problem: "setup" };
+    if (roomThreadClosed(group)) return { ok: false, problem: "closed" };
     return { ok: true };
   }
 

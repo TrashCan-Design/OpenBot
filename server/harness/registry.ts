@@ -100,6 +100,7 @@ type SharedRead = { generation: number; settledAt?: number; read: Promise<Provid
 
 export class ProviderRegistry {
   private byId = new Map<InstanceId, RegistryEntry>();
+  private suspended = new Set<InstanceId>();
   private cliByInstance = new Map<InstanceId, string>();
   private lastSnapshots = new Map<InstanceId, ProviderSnapshot>();
   private seeds = new Map<InstanceId, ProviderSnapshot>();
@@ -112,12 +113,14 @@ export class ProviderRegistry {
   private readonly npmPresent: () => boolean;
   private readonly status: ReturnType<typeof engineStatusFile> | null;
   private readonly installStandalone: InstallStandalone;
+  private readonly wrapExecution?: (instance: ProviderInstance) => ProviderInstance;
 
   constructor(
     drivers: readonly AnyProviderDriver[],
-    options: { enginesBaseDir?: string; npmAvailable?: () => boolean; statusFile?: string; installStandalone?: InstallStandalone } = {},
+    options: { enginesBaseDir?: string; npmAvailable?: () => boolean; statusFile?: string; installStandalone?: InstallStandalone; wrapExecution?: (instance: ProviderInstance) => ProviderInstance } = {},
   ) {
     this.enginesBaseDir = options.enginesBaseDir;
+    this.wrapExecution = options.wrapExecution;
     this.npmPresent = options.npmAvailable ?? npmAvailable;
     this.status = options.statusFile ? engineStatusFile(options.statusFile) : null;
     this.installStandalone = options.installStandalone ?? installStandaloneEngine;
@@ -126,13 +129,15 @@ export class ProviderRegistry {
 
   async load(configs: InstanceConfigMap, decorate?: (instance: ProviderInstance) => ProviderInstance) {
     const slots = [...this.byId.keys()];
-    const loaded = await Promise.all(
+    const outcomes = await Promise.allSettled(
       Object.entries(configs).map(async ([instanceId, entry]) => {
         const ready = await this.createEntry(instanceId, entry, decorate);
         this.byId.set(instanceId, ready);
+        this.suspended.delete(instanceId);
         return ready;
       }),
     );
+    const loaded = outcomes.flatMap((outcome) => outcome.status === "fulfilled" ? [outcome.value] : []);
     // Config order, not completion order; an entry a dispose replaced meanwhile is not this load's to place.
     const placed = new Set(loaded.filter((entry) => this.byId.get(entry.instanceId) === entry).map((entry) => entry.instanceId));
     const entries = new Map(this.byId);
@@ -141,6 +146,7 @@ export class ProviderRegistry {
       const entry = entries.get(id);
       if (entry && !this.byId.has(id)) this.byId.set(id, entry);
     }
+    for (const outcome of outcomes) if (outcome.status === "rejected") throw outcome.reason;
   }
 
   private async createEntry(
@@ -176,7 +182,8 @@ export class ProviderRegistry {
         config,
       }))));
       this.shareSnapshot(live);
-      return { instanceId, live: decorate ? decorate(live) : live };
+      const ready = decorate ? decorate(live) : live;
+      return { instanceId, live: this.wrapExecution ? this.wrapExecution(ready) : ready };
     } catch (e) {
       return {
         instanceId,
@@ -203,7 +210,7 @@ export class ProviderRegistry {
     let held: SharedRead | undefined;
     instance.snapshot = () => {
       if (held && held.generation === this.snapshotGeneration
-        && (held.settledAt === undefined || Date.now() - held.settledAt < SNAPSHOT_REUSE_MS)) return held.read;
+        && (held.settledAt === undefined || (instance.driverKind !== "antigravityAgent" && Date.now() - held.settledAt < SNAPSHOT_REUSE_MS))) return held.read;
       const current: SharedRead = { generation: this.snapshotGeneration, read: withinDeadline(read) };
       held = current;
       current.read.then(() => { current.settledAt = Date.now(); }, () => { if (held === current) held = undefined; });
@@ -277,11 +284,17 @@ export class ProviderRegistry {
   }
 
   get(instanceId: InstanceId): ProviderInstance | null {
+    if (this.suspended.has(instanceId)) return null;
     return this.byId.get(instanceId)?.live ?? null;
   }
 
+  suspend(instanceIds: Iterable<InstanceId>): void {
+    for (const instanceId of instanceIds) this.suspended.add(instanceId);
+    this.forgetSnapshots();
+  }
+
   lastSnapshot(instanceId: InstanceId): ProviderSnapshot | undefined {
-    return this.byId.get(instanceId)?.live ? this.lastSnapshots.get(instanceId) : undefined;
+    return this.get(instanceId) ? this.lastSnapshots.get(instanceId) : undefined;
   }
 
   access(instanceId: InstanceId): EngineAccess | undefined {
@@ -302,11 +315,21 @@ export class ProviderRegistry {
   }
 
   entries(): RegistryEntry[] {
-    return [...this.byId.values()];
+    return [...this.byId.values()].map((entry) => this.suspended.has(entry.instanceId) ? {
+      instanceId: entry.instanceId,
+      shadow: {
+        instanceId: entry.instanceId,
+        driverKind: entry.live?.driverKind ?? entry.shadow!.driverKind,
+        displayName: entry.live?.displayName ?? entry.shadow?.displayName,
+        cli: this.cliByInstance.get(entry.instanceId) ?? entry.shadow?.cli,
+        shadow: true,
+        reason: "Engine settings are saved, but reconciliation is pending. Save the settings again to retry, or restart the server. This engine is unavailable until reconciliation succeeds.",
+      },
+    } : entry);
   }
 
   instances(): ProviderInstance[] {
-    return [...this.byId.values()].flatMap((e) => (e.live ? [e.live] : []));
+    return this.entries().flatMap((e) => (e.live ? [e.live] : []));
   }
 
   /** Settings' Check and Refresh, and OpenCode's key policy changing: the engine's status is read again too. */
@@ -322,6 +345,7 @@ export class ProviderRegistry {
   }
 
   async installRuntime(instanceId: InstanceId): Promise<InstallResult | false> {
+    if (this.suspended.has(instanceId)) return false;
     const entry = this.byId.get(instanceId);
     if (!entry) return false;
     // A failed install changes the status too: Antigravity reports the failure as its reason.
@@ -501,19 +525,30 @@ export class ProviderRegistry {
   }
 
   async disposeAll() {
-    await Promise.allSettled(this.instances().map((i) => i.dispose()));
-    this.byId.clear();
-    this.cliByInstance.clear();
-    this.lastSnapshots.clear();
-    this.seeds.clear();
+    const entries = [...this.byId.entries()];
+    this.suspend(entries.map(([instanceId]) => instanceId));
+    await Promise.allSettled(entries.map(async ([instanceId, entry]) => {
+      await entry.live?.dispose();
+      if (this.byId.get(instanceId) === entry) {
+        this.byId.delete(instanceId);
+        this.cliByInstance.delete(instanceId);
+        this.lastSnapshots.delete(instanceId);
+        this.seeds.delete(instanceId);
+        this.suspended.delete(instanceId);
+      }
+    }));
   }
 
   async dispose(instanceId: InstanceId) {
     const entry = this.byId.get(instanceId);
-    this.byId.delete(instanceId);
-    this.cliByInstance.delete(instanceId);
-    this.lastSnapshots.delete(instanceId);
-    this.seeds.delete(instanceId);
+    this.suspend([instanceId]);
     await entry?.live?.dispose();
+    if (this.byId.get(instanceId) === entry) {
+      this.byId.delete(instanceId);
+      this.cliByInstance.delete(instanceId);
+      this.lastSnapshots.delete(instanceId);
+      this.seeds.delete(instanceId);
+      this.suspended.delete(instanceId);
+    }
   }
 }

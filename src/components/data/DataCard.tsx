@@ -18,6 +18,7 @@ export interface DataCardProps {
   theme: ColorScheme;
   controls?: ReactNode;
   running?: boolean;
+  readOnly?: boolean;
   onCancel: () => void;
 }
 
@@ -82,12 +83,21 @@ export function ExportMenu({ formats, busy, onExport, onCopyMarkdown }: { format
   );
 }
 
-export function DataCard({ bot, card, theme, controls, running, onCancel }: DataCardProps) {
+export function DataCard({ bot, card, theme, controls, running, onCancel, readOnly }: DataCardProps) {
   const grid = useRef<DataGridHandle | null>(null);
   const [view, setView] = useState<"chart" | "table">("chart");
   const target = useMemo(() => ({ cardId: card.id }), [card.id]);
   const exporter = useExportMenu(bot.id, target, grid);
   const columns: DataColumn[] = card.columns ?? [];
+  if (readOnly && card.kind !== "text" && (card.status !== "failed" || card.error?.code === "engine_unavailable")) {
+    return <article className="flex min-h-0 flex-1 flex-col" data-card-id={card.id} aria-label={card.title}>
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-3 text-[13px]">
+        <strong>{card.title}</strong>
+        <p role="status" className="text-ink-secondary">{t("data.readOnly")}</p>
+      </div>
+      <DataResultFooter controls={controls} />
+    </article>;
+  }
   const reduction = card.reduction && card.reduction.method !== "none"
     ? t("data.card.reduction", { output: formatCount(card.reduction.outputRows), input: formatCount(card.reduction.inputRows), method: t(REDUCTION_KEYS[card.reduction.method]) })
     : null;
@@ -97,7 +107,7 @@ export function DataCard({ bot, card, theme, controls, running, onCancel }: Data
     : null;
 
   const actions = <>
-    {(card.status === "running" || running) && <RunningStatus onCancel={onCancel} />}
+    {!readOnly && (card.status === "running" || running) && <RunningStatus onCancel={onCancel} />}
     {card.status === "ready" && card.kind === "chart" && card.vegaLite && (
       <div className="flex items-center rounded-lg border border-hairline/50 p-0.5">
         {(["chart", "table"] as const).map((mode) => (

@@ -1,7 +1,8 @@
 // One tool-free ACP exchange for memory upkeep: a fresh process and session, no MCP servers, an empty
 // folder. It fails closed: any agent request, or any tool call it reports, ends the call.
 import type { TextGenerationOptions, TextGenerationUsage } from "../../contracts.ts";
-import type { killCliTree, spawnCli } from "../../procs.ts";
+import { promptCounts } from "./prompt-usage.ts";
+import type { spawnCli } from "../../procs.ts";
 
 export const BACKGROUND_TEXT_TIMEOUT_MS = 120_000;
 export const BACKGROUND_TEXT_MAX_CHARS = 200_000;
@@ -10,7 +11,7 @@ const MAX_STDOUT_BYTES = 4_000_000;
 export interface AcpOneShotInput {
   displayName: string;
   spawn: typeof spawnCli;
-  kill: typeof killCliTree;
+  kill: (child: ReturnType<typeof spawnCli>) => Promise<boolean>;
   command: string;
   argv: string[];
   env: Record<string, string | undefined>;
@@ -52,8 +53,8 @@ export function runAcpOneShot(input: AcpOneShotInput): Promise<string> {
       signal?.removeEventListener("abort", abort);
       for (const waiter of pending.values()) waiter.reject(error ?? new Error(`${name} background call closed`));
       pending.clear();
-      // Windows keeps the session folder locked until the process exits.
-      await input.kill(child).catch(() => undefined);
+      const stopped = await input.kill(child).catch(() => false);
+      if (!stopped) error = new Error(`${name} background process could not stop safely`, { cause: error });
       if (!error && usage) {
         try {
           onUsage?.(usage);
@@ -143,7 +144,7 @@ export function runAcpOneShot(input: AcpOneShotInput): Promise<string> {
     (async () => {
       const init = await request("initialize", {
         protocolVersion: 1,
-        clientInfo: { name: "openmausbot_memory", version: "1" },
+        clientInfo: { name: "openbot_memory", version: "1" },
         clientCapabilities: {
           fs: { readTextFile: false, writeTextFile: false },
           terminal: false,
@@ -170,8 +171,10 @@ export function runAcpOneShot(input: AcpOneShotInput): Promise<string> {
       const result = await request("session/prompt", { sessionId, prompt: [{ type: "text", text: input.prompt }] });
       const reported = result?.usage ?? result?._meta ?? {};
       const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined);
-      if (count(reported.inputTokens) !== undefined || count(reported.outputTokens) !== undefined) {
-        usage = { model: model ?? input.defaultModel, input: count(reported.inputTokens), output: count(reported.outputTokens) };
+      const prompt = count(reported.inputTokens), output = count(reported.outputTokens);
+      if (prompt !== undefined || output !== undefined) {
+        const counts = prompt === undefined ? {} : promptCounts(prompt, output ?? 0, reported);
+        usage = { model: model ?? input.defaultModel, ...counts, output };
       }
       if (result?.stopReason !== "end_turn") throw new Error(`${name} background call stopped: ${String(result?.stopReason ?? "unknown")}`);
       finish();

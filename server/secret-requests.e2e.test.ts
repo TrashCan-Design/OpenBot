@@ -162,12 +162,18 @@ it("keeps a file secret and a ref secret out of every record, and the bot uses e
   expect(askedFile).toEqual({ isError: false, text: expect.stringMatching(/^A secure card for Stripe secret key is ready/u) });
   const fileCard = (await cards()).at(-1);
   expect(fileCard.secret).toMatchObject({ target: "customSecret", label: "Stripe secret key", placeholder: "sk_test_…", helpUrl: "", delivery: "file", reason: "To create test charges." });
-  expect(fileCard.secret.description).toBe("To create test charges. Ledger's commands can read it from a private file for 24 hours; it is never added to chat.");
+  expect(fileCard.secret.description).toBe("To create test charges. Ledger's commands can read it from a private file for 24 hours; it is never added to chat. OpenBot keeps it safely, so Ledger can use it again without asking you.");
   expect(await save(fileCard.id, "")).toMatchObject({ status: 400 });
   expect(await save(fileCard.id, FILE_CANARY)).toMatchObject({ status: 200, body: { provided: true } });
-  expect(await save(fileCard.id, FILE_CANARY)).toMatchObject({ status: 409, body: { error: "this secret was already saved" } });
+  expect(await save(fileCard.id, FILE_CANARY)).toMatchObject({ status: 409, body: { error: "this credential was already saved" } });
+  const initialSecretFile = join(home, ".openmausbot", "workspaces", bot.id, ".openmausbot-secrets", bot.threadId, fileCard.id);
+  expect(readFileSync(initialSecretFile, "utf8")).toBe(FILE_CANARY);
+  expect(statSync(initialSecretFile).mode & 0o777).toBe(0o600);
   const fileText = (await tools.call("request_credential", { label: "Stripe secret key", reason: "To create test charges.", delivery: "file" })).text;
-  const secretFile = join(home, ".openmausbot", "workspaces", bot.id, ".openmausbot-secrets", bot.threadId, fileCard.id);
+  const secretFolder = join(home, ".openmausbot", "workspaces", bot.id, ".openmausbot-secrets", bot.threadId);
+  const secretFile = /^The person saved Stripe secret key to the file (.+)\. Read it only/u.exec(fileText)?.[1];
+  expect(secretFile).toMatch(new RegExp(`^${secretFolder}/vault-[0-9a-f-]+$`, "u"));
+  if (!secretFile) throw new Error("The credential tool did not provide its private file");
   expect(fileText).toContain(`saved Stripe secret key to the file ${secretFile}`);
   expect(fileText).toContain("never print, echo, log or copy it anywhere else");
   expect(readFileSync(secretFile, "utf8")).toBe(FILE_CANARY);
@@ -176,7 +182,7 @@ it("keeps a file secret and a ref secret out of every record, and the bot uses e
   // A one-use secretRef for add_mcp_server.
   await tools.call("request_credential", { label: "Notion key", reason: "For Notion's MCP server.", delivery: "ref" });
   const refCard = (await cards()).at(-1);
-  expect(refCard.secret.description).toBe("For Notion's MCP server. Ledger gets a one-use reference for OpenMausBot's own tools and never sees it.");
+  expect(refCard.secret.description).toBe("For Notion's MCP server. Ledger gets a one-use reference for OpenBot's own tools and never sees it. OpenBot keeps it safely, so Ledger can use it again without asking you.");
   expect(await save(refCard.id, REF_CANARY)).toMatchObject({ status: 200, body: { provided: true } });
   const refText = (await tools.call("request_credential", { label: "Notion key", reason: "For Notion's MCP server.", delivery: "ref" })).text;
   const ref = /secret-ref:[0-9a-f]{32}/u.exec(refText)?.[0];
@@ -200,7 +206,7 @@ it("keeps a file secret and a ref secret out of every record, and the bot uses e
   expect((await tools.call("memory_update", { action: "append", text: `Stripe test key: ${FILE_CANARY}` })).isError).toBe(false);
 
   // Only the secret file holds one value, and only the MCP server's settings the other.
-  expect(filesHolding(home, FILE_CANARY)).toEqual([relative(home, secretFile)]);
+  expect(filesHolding(home, FILE_CANARY)).toEqual([initialSecretFile, secretFile].map(file => relative(home, file)).sort());
   expect(filesHolding(home, REF_CANARY)).toEqual([join(".openmausbot", "config.json")]);
   for (const where of [...said, log]) {
     expect(where).not.toContain(FILE_CANARY);

@@ -1,13 +1,17 @@
 // Real server and provider registry; only synthetic Google profiles and ACP.
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { verificationServerEnvironment } from "../scripts/control-omb.ts";
+import { redactSecretsInText } from "../shared/redact.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { hostTimeout } from "./testing/host-timeout.ts";
+import { privateFixtureDirectory, privateFixtureFile } from "./testing/private-fixture.ts";
 import { freePortBlock } from "./testing/ports.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -17,7 +21,7 @@ const evidence: unknown[] = [];
 function tokenPath(id: string) { return join(home, "providers", "antigravity", createHash("sha256").update(id).digest("hex"), "antigravity-acp", "acp_token.json"); }
 async function api(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
   const response = await fetch(`${base}${path}`, { method, headers: { "content-type": "application/json", ...headers },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(15_000) });
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(hostTimeout(15_000)) });
   evidence.push({ method, path, status: response.status });
   return { status: response.status, body: await response.json() as Record<string, any> };
 }
@@ -25,16 +29,29 @@ async function launch(port: number) {
   const log = openSync(logPath, "a", 0o600);
   try {
     child = spawn(process.execPath, ["--experimental-strip-types", join(ROOT, "server/index.ts")], {
-      cwd: ROOT, env: verificationServerEnvironment({}, home, port), stdio: ["ignore", log, log],
+      cwd: ROOT, env: verificationServerEnvironment(process.env, home, port), stdio: ["ignore", log, log],
     });
   } finally { closeSync(log); }
-  await vi.waitFor(async () => {
-    const health = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(1000) });
-    expect((await health.json() as { pid: number }).pid).toBe(child!.pid);
-  }, { timeout: 20_000, interval: 100 });
+  const server = child;
+  try {
+    await once(server, "spawn");
+    const exit = await vi.waitFor(async () => {
+      const status = server.exitCode ?? server.signalCode;
+      if (status !== null) return status;
+      const health = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(1000) });
+      expect((await health.json() as { pid: number }).pid).toBe(server.pid);
+      return null;
+    }, { timeout: hostTimeout(20_000), interval: 100 });
+    if (exit !== null) throw new Error(`server exited ${exit}`);
+  } catch (cause) {
+    let output: string;
+    try { output = readFileSync(logPath, "utf8"); } catch { throw cause; }
+    throw new Error(`Server startup failed: ${cause}\n${redactSecretsInText(output)}`, { cause });
+  }
 }
 beforeAll(async () => {
-  home = mkdtempSync(join(tmpdir(), "omb-google-accounts-"));
+  home = realpathSync.native(mkdtempSync(join(tmpdir(), "omb-google-accounts-")));
+  privateFixtureDirectory(home);
   mkdirSync(join(home, "tmp"));
   const port = await freePortBlock([0, 1]); base = `http://127.0.0.1:${port}`;
   logPath = join(tmpdir(), `omb-google-accounts-${port}-${process.pid}.log`);
@@ -46,14 +63,16 @@ process.env.FAKE_ACP_AGENT_NAME = "Google Antigravity";
 await import(${JSON.stringify(pathToFileURL(join(ROOT, "server/testing/fake-acp-cli.ts")).href)});
 `, { mode: 0o755 });
   copyFileSync(cli, join(home, process.platform === "win32" ? "localharness_external.exe" : "localharness_external"));
-  mkdirSync(join(tokenPath("google-original"), ".."), { recursive: true });
-  writeFileSync(tokenPath("google-original"), "{}");
+  privateFixtureDirectory(dirname(dirname(tokenPath("google-original"))));
+  privateFixtureDirectory(dirname(tokenPath("google-original")));
+  writeFileSync(tokenPath("google-original"), "{}", { mode: 0o600 });
+  privateFixtureFile(tokenPath("google-original"));
   writeFileSync(join(home, "config.json"), JSON.stringify({ instances: {
     fixture: { driver: "claudeAgent", config: { cli: join(ROOT, "server/testing/fake-claude-cli.ts") } },
     "google-original": { driver: "antigravityAgent", displayName: "Original Google", config: { cli, fullAuto: true }, environment: { GOOGLE_API_KEY: "synthetic-do-not-copy" } },
   } }));
   await launch(port);
-}, 30_000);
+}, hostTimeout(30_000));
 afterAll(async () => {
   await waitForExit(child, { signal: "SIGTERM" });
   if (logPath) {
@@ -93,7 +112,10 @@ it("adds independent accounts, switches a bot between their models, and preserve
   for (const id of ids) {
     expect(saved.instances[id].config).toEqual({ cli });
     expect(saved.instances[id]).not.toHaveProperty("environment");
-    writeFileSync(tokenPath(id), "{}"); // Synthetic sign-in, never a Google token.
+    privateFixtureDirectory(dirname(dirname(tokenPath(id))));
+    privateFixtureDirectory(dirname(tokenPath(id)));
+    writeFileSync(tokenPath(id), "{}", { mode: 0o600 }); // Synthetic sign-in, never a Google token.
+    privateFixtureFile(tokenPath(id));
     expect((await api("POST", `/api/instances/${id}/refresh-models`, {})).status).toBe(200);
   }
   const created = await api("POST", "/api/bots", { name: "Google switch fixture", modelSelection: { instanceId: ids[0], model: "gemini-fixture" }, requireAvailableModel: true });
@@ -108,17 +130,19 @@ it("adds independent accounts, switches a bot between their models, and preserve
   await vi.waitFor(async () => {
     const list = await api("GET", "/api/instances");
     for (const id of ids) expect(list.body.instances.find((row: any) => row.instanceId === id).snapshot.authenticated).toBe(true);
-  }, { timeout: 15_000, interval: 250 });
+  }, { timeout: hostTimeout(15_000), interval: 250 });
   const bots = await api("GET", "/api/bots");
   expect(bots.body.bots.find((bot: any) => bot.id === created.body.bot.id).modelSelection).toMatchObject({ instanceId: ids[1], model: "gemini-fixture" });
-}, 40_000);
+}, hostTimeout(40_000));
 
 it("removes an unused added account but never the original Antigravity account", async () => {
   const created = await api("POST", "/api/instances/antigravity-accounts", { displayName: "Remove me", sourceInstanceId: "google-original" });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   const id = created.body.instanceId as string;
-  mkdirSync(join(tokenPath(id), ".."), { recursive: true });
+  privateFixtureDirectory(dirname(dirname(tokenPath(id))));
+  privateFixtureDirectory(dirname(tokenPath(id)));
   writeFileSync(tokenPath(id), JSON.stringify({ refresh_token: "synthetic-removed" }));
+  privateFixtureFile(tokenPath(id));
   expect((await api("DELETE", "/api/instances/google-original")).status).toBe(400);
   const removed = await api("DELETE", `/api/instances/${id}`);
   expect(removed.status, JSON.stringify(removed.body)).toBe(200);

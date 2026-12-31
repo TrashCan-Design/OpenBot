@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { AUTOMATION_KINDS, BOT_PARTS, EMPTY, MOVE_BOT_PARTS, MOVE_KINDS, PICTURE_PART, differenceSignature, failedSummary, itemKey, parseSendSummary, pendingRows, planSend, resultKey } from "./cloud-send-parts.mjs";
 import { collectConnections, releaseConnections, sendConnections } from "./cloud-connections.mjs";
 import { createMoveKinds, mergeRoutines } from "./cloud-send-kinds.mjs";
+import { assertPaused, portableItem, portableManifest, portablePath } from "./cloud-send-portable.mjs";
 import { botsOnCloud } from "./cloud-logins.mjs";
 import { checkChats, checkPassed, checkSecrets, manifestGaps, missingAttachments, roomsRemovedThere, roomsThatGo, rowIdChunks } from "./cloud-send-check.mjs";
 
@@ -377,13 +378,23 @@ export function createCloudSend({ local, cloud, handoff, store, onChange = () =>
       let computer = team ? { label: team.label } : null;
       if (move) {
         await assertTakesMove(session);
-        // A bot moving into a team carries nothing of the person's: their apps and keys stay.
-        if (!team) computer = await moveConnections(origin, session, result, job.final);
+        if (session.freshAuth) {
+          mine.items = mine.items.filter(portableItem);
+          if (mine.items.some(item => AUTOMATION_KINDS.includes(item.kind))) {
+            assertPaused(mine.items, await session.call("GET", "/api/cloud-send/manifest"));
+          }
+        } else if (!team) computer = await moveConnections(origin, session, result, job.final);
       }
       settleCreating(origin, theirs);
       const planned = plan(origin, mine, theirs, force, { everything: move });
       const wanted = keys ? new Set(keys) : null;
-      const rows = pendingRows(planned).filter((row) => !wanted || wanted.has(row.key) || (row.bot && wanted.has(itemKey.bot(row.bot))))
+      const pending = pendingRows(planned);
+      if (move && session.freshAuth) {
+        const adding = new Set(pending.filter(row => row.kind === "bot" && row.state === "only-here").map(row => row.id));
+        pending.push(...planned.rows.filter(row => row.bot && adding.has(row.bot) && AUTOMATION_KINDS.includes(row.kind)
+          && (row.state === "only-here" || row.state === "to-update")));
+      }
+      const rows = pending.filter((row) => !wanted || wanted.has(row.key) || (row.bot && wanted.has(itemKey.bot(row.bot))))
         .filter((row) => row.kind !== "app-event" || job.final);
       const total = rows.length;
       progress = total ? { done: 0, total } : null;
@@ -508,7 +519,7 @@ export function createCloudSend({ local, cloud, handoff, store, onChange = () =>
     publish();
     const flush = async () => {
       if (!batch.length) return;
-      const names = [...new Set(batch.flatMap((page) => page.attachments))];
+      const names = [...new Set(batch.flatMap((page) => page.attachments))].filter(name => !session.freshAuth || portablePath(name));
       for (let i = 0; i < names.length; i += ATTACHMENT_NAMES) {
         const asked = names.slice(i, i + ATTACHMENT_NAMES);
         const checked = await session.call("POST", "/api/cloud-send/chats/attachments", { names: asked });
@@ -880,9 +891,11 @@ export function createCloudSend({ local, cloud, handoff, store, onChange = () =>
     const session = await cloud.open({ move: true }).catch((error) => { throw new CloudSendError("session", sentence(error?.message) ?? "This app could not sign in to My Cloud. Try again.", { cause: error }); });
     try {
       await assertTakesMove(session);
-      const here = await localJson(scoped("/api/cloud-send/manifest"));
+      const manifest = await localJson(scoped("/api/cloud-send/manifest"));
+      const here = session.freshAuth ? portableManifest(manifest) : manifest;
       const answer = await session.call("GET", scoped("/api/cloud-send/manifest"));
       if (!answer.ok) throw new CloudSendError("unreachable", refusal(answer, "My Cloud did not answer. Try again."));
+      if (session.freshAuth) assertPaused(here.items, answer);
       const removed = new Set([...Object.entries(kept.off).filter(([, why]) => why === "removed").map(([key]) => key),
         ...Object.entries(kept.chats).filter(([, cursor]) => cursor === "removed").map(([threadId]) => threadId),
         ...roomsRemovedThere(here, answer.body, kept.chats)]);
@@ -895,8 +908,9 @@ export function createCloudSend({ local, cloud, handoff, store, onChange = () =>
         && (head.room ? going.has(head.room) && !removed.has(`room:${head.room}`) : bots.has(head.bot))).map((head) => head.threadId);
       const chats = await checkChats({ localJson, session, threads });
       const attachments = await missingAttachments(session, Array.isArray(here.attachments) ? here.attachments : []);
-      const secrets = team ? { equal: [], differs: [], missing: [] } : await checkSecrets({ handoff, session, skip: new Set([...removed, ...refused]) });
-      return { ok: checkPassed({ gaps, chats, attachments, secrets }), gaps, chats, attachments, secrets };
+      const secrets = team || session.freshAuth ? { equal: [], differs: [], missing: [] } : await checkSecrets({ handoff, session, skip: new Set([...removed, ...refused]) });
+      return { ok: checkPassed({ gaps, chats, attachments, secrets }), gaps, chats, attachments, secrets,
+        ...(session.freshAuth ? { omitted: here.omitted } : {}) };
     } finally {
       try { await session.close(); } catch {}
     }

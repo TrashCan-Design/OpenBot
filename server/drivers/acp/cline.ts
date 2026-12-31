@@ -135,7 +135,8 @@ export const ClineAgentDriver = {
       const instance = await driver.create(input);
       const dispose = instance.dispose;
       instance.dispose = async () => {
-        try { await dispose(); } finally { cleanup(); }
+        await dispose();
+        cleanup();
       };
       return instance;
     } catch (error) {

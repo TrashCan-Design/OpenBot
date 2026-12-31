@@ -43,6 +43,14 @@ export function chatImage(item: { mimeType?: unknown; data?: unknown }): ChatIma
   return { type: "image_url", image_url: { url: `data:${mimeType};base64,${data}` } };
 }
 
+export function workerChatContent(text: string, images: import("../../shared/execution-worker.ts").WorkerImage[] | undefined,
+  apiUrl: string, allowed: boolean): string | ChatContentPart[] {
+  if (!images?.length) return text;
+  if (!allowed) throw new Error("Image input is unavailable on this model");
+  assertImageTransport(apiUrl);
+  return [{ type: "text", text }, ...images.map(chatImage)];
+}
+
 export function chatUserContent(turn: SendTurnInput): string | ChatContentPart[] {
   if (!turn.images?.length) return turn.text;
   const budget = chatImageBudget();

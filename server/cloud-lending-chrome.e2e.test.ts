@@ -75,18 +75,18 @@ async function bootCloud(home: string, agentBrowser: string, env: Record<string,
   const dataDir = join(home, ".openmausbot");
   mkdirSync(dataDir, { recursive: true });
   mkdirSync(join(home, "turns"), { recursive: true });
-  const cli = join(home, "fixture-claude.mjs");
+  const cli = join(dataDir, "fixture-claude.mjs");
   writeFileSync(cli, `#!/usr/bin/env node
 if (process.argv[2] === "auth") { console.log(JSON.stringify({ loggedIn: true, email: "person@example.test" })); process.exit(0); }
 process.env.FAKE_CLAUDE_VERSION = "2.1.284";
 // One engine process, one dump: a new turn never takes the place of the one a test is waiting for.
-if (process.argv[2] !== "--version") { process.env.FAKE_CLAUDE_DUMP = ${JSON.stringify(join(home, "turns"))} + "/" + process.pid + ".json"; process.env.FAKE_CLAUDE_TEXT_DUMP = ${JSON.stringify(join(home, "one-shot.json"))}; process.env.FAKE_CLAUDE_MODE = "hang"; }
+if (process.argv[2] !== "--version") { process.env.FAKE_CLAUDE_DUMP = ${JSON.stringify(join(home, "turns"))} + "/" + crypto.randomUUID() + ".json"; process.env.FAKE_CLAUDE_TEXT_DUMP = ${JSON.stringify(join(home, "one-shot.json"))}; process.env.FAKE_CLAUDE_MODE = "hang"; }
 await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-claude-cli.ts")).href)});
 `, { mode: 0o755 });
   chmodSync(cli, 0o755);
   writeFileSync(join(dataDir, "config.json"), JSON.stringify({ instances: {
     ...Object.fromEntries(["codex", "cursor", "githubCopilot", "openaiCompat", "qwen", "hermes", "pi", "grok"].map((id) => [id, { driver: "not-a-real-driver" }])),
-    claude: { driver: "claudeAgent", displayName: "Claude", config: { cli } },
+    claude: { driver: "claudeAgent", displayName: "Claude", config: { cli: `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)}` } },
   } }));
   const port = await freePortBlock([0, 1]);
   const offlinePrelude = `data:text/javascript,${encodeURIComponent('const real = globalThis.fetch; globalThis.fetch = async (url, init) => String(url).startsWith("http://127.0.0.1:") ? real(url, init) : new Response("offline fixture", { status: 503 });')}`;
@@ -306,7 +306,9 @@ describe.skipIf(process.platform === "win32")("My Chrome on My Cloud, with stand
     writeFileSync(join(chromeDir, "DevToolsActivePort"), `${(server.address() as { port: number }).port}\n/devtools/browser/REAL-ID\n`);
     // agent-browser as the server finds it (OMB_AGENT_BROWSER_PATH), speaking MCP on stdin and CDP to AGENT_BROWSER_CDP.
     engineLog = join(home, "agent-browser.log");
-    const engine = join(home, "agent-browser");
+    const engineDir = join(home, ".openmausbot");
+    mkdirSync(engineDir, { recursive: true });
+    const engine = join(engineDir, "agent-browser");
     writeFileSync(engine, `#!${process.execPath}
 "use strict";
 const fs = require("node:fs");

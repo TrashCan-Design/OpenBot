@@ -476,6 +476,56 @@ describe("a run left waiting for the person", () => {
     expect(h.startedGoals).toHaveLength(2);
   });
 
+  it.each(["needs-input", "paused"] as const)("keeps a room goal that is %s waiting through a restart, fails one still working, and lets the next occurrence replace the wait", async (status) => {
+    const h = harness(monday);
+    const asking = h.manager.create({ ...daily, name: "Team check", target: "room-goal", botId: "chief-1", groupId: "room-1" });
+    const working = h.manager.create({ ...daily, name: "Team build", target: "room-goal", botId: "chief-1", groupId: "room-2" });
+    h.setNow(asking.nextRunAt!); await h.manager.tick();
+    const [waiting, running] = [asking, working].map((routine) => h.manager.listRuns().find((run) => run.routineId === routine.id)!);
+    h.manager.finishGoalRun(waiting.id, status, "Which launch date?");
+    const cut: string[] = [];
+    h.options.onRunCut = (run) => cut.push(run.id);
+
+    const restarted = new RoutineManager(h.options);
+    expect(restarted.listRuns().find((run) => run.id === waiting.id)).toMatchObject({ status: "waiting", goalStatus: status, attention: "Which launch date?" });
+    expect(restarted.listRuns().find((run) => run.id === running.id)).toMatchObject({ status: "failed", goalStatus: "failed", error: "OpenBot restarted while this routine was running" });
+    expect([cut, h.failed.map((run) => run.id)]).toEqual([[running.id], [running.id]]);
+
+    h.setNow(restarted.listRoutines().find((routine) => routine.id === asking.id)!.nextRunAt!); await restarted.tick();
+    expect(restarted.listRuns().find((run) => run.id === waiting.id)).toMatchObject({ status: "cancelled", goalStatus: "stopped", error: ROUTINE_SUPERSEDED });
+  });
+
+  it.each(["needs-input", "paused"] as const)("starts the wait clock once when an older room goal is %s", async (status) => {
+    const h = harness(monday);
+    const routine = h.manager.create({ ...daily, target: "room-goal", groupId: "room-1", botId: "chief-1",
+      schedule: { type: "interval", everyMinutes: 15, anchorAt: monday } });
+    const first = routine.nextRunAt!;
+    h.setNow(first); await h.manager.tick();
+    const goal = h.manager.listRuns()[0];
+    h.manager.finishGoalRun(goal.id, status, "Which launch date?");
+    h.manager.close();
+    const disk = JSON.parse(readFileSync(h.options.file!, "utf8"));
+    delete disk.runs[0].waitingSince;
+    writeFileSync(h.options.file!, JSON.stringify(disk));
+
+    const boot = first + minutes(1);
+    h.setNow(boot);
+    const upgraded = new RoutineManager(h.options);
+    expect(upgraded.listRuns()[0]).toMatchObject({ status: "waiting", goalStatus: status, waitingSince: boot, attention: "Which launch date?" });
+    upgraded.close();
+    h.setNow(first + minutes(10));
+    const restarted = new RoutineManager(h.options);
+    expect(restarted.listRuns()[0].waitingSince).toBe(boot);
+
+    h.setNow(first + minutes(15)); await restarted.tick();
+    h.setNow(first + minutes(30)); await restarted.tick();
+    expect(h.startedGoals).toHaveLength(1);
+    expect(restarted.listRoutines()[0].skippedRuns).toBe(2);
+    h.setNow(first + minutes(45)); await restarted.tick();
+    expect(restarted.listRuns().find((run) => run.id === goal.id)).toMatchObject({ status: "cancelled", goalStatus: "stopped", error: ROUTINE_SUPERSEDED });
+    expect(h.startedGoals).toHaveLength(2);
+  });
+
   it("carries a wait across a restart, and times a wait saved by an older version from the restart", async () => {
     const h = harness(monday);
     const routine = h.manager.create(daily);
@@ -531,6 +581,21 @@ describe("a run waiting on an approval nobody is there to give", () => {
     return h.manager.listRuns()[0]!.startedAt!;
   };
 
+  it("interrupts a timed-out approval even when the stop receipt cannot be saved", async () => {
+    const h = harness();
+    const at = await started(h);
+    h.manager.handleRuntimeEvent(opened("thread-1", "r1", "test"));
+    h.setNow(at + minutes(16));
+    rmSync(h.options.file!);
+    mkdirSync(h.options.file!);
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      h.manager.handleRuntimeEvent(resolved("thread-1", "r1", "timeout"));
+      await vi.waitFor(() => expect(report).toHaveBeenCalledWith("Routine stop failed", expect.any(String)));
+      expect(h.interruptedTurns).toEqual([{ botId: "maus-1", threadId: "thread-1" }]);
+    } finally { report.mockRestore(); }
+  });
+
   it("waits for the person without using up its run limit, then stops saying nobody answered", async () => {
     const h = harness();
     const at = await started(h);
@@ -565,6 +630,35 @@ describe("a run waiting on an approval nobody is there to give", () => {
     h.setNow(at + minutes(16)); await h.manager.tick();
     expect(h.manager.listRuns()[0]).toMatchObject({ status: "running" });
     h.setNow(at + minutes(17)); await h.manager.tick();
+    expect(h.manager.listRuns()[0]).toMatchObject({ status: "failed", error: "Stopped after reaching the 10-minute run limit" });
+  });
+
+  it.each([false, true])("pauses the limit during a live handoff then charges the resumed turn (restart %s)", async restart => {
+    const h = harness();
+    h.options.sharedExecutionBudget = true;
+    const at = await started(h);
+    h.options.hasPendingDelegations = h.options.handedOffWorkLive = id => id === "thread-1";
+    const event = base("thread-1", "handoff");
+    h.setNow(at + minutes(2));
+    h.manager.handleRuntimeEvent({ ...event, type: "turn.completed", ok: true });
+    h.setNow(at + minutes(15));
+    const manager = restart ? new RoutineManager(h.options) : h.manager;
+    await manager.tick();
+    expect(manager.listRuns()[0]).toMatchObject({ status: "waiting" });
+    manager.handleRuntimeEvent({ ...event, type: "turn.started" });
+    h.setNow(at + minutes(23) - 1); await manager.tick();
+    expect(manager.listRuns()[0]).toMatchObject({ status: "running", waitedMs: minutes(13) });
+    h.setNow(at + minutes(23)); await manager.tick();
+    expect(manager.listRuns()[0]).toMatchObject({ status: "failed", error: "Stopped after reaching the 10-minute run limit" });
+    expect(h.interruptedTurns).toEqual([{ botId: "maus-1", threadId: "thread-1" }]);
+  });
+
+  it("counts teammate time when no execution service shares the routine budget", async () => {
+    const h = harness();
+    const at = await started(h);
+    h.options.hasPendingDelegations = h.options.handedOffWorkLive = id => id === "thread-1";
+    h.manager.handleRuntimeEvent({ ...base("thread-1", "handoff"), type: "turn.completed", ok: true });
+    h.setNow(at + minutes(10)); await h.manager.tick();
     expect(h.manager.listRuns()[0]).toMatchObject({ status: "failed", error: "Stopped after reaching the 10-minute run limit" });
   });
 
@@ -626,7 +720,7 @@ it("names a new routine thread with the local dispatch date and time", async () 
 describe("cron routines use the existing persistent scheduler", () => {
   const start = Date.parse("2026-09-13T08:00:00Z");
   const monthly = { type: "cron" as const, expression: "0 9 1 * *", timeZone: "UTC" };
-  const input = (schedule = monthly) => ({ name: "Monthly report", prompt: "Write the report", botId: "maus-1", schedule });
+  const input = (schedule: RoutineSchedule = monthly) => ({ name: "Monthly report", prompt: "Write the report", botId: "maus-1", schedule });
 
   it("normalizes, clones and reloads cron definitions without shifting the cursor", () => {
     const h = harness(start);
@@ -771,7 +865,12 @@ describe("cron routines use the existing persistent scheduler", () => {
     const h = harness(start);
     const routine = h.manager.create(input());
     const before = readFileSync(h.options.file!, "utf8");
-    for (const schedule of [{ ...monthly, expression: "0 9 31 2 *" }, { ...monthly, timeZone: "Mars/Olympus" }, { ...monthly, expression: "0 0 9 * * *" }]) {
+    for (const schedule of [
+      { ...monthly, expression: "0 9 31 2 *" },
+      { ...monthly, timeZone: "Mars/Olympus" },
+      { ...monthly, expression: "0 0 9 * * *" },
+      { type: "once" as const, at: 9_000_000_000_000_000 },
+    ]) {
       expect(() => h.manager.create(input(schedule))).toThrow(RoutineScheduleError);
       try { h.manager.update(routine.id, { schedule }); throw new Error("expected rejection"); }
       catch (error) { expect(error).toMatchObject({ status: 400 }); }
@@ -1407,6 +1506,25 @@ describe("RoutineManager", () => {
     }
   });
 
+  it("keeps the original limits on an interrupted run and never replays a server dispatch", async () => {
+    const h = harness();
+    const routine = h.manager.create({
+      name: "Morning brief", prompt: "Summarize what changed", botId: "maus-1",
+      schedule: { type: "once", at: new Date(2026, 7, 17, 8, 5).getTime() },
+      execution: { queueMinutes: 20, approvalMinutes: 6 },
+    });
+    h.setNow(routine.nextRunAt!);
+    await h.manager.tick();
+    const run = h.manager.listRuns()[0]!;
+    h.manager.update(routine.id, { execution: { queueMinutes: 15 } });
+    const restarted = new RoutineManager({ ...h.options, routineDispatched: id => id === run.id });
+    expect(restarted.listRuns()[0]).toMatchObject({ id: run.id, status: "failed", execution: { queueMinutes: 20, approvalMinutes: 6 } });
+    expect(restarted.listRoutines()[0]?.execution).toEqual({ queueMinutes: 15 });
+    h.setNow(routine.nextRunAt! + 20_000);
+    await restarted.tick();
+    expect(h.started).toHaveLength(1);
+  });
+
   it("persists definitions separately from permanent run receipts", async () => {
     const h = harness();
     const routine = h.manager.create({
@@ -1443,7 +1561,7 @@ describe("RoutineManager", () => {
     // A second restart while that second start runs fails it.
     const again = new RoutineManager(h.options);
     expect(again.listRuns()).toMatchObject([
-      { routineId: routine.id, status: "failed", retried: "restarted", threadId: "thread-1", error: "OpenMausBot restarted while this routine was running" },
+      { routineId: routine.id, status: "failed", retried: "restarted", threadId: "thread-1", error: "OpenBot restarted while this routine was running" },
     ]);
     expect(failureWasPersistedBeforeCallback).toBe(true);
     expect(cut).toHaveLength(2);
@@ -1453,7 +1571,7 @@ describe("RoutineManager", () => {
         routineName: "Morning brief",
         status: "failed",
         threadId: "thread-1",
-        error: "OpenMausBot restarted while this routine was running",
+        error: "OpenBot restarted while this routine was running",
       },
     ]);
     expect(new RoutineManager(h.options).listRuns()).toHaveLength(1);
@@ -2273,6 +2391,34 @@ describe("RoutineManager", () => {
         detail: "Stopped after reaching the 5-minute run limit",
       },
     }]);
+  });
+
+  it("keeps the report it delivered when a later empty item arrives before its limit stops it", async () => {
+    const h = harness();
+    const routine = h.manager.create({
+      name: "Bounded check",
+      prompt: "Check the queue",
+      botId: "maus-timeout",
+      schedule: { type: "daily", time: "23:59", weekdays: [1] },
+      timeoutMinutes: 5,
+    });
+    const run = h.manager.runNow(routine.id)!;
+    await h.manager.tick();
+    const startedAt = h.manager.listRuns().find((candidate) => candidate.id === run.id)?.startedAt;
+    const say = (itemId: string, text: string) => h.manager.handleRuntimeEvent({ eventId: itemId, provider: "fake", threadId: "thread-1", createdAt: new Date().toISOString(), type: "item.completed", itemType: "assistant_text", itemId, text } as Parameters<typeof h.manager.handleRuntimeEvent>[0]);
+    say("reply", "The invoice is issued and validated.");
+    say("blank", "   ");
+    say("empty", "");
+
+    h.setNow(startedAt! + 5 * 60_000);
+    await h.manager.tick();
+
+    expect(h.manager.listRuns().find((candidate) => candidate.id === run.id)).toMatchObject({
+      status: "failed",
+      partial: true,
+      output: "The invoice is issued and validated.",
+      error: "Stopped after reaching the 5-minute run limit",
+    });
   });
 
   it("distinguishes direct bot work from room goals coordinated by the same bot", async () => {
@@ -3829,7 +3975,7 @@ describe("routine paths that cannot exist where the routine runs", () => {
     h.manager.update(routine.id, { prompt: routine.prompt });
     h.manager.runNow(routine.id);
     await h.manager.tick();
-    expect(h.started[0]!.prompt).toContain("[OpenMausBot: this run is on a Linux computer, where C:\\Users\\Ada\\Reports\\weekly.xlsx cannot exist.");
+    expect(h.started[0]!.prompt).toContain("[OpenBot: this run is on a Linux computer, where C:\\Users\\Ada\\Reports\\weekly.xlsx cannot exist.");
     expect(JSON.parse(readFileSync(h.options.file!, "utf8")).routines[0]).not.toHaveProperty("warning");
   });
 });
@@ -3904,6 +4050,25 @@ describe("runs that report into a chat", () => {
     ...(type === "turn.completed" ? { ok: true } : {}),
     ...(type === "request.opened" ? { requestId: "ask-1", requestType: "question", tool: "ask_user", summary: "Which account?" } : {}),
   }) as never;
+
+  it.each(["completed", "failed", "cancelled"])("settles exactly the waiting occurrence after AGY reports %s", async status => {
+    const h = harness();
+    h.options.hasPendingDelegations = () => true;
+    const run = h.manager.runNow(h.manager.create(input()).id)!;
+    await h.manager.tick();
+    const thread = h.started[0]!.threadId;
+    h.manager.finishAgy(thread, run.id, status, "too early");
+    expect(h.manager.runForThread(thread)?.status).toBe("running");
+    h.manager.handleRuntimeEvent(event(thread, "turn.completed"));
+    h.manager.finishAgy("other", run.id, "completed", "wrong thread");
+    h.manager.finishAgy(thread, "stale", "completed", "wrong occurrence");
+    expect(h.manager.runForThread(thread)?.status).toBe("waiting");
+    h.manager.finishAgy(thread, run.id, status, "result");
+    h.manager.finishAgy(thread, run.id, "completed", "replay");
+    expect(new RoutineManager(h.options).runForThread(thread)).toMatchObject({
+      status, ...(status === "completed" ? { output: "result" } : status === "failed" ? { error: "result" } : {}),
+    });
+  });
 
   it("keeps what a run left in its chat across a restart", async () => {
     const h = harness();

@@ -507,7 +507,7 @@ describe("PiDriver turns (fake CLI)", () => {
     expect(second.message).toBe("second");
     const third = await send("third", "Memory: moved to Toronto.", first.cursor);
     expect(third.message)
-      .toBe("Context from OpenMausBot updated since this conversation started; it replaces any earlier copy:\n\nMemory: moved to Toronto.\n\nthird");
+      .toBe("Context from OpenBot updated since this conversation started; it replaces any earlier copy:\n\nMemory: moved to Toronto.\n\nthird");
   });
 
   it("re-establishes the full prompt after pi compaction summarizes the session", async () => {
@@ -679,6 +679,23 @@ describe("PiDriver turns (fake CLI)", () => {
       .map((line) => JSON.parse(line) as { prompt?: { message?: string } })
       .find((row) => row.prompt)?.prompt?.message;
     expect(message).toBe("Standing rules.\n\nMemory: likes quiet hours.\n\nbare");
+  });
+
+  it("stops a turn whose saved session cannot be reopened", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "omb-pi-resume-error-"));
+    const dump = join(dir, "dump.jsonl");
+    await create("session-error", { FAKE_PI_DUMP: dump });
+    const { turnId } = await instance.adapter.sendTurn({
+      threadId: "t-pi-resume-error-" + randomUUID(),
+      text: "continue the desktop task",
+      resumeCursor: "/fake/missing-session.json",
+    });
+    const done = await recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId);
+    expect(done).toMatchObject({ ok: false });
+    expect(recorder.events.find((event) => event.type === "runtime.error")).toMatchObject({
+      message: "Pi could not reopen the saved session, so this turn was stopped.",
+    });
+    expect(readFileSync(dump, "utf8")).not.toContain("continue the desktop task");
   });
 
   it("waits for a slow new_session reply before it sends the prompt, and says so in the chat", async () => {
@@ -1318,6 +1335,24 @@ describe("PiDriver mid-turn steer (fake CLI)", () => {
     await expect(instance.adapter.steer!("t-refuse", "peer context")).resolves.toBe("refused");
     await instance.adapter.respondToRequest("t-refuse", "ask-1", { behavior: "allow" });
     await recorder.until((e) => e.type === "turn.completed");
+  });
+
+  it("refuses a steer that arrives before the turn's own prompt is accepted", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "omb-pi-steer-"));
+    const dump = join(dir, "dump.jsonl");
+    await create({ FAKE_PI_DUMP: dump, FAKE_PI_MODE: "session-slow" });
+    const sent = instance.adapter.sendTurn({ threadId: "t-early", text: "queued wake" });
+    await recorder.until((e) => e.type === "turn.started");
+    // A steer sent ahead of the prompt starts its own run in pi, which then rejects the prompt as already processing.
+    await expect(instance.adapter.steer!("t-early", "addition to assignment")).resolves.toBe("refused");
+    await sent;
+    await recorder.until((e) => e.type === "turn.completed");
+    const rows = readFileSync(dump, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { steer?: unknown; prompt?: unknown });
+    expect(rows.some((row) => row.steer)).toBe(false);
+    expect(rows.some((row) => row.prompt)).toBe(true);
   });
 
   it("correlates concurrent steers by frame id so a refusal lands only on its own caller", async () => {

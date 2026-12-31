@@ -4,7 +4,7 @@
 // account and a fake HighLevel. Disposable homes; no network.
 import { randomBytes, randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -43,15 +43,16 @@ const proxies: ChildProcess[] = [];
 
 beforeAll(async () => {
   scratch = mkdtempSync(join(tmpdir(), "omb-cloud-move-"));
-  release = join(scratch, "release");
-  mkdirSync(join(scratch, "turns"));
-  writeFileSync(release, "");
   broker = await startBrokerFake();
   hl = await startFakeHighLevel();
   relay = await startFakeRelay({ onAccessToken: (token) => hl.tokens.add(token) });
   fx = await launchCloudSendFixture({ onePasswordToken: TOKEN, broker, toolCalls: 36, env: { OMB_HIGHLEVEL_RELAY_URL: relay.url, OMB_HIGHLEVEL_API_URL: hl.url },
-    cloudEngine: `process.env.FAKE_CLAUDE_MODE = "hang"; process.env.FAKE_CLAUDE_RELEASE = ${JSON.stringify(release)};
-if (process.argv[2] !== "--version") { process.env.FAKE_CLAUDE_DUMP = ${JSON.stringify(join(scratch, "turns"))} + "/" + process.pid + ".json"; process.env.FAKE_CLAUDE_TEXT_DUMP = ${JSON.stringify(join(scratch, "one-shot.json"))}; }` });
+    cloudEngine: `const dir = process.env.FAKE_CLAUDE_FIXTURE_DIR;
+process.getBuiltinModule("node:fs").mkdirSync(dir + "/turns", { recursive: true });
+process.env.FAKE_CLAUDE_MODE = "hang"; process.env.FAKE_CLAUDE_RELEASE = dir + "/release";
+if (process.argv[2] !== "--version") { process.env.FAKE_CLAUDE_DUMP = dir + "/turns/" + process.getBuiltinModule("node:crypto").randomUUID() + ".json"; process.env.FAKE_CLAUDE_TEXT_DUMP = dir + "/one-shot.json"; }` });
+  release = join(fx.root, "cloud", "release");
+  writeFileSync(release, "");
   signIns = createServer((req, res) => {
     let body = "";
     req.on("data", (chunk) => { body += chunk; });
@@ -129,9 +130,9 @@ let room: { id: string; threadId: string };
 async function turnDump(botId: string, threadId: string, seen: Set<string>) {
   let dump: { systemPrompt?: string; mcpConfig?: { mcpServers?: { agents?: { command: string; args: string[]; env: Record<string, string> } } } } | undefined;
   await expect.poll(() => {
-    for (const name of readdirSync(join(scratch, "turns")).filter((entry) => entry.endsWith(".json") && !seen.has(entry))) {
+    for (const name of readdirSync(join(fx.root, "cloud", "turns")).filter((entry) => entry.endsWith(".json") && !seen.has(entry))) {
       let found: typeof dump;
-      try { found = JSON.parse(readFileSync(join(scratch, "turns", name), "utf8")); } catch { continue; }
+      try { found = JSON.parse(readFileSync(join(fx.root, "cloud", "turns", name), "utf8")); } catch { continue; }
       const env = found?.mcpConfig?.mcpServers?.agents?.env;
       if (env?.OMB_BOT_ID === botId && env.OMB_THREAD_ID === threadId) { dump = found; return true; }
     }
@@ -163,7 +164,7 @@ it("lines My Cloud already held of this computer's become its owner's when the m
   const said = `you said: ${JSON.stringify(latest.text!.replace(/\s+/gu, " ").trim().slice(0, 40)).slice(0, -1)}`;
   const recentWork = async () => {
     const task = (await onCloud("POST", `/api/bots/${lux.id}/tasks`, { title: "Follow-up" })).body.task as { threadId: string };
-    const seen = new Set(readdirSync(join(scratch, "turns")));
+    const seen = new Set(readdirSync(join(fx.root, "cloud", "turns")));
     expect((await onCloud("POST", `/api/bots/${lux.id}/messages`, { text: "Where are we?", threadId: task.threadId })).status).toBe(202);
     const prompt = (await turnDump(lux.id, task.threadId, seen)).systemPrompt ?? "";
     await expect.poll(() => idle(onCloud), { timeout: 30_000, interval: 100 }).toBe(true);
@@ -306,7 +307,7 @@ it("a moved conversation may use the lent Mac and feeds its bot's memory on My C
 
     // Pip's conversation came with the move: its owner goes on there, and the turn may read the lent Mac.
     rmSync(release, { force: true });
-    const seen = new Set(readdirSync(join(scratch, "turns")));
+    const seen = new Set(readdirSync(join(fx.root, "cloud", "turns")));
     expect((await fx.onCloud("POST", `/api/bots/${pip.id}/messages`, { text: "Read plan.md from my Mac.", threadId: pip.threadId })).status).toBe(202);
     const call = await agentsFor(pip.id, pip.threadId, seen);
     const listing = JSON.parse((await call("list_shared_computers")).content[0].text);
@@ -324,7 +325,7 @@ it("a moved conversation may use the lent Mac and feeds its bot's memory on My C
 
     // Kai's conversation, there before My Cloud kept its owner's lines as theirs, may use the lent Mac too.
     rmSync(release, { force: true });
-    const seenBefore = new Set(readdirSync(join(scratch, "turns")));
+    const seenBefore = new Set(readdirSync(join(fx.root, "cloud", "turns")));
     expect((await fx.onCloud("POST", `/api/bots/${kai.id}/messages`, { text: "Read plan.md from my Mac.", threadId: kai.threadId })).status).toBe(202);
     const kaiCall = await agentsFor(kai.id, kai.threadId, seenBefore);
     const kaiListing = JSON.parse((await kaiCall("list_shared_computers")).content[0].text);

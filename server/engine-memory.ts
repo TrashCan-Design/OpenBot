@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { ChildProcess } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { newEventId, newId, TurnNotStartedError, type ProviderAdapter, type ProviderInstance, type RuntimeEvent, type RuntimeEventListener } from "./contracts.ts";
+import { constrainedMemory, linuxAdmissionBudget, type AdmissionBudget } from "./execution/host-pressure.ts";
 
 const MB = 1024 * 1024;
 const PAGE_BYTES = 4096;
@@ -23,12 +24,25 @@ const TICK_MS = 2_000, RELIEF_COOLDOWN_MS = 15_000, NOTICE_REPEAT_MS = 10 * 60_0
 /** A minute counts as stalled on memory when every task that could run waited on memory this much of ten seconds (the
  * kernel's `full avg10`, in percent). */
 const STALL_PERCENT = 20;
+/** Every task stalled on memory this much of the time, with room below the floor: the machine is thrashing. A Cloud home
+ * that does stops answering, and its Admin restarts it within minutes, every turn with it. */
+const THRASH_PERCENT = 40;
+/** After a busy engine is stopped for room, no other busy one is for this long, nor while that stop or its browser's
+ * close is still under way: what it frees takes a moment to show. */
+const BUSY_STOP_GAP_MS = 2 * RELIEF_COOLDOWN_MS;
 const MINUTE_MS = 60_000, DAY_MINUTES = 24 * 60;
 /** Engines that run each thread's turns in processes of their own. */
 export const ENGINE_PROCESS_KINDS: ReadonlySet<string> = new Set(["claudeAgent", "codex", "opencodeGo", "grokAgent", "geminiAgent", "kimiAgent",
-  "droidAgent", "cursorAgent", "qwenAgent", "hermesAgent", "clineAgent", "copilotAgent", "customAcp", "piAgent", "antigravityAgent"]);
+  "droidAgent", "cursorAgent", "qwenAgent", "hermesAgent", "clineAgent", "copilotAgent", "commandCodeAgent", "customAcp", "piAgent", "antigravityAgent"]);
 
-export interface HostMemory { totalBytes: number; availableBytes: number; swapFreeBytes: number; oomKills: number | null; fullStall10: number | null }
+export interface HostMemory {
+  totalBytes: number;
+  availableBytes: number;
+  swapFreeBytes: number;
+  oomKills: number | null;
+  fullStall10: number | null;
+  stallScope?: "host";
+}
 
 const procText = (path: string) => readFileSync(path, "utf8");
 
@@ -77,9 +91,12 @@ export function processGroupBytes(list: () => string[] = () => readdirSync("/pro
 const tasks = (count: number) => `${count} ${count === 1 ? "task" : "tasks"}`;
 const running = (count: number) => `${tasks(count)} ${count === 1 ? "is" : "are"} running on this Cloud`;
 /** The one line a turn stopped for memory ends with: what was closed to keep everything else running. */
-export const memoryStopText = (browser: boolean) => `Ran out of room, so I ${browser ? "closed the browser" : "stopped this task"} to keep everything else running.`;
+export const memoryStopText = (browser: boolean, only = false) => only
+  ? "Ran out of room, so I stopped this task to keep everything here from freezing."
+  : `Ran out of room, so I ${browser ? "closed the browser" : "stopped this task"} to keep everything else running.`;
 /** Whether a failed turn's cause is `memoryStopText`'s: such a run is started again once there is room. */
-export const memoryStopped = (cause: string) => /^Ran out of room, so I (closed the browser|stopped this task) to keep everything else running\./.test(cause);
+export const memoryStopped = (cause: string) =>
+  /^Ran out of room, so I (closed the browser|stopped this task) to keep (everything else running|everything here from freezing)\./.test(cause);
 export const memoryWaitText = (count: number) => `Waiting for memory: ${running(count)}, and one more could run it out of memory. `
   + "This one starts by itself when there is room.";
 export const memoryStillWaitingText = (count: number) => `Still waiting for memory: ${running(count)}.`;
@@ -122,7 +139,9 @@ export interface EngineBrowsers {
   /** Whether this thread's bot's browser is running now. */
   running(threadId: string): boolean;
   /** This thread's engine was stopped for memory: its browser can close too once no turn holds it. */
-  stopped(threadId: string): void;
+  stopped(threadId: string): Promise<unknown> | void;
+  reclaimUnused?(pressure: { thrashing: boolean; busy: readonly string[] }): number;
+  anyRunning?(): boolean;
 }
 
 /** An engine process and the threads whose sessions it runs: one, or several when the driver shares processes. */
@@ -131,6 +150,7 @@ interface Waiter { wake: () => void }
 
 export interface EngineMemoryOptions {
   enabled: boolean;
+  admissionBudget?: AdmissionBudget;
   read?: () => HostMemory | null;
   groups?: () => Map<number, number>;
   now?: () => number;
@@ -141,6 +161,7 @@ export interface EngineMemoryOptions {
 
 export class EngineMemory {
   readonly enabled: boolean;
+  private readonly budget: AdmissionBudget | undefined;
   private readonly read: () => HostMemory | null;
   private readonly groups: () => Map<number, number>;
   private readonly now: () => number;
@@ -150,11 +171,10 @@ export class EngineMemory {
   private readonly context = new AsyncLocalStorage<string>();
   private readonly engines = new Map<number, Engine>();
   private readonly active = new Set<string>();
-  /** Threads admitted in the last RESERVE_MS: when, and what they were let in for. */
   private readonly reserved = new Map<string, { at: number; start: "process" | "session"; browser: boolean; browserSince?: number }>();
   private readonly queue: Waiter[] = [];
   /** Threads whose engine was stopped for memory: how many tasks ran then, and whether their browser was running. */
-  private readonly stops = new Map<string, { count: number; browser: boolean }>();
+  private readonly stops = new Map<string, { count: number; browser: boolean; only?: boolean }>();
   /** Threads that ran while memory was short: the most tasks running then. */
   private readonly pressure = new Map<string, number>();
   private oomKills: number | null = null;
@@ -162,12 +182,18 @@ export class EngineMemory {
   /** Tasks waiting for memory now, and since when. */
   private readonly waitingSince = new Map<Waiter, number>();
   private lastRelief = -Infinity;
+  private thrashingSince: number | null = null;
+  private busyStopping = false;
+  private lastBusyStop = 0;
+  private lastBrowserRelief = 0;
+  private personsOwn: (threadId: string) => boolean = () => false;
   private timer: ReturnType<typeof setInterval> | null = null;
   private browsers: EngineBrowsers | null = null;
 
   constructor(options: EngineMemoryOptions) {
     this.enabled = options.enabled;
-    this.read = options.read ?? (() => readHostMemory());
+    this.budget = options.admissionBudget;
+    this.read = options.read ?? (this.budget ? () => constrainedMemory(readHostMemory()) : () => readHostMemory());
     this.groups = options.groups ?? (() => processGroupBytes());
     this.now = options.now ?? Date.now;
     this.signal = options.signal ?? ((pid, signal) => process.kill(-pid, signal));
@@ -176,6 +202,7 @@ export class EngineMemory {
   }
 
   useBrowsers(browsers: EngineBrowsers): void { this.browsers = browsers; }
+  useTurnOrder(personsOwn: (threadId: string) => boolean): void { this.personsOwn = personsOwn; }
 
   /** Runs `start` with the engine processes it spawns counted as this thread's (procs.ts spawnCli calls `track`). */
   within<T>(threadId: string, start: () => T): T {
@@ -216,6 +243,7 @@ export class EngineMemory {
     this.reserved.delete(threadId);
     this.pressure.delete(threadId);
     this.stops.delete(threadId);
+    if (this.budget && !this.engines.size && !this.reserved.size && this.timer) { clearInterval(this.timer); this.timer = null; }
     this.wake();
   }
 
@@ -263,8 +291,10 @@ export class EngineMemory {
         if (announced === null || this.now() - announced >= NOTICE_REPEAT_MS) {
           const others = this.othersBusy(threadId);
           if (announced === null) { this.waitingSince.set(waiter, this.now()); this.ledger.note(this.now(), "waits"); }
-          notify(announced === null ? memoryWaitText(others) : memoryStillWaitingText(others));
+          if (this.budget) notify("Waiting for enough memory to start this task. It will start automatically when there is room.");
+          else notify(announced === null ? memoryWaitText(others) : memoryStillWaitingText(others));
           announced = this.now();
+          if (abort.aborted) return false;
         }
         await new Promise<void>((resolve) => {
           const done = () => { clearTimeout(timer); abort.removeEventListener("abort", done); resolve(); };
@@ -285,20 +315,22 @@ export class EngineMemory {
   /** The sentence for a turn of this thread whose engine was stopped for memory; null when it was not. */
   stopText(threadId: string): string | null {
     const stop = this.stops.get(threadId);
-    return stop === undefined ? null : memoryStopText(stop.browser);
+    return stop === undefined ? null : memoryStopText(stop.browser, stop.only);
   }
 
   /** A stalled turn's cause, saying so when memory ran short while it ran. */
   stallCause(threadId: string, cause: string): string {
     const count = this.stops.get(threadId)?.count ?? this.pressure.get(threadId);
+    if (this.budget && count !== undefined) return `${cause}. Memory was low while this task ran.`;
     return count === undefined ? cause : memoryStallText(cause, count);
   }
 
   /** The last day's memory pressure, for the Admin's health check (cloud-health.ts): times only, never what ran. */
   dayPressure(): RoomReport { return this.ledger.read(this.now(), this.waitingSince.values()); }
 
-  /** Every couple of seconds while engines run: notes short memory against the running turns, and stops an engine before
-   * the machine runs out: an idle one first, else the newest of two or more busy ones. */
+  /** Every couple of seconds while engines or browsers run: notes short memory against the running turns, and stops an
+   * engine before the machine runs out: an idle one first, else unused browsers, then the newest of two or more busy
+   * engines. Once the machine thrashes, it also closes the only busy engine. */
   tick(): void {
     const memory = this.read();
     if (!memory) return;
@@ -307,31 +339,61 @@ export class EngineMemory {
     if (this.kernelKilled(memory.oomKills)) return;
     const free = this.free(memory), count = this.busy();
     if (free < this.floor(memory)) for (const threadId of this.active) this.pressure.set(threadId, Math.max(this.pressure.get(threadId) ?? 1, count));
-    const critical = free < Math.max(160 * MB, memory.totalBytes * 0.04) || ((memory.fullStall10 ?? 0) >= 40 && free < this.floor(memory));
+    if (this.budget) return;
+    // Thrashing: memory available (not counting swap) below the critical line, and every task waiting on memory 40% of
+    // the time. Free swap does not help: homes that thrash with gigabytes of swap free still freeze.
+    const criticalLine = Math.max(160 * MB, memory.totalBytes * 0.04);
+    const thrashing = (memory.fullStall10 ?? 0) >= THRASH_PERCENT && memory.availableBytes < this.floor(memory);
+    const severe = thrashing && memory.stallScope !== "host" && memory.availableBytes < criticalLine;
+    this.thrashingSince = severe ? this.thrashingSince ?? this.now() : null;
+    const critical = free < criticalLine || thrashing;
     if (!critical || this.now() - this.lastRelief < RELIEF_COOLDOWN_MS) return;
+    const pressure = { thrashing, busy: [...this.active] };
+    const reclaimBrowsers = () => {
+      if (this.now() - this.lastBrowserRelief < 2 * RELIEF_COOLDOWN_MS) return 0;
+      let asked = 0;
+      try { asked = this.browsers?.reclaimUnused?.(pressure) ?? 0; } catch {}
+      if (asked > 0) this.lastBrowserRelief = this.now();
+      return asked;
+    };
     const idle = this.idle();
-    const newest = [...this.engines.values()].filter((engine) => !engine.stopping && this.working(engine).length).sort((a, b) => b.startedAt - a.startedAt);
-    const victim = idle ?? (newest.length >= 2 ? newest[0]! : null);
+    if (idle) {
+      this.lastRelief = this.now();
+      void this.stop(idle, "idle");
+      // Thrashing, the browsers no task uses go in the same look: one idle engine at a time is too slow.
+      if (thrashing) reclaimBrowsers();
+      return;
+    }
+    // A browser no turn is using goes before any turn does: its idle time may be minutes away. Once per two cooldowns:
+    // if memory is still short after that, a busy engine goes, whatever the browsers say.
+    if (reclaimBrowsers() > 0) { this.lastRelief = this.now(); return; }
+    if (this.busyStopping || this.now() - this.lastBusyStop < BUSY_STOP_GAP_MS) return;
+    // A bot's own work goes before a turn a person started, then the newest.
+    const own = (engine: Engine) => this.working(engine).some((threadId) => this.personsOwn(threadId));
+    const busy = [...this.engines.values()].filter((engine) => !engine.stopping && this.working(engine).length)
+      .sort((a, b) => Number(own(a)) - Number(own(b)) || b.startedAt - a.startedAt);
+    const only = busy.length === 1;
+    const victim = busy.length >= 2 || (only && this.thrashingSince !== null && this.now() - this.thrashingSince >= RELIEF_COOLDOWN_MS) ? busy[0]! : null;
     if (!victim) return;
-    this.lastRelief = this.now();
-    if (idle) { void this.stop(victim, "idle"); return; }
+    this.lastRelief = this.lastBusyStop = this.now();
+    this.busyStopping = true;
     const stopped = this.working(victim);
-    this.noteStops(stopped, () => count);
-    void this.stop(victim, "relief").then(() => this.closeBrowsers(stopped));
+    this.noteStops(stopped, () => count, only);
+    void this.stop(victim, "relief").then(() => this.closeBrowsers(stopped)).finally(() => { this.busyStopping = false; this.lastBusyStop = this.now(); });
   }
 
-  /** How much of an idle engine's keep-alive memory allows: 1 with half the machine free above the floor, down to a tenth
-   * as it runs out; 1 where memory can't be read or the gate is off. */
+  /** Fraction of an idle engine's keep-alive allowed by available memory, from 0.1 to 1. */
   headroom(): number {
     const memory = this.enabled ? this.read() : null;
+    if (this.enabled && this.budget && (!memory || memory.totalBytes <= 0 || (memory.fullStall10 ?? 0) >= STALL_PERCENT)) return 0.1;
     if (!memory) return 1;
     return Math.min(1, Math.max(0.1, (this.free(memory) - this.floor(memory)) / (memory.totalBytes / 2)));
   }
 
   /** Memory the server, Chrome and the page cache keep: below it a machine without swap starts to thrash. */
-  private floor(memory: HostMemory): number { return Math.max(320 * MB, memory.totalBytes * 0.1); }
+  private floor(memory: HostMemory): number { return Math.max(this.budget?.reserveBytes ?? 320 * MB, memory.totalBytes * 0.1); }
 
-  private free(memory: HostMemory): number { return memory.availableBytes + memory.swapFreeBytes / 2; }
+  private free(memory: HostMemory): number { return this.budget ? memory.availableBytes : memory.availableBytes + memory.swapFreeBytes / 2; }
 
   private working(engine: Engine): string[] {
     return [...engine.threads].filter((threadId) => this.active.has(threadId));
@@ -344,32 +406,42 @@ export class EngineMemory {
 
   private room(start: "process" | "session", threadId: string): "admit" | "wait" | Engine {
     const memory = this.read();
-    if (!memory) return "admit";
-    const groups = this.groups(), at = this.now();
+    if (!memory) return this.budget ? "wait" : "admit";
+    if (this.budget && (memory.fullStall10 ?? 0) >= STALL_PERCENT) return "wait";
+    const groups = this.budget && !this.engines.size ? new Map<number, number>() : this.groups(), at = this.now();
     const live = [...this.engines.entries()].filter(([, engine]) => !engine.stopping);
     const measured = live.filter(([, engine]) => at - engine.startedAt >= SETTLED_MS).map(([pid]) => groups.get(pid)).filter((bytes) => bytes !== undefined);
-    const process = Math.min(ENGINE_MAX_BYTES, Math.max(ENGINE_MIN_BYTES, measured.length ? measured.reduce((sum, bytes) => sum + bytes, 0) / measured.length : ENGINE_DEFAULT_BYTES));
+    const average = measured.length ? measured.reduce((sum, bytes) => sum + bytes, 0) / measured.length : undefined;
+    const process = this.budget ? Math.max(this.budget.estimateBytes, average ?? 0)
+      : Math.min(ENGINE_MAX_BYTES, Math.max(ENGINE_MIN_BYTES, average ?? ENGINE_DEFAULT_BYTES));
     let held = 0;
-    for (const [threadId, admitted] of this.reserved) {
-      if (at - admitted.at >= RESERVE_MS) { this.reserved.delete(threadId); continue; }
+    for (const [owner, admitted] of this.reserved) {
+      if (this.budget && owner === threadId) continue;
+      const pending = this.budget && admitted.start === "process" && !this.hasEngine(owner);
+      if (!pending && at - admitted.at >= RESERVE_MS) { this.reserved.delete(owner); continue; }
       // A browser grows as it starts and loads its first pages: its share is held until it has run SETTLED_MS.
       if (admitted.browser) {
-        if (!this.browserStarts(threadId)) admitted.browserSince ??= at;
+        if (!this.browserStarts(owner)) admitted.browserSince ??= at;
         if (admitted.browserSince === undefined || at - admitted.browserSince < SETTLED_MS) held += BROWSER_BYTES;
       }
       // A session's growth hides inside its shared process's total, so it stays held in full until it settles.
       if (admitted.start === "session") { held += SESSION_BYTES; continue; }
-      const pid = live.find(([, engine]) => engine.threads.has(threadId))?.[0];
+      const pid = live.find(([, engine]) => engine.threads.has(owner))?.[0];
       held += Math.max(0, process - (pid === undefined ? 0 : groups.get(pid) ?? 0));
     }
     const need = (start === "session" ? SESSION_BYTES : process) + (this.browserStarts(threadId) ? BROWSER_BYTES : 0);
     if (this.free(memory) - this.floor(memory) - held >= need) return "admit";
+    if (this.budget) return "wait";
     return this.idle() ?? (this.othersBusy(threadId) === 0 ? "admit" : "wait");
   }
 
   private browserStarts(threadId: string): boolean { return this.browsers?.starts(threadId) === true; }
 
-  private closeBrowsers(threadIds: string[]): void { for (const threadId of threadIds) this.browsers?.stopped(threadId); }
+  private browsersRunning(): boolean { try { return this.browsers?.anyRunning?.() === true; } catch { return false; } }
+
+  private closeBrowsers(threadIds: string[]): Promise<unknown> {
+    return Promise.all(threadIds.map((threadId) => { try { return this.browsers?.stopped(threadId); } catch { return undefined; } }));
+  }
 
   private async stop(engine: Engine, why: "idle" | "relief"): Promise<void> {
     const pid = engine.child.pid!, gone = () => engine.child.exitCode !== null || engine.child.signalCode !== null;
@@ -387,12 +459,12 @@ export class EngineMemory {
   private exited(pid: number, engine: Engine, signal: NodeJS.Signals | null): void {
     if (this.engines.get(pid) === engine) this.engines.delete(pid);
     const working = this.working(engine);
-    if (signal === "SIGKILL" && !engine.stopping && working.length && this.kernelKilled(this.read()?.oomKills ?? null)) {
+    if (!this.budget && signal === "SIGKILL" && !engine.stopping && working.length && this.kernelKilled(this.read()?.oomKills ?? null)) {
       this.noteStops(working, (threadId) => this.busy(threadId));
       this.log(`the kernel stopped an engine (pid ${pid}) for memory`);
       this.closeBrowsers(working);
     }
-    if (!this.engines.size && this.timer) { clearInterval(this.timer); this.timer = null; }
+    if (!this.engines.size && !this.browsersRunning() && this.timer) { clearInterval(this.timer); this.timer = null; }
     this.wake();
   }
 
@@ -405,10 +477,10 @@ export class EngineMemory {
   }
 
   /** These threads' turns were stopped for memory, with how many tasks ran then: each says whether its browser was closed. */
-  private noteStops(threadIds: string[], count: (threadId: string) => number): void {
+  private noteStops(threadIds: string[], count: (threadId: string) => number, only = false): void {
     for (const threadId of threadIds) {
       if (!this.stops.has(threadId)) this.ledger.note(this.now(), "stopped");
-      this.stops.set(threadId, { count: count(threadId), browser: this.browsers?.running(threadId) === true });
+      this.stops.set(threadId, { count: count(threadId), browser: this.browsers?.running(threadId) === true, ...(only ? { only: true as const } : {}) });
     }
   }
 
@@ -421,7 +493,10 @@ export class EngineMemory {
   }
 }
 
-export const engineMemory = new EngineMemory({ enabled: (process.env.OMB_CLOUD_ROLE === "home" || process.env.OMB_CLOUD_ROLE === "team") && process.platform === "linux" });
+const cloudRole = process.env.OPENBOT_CLOUD_ROLE ?? process.env.OMB_CLOUD_ROLE;
+const hosted = (cloudRole === "home" || cloudRole === "team") && process.platform === "linux";
+const admissionBudget = hosted ? undefined : linuxAdmissionBudget(process.env, process.platform);
+export const engineMemory = new EngineMemory({ enabled: hosted || admissionBudget !== undefined, admissionBudget });
 
 /**
  * One engine's adapter on a Cloud home: a turn that needs a new engine process waits for memory first (saying so in the
@@ -472,6 +547,7 @@ export function withEngineMemory(instance: ProviderInstance, memory: EngineMemor
             for (const listener of listeners) listener(event(threadId, { type: "runtime.notice", message }));
           }, start, joining);
           if (!admitted) throw new TurnNotStartedError(newId(), "stopped while waiting for memory");
+          if (input.executionAllowed?.() === false) throw new TurnNotStartedError(newId(), "execution site changed while waiting for memory");
         } finally {
           if (waiting.get(threadId) === controller) waiting.delete(threadId);
         }

@@ -239,11 +239,18 @@ export function summarizeRoot(root: TurnNode, title: string, now: number): Trace
 const stepWeight = (tokens: TraceTokens) =>
   Math.max(0, tokens.input - tokens.cachedInput - (tokens.cacheWrite ?? 0)) + 0.1 * tokens.cachedInput + 1.25 * (tokens.cacheWrite ?? 0) + 5 * tokens.output;
 
+function meteredInputs(span: StepSpan) {
+  if (span.omittedSamples || !span.samples || span.samples.length < 2) return {};
+  const inputs = span.samples.flatMap(sample => sample.kind === "delta" && sample.input && sample.input === sample.context ? [sample.input] : []);
+  return inputs.length > 1 && inputs.reduce((sum, n) => sum + n, 0) === span.tokens?.input ? { meteredInputs: inputs } : {};
+}
+
 function stepsOf(node: TurnNode, spans: readonly (SpanRecord & { running?: boolean })[]): TraceStep[] {
   const recorded = spans.filter((span): span is StepSpan & { running?: boolean } => span.kind === "step");
   const steps: TraceStep[] = recorded.length
     ? recorded.map((span) => ({
       kind: "step", id: span.id, startedAt: span.startedAt,
+      ...meteredInputs(span),
       ...(span.endedAt !== undefined ? { endedAt: span.endedAt } : {}),
       ...(span.tokens ? { tokens: span.tokens } : {}),
       ...(span.contextTokens !== undefined ? { contextTokens: span.contextTokens } : {}),

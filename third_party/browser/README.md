@@ -69,3 +69,14 @@ never included here; those belong in the user's isolated bot data directory.
 Google, Chromium and Vercel are their owners' names; their inclusion does not
 imply endorsement of OpenMausBot. This provenance record is not legal advice
 or a replacement for the included upstream licenses.
+
+Obscura 0.2.8 is included only for the reviewed Linux x86-64 release pair.
+`OBSCURA-LICENSE` is the unchanged Apache-2.0 license from source commit
+`2a79d28c6cca58949a96f54c859be32d075ee3e2`.
+`OBSCURA-THIRD-PARTY-NOTICES` retains source-vendored, font, Rust library and
+V8 notices, plus the declared licenses and available original license texts
+for all 482 registry packages in that commit's Cargo.lock. This conservative
+inventory includes build, development and other-platform dependencies; it is
+not an assertion that all entries are linked into the Linux binaries. Exact
+crate source archive URLs are included for source availability and for
+publisher archives that omit standalone license texts.

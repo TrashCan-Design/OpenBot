@@ -270,11 +270,11 @@ function myCloudFixture() {
   const identity = () => ({ cloudContractVersion: 1, expiresAt: f.now + 86_400_000, device: { id: "device-1" }, account: ACCOUNT });
   f.saved = { origin: ADMIN, token: `omc_${"T".repeat(43)}`, ...identity() };
   delete f.saved.cloudContractVersion;
-  // `f.cloud`: the machine OpenMausBot Cloud names for this account (null: none).
+  // `f.cloud`: the machine OpenOpenBot Cloud names for this account (null: none).
   f.cloud = { state: "ready", origin: CLOUD };
   const session = () => ({ ...identity(), cloud: f.cloud,
     entitlement: { plan: "pro", tier: "pro", status: "active", expiresAt: f.now + 30 * 86_400_000, version: 1 } });
-  // OpenMausBot Cloud answers now ("ready"), later (a promise the test releases), never ("down"), or with the sign-in ended ("ended").
+  // OpenOpenBot Cloud answers now ("ready"), later (a promise the test releases), never ("down"), or with the sign-in ended ("ended").
   const fetch = async (url, { method = "GET" } = {}) => {
     if (!url.endsWith("/api/cloud/desktop/session")) return new Response(JSON.stringify({ error: "not_found" }), { status: 404 });
     if (method === "DELETE") return Response.json({ revoked: true });
@@ -336,7 +336,7 @@ test("a restore that ends without this Cloud, or outlasts the wait, refuses rath
   assert.equal(await f.ask("media", MIC).done, false);
 });
 
-test("with OpenMausBot Cloud unreachable past the verified window, the same account's Cloud keeps the microphone", async () => {
+test("with OpenOpenBot Cloud unreachable past the verified window, the same account's Cloud keeps the microphone", async () => {
   const f = myCloudFixture();
   await f.restore();
   assert.equal(f.client.homeTarget()?.origin, CLOUD);
@@ -535,4 +535,19 @@ test("the active remote server's page may show notifications, in the main window
   state.remote = null;
   assert.equal(ask(onRemote()), false, "no active remote: at once");
   for (const requesting of ["about:blank", "data:text/html,x", ""]) assert.equal(ask(onRemote({ requestingUrl: requesting })), false, `${requesting || "(empty)"}`);
+});
+
+test("embedded chat videos in the main window may use fullscreen", () => {
+  const main = { getURL: () => `${LOCAL_PAGE}` };
+  const handlers = appPermissionHandlers({ rendererOrigin: () => LOCAL_ORIGIN, mainContents: () => main, cloudHomeOrigin: () => null });
+  const ask = (permission, details, contents = main) => {
+    let granted;
+    handlers.request(contents, permission, (value) => { granted = value; }, details);
+    return granted;
+  };
+  assert.equal(ask("fullscreen", { requestingUrl: "https://www.youtube.com/embed/xyz", isMainFrame: false }), true);
+  assert.equal(handlers.check(main, "fullscreen", "https://www.youtube.com/embed/xyz", { isMainFrame: false }), true);
+  assert.equal(ask("fullscreen", { requestingUrl: "https://www.youtube.com/embed/xyz", isMainFrame: false }, { getURL: () => "http://other" }), false, "another window");
+  assert.equal(ask("fullscreen", { requestingUrl: "https://www.youtube.com/embed/xyz", isMainFrame: true }), false, "main frame on another origin");
+  assert.equal(ask("notifications", { requestingUrl: "https://www.youtube.com/embed/xyz", isMainFrame: false }), false, "not fullscreen");
 });

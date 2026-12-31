@@ -28,7 +28,7 @@ export function useDataCard(botId: string, cardId: string, enabled = true): Data
     settle(botId, "loading");
     dispatch({ type: "loadDataSheet", botId, onError: () => settle(botId, "failed") });
   }, [enabled, botId, sheet, dispatch]);
-  if (!enabled) return null;
+  if (!enabled || state.dataExecutionAvailable?.[botId] === false) return null;
   if (!sheet) return load === "failed" ? null : undefined;
   return sheet.cards.find((card) => card.id === cardId) ?? null;
 }

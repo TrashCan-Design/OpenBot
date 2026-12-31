@@ -25,9 +25,11 @@ const UPLOAD = /^\/api\/bots\/([\w-]+)\/browser\/upload$/;
 const DOWNLOAD = /^\/api\/bots\/([\w-]+)\/browser\/download\/([\w-]{1,64})$/;
 const CHOOSER = /^[\w-]{1,64}$/;
 const UPLOAD_MAX_FILES = 20;
+const REFUSED_UPLOAD_DRAIN_BYTES = 64 * 1024;
+const REFUSED_UPLOAD_DRAIN_MS = 1_000;
 const PICKER_CLOSED = "The page's file picker is no longer open.";
 
-type Spec = Parameters<BrowserLive["open"]>[0]["spec"];
+type Spec = NonNullable<Parameters<BrowserLive["open"]>[0]["spec"]>;
 type Failure = { status: number; error: string };
 
 export interface BrowserViewerRouteDeps {
@@ -39,7 +41,7 @@ export interface BrowserViewerRouteDeps {
    * they may not see that conversation. */
   audience(auth: RequestAuth, threadId: string | null): Audience | null;
   /** A bot with its browser on, and the session and spec that audience's browser runs as. */
-  browser(botId: string, audience: Audience): Promise<{ botId: string; session: string; spec: Spec } | Failure>;
+  browser(botId: string, audience: Audience, current: (session: string) => void, threadId?: string): Promise<({ botId: string; session: string; spec?: Spec } & Pick<Parameters<BrowserLive["open"]>[0], "prepareNative" | "restartNative">) | Failure>;
   /** Hosted workspaces check the member's sign-in again before a view opens. */
   authorize(req: IncomingMessage, auth: RequestAuth): Promise<Failure | null>;
   /** Whether a view opened for `session` still shows the bot's current browser to a live sign-in. */
@@ -57,6 +59,32 @@ class UploadError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+async function discardSmallUpload(req: IncomingMessage): Promise<boolean> {
+  if (req.readableEnded) return true;
+  const length = Number(req.headers["content-length"]);
+  if (req.destroyed || !Number.isSafeInteger(length) || length < 0 || length > REFUSED_UPLOAD_DRAIN_BYTES) return false;
+  // Node 24.22.3's fetch can lose an early refusal when Connection: close interrupts its multipart writer.
+  return new Promise((resolve) => {
+    const done = (drained: boolean) => {
+      clearTimeout(timer);
+      req.off("end", ended);
+      req.off("error", failed);
+      req.off("aborted", failed);
+      req.pause();
+      resolve(drained);
+    };
+    const ended = () => done(true);
+    const failed = () => done(false);
+    const timer = setTimeout(failed, REFUSED_UPLOAD_DRAIN_MS);
+    timer.unref();
+    req.once("end", ended);
+    req.once("error", failed);
+    req.once("aborted", failed);
+    req.unpipe();
+    req.resume();
+  });
 }
 
 /** The multipart `file` parts of an upload, read whole: at most 20 files and 100 MiB in all. */
@@ -119,7 +147,17 @@ export function createBrowserViewerRoutes(deps: BrowserViewerRouteDeps): RouteHa
     const threadId = url.searchParams.get("threadId");
     const audience = deps.audience(auth, threadId);
     if (!audience) return json(res, 404, { error: "no such conversation" });
-    const browser = await deps.browser(botId, audience);
+    const initialFailure = await deps.authorize(req, auth);
+    if (initialFailure) return json(res, initialFailure.status, { error: initialFailure.error });
+    const assertCurrent = (session: string) => {
+      if (req.aborted || res.destroyed || deps.audience(auth, threadId) !== audience || !deps.current(botId, session, auth, audience)) {
+        throw Object.assign(new Error("This browser session changed. Reopen the browser panel."), { status: 409 });
+      }
+    };
+    const browser = await deps.browser(botId, audience, assertCurrent, threadId ?? undefined).catch((error: unknown) => {
+      if ((error as { status?: unknown } | null)?.status === 409) return { status: 409, error: "This browser session changed. Reopen the browser panel." };
+      throw error;
+    });
     if ("error" in browser) return json(res, browser.status, { error: browser.error });
     // Discovery may have awaited while the portal closed this owner's streams: never open a late replacement on the earlier authorization.
     const failure = await deps.authorize(req, auth);
@@ -132,7 +170,9 @@ export function createBrowserViewerRoutes(deps: BrowserViewerRouteDeps): RouteHa
       if (method === "GET" && live[2] === "live") {
         req.socket.setTimeout(0);
         const size = requestedSize(Number(url.searchParams.get("width")), Number(url.searchParams.get("height")));
-        return await deps.viewers.open({ botId: browser.botId, session: browser.session, spec: browser.spec, owner, person, isCurrent, res, resume: url.searchParams.get("resume"), size });
+        const prepared = browser.spec ? { spec: browser.spec, prepareNative: browser.prepareNative } : browser.prepareNative ? { prepareNative: browser.prepareNative, spec: undefined } : null;
+        if (!prepared) return json(res, 503, { error: "This browser is unavailable." });
+        return await deps.viewers.open({ botId: browser.botId, session: browser.session, ...prepared, restartNative: browser.restartNative, owner, person, isCurrent, res, resume: url.searchParams.get("resume"), size });
       }
       if (method === "POST" && live[2] === "action") {
         const body = await readBody(req, 32_768);
@@ -145,6 +185,11 @@ export function createBrowserViewerRoutes(deps: BrowserViewerRouteDeps): RouteHa
       return json(res, 405, { error: "method not allowed" });
     }
 
+    if (!browser.spec) {
+      if (upload) res.setHeader("connection", "close");
+      return json(res, 409, { error: "This browser shows in the live view only." });
+    }
+    const ready = { session: browser.session, spec: browser.spec };
     if (stream && pending) {
       if (pending.socket.destroyed) return;
       if (!isCurrent()) return json(res, 409, { error: "This browser session changed. Reopen the browser panel." });
@@ -165,25 +210,24 @@ export function createBrowserViewerRoutes(deps: BrowserViewerRouteDeps): RouteHa
       const chooser = url.searchParams.get("chooser") ?? "";
       if (!CHOOSER.test(chooser)) return json(res, 400, { error: "Name the page's file picker." });
       // Security: a body is read into memory only for the picker this person was offered, one upload of theirs at a time.
-      const refused = !deps.viewers.fileChooserOffered(browser, owner, chooser) ? { status: 409, error: PICKER_CLOSED }
+      const refused = !deps.viewers.fileChooserOffered(ready, owner, chooser) ? { status: 409, error: PICKER_CLOSED }
         : uploading.has(owner) ? { status: 429, error: "Your previous upload is still on its way. Wait for it, then try again." } : null;
       if (refused) {
-        res.setHeader("connection", "close");
+        if (!await discardSmallUpload(req)) res.setHeader("connection", "close");
         return json(res, refused.status, { error: refused.error });
       }
       uploading.add(owner);
-      const unanswered = await answerUpload(req, deps, browser, owner, chooser).finally(() => uploading.delete(owner));
+      const unanswered = await answerUpload(req, deps, ready, owner, chooser).finally(() => uploading.delete(owner));
       if (!unanswered) {
         res.writeHead(204).end();
         return;
       }
-      // The rest of a refused body is never read.
-      if (unanswered.unread) res.setHeader("connection", "close");
+      if (unanswered.unread && !await discardSmallUpload(req)) res.setHeader("connection", "close");
       return json(res, unanswered.status, { error: unanswered.error });
     }
 
     if (method !== "GET") return json(res, 405, { error: "method not allowed" });
-    const file = deps.viewers.download(browser, download![2]!);
+    const file = deps.viewers.download(ready, download![2]!);
     if (!file?.path) return json(res, 404, { error: "That download is not available." });
     const saved = file.path;
     res.writeHead(200, {

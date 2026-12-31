@@ -77,7 +77,7 @@ describe("what each host lets a bot's browser reach", () => {
     }
   });
 
-  it("never reaches OpenMausBot's own ports, on loopback or on this machine's own addresses", async () => {
+  it("never reaches OpenBot's own ports, on loopback or on this machine's own addresses", async () => {
     for (const host of ["desktop", "server", "cloud"] as const) {
       for (const [target, address] of [["127.0.0.1:8799", "127.0.0.1"], ["localhost:8799", "::1"], ["::ffff:7f00:1:8799", "::ffff:7f00:1"], ["192.168.1.5:8799", "192.168.1.5"], ["198.51.100.7:8799", "198.51.100.7"]]) {
         expect(await decide(host, target!, [address!], { allowed: () => true, botPort: async () => true }), `${host} ${target}`).toBe("omb");
@@ -174,6 +174,22 @@ describe("browserEngine.egress.allow", () => {
     expect(allowed("fd12::1", 443)).toBe(true);
     expect(allowed("fd12::1", 80)).toBe(false);
     expect(allowList(undefined)("10.0.0.5", 80)).toBe(false);
+  });
+
+  it("lets an entry for one loopback address cover the other on the same port only", async () => {
+    const v4 = allowList(["127.0.0.1:4321"]);
+    expect(v4("127.0.0.1", 4321)).toBe(true);
+    expect(v4("::1", 4321)).toBe(true);
+    expect(v4("::1", 4322)).toBe(false);
+    expect(v4("127.0.0.2", 4321)).toBe(false);
+    expect(allowList(["[::1]:4321"])("127.0.0.1", 4321)).toBe(true);
+    expect(allowList(["[::1]:4321"])("127.0.0.1", 4322)).toBe(false);
+    expect(allowList(["127.0.0.0/8"])("::1", 80)).toBe(false);
+    expect(allowList(["10.0.0.5:4321"])("::1", 4321)).toBe(false);
+    expect(allowList(["127.0.0.1"])("::1", 4321)).toBe(false);
+    expect(allowList(["::1"])("127.0.0.1", 4321)).toBe(false);
+    expect(await decide("server", "localhost:4321", ["127.0.0.1", "::1"], { allowed: v4 })).toBeNull();
+    expect(await decide("server", "localhost:4322", ["127.0.0.1", "::1"], { allowed: v4 })).toBe("this-computer");
   });
 
   it("refuses a config entry it cannot read", () => {

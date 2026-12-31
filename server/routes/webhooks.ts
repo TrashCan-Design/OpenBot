@@ -25,14 +25,18 @@ export function createWebhookRoutes({ webhooks, ingress, visible }: WebhookRoute
       return json(res, 200, { webhooks: shownHooks, attempts: webhooks.listAttempts().filter((attempt) => seen.everything || shownIds.has(attempt.webhookId)), ingress: ingress() });
     }
     if (path === "/api/webhooks" && method === "POST") {
-      const created = webhooks.create(await readBody(req));
+      const created = webhooks.create(await readBody(req), target => webhookVisible(target, visible(auth)));
       return json(res, 201, { webhook: created.webhook, ...withCredential(created.webhook, created.secret) });
     }
     const match = path.match(/^\/api\/webhooks\/([\w-]+)(?:\/(rotate|test|address))?$/);
     if (!match) return PASS;
     const id = match[1]!;
+    const body = (match[2] === "test" && method === "POST") || (!match[2] && method === "PATCH") ? await readBody(req) : undefined;
+    const seen = visible(auth);
+    const known = webhooks.list().find(webhook => webhook.id === id);
+    if (known && !webhookVisible(known, seen)) return json(res, 404, { error: "no such webhook" });
     if (match[2] === "test" && method === "POST") {
-      const result = webhooks.test(id, await readBody(req));
+      const result = webhooks.test(id, body);
       return result ? json(res, 202, result) : json(res, 404, { error: "no such webhook" });
     }
     if (match[2] === "rotate" && method === "POST") {
@@ -47,7 +51,7 @@ export function createWebhookRoutes({ webhooks, ingress, visible }: WebhookRoute
       return json(res, 200, { webhook: current.webhook, ...withCredential(current.webhook, current.secret) });
     }
     if (!match[2] && method === "PATCH") {
-      const webhook = webhooks.update(id, await readBody(req));
+      const webhook = webhooks.update(id, body, target => webhookVisible(target, seen));
       return webhook ? json(res, 200, { webhook }) : json(res, 404, { error: "no such webhook" });
     }
     if (!match[2] && method === "DELETE") {

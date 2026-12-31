@@ -122,10 +122,10 @@ it.skipIf(process.platform === "win32")("rejects an oversized sparse file before
   dirs.push(base);
   const source = join(base, "large.bin");
   fs.writeFileSync(source, "");
-  fs.truncateSync(source, 25 * 1024 * 1024 + 1);
+  fs.truncateSync(source, 100 * 1024 * 1024 + 1);
   let read = false;
   hooks.beforeRead = () => { read = true; };
-  await expect(async () => namedUploadPaths([{ file: source, name: "Large.bin" }], join(base, "uploads"))).rejects.toThrow(/limit/i);
+  await expect(async () => namedUploadPaths([{ file: source, name: "Large.bin" }], join(base, "uploads"))).rejects.toThrow("Uploads are limited to 100 MiB per file.");
   expect(read).toBe(false);
 });
 
@@ -153,7 +153,7 @@ it.skipIf(process.platform === "win32")("lets the event loop run while an accept
   setImmediate(() => { yielded = true; });
   const [staged] = await namedUploadPaths([{ file: source, name: "Large.bin" }], join(base, "uploads"));
   expect(yielded).toBe(true);
-  expect(fs.readFileSync(staged!)).toEqual(Buffer.alloc(2 * 1024 * 1024, 0x61));
+  expect(fs.readFileSync(staged!).equals(Buffer.alloc(2 * 1024 * 1024, 0x61))).toBe(true);
 });
 
 it.skipIf(process.platform === "win32")("rejects a directory symlink inserted after the allowlist check before staging", async () => {

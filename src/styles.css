@@ -205,12 +205,12 @@
 /* Tokens that no utility generates — declared outside `@theme` so Tailwind
    can't tree-shake them away, and so a skin can redefine them freely. */
 :root {
-  --chat-bubble-max: 35rem;
+  --chat-bubble-max: 42rem;
   --chat-bubble-pct: 80%;
   --chat-card-pct: 88%;
   --chat-prose-max: 44rem;
   /* .chat-column: fills a narrow pane, then stops at this width and centers, so wider windows only grow the gutters. */
-  --chat-column-max: 60rem;
+  --chat-column-max: 70rem;
   /* Menus; a phone rounds them like its sheets. */
   --radius-menu: 14px;
 }
@@ -1645,12 +1645,23 @@ body {
   }
 }
 
-/* Keep focus visible after components clear the browser outline. These
-   unlayered rules outrank Tailwind utilities without needing !important. */
 select {
   color-scheme: var(--code-color-scheme);
 }
 
+select option,
+select optgroup {
+  background-color: var(--color-menu);
+  color: var(--color-ink);
+}
+
+select option:disabled,
+select optgroup:disabled {
+  color: var(--color-ink-secondary);
+}
+
+/* Keep focus visible after components clear the browser outline. These
+   unlayered rules outrank Tailwind utilities without needing !important. */
 :focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;

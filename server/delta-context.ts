@@ -11,6 +11,7 @@ export interface ContextMessage {
   keep?: boolean;
   /** Written into a running turn, which may have read it; no provider says whether it did. */
   steered?: boolean;
+  continuity?: import("./context-rebuild.ts").ReplayEntry["continuity"];
 }
 
 /** The words a bot's voice notes speak, kept on their audio attachments rather than in the message text. */
@@ -159,8 +160,19 @@ export interface SessionStart {
 
 export function sessionStart(order: readonly string[], window: readonly string[], carried: readonly string[]): SessionStart {
   const sent = new Set([...window, ...carried]);
-  const first = window.length ? order.indexOf(window[0]) : -1;
-  const omitted = window.length ? (first > 0 ? order[first - 1] : undefined) : order.findLast((id) => !sent.has(id));
+  let omitted: string | undefined;
+  if (!window.length) {
+    omitted = order.findLast((id) => !sent.has(id));
+  } else {
+    const inWindow = new Set(window);
+    let last = -1;
+    for (let i = order.length - 1; i >= 0; i--) {
+      if (inWindow.has(order[i]!)) { last = i; break; }
+    }
+    for (let i = last - 1; i >= 0; i--) {
+      if (!sent.has(order[i]!)) { omitted = order[i]; break; }
+    }
+  }
   return { ...(omitted === undefined ? {} : { omitted }), sent: [...sent] };
 }
 

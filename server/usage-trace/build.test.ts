@@ -7,7 +7,7 @@ import { monthKey, type UsageRow } from "../usage-ledger.ts";
 import { groupRuns, linkTurns, summarizeRoot, traceTurn } from "./build.ts";
 import { ledgerRows } from "./ledger.ts";
 import { createTraceService } from "./service.ts";
-import { appendSpans, flushSpans, type SpanRecord } from "./spans.ts";
+import { appendSpans, flushSpans, type SpanRecord, type StepSpan } from "./spans.ts";
 
 const T0 = Date.UTC(2026, 9, 22, 9, 0, 0);
 const iso = (ms: number) => new Date(T0 + ms).toISOString();
@@ -24,7 +24,7 @@ const timed = (threadId: string, botId: string, turnId: string, start: number, e
   row({ threadId, botId, turnId, startedAt: iso(start), endedAt: iso(end), at: iso(end), steps: 1, tools: 0, toolErrors: 0, usageStatus: "complete", ...extra });
 const tool = (threadId: string, turnId: string, id: string, name: string, start: number, end: number, status: "ok" | "error" = "ok"): SpanRecord =>
   ({ kind: "tool", id: `${threadId}:${turnId}:${id}`, threadId, turnId, name, startedAt: T0 + start, endedAt: T0 + end, status, timedBy: "engine" });
-const step = (threadId: string, turnId: string, n: number, start: number, end: number, output = 10): SpanRecord =>
+const step = (threadId: string, turnId: string, n: number, start: number, end: number, output = 10): StepSpan =>
   ({ kind: "step", id: `${threadId}:${turnId}:step-${n}`, threadId, turnId, startedAt: T0 + start, endedAt: T0 + end, tokens: { input: 100, cachedInput: 0, output } });
 
 describe("trace tree", () => {
@@ -48,6 +48,19 @@ describe("trace tree", () => {
       bots: [{ id: "chief", name: "Chief" }, { id: "researcher", name: "Researcher" }, { id: "writer", name: "Writer" }],
     });
     expect(summary.costUsd).toBeCloseTo(0.25);
+  });
+
+  it("shows multiple measured inputs in one step only when they reconcile with its total", () => {
+    const [root] = linkTurns([timed("bot", "bot", "t1", 0, 10_000)], [], noBot);
+    const first = { ...step("bot", "t1", 1, 0, 2_000, 10), samples: [
+      { kind: "delta" as const, input: 42, context: 42, toolsStarted: 0 },
+      { kind: "delta" as const, input: 58, context: 58, toolsStarted: 0 },
+    ] };
+    const read = (span: SpanRecord) => traceTurn(root!, new Map([["bot:t1", [span]]])).children[0];
+    expect(read(first)).toMatchObject({ meteredInputs: [42, 58] });
+    expect(read({ ...first, omittedSamples: 1 })).not.toHaveProperty("meteredInputs");
+    first.samples[0]!.context = 40;
+    expect(read(first)).not.toHaveProperty("meteredInputs");
   });
 
   it("draws each turn's AI steps and tools on one time axis, with the step's share of the cost", () => {

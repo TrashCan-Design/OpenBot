@@ -107,6 +107,17 @@ describe("threads a bot opened", () => {
     expect(threadOpenerLabel({})).toBeNull();
     expect(threadOpenerLabel({ openedBy: { ...openedBy, name: "  " } })).toBeNull();
   });
+  it("distinguishes delegated work from a standing conversation without retitling either", () => {
+    const work = { ...openedBy, kind: "work" as const, threadId: "parent-id" };
+    const task = { threadId: "qa", title: "My chosen title", openedBy: work };
+    const markup = render(task);
+    expect(markup).toContain('title="My chosen title"');
+    expect(markup).toContain("delegated by Scout");
+    expect(markup).not.toContain("parent-id");
+    expect(threadOpenerLabel({ openedBy: { ...work, kind: "pair" } })).toBe("opened by Scout");
+    expect(render({ ...task, archivedAt: 0 })).not.toContain("delegated by");
+    expect(render({ ...task, closedBy: openedBy })).not.toContain("delegated by");
+  });
   it("shows the opener quietly under the title without changing the row's name or status", () => {
     const markup = render({ threadId: "qa", title: "QA PR 245", openedBy, activity: "waiting-on-you" });
     expect(markup).toContain("opened by Scout");
@@ -549,6 +560,32 @@ const moreMenuButton = (tree: RowNode) => {
   });
   return found;
 };
+
+it("offers explicit close and reopen only to room owners and keeps a closed row visible", () => {
+  vi.stubGlobal("window", { innerWidth: 1024, innerHeight: 768 });
+  vi.stubGlobal("document", { body: { nodeType: 1 } });
+  const onSetClosed = vi.fn();
+  const menu = (task: RowTask, allowed = true) => {
+    const extra = allowed ? { onSetClosed } : {};
+    const button = moreMenuButton(renderRow(task, "team", true, extra));
+    (button!.props!.onClick as (event: unknown) => void)({ currentTarget: { getBoundingClientRect: () => ({ left: 100, bottom: 200 }) } });
+    return renderRow(task, "team", false, extra);
+  };
+  try {
+    const task = { threadId: "report", title: "Report" };
+    const closed = { ...task, closedAt: 0 };
+    expect(buttonWithLabel(menu(task, false), "Close thread")).toBeUndefined();
+    expect(buttonWithLabel(menu({ ...task, busy: true }), "Close thread")?.props?.disabled).toBe(true);
+    (buttonWithLabel(menu(task), "Close thread")!.props!.onClick as () => void)();
+    expect(onSetClosed).toHaveBeenCalledWith(task, true);
+    expect(visibleSidebarThreads([closed], "elsewhere")).toEqual([closed]);
+    expect(buttonWithLabel(menu(closed, false), "Reopen thread")).toBeUndefined();
+    (buttonWithLabel(menu(closed), "Reopen thread")!.props!.onClick as () => void)();
+    expect(onSetClosed).toHaveBeenCalledWith(closed, false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 describe("Copy link", () => {
   it("writes the exact canonical link for the row's owner to the clipboard", () => {

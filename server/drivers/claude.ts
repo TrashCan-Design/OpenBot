@@ -1,12 +1,16 @@
 // Claude Code over stream-json both ways: prompt on stdin, one retained CLI process per thread,
 // each turn settled by the CLI's own `result` frame.
+import { trajectorySink } from "../trajectories/capture.ts";
+import { permissionTimeout } from "../execution/approval-deadline.ts";
+import { builtinToolEnv } from "../tool-list-budget.ts";
+import { claudeAgentsMount } from "./agents-claude-defer.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join, dirname, isAbsolute, normalize } from "node:path";
-
 import { DATA_DIR, stripWorkspaceCredentialEnv } from "../config.ts";
+import { redactSecretsInText } from "../redact.ts";
 import { openStartupModelCatalog, writeStartupModelCache } from "../startup-model-catalog.ts";
 import { writeFileAtomic, writeFileAtomicIfChanged } from "../atomic.ts";
 import { augmentedPath } from "../env-path.ts";
@@ -43,6 +47,7 @@ import { claudeApiErrorMessage, claudeLimitFacts, claudeLimitRefusal, claudeUsag
 import { TEAM_TOOLS_FAILED, failedCustomMcp, teamToolsFailed } from "./team-tools.ts";
 import { engineIdleMs, sessionIdlePolicy } from "./session-idle.ts";
 import { promptHalves, withVolatileNote } from "./prompt-split.ts";
+import { contextDelivery, type SectionReceipt } from "../prompt-delivery.ts";
 import { parseVersionTriple, versionAtLeast } from "./acp/version-probe.ts";
 import {
   applyClaudeInject,
@@ -53,10 +58,10 @@ import {
 } from "./local-inject.ts";
 import { appendNative } from "./native.ts";
 import type { KeepWarmContract } from "./claude-keepwarm.ts"; import { claudeForks } from "./claude-warm-summary.ts";
-import { BACKGROUND_CALL_TIMEOUT_MS, backgroundCallArgs, spawnBackgroundCall } from "./claude-background.ts";
+import { isolatedCallAvailable, runBackgroundCall } from "./claude-background.ts";
 import { permissionLaunchCwd, shellRequest } from "./permission-command.ts"; import { readToolPaths } from "../own-file-reads.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts"; import { OWN_APPS_SERVER } from "../../shared/own-apps.ts";
-import { extractMcpImages } from "../mcp-tool-images.ts"; import { claudeToolDraft } from "./tool-progress.ts";
+import { extractMcpImages } from "../mcp-tool-images.ts"; import { turnRequestsScreenshot } from "../screenshot-request.ts"; import { claudeToolDraft } from "./tool-progress.ts";
 import {
   ASK_USER_QUESTION_TOOL,
   ASK_USER_TOOL,
@@ -465,12 +470,12 @@ export function brokerSocketCandidates(threadId: string, botId?: string): string
 
 export async function createPermissionBroker(opts: {
   socketPaths: string[];
+  threadId?: string;
   onAsk: (ask: Ask) => void;
   onResolve: (resolved: Ask & { behavior: AskBehavior; source: AskResolutionSource }) => void;
   isActive?: () => boolean;
   timeoutMs?: number;
 }) {
-  const timeoutMs = opts.timeoutMs ?? 15 * 60_000;
   const pending = new Map<
     string,
     { ask: Ask; finish: (behavior: AskBehavior, message: string | undefined, source: AskResolutionSource, always?: boolean) => void }
@@ -533,7 +538,7 @@ export async function createPermissionBroker(opts: {
           } catch {}
           opts.onResolve({ ...ask, behavior, source });
         };
-        const timer = kind === "question" ? undefined : setTimeout(() => finish("deny", DENY_TIMEOUT_NOTE, "timeout"), timeoutMs);
+        const timer = kind === "question" ? undefined : setTimeout(() => finish("deny", DENY_TIMEOUT_NOTE, "timeout"), opts.timeoutMs ?? permissionTimeout(opts.threadId));
         timer?.unref?.();
         pending.set(askId, { ask, finish });
         opts.onAsk(ask);
@@ -884,6 +889,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       argsKey: string;
       /** the volatile half the conversation holds; null once a compaction may have summarized it away */
       volatile: string | null;
+      sections?: SectionReceipt;
       sessionId: string | null;
       /** `init` arrived; before it the CLI took nothing, so a resume retry is safe */
       sawInit: boolean;
@@ -897,6 +903,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         retryAbort: AbortController;
         settled: boolean;
         sawStreamDelta: boolean;
+        sawTool: boolean;
         /** sent to a warm process that has not yet sent this turn's `init`; if it exits first it
          * never took the prompt */
         awaitingInit?: boolean;
@@ -945,14 +952,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       s.broker = undefined;
       broker?.close();
       appendNative(threadId, { dir: "out", source: "claude.session", msg: { close: why } });
-      // stdin EOF is the CLI's exit signal; give it a moment, then insist
-      try {
-        s.child.stdin.end();
-      } catch {}
-      const kill = setTimeout(() => {
-        stopSession(s);
-      }, 5_000);
-      kill.unref?.();
+      // EOF can remove the root before taskkill /T sees the helpers on Stop or auth recovery.
+      if (process.platform !== "win32" || (why !== "interrupted" && why !== "authentication required")) {
+        try { s.child.stdin.end(); } catch {}
+      } else if (why === "authentication required") return stopSession(s);
+      setTimeout(() => stopSession(s), 5_000).unref();
     };
     const armIdle = (threadId: string) => {
       const s = sessions.get(threadId);
@@ -1102,17 +1106,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       }
       if (turn.integrations?.localComputer) {
         const local = turn.integrations.localComputer;
-        mcpServers.computer = {
-          command: local.command,
-          args: local.args,
-          env: local.env,
-        };
+        mcpServers.computer = { command: local.command, args: local.args, env: local.env };
         if (!controlsHost) allowed.push("mcp__computer");
       }
       // Pre-allowed, or the CLI's own ListAgents look-alike shadows it.
       if (turn.integrations?.agents) {
-        // Claude waits for always-loaded tools before building the prompt.
-        mcpServers.agents = { ...turn.integrations.agents, alwaysLoad: true };
+        mcpServers.agents = claudeAgentsMount(turn.integrations.agents);
         allowed.push("mcp__agents");
       }
       if (turn.integrations?.phone) {
@@ -1153,7 +1152,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // --strict-mcp-config makes this the CLI's only MCP source, so the bot project's servers merge
       // last, never shadowing a harness mount. Never for a guest: its folder could declare a command.
       if (isolated && turn.cwd && !turn.guestConfined) {
-        for (const [name, server] of Object.entries(projectMcpServers(turn.cwd))) {
+        for (const [name, server] of Object.entries(await projectMcpServers(turn.cwd))) {
           if (Object.hasOwn(mcpServers, name)) continue;
           mcpServers[name] = server;
           botOwned.add(name);
@@ -1163,6 +1162,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         if (!canUseMcpServer(turn.toolScope, name)) { delete mcpServers[name]; continue; }
         const gated = gateServer({ name, server: mcpServers[name], threadId, nodeEnv: NODE_ENV_FLAG, toolScope: turn.toolScope, ...customServerGate(name, botOwned.has(name), turn.integrations?.customResultBudgets, turnEnvironment), apps: appMountFor(name, turn) });
         if (gated) mcpServers[name] = { ...gated, ...((mcpServers[name] as { alwaysLoad?: unknown })?.alwaysLoad === true ? { alwaysLoad: true } : {}) };
+      }
+      for (const name of ["agents", "computer", "browser", "data", "highlevel", "device"]) {
+        const mount = mcpServers[name] as { env?: Record<string, string> } | undefined;
+        if (mount && !botOwned.has(name)) mount.env = builtinToolEnv(mount.env);
       }
       allowed.splice(0, allowed.length, ...allowed.filter((name) => Object.hasOwn(mcpServers, name.slice("mcp__".length))));
       // Full access keeps ask_user: native bypass skips permission prompts, not questions.
@@ -1241,7 +1244,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const live = sessions.get(threadId);
       if (!turn.sessionReset && live && !live.turn && !live.closing && live.child.exitCode === null && live.argsKey === argsKey && (!sessionId || sessionId === live.sessionId)) {
         if (live.idleTimer) clearTimeout(live.idleTimer);
-        live.turn = { turnId, input: turn, retryAbort, settled: false, sawStreamDelta: false, awaitingInit: true, pendingSteers: new Set(), deferred: null, continuationGrace: null, continuationSilence: null };
+        live.turn = { turnId, input: turn, retryAbort, settled: false, sawStreamDelta: false, sawTool: false, awaitingInit: true, pendingSteers: new Set(), deferred: null, continuationGrace: null, continuationSilence: null };
         active.set(threadId, { stop: () => {
           if (live.turn) live.turn.stopRequested = true;
           closeSession(threadId, "interrupted");
@@ -1251,9 +1254,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         }, turnId, broker: live.broker });
         emit({ ...base(threadId, turnId), type: "turn.started" });
         const volatile = turn.systemVolatile ?? "";
-        const message = !turn.mentionTurn && (volatile === live.volatile || (live.volatile === null && !volatile.trim()))
-          ? promptMsg
-          : claudeUserMessage(withVolatileNote(turn.text, volatile, live.volatile === null), turn.images);
+        const send = Boolean(turn.mentionTurn) || (live.volatile === null ? !!volatile.trim() : volatile !== live.volatile);
+        const { receipt, patch } = contextDelivery(turn.optimization, volatile, live.sections, send, live.volatile === null || !!turn.mentionTurn);
+        const message = send ? claudeUserMessage(withVolatileNote(turn.text, volatile, live.volatile === null, patch), turn.images) : promptMsg;
+        if (turn.optimization) Object.assign(turn.optimization.delivery, { mode: "warm", stable: "unchanged" });
+        live.sections = receipt.sections;
         live.volatile = volatile;
         const running = live.turn;
         // A warm process can exit just as the next turn is written; its close resumes this turn.
@@ -1268,6 +1273,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (live) closeSession(threadId, turn.sessionReset ? "context reset" : "spawn contract changed");
       // A new process gets the stable half only; the volatile half rides its first message, so a relaunch reuses the cached prefix.
       const halves = promptHalves(turn);
+      const { receipt } = contextDelivery(turn.optimization, halves.volatile, undefined, !!halves.volatile.trim(), true);
+      if (turn.optimization) Object.assign(turn.optimization.delivery, { mode: sessionId ? "resumed" : "new", stable: "full" });
       const launchSystem = halves.stable ?? turn.system;
 
       // Until sessions.set() below, this turn owns every launch resource and must release it on failure.
@@ -1296,7 +1303,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         if (socketPath) {
           const askTools = new Map<string, string | undefined>();
           broker = await createPermissionBroker({
-            socketPaths: brokerSocketCandidates(threadId, botId),
+            threadId, socketPaths: brokerSocketCandidates(threadId, botId),
             isActive: () => Boolean(sessions.get(threadId)?.turn),
             onAsk: (ask) => {
               const eventTurnId = sessions.get(threadId)?.turn?.turnId ?? turnId;
@@ -1391,11 +1398,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         systemPromptPath,
         argsKey,
         volatile: turn.systemVolatile ?? "",
+        sections: receipt.sections,
         sessionId: sessionId ?? newSessionId,
         sawInit: false,
         nativePermissionMode: null,
         replaysUserMessages,
-        turn: { turnId, input: turn, retryAbort, settled: false, sawStreamDelta: false, pendingSteers: new Set(), deferred: null, continuationGrace: null, continuationSilence: null },
+        turn: { turnId, input: turn, retryAbort, settled: false, sawStreamDelta: false, sawTool: false, pendingSteers: new Set(), deferred: null, continuationGrace: null, continuationSilence: null },
         idleTimer: null,
         closing: false,
         stderr: "",
@@ -1569,6 +1577,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             }
             for (const b of Array.isArray(msg.content) ? msg.content : []) {
               if (b.type === "tool_use") {
+                if (session.turn) session.turn.sawTool = true;
                 emit({
                   ...base(threadId, currentTurnId()),
                   type: "item.started",
@@ -1578,6 +1587,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                   summary: commandSummary(b.input),
                   input: toolDetailPreview(b.input),
                 });
+                trajectorySink()?.native(threadId, currentTurnId(), b.id, b.input);
               }
             }
             if (msg.usage) {
@@ -1603,9 +1613,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             }
             for (const b of Array.isArray(o.message?.content) ? o.message.content : []) {
               if (b.type === "tool_result") {
+                trajectorySink()?.output(threadId, currentTurnId(), b.tool_use_id, b.content);
+                if (session.turn) session.turn.sawTool = true;
                 emit({ ...base(threadId, currentTurnId()), type: "item.completed", itemType: "tool", itemId: b.tool_use_id, ok: !b.is_error, output: toolDetailPreview(b.content) });
-                for (const img of extractMcpImages(b.content)) {
-                  emit({ ...base(threadId, currentTurnId()), type: "item.completed", itemType: "assistant_image", data: img.data });
+                if (turnRequestsScreenshot(session.turn?.input)) {
+                  for (const img of extractMcpImages(b.content)) {
+                    emit({ ...base(threadId, currentTurnId()), type: "item.completed", itemType: "assistant_image", data: img.data });
+                  }
                 }
               }
             }
@@ -1718,7 +1732,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         emit({ ...base(threadId, currentTurnId()), type: "runtime.error", ...describeSpawnFailure(e, config.cli, cwd) });
         settle(false, "spawn_error");
       });
-
       let closeFinalized = false;
       const finalizeClose = async (code: number | null) => {
         if (closeFinalized) return;
@@ -1742,14 +1755,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             emit({
               ...base(threadId, currentTurnId()),
               type: "runtime.error",
-              message: `claude exited ${code} before result${session.stderr ? `: ${session.stderr.trim().slice(-300)}` : ""}`,
+              message: `claude exited ${code} before result${session.stderr ? `: ${redactSecretsInText(session.stderr.trim()).slice(-300)}` : ""}`,
             });
             settleResult({ ...held, ok: false, stopReason: "exit_before_result" });
           }
         } else if (session.turn && !session.turn.settled) {
           const { turnId, input: turn, retryAbort } = session.turn;
           const retry = retryState.get(threadId) ?? { attempt: 0, cancelled: false };
-          const message = `claude exited ${code} before result${session.stderr ? `: ${session.stderr.trim().slice(-300)}` : ""}`;
+          const message = `claude exited ${code} before result${session.stderr ? `: ${redactSecretsInText(session.stderr.trim()).slice(-300)}` : ""}`;
           const verdict = classifyError({ exitCode: code, stderr: message });
           const endedBeforeTurn = session.turn.awaitingInit === true;
           if (
@@ -1758,6 +1771,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               code !== 0 &&
               verdict.transient &&
               !session.turn.sawStreamDelta &&
+              !session.turn.sawTool &&
               retry.attempt < RETRY_MAX_ATTEMPTS - 1
             ))
           ) {
@@ -1898,7 +1912,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         session.finishClose = () => finalizeClose(code);
         void session.finishClose().finally(markClosed);
       });
-
       const stop = () => {
         if (session.turn) session.turn.stopRequested = true;
         // taskkill is asynchronous on Windows: retire steering and approvals before the child submits more.
@@ -1908,17 +1921,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         stopSession(session);
       };
       active.set(threadId, { stop, turnId, broker });
-      emit({ ...base(threadId, turnId), type: "turn.started" });
-
+      if (!relaunch) emit({ ...base(threadId, turnId), type: "turn.started" });
       // Prompt over stdin, never argv (ARG_MAX); stdin stays open for steers and the next turn.
       if (!(await writeUser(session, threadId, halves.stable !== null && halves.volatile.trim() ? claudeUserMessage(withVolatileNote(turn.text, halves.volatile, true), turn.images) : promptMsg))) {
         if (!session.turn?.stopRequested) settle(false, "stdin_write_failed");
         closeSession(threadId, "stdin write failed");
       }
-
       return { turnId };
     };
-
     const steer = async (threadId: string, text: string, images?: readonly ClaudeImage[]): Promise<SteerOutcome> => {
       const s = sessions.get(threadId);
       if (!s || !s.turn || s.turn.settled || s.closing || s.child.exitCode !== null) return "refused";
@@ -1939,10 +1949,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (!turn.settled && turn.continuationGrace) turn.armGrace?.();
       return "steered";
     };
-
     const login = new ClaudeLoginController({ cli: config.cli, environment, onAuthenticated: async () => { await refreshModels(); } });
     let lastAuth: Awaited<ReturnType<typeof claudeAuthStatus>> = {};
-
     const snapshot = async (): Promise<ProviderSnapshot> => {
       const env = environment();
       const probe = await readCliVersion(env);
@@ -1958,89 +1966,18 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const auth = probed.authenticated === undefined ? lastAuth : (lastAuth = probed);
       return { state: "available", version, ...auth, ...claudeBilling(env, auth.account), ...(update ? { update } : {}), ...(warning ? { warning } : {}) };
     };
-
     /** One-shot call, prompt on stdin (approval summaries can hold secrets), no tools or MCP servers. */
-    const generateReview = async (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], timeoutMs?: number, named?: string): Promise<string> => {
+    const supportsBackground = (flag: Parameters<typeof claudeCliSupports>[1]) => cliVersion !== null && claudeCliSupports(cliVersion, flag);
+    const generateReview = async (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], timeoutMs?: number, named?: string, requireIsolation = false,
+      images?: import("../../shared/execution-worker.ts").WorkerImage[], effort?: SendTurnInput["effort"]): Promise<string> => {
       await ensureCliVersion(environment());
-      return new Promise((resolve, reject) => {
-        if (config.requireApiKey && !input.environment.ANTHROPIC_API_KEY) {
-          reject(new Error(NO_ANTHROPIC_KEY));
-          return;
-        }
-        const model = named ?? config.managedModels?.[0] ?? "claude-haiku-5-5";
-        const env = environment(model);
-        const args = backgroundCallArgs({ model, outputFormat: onUsage ? "json" : "text", supports: (flag) => cliVersion !== null && claudeCliSupports(cliVersion, flag), isolated: !inheritsUserConfig(env) });
-        const { child, removeCwd } = spawnBackgroundCall(config.cli, args, env);
-        let stdout = "";
-        let stderr = "";
-        let settled = false;
-        const finish = (error?: Error) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          signal?.removeEventListener("abort", onAbort);
-          removeCwd();
-          if (error) reject(error);
-          else resolve(stdout.trim());
-        };
-        const onAbort = () => {
-          killCliTree(child);
-          finish(new Error("Claude review aborted"));
-        };
-        const timer = setTimeout(() => {
-          killCliTree(child);
-          finish(new Error("Claude review timed out"));
-        }, timeoutMs ?? BACKGROUND_CALL_TIMEOUT_MS);
-        timer.unref?.();
-        child.stdout.setEncoding("utf8");
-        child.stderr.setEncoding("utf8");
-        child.stdout.on("data", (chunk: string) => {
-          stdout += chunk;
-          if (stdout.length > 1_000_000) {
-            killCliTree(child);
-            finish(new Error("Claude review output exceeded 1 MB"));
-          }
-        });
-        child.stderr.on("data", (chunk: string) => {
-          stderr = (stderr + chunk).slice(-8_192);
-        });
-        child.on("error", (error) => finish(error));
-        child.on("close", (code) => {
-          if (settled) return;
-          if (onUsage) {
-            try {
-              const result = JSON.parse(stdout);
-              if (!result || result.type !== "result") throw new Error("Claude text generation returned no result");
-              const count = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
-              const cachedInput = count(result.usage?.cache_read_input_tokens);
-              const inputs = [count(result.usage?.input_tokens), cachedInput, count(result.usage?.cache_creation_input_tokens)]
-                .filter((value): value is number => value !== undefined);
-              const models = result.modelUsage && typeof result.modelUsage === "object" && !Array.isArray(result.modelUsage)
-                ? Object.keys(result.modelUsage) : [];
-              onUsage({
-                model: models.length === 1 ? models[0]! : models.find(candidate => candidate === model || candidate.startsWith(`${model}-`)) ?? model,
-                input: inputs.length ? inputs.reduce((sum, value) => sum + value, 0) : undefined,
-                output: count(result.usage?.output_tokens),
-                cachedInput,
-                costUsd: count(result.total_cost_usd),
-              });
-              if (result.is_error === true) throw new Error(typeof result.result === "string" && result.result.trim() ? result.result : stderr.trim() || "Claude text generation failed");
-              if (typeof result.result !== "string") throw new Error("Claude text generation returned no text");
-              stdout = result.result;
-            } catch (error) {
-              finish(error instanceof Error ? error : new Error(String(error)));
-              return;
-            }
-          }
-          if (code === 0) finish();
-          else finish(new Error(stderr.trim() || stdout.trim().slice(0, 500) || `Claude review exited ${code}`));
-        });
-        if (signal?.aborted) onAbort();
-        else {
-          signal?.addEventListener("abort", onAbort, { once: true });
-          child.stdin.end(prompt);
-        }
-      });
+      signal?.throwIfAborted();
+      if (config.requireApiKey && !input.environment.ANTHROPIC_API_KEY) throw new Error(NO_ANTHROPIC_KEY);
+      const model = named ?? config.managedModels?.[0] ?? "claude-haiku-5-5";
+      const env = environment(model);
+      const isolated = !inheritsUserConfig(env);
+      if (requireIsolation && !isolatedCallAvailable(isolated, supportsBackground)) throw new Error("Isolated text is unavailable");
+      return runBackgroundCall(config.cli, env, prompt, { model, signal, onUsage, timeoutMs }, isolated, supportsBackground, images, effort);
     };
 
     return {
@@ -2107,6 +2044,19 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         },
       },
       generateText: (prompt, options) => generateReview(prompt, options?.signal, options?.onUsage, options?.timeoutMs, options?.model),
+      get isolatedText() {
+        if (!isolatedCallAvailable(!inheritsUserConfig(environment()), supportsBackground)) return undefined;
+        return (prompt: string, opts: TextGenerationOptions & { model: string }) =>
+          generateReview(prompt, opts.signal, opts.onUsage, opts.timeoutMs, opts.model, true);
+      },
+      get isolatedChat(): ProviderInstance["isolatedChat"] {
+        if (!isolatedCallAvailable(!inheritsUserConfig(environment()), supportsBackground)) return undefined;
+        return async ({ text, system, effort, transcript, images }, opts) => {
+          if (transcript?.length) throw new Error("Claude needs the conversation in the turn text");
+          return generateReview(system ? system + "\n\n" + text : text, opts.signal, opts.onUsage, opts.timeoutMs, opts.model, true, images, effort);
+        };
+      },
+      workerImages: () => isolatedCallAvailable(!inheritsUserConfig(environment()), supportsBackground),
       reviewPermission: generateReview,
       dispose: async () => {
         try {

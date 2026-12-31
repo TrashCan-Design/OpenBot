@@ -11,6 +11,7 @@ export interface ReplayEntry {
   id: string;
   role: "user" | "assistant";
   text: string;
+  continuity?: { note?: string; accounted?: boolean; warning?: string; important: boolean; pending: boolean };
 }
 
 export interface ReplayToolCall {
@@ -176,6 +177,20 @@ export function boundedContextText(text: string, limit: number): string {
   return head + notice + bytes.subarray(start).toString("utf8");
 }
 
+function continuityReminder(entries: ReplayEntry[], dropped: number, budget: number, active?: ReplayEntry) {
+  if (budget < 200) return;
+  const lines = ["[Earlier task records omitted. Check conversation history for restrictions and unresolved actions. Do not repeat uncertain actions.]"];
+  const notes: string[] = [];
+  for (let index = dropped - 1; index >= 0 && notes.length < 8; index--) {
+    const entry = entries[index]!;
+    const c = entry.continuity;
+    if (!c) continue;
+    if (c.note && entry !== active) notes.unshift(c.note);
+    if (c.important) notes.unshift("Earlier user excerpt: " + JSON.stringify(boundedContextText(entry.text, 640)));
+  }
+  return notes.length ? boundedContextText([...lines, ...notes].join("\n"), budget) : undefined;
+}
+
 export function selectReplay(
   history: readonly ReplayEntry[],
   options: {
@@ -213,6 +228,17 @@ export function selectReplay(
     representedIds.push(record.id);
     available -= Buffer.byteLength(bounded) + 16;
   }
+  const warning = entries.findLast(entry => entry.continuity?.warning)?.continuity?.warning;
+  const active = entries.findLast(entry => entry.continuity?.note && !entry.continuity.accounted);
+  if (warning || active) {
+    const note = active?.continuity?.note;
+    const room = Math.min(1_600, Math.floor(available / 2)) - Buffer.byteLength(warning ?? "") - 17;
+    const text = [warning, note && room >= 128 ? boundedContextText(note, room) : undefined].filter(Boolean).join("\n");
+    if (text) {
+      transcript.push({ id: "", role: "assistant", text });
+      available -= Buffer.byteLength(text) + 16;
+    }
+  }
   const kept: ReplayEntry[] = [];
   const shortened: string[] = [];
   for (let i = entries.length - 1; i >= 0 && kept.length < maxMessages; i--) {
@@ -222,12 +248,37 @@ export function selectReplay(
     if (size > available && kept.length) break;
     const text = size > available ? boundedContextText(entry.text, available - 16) : entry.text;
     if (text !== entry.text) shortened.push(entry.id);
-    kept.unshift({ ...entry, text });
-    representedIds.push(entry.id);
+    kept.push({ ...entry, text });
     available -= Buffer.byteLength(text) + 16;
   }
-  const dropped = entries.length - kept.length;
-  if (dropped) transcript.push({ id: "", role: "assistant", text: `[${dropped} earlier messages omitted from this context; full history remains in the app.]` });
+  let dropped = entries.length - kept.length;
+  if (dropped && entries.slice(0, dropped).some(entry => entry.continuity?.important || (entry.continuity?.note && entry !== active))) {
+    const room = Math.min(2_400, Math.floor(budget / 4));
+    while (kept.length > 1 && available < room) {
+      const displaced = kept.pop()!;
+      available += Buffer.byteLength(displaced.text) + 16;
+      dropped++;
+    }
+    const newest = kept[0];
+    if (newest && available < room) {
+      const originalBytes = Buffer.byteLength(newest.text);
+      const limit = Math.max(160, originalBytes + available - room);
+      if (limit < originalBytes) {
+        const text = boundedContextText(entries.at(-1)!.text, limit);
+        kept[0] = { ...newest, text };
+        if (!shortened.includes(newest.id)) shortened.push(newest.id);
+        available += originalBytes - Buffer.byteLength(text);
+      }
+    }
+    const guard = continuityReminder(entries, dropped, Math.min(available, room) - 16, active);
+    if (guard) {
+      transcript.push({ id: "", role: "assistant", text: guard });
+      available -= Buffer.byteLength(guard) + 16;
+    }
+  }
+  kept.reverse();
+  for (const entry of kept) representedIds.push(entry.id);
+  if (dropped) transcript.push({ id: "", role: "assistant", text: '[' + dropped + ' earlier messages omitted from this context; full history remains in the app.]' });
   const lead = transcript.length;
   transcript.push(...kept);
   const lines = withToolLines(history, kept, options.tools, available);

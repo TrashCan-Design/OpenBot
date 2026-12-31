@@ -10,6 +10,7 @@ import { personOnly, requesterDecides, withDefault } from "./runtime/questions.t
 import { answersSender, childrenSince, clip, isTerminal, path } from "./runtime/tree.ts";
 import type { Answerer, Assignment, EndResult, Origin, Owner, Reply, Requester, RunInput, RunResult, StatusView, TurnRunner } from "./runtime/types.ts";
 import { sameRequest } from "./same-request.ts";
+import type { AgyHandoff, HandoffClaim } from "./execution/handoff.ts";
 
 const NOT_RUNNING = "The originating room task is no longer running";
 const WRONG_SPEAKER = "The handoff belongs to a different room speaker";
@@ -22,6 +23,8 @@ const NO_TURN = "The requesting turn has no root (no turn)";
 
 const BRIEF_MAX = 12_000;
 const RUNTIME_DEPTH = /^Assignment depth limit reached/;
+const NOTHING_TO_ASK = new Set(["none", "nothing", "n/a", "nil", "-", "—", "none needed", "nothing needed", "no input needed", "无", "無", "没有", "沒有", "无需", "暂无", "なし", "없음", "нет",
+  "ninguna", "ninguno", "nada", "aucune", "aucun", "rien", "keine", "nichts", "nenhuma", "nenhum", "không", "ไม่มี"]);
 const NEEDS_INPUT = /^needs input:/i;
 
 /** Per-turn stalls belong to the host's watchdog: this only keeps the runtime's window out of its way. */
@@ -70,7 +73,10 @@ export function needsInputQuestion(text: string): string | undefined {
   const at = /^default:/i.test(lines[last]!.trim()) ? filled(last - 1) : last;
   const line = at < 0 ? "" : lines[at]!.trim();
   if (!NEEDS_INPUT.test(line)) return undefined;
-  const question = [line.slice("NEEDS INPUT:".length), ...lines.slice(at + 1)].join("\n").trim();
+  const value = line.slice("NEEDS INPUT:".length).trim();
+  const head = withDefault(value).question.replace(/[.!。！]+$/u, "").toLowerCase();
+  if (!head || NOTHING_TO_ASK.has(head)) return undefined;
+  const question = [value, ...lines.slice(at + 1)].join("\n").trim();
   return question || undefined;
 }
 
@@ -84,6 +90,10 @@ export function view(a: Assignment, parent?: Assignment): HandoffView {
     mode: a.mode, reply: a.reply,
   };
   if (a.outcome !== undefined) node.outcome = a.outcome;
+  if (a.agy) {
+    const { requestedOn: _attempt, ...request } = a.agy;
+    node.agy = request;
+  }
   if (a.outcomeDetail !== undefined) node.outcomeDetail = a.outcomeDetail;
   if (a.question !== undefined) node.question = a.question;
   if (a.decide !== undefined) node.decide = a.decide;
@@ -116,6 +126,8 @@ export class RuntimeCoordinator implements Coordinator {
   private readonly legacyThreads: LegacyThreadResolver | undefined;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
+  /** The cause of the stop running now, if any (stopFor). */
+  private stopCause: string | undefined;
   private opened = false;
   private prunedAt: number | undefined;
 
@@ -128,6 +140,7 @@ export class RuntimeCoordinator implements Coordinator {
     this.log = options.log ?? ((line) => console.error("coordinator:", line));
     this.store = openRuntimeStore(options.dataDir === ":memory:" ? ":memory:" : join(options.dataDir, "runtime.db"));
     this.runtime = new Runtime(this.store, this.runner(), {
+      serialHandoffs: options.serialHandoffs,
       clock: { now: () => this.now(), monotonic: () => performance.now() },
       limits: { depth: 4, requests: REQUESTS_PER_ROOT, executions: EXECUTIONS_PER_ROOT, turnStallMs: TURN_STALL_MS, ...options.runtimeLimits },
       ...(options.log ? { log: options.log } : {}),
@@ -162,6 +175,30 @@ export class RuntimeCoordinator implements Coordinator {
     this.ready();
     const a = this.store.get(id);
     return a && this.project(a);
+  }
+
+  delegateAgy(id: string, threadId: string, request: AgyHandoff): boolean {
+    this.ready();
+    return this.runtime.delegateAgy(id, threadId, request);
+  }
+
+  pendingSerialWork(threadId: string): boolean {
+    this.ready();
+    return this.runtime.pendingSerialWork(threadId);
+  }
+
+  handoff(id: string, threadId: string): HandoffClaim | undefined {
+    this.ready();
+    const a = this.store.get(id);
+    if (!a?.execution) return;
+    if (a.status !== "running" || a.assignee.destination.threadId !== threadId) throw new Error("The assignment is no longer active in this conversation");
+    const current = () => {
+      const live = this.store.get(id);
+      if (!live || live.status !== "running" || live.executions !== a.executions || live.assignee.destination.threadId !== threadId) return false;
+      const parent = live.parentId ? this.store.get(live.parentId) : undefined;
+      return (!live.parentId || !!parent) && !this.host.validate(view(live, parent), parent && this.project(parent));
+    };
+    return { ...a.execution, rootId: a.rootId, assignmentId: id, attempt: a.executions, current };
   }
 
   answersTo(id: string): { botId: string; threadId: string } | undefined {
@@ -202,6 +239,7 @@ export class RuntimeCoordinator implements Coordinator {
     const parent = parentId ? this.store.get(parentId) : this.store.get(generation);
     if (!parent) throw new Error(parentId ? NOT_RUNNING : NO_TURN);
     if (parent.status !== "running") throw new Error(NOT_RUNNING);
+    if (parent.agy) throw new Error("This turn already delegated its answer to AGY");
     if (!sameSpeaker(parent, source)) throw new Error(WRONG_SPEAKER);
     const brief = clip(text, BRIEF_MAX);
     const kind: HandoffView["kind"] = target.groupId !== undefined && target.groupId === source.groupId ? "assignment" : "work";
@@ -354,20 +392,34 @@ export class RuntimeCoordinator implements Coordinator {
 
   cancelRoom(groupId: string, threadId?: string, reason = "Stopped by user", status: "failed" | "cancelled" = "cancelled"): void {
     this.ready();
-    for (const n of this.live()) {
-      if (n.assignee.destination.groupId !== groupId || (threadId && n.assignee.destination.threadId !== threadId)) continue;
-      this.runtime.cancel(n.id, reason, status === "failed" ? "failed" : "stopped");
-    }
+    this.stopFor(reason, () => {
+      for (const n of this.live()) {
+        if (n.assignee.destination.groupId !== groupId || (threadId && n.assignee.destination.threadId !== threadId)) continue;
+        this.runtime.cancel(n.id, reason, status === "failed" ? "failed" : "stopped");
+      }
+    });
   }
 
   cancelDirect(threadId: string, reason = "Stopped by user"): void {
     this.ready();
-    for (const n of this.live()) if (this.direct(n, threadId)) this.runtime.cancel(n.id, reason, "stopped");
+    this.stopFor(reason, () => { for (const n of this.live()) if (this.direct(n, threadId)) this.runtime.cancel(n.id, reason, "stopped"); });
   }
 
-  stopAwaitingDirect(threadId: string, reason = "Stopped by user"): HandoffView[] {
+  /** With no reason given, the stop is the person's, unless it is part of a stop already under way: see stopFor. */
+  stopAwaitingDirect(threadId: string, reason?: string): HandoffView[] {
     this.ready();
-    return this.runtime.stopRequester({ threadId }, reason).map(a => this.project(a));
+    const cause = reason ?? this.stopCause ?? "Stopped by user";
+    let stopped: HandoffView[] = [];
+    this.stopFor(cause, () => {
+      stopped = this.runtime.stopRequester({ threadId }, cause).map(a => this.project(a));
+    });
+    return stopped;
+  }
+
+  private stopFor(cause: string, stop: () => void): void {
+    const outer = this.stopCause;
+    this.stopCause = cause;
+    try { stop(); } finally { this.stopCause = outer; }
   }
 
   activeDirect(threadId: string): boolean {
@@ -400,6 +452,7 @@ export class RuntimeCoordinator implements Coordinator {
     this.ready();
     const threads = new Set<string>();
     for (const n of this.live()) {
+      if (n.agy) threads.add(n.assignee.destination.threadId);
       const parent = n.parentId && n.reply !== "none" ? this.store.get(n.parentId) : undefined;
       if (parent && !isTerminal(parent) && parent.assignee.destination.groupId === undefined) threads.add(parent.assignee.destination.threadId);
       const root = view(n);
@@ -474,10 +527,23 @@ export class RuntimeCoordinator implements Coordinator {
 
   private runner(): TurnRunner {
     const host = this.host;
+    const recover = host.recoverAgy?.bind(host);
     return {
       validate: (a, parent) => host.validate(view(a, parent), parent && this.project(parent)),
-      canStart: a => !host.busy(this.project(a)),
+      canStart: a => {
+        if (host.busy(this.project(a))) return false;
+        const first = a.execution && a.status === "queued" && (!a.executions || a.restart === "rerun") ? this.answeredElsewhere(a) : undefined;
+        return !first || first.rootId !== a.rootId || isTerminal(first);
+      },
       run: (a, input, signal) => this.run(a, input, signal),
+      recoverAgy: recover && (async (a, signal) => {
+        const node = this.project(a);
+        if (!node.agy) throw new Error("Missing AGY receipt identity");
+        const result = await recover({ ...node, agy: { ...node.agy, recover: true } }, signal);
+        return result.ok && !signal.aborted && !result.cards && !result.cap
+          ? { kind: "completed", text: result.text }
+          : { kind: "failed", outcome: "interrupted", text: result.text };
+      }),
       park: (a, question, restored) => host.park(this.project(a), question, restored),
       report: (a, parent) => host.report(view(a, parent), parent && this.project(parent)),
       changed: rows => {
@@ -495,7 +561,7 @@ export class RuntimeCoordinator implements Coordinator {
   }
 
   private async run(a: Assignment, input: RunInput, signal: AbortSignal): Promise<RunResult> {
-    const first = input.turn === "first" || input.turn === "rerun" ? this.answeredElsewhere(a) : undefined;
+    const first = !a.agy && (input.turn === "first" || input.turn === "rerun") ? this.answeredElsewhere(a) : undefined;
     if (first && input.turn === "first") this.host.joined?.(this.project(a), this.project(first));
     const answer = first ? await this.joinAnswer(a, first.id, signal) : undefined;
     if (answer) return answer;
@@ -521,7 +587,7 @@ export class RuntimeCoordinator implements Coordinator {
     if (result.cap) return { kind: "continue", text: result.text, note: result.cap.note, ...(result.cap.handoffPath ? { handoffPath: result.cap.handoffPath } : {}), ...evidence(result) };
     if (result.cards) return { kind: "needs_input", question: result.cards.question, cards: result.cards.ids, ...evidence(result) };
     if (!result.ok) return { kind: "failed", outcome: result.stalled ? "stalled" : "provider_error", text: result.text, ...evidence(result) };
-    const question = root ? undefined : needsInputQuestion(result.text);
+    const question = root || a.agy ? undefined : needsInputQuestion(result.text);
     if (question === undefined) return { kind: "completed", text: result.text, ...evidence(result) };
     const named = withDefault(question);
     const decide = requesterDecides(a) && !result.privateQuestion && !personOnly(named.question) ? { decide: named.default ? { default: named.default } : {} } : {};
@@ -545,7 +611,7 @@ export class RuntimeCoordinator implements Coordinator {
     const rows = this.store.all({ openSince: a.createdAt });
     const at = rows.findIndex(o => o.id === a.id);
     return rows.slice(0, Math.max(at, 0))
-      .filter(o => o.parentId !== undefined && o.parentId !== a.parentId && !o.rework && o.mode === a.mode
+      .filter(o => o.parentId !== undefined && o.parentId !== a.parentId && !o.rework && !o.agy && o.mode === a.mode
         && o.level === a.level && o.doneWhen === a.doneWhen
         && o.assignee.botId === a.assignee.botId && o.assignee.destination.groupId === undefined
         && (o.status === "completed" || (!isTerminal(o) && o.assignee.destination.threadId !== a.assignee.destination.threadId))
@@ -562,6 +628,7 @@ export class RuntimeCoordinator implements Coordinator {
     for (;;) {
       if (signal.aborted) return { kind: "failed", outcome: "stopped", text: "" };
       const first = this.store.get(firstId);
+      if (first?.agy) return undefined;
       if (first?.status === "completed") return { kind: "completed", text: `${JOINED_NOTE}\n${first.result.replace(`${JOINED_NOTE}\n`, "")}` };
       if (!first || isTerminal(first)) return undefined;
       this.runtime.progress(a.id);

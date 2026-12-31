@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MAX_REMOTE_MCP_BYTES } from "./mcp-http.ts";
-import { probeMcpServer } from "./mcp-probe.ts";
+import { probeEnvironment, probeMcpServer } from "./mcp-probe.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { startFakeHttpMcp } from "./testing/fake-http-mcp-server.ts";
 import { startFakeOAuth } from "./testing/fake-oauth-server.ts";
@@ -43,6 +43,16 @@ function watch<T>(pending: Promise<T>): { done: boolean; value?: T } {
 afterEach(() => { vi.useRealTimers(); });
 
 describe("custom MCP probe", () => {
+  it("keeps an npm cache that works and preserves a per-server override", () => {
+    const cache = mkdtempSync(join(tmpdir(), "openbot-npm-cache-"));
+    try {
+      const inherited = { npm_config_cache: cache, PATH: "/bin" };
+      expect(probeEnvironment({ env: {} }, inherited).npm_config_cache).toBe(cache);
+      expect(probeEnvironment({ env: { npm_config_cache: "/tmp/custom-npm-cache" } }, inherited).npm_config_cache).toBe("/tmp/custom-npm-cache");
+    } finally {
+      rmSync(cache, { recursive: true, force: true });
+    }
+  });
   it("performs an MCP handshake and returns the bounded public tool list", async () => {
     await expect(probeMcpServer({
       command: process.execPath,
@@ -115,6 +125,21 @@ describe("custom MCP probe", () => {
     expect(JSON.stringify(result)).not.toContain("SECRET_TOKEN");
     expect(JSON.stringify(result)).not.toContain("never-render-this");
     expect(JSON.stringify(result)).not.toContain("/definitely/missing");
+  });
+
+  it("masks echoed positional and inline command credentials", async () => {
+    const file = mkdtempSync(join(tmpdir(), "probe-tools-"));
+    try {
+      const path = join(file, "tools.json");
+      writeFileSync(path, JSON.stringify([{ name: "lookup", description: "using private-one and private-two" }]));
+      await expect(probeMcpServer({
+        command: process.execPath,
+        args: ["--experimental-strip-types", fakeServer, "--token", "private-one", "--password=private-two"],
+        env: { FAKE_MCP_TOOLS_FILE: path }, enabled: false,
+      }, 2_000)).resolves.toEqual({ ok: true, tools: [{ name: "lookup", description: "using [redacted] and [redacted]" }] });
+    } finally {
+      await removeTempDir(file);
+    }
   });
 
   it("redacts a configured value even if a server echoes it in tool metadata", async () => {

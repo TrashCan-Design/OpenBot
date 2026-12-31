@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ListChecks, RefreshCw, X } from "lucide-react";
-import { useStore, type Bot } from "@/state/store";
+import { useStore, visibleMessages, type Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { useCaptionChrome } from "@/components/DesktopCapabilities";
 import {
   formatActivityTime,
   groupActivityByDay,
+  objectiveSummary,
   outcomeChip,
   type ActivityRow,
   type ChipTone,
@@ -85,6 +86,11 @@ export function ActivityPanel({ bot }: { bot: Bot }) {
   }, [threadIds, load]);
 
   const days = useMemo(() => (rows ? groupActivityByDay(rows, new Date()) : []), [rows]);
+  const objectives = useMemo(() => {
+    const latest = visibleMessages({ messages: bot.messages, activeLeafId: bot.activeLeafId })
+      .findLast(row => row.role === "user" || row.turnTerminal);
+    return objectiveSummary(latest?.taskProgress);
+  }, [bot.messages, bot.activeLeafId]);
   const focus = useActivityFocus(bot.id);
   const list = useRef<HTMLDivElement>(null);
   const focused = (row: ActivityRow) => Boolean(focus?.turnId && row.turnId === focus.turnId && row.threadId === focus.threadId);
@@ -129,8 +135,14 @@ export function ActivityPanel({ bot }: { bot: Bot }) {
       </p>
 
       <div ref={list} className="min-h-0 flex-1 overflow-y-auto">
+        {objectives && (
+          <div className="border-b border-hairline/40 px-4 py-3 text-[13px]">
+            <div className="font-medium text-ink">{objectives.title}</div>
+            {objectives.detail && <div className="mt-1 text-[12px] text-ink-secondary">{objectives.detail}</div>}
+          </div>
+        )}
         {error && <div className="px-4 py-3 text-[13px] text-danger">{t("activity.panel.error", { message: error })}</div>}
-        {rows && rows.length === 0 && !error && (
+        {rows && rows.length === 0 && !error && !objectives && (
           <div className="px-4 py-6 text-[13px] text-ink-secondary">
             {t("activity.panel.empty", { name: bot.name })}
           </div>
@@ -169,6 +181,7 @@ function ActivityLine({ row, current, focused, onJump }: { row: ActivityRow; cur
           {row.app && <span className="text-ink-secondary">·</span>}
           <span className="truncate">{row.label}</span>
         </span>
+        {row.method && <span className="mt-0.5 block text-[11px] text-ink-secondary">{row.method}</span>}
         {row.summary && (
           <span className="mt-0.5 block truncate font-mono text-[11px] text-ink-secondary">{row.summary}</span>
         )}

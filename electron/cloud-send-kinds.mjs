@@ -4,6 +4,7 @@
 // and the bots' files (server/cloud-send-files.ts) once My Cloud has room for them.
 import { AUTOMATION_KINDS, MOVE_BOT_PARTS } from "./cloud-send-parts.mjs";
 import { moveFit, growToFit } from "./cloud-space.mjs";
+import { portablePath } from "./cloud-send-portable.mjs";
 
 const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const list = (value) => (Array.isArray(value) ? value : []);
@@ -101,11 +102,22 @@ export function createMoveKinds({ localJson, localBytes, localSend, entry, persi
   async function sendKind(ctx, row) {
     const held = await localJson(`/api/cloud-send/kind?key=${encodeURIComponent(row.key)}`);
     if (!record(held) || !("record" in held)) throw Object.assign(new Error("It could not be read on this computer."), { code: "local" });
+    if (ctx.session.freshAuth && row.kind === "imported-skill" && list(held.record?.files).some(file => !portablePath(file?.path))) {
+      throw Object.assign(new Error("This skill contains a private account file. Import a clean copy on the server."), { final: true });
+    }
     const sent = row.kind === "routine" && ctx.ownMove ? await routineDefinition(ctx, row, held) : held.record;
+    if (ctx.session.freshAuth && AUTOMATIONS.has(row.kind)) {
+      if (row.kind === "call") sent.nextRunAt = null;
+      else sent.enabled = false;
+      if (row.kind === "webhook") {
+        for (const key of ["verificationSample", "endpointId", "secret", "secretHash", "sealedSecret"]) delete sent[key];
+      }
+    }
     const answer = await ctx.session.call("PUT", "/api/cloud-send/kind", { v: 1, key: row.key, dataDir: held.dataDir, record: sent, ...(Array.isArray(held.runs) ? { runs: held.runs } : {}) });
     if (!answer.ok) throw Object.assign(new Error(refusal(answer, "My Cloud could not take it.")), answer.status === 400 || answer.status === 403 ? { final: true } : {});
     if (AUTOMATIONS.has(row.kind) && record(held.record)) {
-      entry(ctx.origin).on[row.key] = row.kind === "call" ? held.record.nextRunAt !== null && held.record.nextRunAt !== undefined : held.record.enabled === true;
+      entry(ctx.origin).on[row.key] = !ctx.session.freshAuth &&
+        (row.kind === "call" ? held.record.nextRunAt !== null && held.record.nextRunAt !== undefined : held.record.enabled === true);
       persist();
     }
     if (row.kind === "app-event") {
@@ -167,7 +179,8 @@ export function createMoveKinds({ localJson, localBytes, localSend, entry, persi
 
   /** The attachments My Cloud lacks of those this computer's chats name, in bytes. */
   async function missingAttachmentBytes(session) {
-    const listed = list((await localJson(scoped("/api/cloud-send/chats?attachments=1")))?.attachments).filter((item) => record(item) && typeof item.name === "string" && Number.isSafeInteger(item.size));
+    const listed = list((await localJson(scoped("/api/cloud-send/chats?attachments=1")))?.attachments)
+      .filter((item) => record(item) && typeof item.name === "string" && Number.isSafeInteger(item.size) && (!session.freshAuth || portablePath(item.name)));
     let bytes = 0;
     for (let i = 0; i < listed.length; i += ATTACHMENT_NAMES) {
       const asked = listed.slice(i, i + ATTACHMENT_NAMES);
@@ -213,7 +226,8 @@ export function createMoveKinds({ localJson, localBytes, localSend, entry, persi
   async function moveFiles(ctx, bots, label) {
     const carried = new Set(bots.map((bot) => bot.id));
     const owner = (path) => /^(?:workspaces|task-workspaces)\/([\w-]{1,128})\//u.exec(path)?.[1];
-    const here = parseFiles(await localJson(scoped("/api/cloud-send/files"))).filter((file) => carried.has(owner(file.path)));
+    const here = parseFiles(await localJson(scoped("/api/cloud-send/files")))
+      .filter((file) => carried.has(owner(file.path)) && (!ctx.session.freshAuth || portablePath(file.path)));
     const listed = await ctx.session.call("GET", scoped("/api/cloud-send/files"));
     if (!listed.ok) throw new Error(refusal(listed, "My Cloud did not list its files."));
     const there = new Map(parseFiles(listed.body).map((file) => [file.path, file]));

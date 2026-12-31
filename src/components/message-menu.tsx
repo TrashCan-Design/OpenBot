@@ -1,9 +1,17 @@
-import { Code, Copy, Eye, Pencil, Pin, PinOff, RefreshCw, Square, Volume2 } from "lucide-react";
+import { Code, Copy, Download, Eye, Pencil, Pin, PinOff, RefreshCw, Reply, Square, Volume2 } from "lucide-react";
+import { downloadMarkdownTranscript, formatReplyMarkdown, replyFilename } from "@/lib/export-transcript";
 import { copyText } from "@/lib/copy-text";
 import { t } from "@/lib/i18n";
 import type { ConfigStatus, Group, Message, useStore } from "@/state/store";
 import { ACTION_ICON, type MessageMenuItem } from "@/components/MessageActions";
 import { useSpeakAction } from "@/components/SpeakButton";
+
+export function replyAndCopy(onReply: () => void, text: string): MessageMenuItem[] {
+  return [
+    { key: "reply", icon: <Reply {...ACTION_ICON} />, label: t("chat.reply"), onSelect: onReply },
+    ...(text.trim() ? [{ key: "copy", icon: <Copy {...ACTION_ICON} />, label: t("chat.copyMessage"), onSelect: () => { void copyText(text); } }] : []),
+  ];
+}
 
 export type PinAction = { pinned: boolean; onToggle: () => void; hint?: string };
 
@@ -40,6 +48,7 @@ export function useBotMessageMenu({
   tts,
   localVoice,
   canSpeak,
+  reply,
   viewRaw,
   onToggleRaw,
   onRegenerate,
@@ -52,6 +61,7 @@ export function useBotMessageMenu({
   tts: ConfigStatus["tts"];
   localVoice: boolean;
   canSpeak: boolean;
+  reply?: { author: string; at: number };
   viewRaw: boolean;
   onToggleRaw: () => void;
   onRegenerate?: () => void;
@@ -77,6 +87,12 @@ export function useBotMessageMenu({
       onSelect: onToggleRaw,
     });
   }
+  if (reply && text.trim()) items.push({
+    key: "download",
+    icon: <Download {...ACTION_ICON} />,
+    label: t("chat.export.download"),
+    onSelect: () => downloadMarkdownTranscript(replyFilename(reply.author, reply.at), formatReplyMarkdown({ text, ...reply })),
+  });
   if (onRegenerate) items.push({ key: "regenerate", icon: <RefreshCw {...ACTION_ICON} />, label: t("chat.regenerate"), onSelect: onRegenerate });
   items.push(...pinItem(pin), idItem(messageId));
   return items;

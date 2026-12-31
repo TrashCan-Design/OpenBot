@@ -1,5 +1,20 @@
 import { t } from "./i18n";
 import { en, type LocaleKey } from "@/locales";
+import type { TaskProgress } from "../../shared/wire";
+
+export function objectiveSummary(progress?: TaskProgress) {
+  if (!progress?.objectives?.length) return;
+  const rows = progress.objectives;
+  const count = (state: TaskProgress["objectives"][number]["state"]) => rows.filter(row => row.state === state).length;
+  const labels = [
+    ["pending", "activity.panel.pending"], ["partial", "trace.partial"], ["blocked", "routines.goal.blocked"],
+    ["failed", "toolDetail.failed"], ["unverified", "activity.panel.unverified"],
+  ] as const;
+  return {
+    title: t("activity.panel.objectives", { completed: count("completed"), total: rows.length }),
+    detail: labels.filter(([state]) => count(state)).map(([state, key]) => `${t(key)} ${count(state)}`).join(" · "),
+  };
+}
 
 export const ACTIVITY_WHATS = ["all", "approvals", "decisions", "config", "people", "session", "webhook", "mcp", "engine", "bot", "budget", "visibility"] as const;
 export type ActivityWhat = typeof ACTIVITY_WHATS[number];

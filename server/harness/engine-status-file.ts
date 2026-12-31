@@ -102,12 +102,20 @@ export function engineStatusFile(file: string) {
         if (!row || !text(row.instanceId)) continue;
         const now = target(row.instanceId);
         const snapshot = snapshotFrom(row.snapshot);
-        if (snapshot && now && now.driverKind === row.driverKind && now.cli === (row.cli ?? null)) seeds.set(row.instanceId, snapshot);
+        if (snapshot && now && now.driverKind === row.driverKind && now.cli === (row.cli ?? null)) {
+          if (now.driverKind === "antigravityAgent") delete snapshot.account;
+          seeds.set(row.instanceId, snapshot);
+        }
       }
       return seeds;
     },
     save(rows: readonly EngineStatusRow[]): void {
-      pending = JSON.stringify({ v: 1, engines: rows });
+      const sanitized = rows.map((row) => {
+        if (row.driverKind !== "antigravityAgent" || !row.snapshot.account) return row;
+        const { account: _stripped, ...snapshot } = row.snapshot;
+        return { ...row, snapshot };
+      });
+      pending = JSON.stringify({ v: 1, engines: sanitized });
       if (pending === saved) {
         pending = undefined;
         return;

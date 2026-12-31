@@ -47,7 +47,7 @@ beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "omb-peer-allowlist-"));
   const data = join(home, ".openmausbot");
   const staticDir = join(home, "static");
-  mkdirSync(data, { recursive: true });
+  mkdirSync(data, { recursive: true, mode: 0o700 });
   mkdirSync(staticDir, { recursive: true });
   writeFileSync(join(staticDir, "index.html"), "<!doctype html><title>Peer allow-list test</title>");
   askerDump = join(home, "asker-dump.json");

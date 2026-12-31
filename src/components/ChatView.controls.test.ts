@@ -349,8 +349,9 @@ describe("thread control placement", () => {
     expect(editor).toEqual(expect.arrayContaining(["min-w-0", "flex-1", "@max-[30rem]/composer:order-first", "@max-[30rem]/composer:basis-full"]));
     expect(editor).not.toContain("basis-full");
     const textarea = /<textarea[^>]*class="([^"]*)"/.exec(markup)!.at(1)!.split(" ");
-    expect(textarea).toContain("min-h-6");
+    expect(textarea).toEqual(expect.arrayContaining(["min-h-11", "max-h-[9rem]", "overflow-y-auto"]));
     expect(textarea).not.toContain("min-h-14");
+    expect(textarea).not.toContain("h-11");
   });
 
   it("keeps the composer inert until the deleted thread's replacement transcript arrives", () => {

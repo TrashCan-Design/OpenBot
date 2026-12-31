@@ -764,7 +764,7 @@ const homeSignIn = (): string | null => {
 const runBash = (command: string): { ok: boolean; content: string } => {
   const ran = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", timeout: 30_000 });
   const output = `${ran.stdout ?? ""}${ran.stderr ?? ""}`;
-  if (process.env.FAKE_CLAUDE_SHELL_LOG) appendFileSync(process.env.FAKE_CLAUDE_SHELL_LOG, `${JSON.stringify({ command, output })}\n`);
+  if (process.env.FAKE_CLAUDE_SHELL_LOG) appendFileSync(process.env.FAKE_CLAUDE_SHELL_LOG, `${JSON.stringify({ ...(process.env.FAKE_CLAUDE_FIXTURE_ACTOR ? JSON.parse(process.env.FAKE_CLAUDE_FIXTURE_ACTOR) : {}), command, output })}\n`);
   return { ok: ran.status === 0, content: output };
 };
 
@@ -878,7 +878,7 @@ const playTurn = (prompt: JsonValue, late = false) => {
   }
 
   if (mode === "exit-early") {
-    process.stderr.write("fake-claude: simulated crash before result\n");
+    process.stderr.write(process.env.FAKE_CLAUDE_EXIT_STDERR ?? "fake-claude: simulated crash before result\n");
     process.exit(3);
   }
   // FAKE_CLAUDE_TRANSIENTS launches fail transiently (exit 5), counted in the FAKE_CLAUDE_STATE file;
@@ -945,7 +945,7 @@ const playTurn = (prompt: JsonValue, late = false) => {
 
   if (process.env.FAKE_CLAUDE_ROOM_PLAN) {
     const progress = (text: string) => out({ type: "assistant", message: { content: [{ type: "text", text }] } });
-    void runRoomHandoffAgent(argv, process.env.FAKE_CLAUDE_ROOM_PLAN, prompt, undefined, progress, () => steered).then(text => {
+    void runRoomHandoffAgent(argv, process.env.FAKE_CLAUDE_ROOM_PLAN, prompt, undefined, progress, () => steered, process.env.FAKE_CLAUDE_ROOM_EVIDENCE).then(text => {
       replaySteered();
       const contextTokens = Number(process.env.FAKE_CLAUDE_CONTEXT_TOKENS);
       const usage = Number.isSafeInteger(contextTokens) && contextTokens > 0 ? { input_tokens: contextTokens, output_tokens: 5 } : undefined;
@@ -1234,6 +1234,7 @@ const playTurn = (prompt: JsonValue, late = false) => {
 };
 
 let buf = "";
+process.stdin.setEncoding("utf8");
 process.stdin.on("data", (c) => {
   buf += c;
   let nl;

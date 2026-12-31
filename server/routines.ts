@@ -1,3 +1,4 @@
+import type { RoutineExecution } from "../shared/execution-policy.ts";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -10,7 +11,7 @@ import { activeRunsOf, nextDueOf, wakeHoldOf } from "./routine-due.ts";
 import type { GroupGoalRunStatus } from "../shared/group-goal-run.ts";
 import type { RoutineRequestOperation } from "../shared/routine-request.ts";
 import { intervalAllowsOccurrence, intervalHasRestrictions, isSameLocalDay, latestIntervalOccurrence } from "./routine-intervals.ts";
-import { cloneSchedule, limitResetOccurrence, mergeScheduleUpdate, nextOccurrence, RoutineScheduleError, type RoutineSchedule, type RoutineScheduleInput } from "./routine-schedules.ts";
+import { limitResetOccurrence, mergeScheduleUpdate, nextOccurrence, RoutineScheduleError, type RoutineSchedule, type RoutineScheduleInput } from "./routine-schedules.ts";
 import { runsOnce } from "../shared/limit-reset.ts";
 import {
   isRoutineProblemRun, type RoutineAccess, type RoutineCheck, type RoutineContextAttachment, type RoutineDelivery, type RoutineIntervalWindow, type RoutineRetryCause,
@@ -22,15 +23,16 @@ import {
   routineFailure, routineHostWarning, skipNeedsNotice, supersededBy,
 } from "./routine-execution.ts";
 import {
-  dispatchRefusal, engineFacts, loadOwnerNotices, recoverRun, requeueOnce, weekRuns, type RoutineAlert, type RoutineFailureFacts, type RoutineOwnerNotice,
+  dispatchRefusal, engineFacts, loadOwnerNotices, recoverRun, requeueOnce, roomGoalAwaitsPerson, weekRuns, type RoutineAlert, type RoutineFailureFacts, type RoutineOwnerNotice,
 } from "./routine-recovery.ts";
-import { activeMs, askOf, settleAsk, waitingFor, type RoutineRunAsk } from "./routine-waits.ts";
+import { accountDelegationWait, accountExecutionWait, activeMs, askOf, settleAsk, waitingFor, type RoutineRunAsk } from "./routine-waits.ts";
 import { failsLikeLastOutcome, outcomesNewestFirst } from "./routine-outcomes.ts";
-import { EVENT_RETRY_WINDOW_MS, loadEventReceipts, MAX_EVENT_RECEIPTS, type EventRunReceipt } from "./routine-event-receipts.ts";
-import { cloneAttachments } from "./routine-attachments.ts";
+import { retainEventReceipt, loadEventReceipts, MAX_EVENT_RECEIPTS, type EventRunReceipt } from "./routine-event-receipts.ts";
+import { cloneRoutine, cloneRun } from "./routine-clone.ts";
 import { loadInstalledPackage, loadRequestReceipts, loadRoutine, loadRun } from "./routine-load.ts";
 import { applyHolds, holdCauses, type AppliedHolds } from "./routine-holds.ts";
 import { sanitizeInput } from "./routine-input.ts";
+import { keptRunOutput } from "./routine-lines.ts";
 import { checkHold, CHECK_BOOT_HOLD_MS, type CheckHold } from "./routine-check-pacing.ts";
 import { resolveRoutineResultsThread, routineRunDefinition, type ResultsThreadAllocation } from "./routine-run-definition.ts";
 
@@ -39,11 +41,10 @@ export { intervalHasRestrictions } from "./routine-intervals.ts";
 export { nextOccurrence, RoutineScheduleError } from "./routine-schedules.ts";
 export type { RoutineIntervalSchedule, RoutineIntervalScheduleInput, RoutineSchedule, RoutineScheduleInput } from "./routine-schedules.ts";
 
-/** `cloud` runs the agent inside the bot's Boat VM; `maus` runs the bot's own provider and borrows only its computer tools. */
+/** `cloud` is the retired managed-desktop destination; `maus` uses the bot's configured provider and computer. */
 export type RoutineRunOn = "maus" | "cloud";
 export type RoutineTarget = "bot" | "room-goal";
 export type RoutineGoalStatus = Exclude<GroupGoalRunStatus, "working">;
-
 
 export interface Routine {
   id: string;
@@ -57,6 +58,7 @@ export interface Routine {
   schedule: RoutineSchedule;
   durationMinutes: number;
   timeoutMinutes?: number;
+  execution?: RoutineExecution;
   attachments?: RoutineContextAttachment[];
   continuity?: boolean;
   overlap?: "skip" | "queue";
@@ -94,6 +96,7 @@ export interface RoutineRun {
   prompt?: string;
   durationMinutes?: number;
   timeoutMinutes?: number;
+  execution?: RoutineExecution;
   attachments?: RoutineContextAttachment[];
   target: RoutineTarget;
   goalStatus?: RoutineGoalStatus;
@@ -111,7 +114,7 @@ export interface RoutineRun {
   /** When its current wait began; read only while the run is waiting. */
   waitingSince?: number;
   asked?: RoutineRunAsk;
-  /** Time spent waiting on the person's answers, which the run limit does not count. */
+  /** Time excluded from the run limit while queued, handed off or waiting for a person. */
   waitedMs?: number;
   triggerSource?: RoutineRunTrigger;
   /** "app": a connected-app event started it; "wait": a wait's follow-up did (its triggerSource stays "webhook", an outside event). */
@@ -148,15 +151,7 @@ export interface RoutineRequestReceipt {
   appliedAt: number;
 }
 
-export interface RoutineRequestCommit {
-  requestId: string;
-  messageId: string;
-  botId: string;
-  threadId: string;
-  action: RoutineRequestOperation["action"];
-  fingerprintVersion: 1;
-  fingerprint: string;
-}
+export type RoutineRequestCommit = Omit<RoutineRequestReceipt, "resultId" | "appliedAt">;
 
 type RoutineRequestCommitFor<Action extends RoutineRequestOperation["action"]> =
   Omit<RoutineRequestCommit, "action"> & { action: Action };
@@ -172,6 +167,7 @@ export interface RoutineInput {
   schedule: RoutineScheduleInput;
   durationMinutes?: number;
   timeoutMinutes?: number | null;
+  execution?: RoutineExecution | null;
   attachments?: RoutineContextAttachment[];
   continuity?: boolean;
   overlap?: "skip" | "queue";
@@ -215,6 +211,9 @@ export interface RoutineChecks {
 }
 
 export interface RoutineManagerOptions {
+  routineDispatched?: (runId: string) => boolean;
+  roomSchedules?: (now: number, catchUp: number) => void;
+  waitDeliveryPending?: (id: string) => boolean;
   file?: string;
   now?: () => number;
   /** Every payload must be `{ kind, … }`: the server numbers and replays frames by it. */
@@ -236,6 +235,7 @@ export interface RoutineManagerOptions {
     runOn: RoutineRunOn,
     triggerSource: RoutineRunTrigger,
     onDispatchError: (message: string) => void,
+    runId?: string,
   ) => Promise<void>;
   startGoal?: (
     groupId: string | undefined,
@@ -265,6 +265,7 @@ export interface RoutineManagerOptions {
   limitBackup?: (botId: string, scope?: "engine" | "model" | "credits" | "signed-out") => boolean;
   /** Work this thread handed to another bot is still open, so its wait is not only on the person. */
   handedOffWorkLive?: (threadId: string) => boolean;
+  sharedExecutionBudget?: boolean;
   launchId?: string;
   /** A Cloud home woken from a sleep it was stopped for (server/cloud-power.ts): not a startup, so no "run on startup". */
   skipStartupRuns?: boolean;
@@ -273,25 +274,11 @@ export interface RoutineManagerOptions {
 
 const CATCH_UP_MS = 12 * 60 * 60_000;
 const WAKE_HORIZON_MS = 60 * 60_000;
+const checkDue = (routine: Routine, now: number) =>
+  routine.enabled && [routine.nextRunAt, routine.wakeAt].some(at => at != null && at <= now);
 
 export const ROUTINE_RESTARTED = "OpenBot restarted while this routine was running";
 const MAX_RUNS = 2_000;
-function cloneRoutine(routine: Routine): Routine {
-  return {
-    ...routine,
-    schedule: cloneSchedule(routine.schedule),
-    attachments: cloneAttachments(routine.attachments),
-  };
-}
-
-function cloneRun(run: RoutineRun): RoutineRun {
-  return {
-    ...run,
-    attachments: cloneAttachments(run.attachments),
-    denials: run.denials ? [...run.denials] : undefined,
-  };
-}
-
 export class RoutineManager {
   private readonly file: string;
   private readonly now: () => number;
@@ -358,19 +345,27 @@ export class RoutineManager {
       }
     }
     const cut: RoutineRun[] = [];
+    let repairedWait = false;
     for (const run of this.runs.filter((candidate) => candidate.status === "running" || candidate.status === "waiting")) {
-      settleAsk(run, undefined, this.now());
-      if (run.threadId && run.target === "bot" && this.options.hasPendingDelegations?.(run.threadId) === true) {
-        this.wait(run, "Waiting for delegated work to finish");
+      if (roomGoalAwaitsPerson(run)) {
+        if (run.status === "waiting" && run.waitingSince === undefined) {
+          this.wait(run, run.attention);
+          repairedWait = true;
+        }
         continue;
       }
-      if (!requeueOnce(run, "restarted", ROUTINE_RESTARTED, this.now())) {
+      settleAsk(run, undefined, this.now());
+      if (run.threadId && run.target === "bot" && this.options.hasPendingDelegations?.(run.threadId) === true) {
+        this.waitForDelegation(run, run.threadId);
+        continue;
+      }
+      if (this.options.routineDispatched?.(run.id) || !requeueOnce(run, "restarted", ROUTINE_RESTARTED, this.now())) {
         Object.assign(run, { status: "failed", error: ROUTINE_RESTARTED, attention: undefined, finishedAt: this.now() } satisfies Partial<RoutineRun>);
         if (run.target === "room-goal") run.goalStatus = "failed";
       }
       cut.push(cloneRun(run));
     }
-    if (cut.length > 0) this.save();
+    if (cut.length > 0 || repairedWait) this.save();
     for (const run of cut) {
       if (run.threadId) this.options.onRunCut?.(run);
       this.notifyRunChanged(run);
@@ -579,6 +574,7 @@ export class RoutineManager {
       enabled: patch.enabled ?? routine.enabled,
       schedule: patch.schedule ? mergeScheduleUpdate(routine.schedule, patch.schedule) : routine.schedule,
       durationMinutes: patch.durationMinutes ?? routine.durationMinutes,
+      execution: Object.hasOwn(patch, "execution") ? patch.execution : routine.execution,
       timeoutMinutes: Object.hasOwn(patch, "timeoutMinutes") ? patch.timeoutMinutes : routine.timeoutMinutes,
       attachments: patch.attachments ?? routine.attachments,
       continuity: patch.continuity ?? routine.continuity,
@@ -617,9 +613,8 @@ export class RoutineManager {
       if (!clean.access) delete routine.access;
       if (!clean.deliver) delete routine.deliver;
       if (!clean.checks) for (const key of ["checks", "checkedAt", "checkTrouble", "wakeAt"] as const) delete routine[key];
-      if (Object.hasOwn(patch, "timeoutMinutes") && patch.timeoutMinutes == null) {
-        delete routine.timeoutMinutes;
-      }
+      if (!clean.execution) delete routine.execution;
+      if (Object.hasOwn(patch, "timeoutMinutes") && patch.timeoutMinutes == null) delete routine.timeoutMinutes;
       if (patch.enabled === false) {
         for (const run of this.runs) {
           if (run.routineId !== routine.id || run.status !== "queued") continue;
@@ -741,7 +736,7 @@ export class RoutineManager {
   webhookRunReceipt(webhookId: string, deliveryId: string): { id: string } | null {
     const receipt = this.webhookRunReceipts.find((candidate) =>
       candidate.webhookId === webhookId && candidate.deliveryId === deliveryId &&
-      candidate.acceptedAt >= this.now() - EVENT_RETRY_WINDOW_MS);
+      retainEventReceipt(candidate, this.now(), this.options.waitDeliveryPending));
     if (receipt) return { id: receipt.runId };
     const active = this.runs.find((run) => run.webhookId === webhookId && run.deliveryId === deliveryId &&
       ["queued", "running", "waiting"].includes(run.status));
@@ -786,7 +781,7 @@ export class RoutineManager {
 
   private commitEvent(run: RoutineRun, deliveryId: string, apply: () => void, revert?: () => void): void {
     const previousReceipts = this.webhookRunReceipts;
-    const receipts = previousReceipts.filter((receipt) => receipt.acceptedAt >= this.now() - EVENT_RETRY_WINDOW_MS);
+    const receipts = previousReceipts.filter((receipt) => retainEventReceipt(receipt, this.now(), this.options.waitDeliveryPending));
     // Never evict a promised retry identity to admit fresh work.
     if (receipts.length >= MAX_EVENT_RECEIPTS) throw Object.assign(new Error("Webhook retry history is full; try again later"), { status: 429 });
     receipts.push({ webhookId: run.webhookId!, deliveryId, runId: run.id, acceptedAt: this.now() });
@@ -1006,27 +1001,20 @@ export class RoutineManager {
       }
       const isDue = (routine: Routine) => !this.closing && routine.enabled && this.targetState(routine) !== "missing" && (!routine.checks
         ? routine.nextRunAt != null && routine.nextRunAt <= now
-        : now >= this.bootedAt + CHECK_BOOT_HOLD_MS && [routine.nextRunAt, routine.wakeAt].some((at) => at != null && at <= now));
+        : now >= this.bootedAt + CHECK_BOOT_HOLD_MS && checkDue(routine, now));
       // An unanswered wait gives way to its routine's next occurrence, which would otherwise be skipped behind it.
       for (const routine of this.routines.filter(isDue)) {
         if (routine.checks || runsOnce(routine.schedule) || now - routine.nextRunAt! > CATCH_UP_MS) continue;
         const stale = this.runs.filter((run) => run.routineId === routine.id && supersededBy(routine.nextRunAt!, run, this.options.handedOffWorkLive));
         for (const run of stale) await this.cancelRun(run.id, ROUTINE_SUPERSEDED);
       }
-      const dueRoutines = this.routines.filter(isDue);
+      const due = this.routines.filter(isDue);
+      const dueRoutines = due.filter(routine => !routine.checks);
       const scheduledRuns: RoutineRun[] = [];
       const allocations: ResultsThreadAllocation[] = [];
-      const checks: Array<{ id: string; hold?: CheckHold }> = [];
       if (dueRoutines.length > 0) {
         this.commitMutation(() => {
           for (const routine of dueRoutines) {
-            // A routine with checks never misses: however late, one check reads everything since the last.
-            if (routine.checks) {
-              if (!this.checking.has(routine.id)) checks.push({ id: routine.id, hold: checkHold(this.runs, routine.id, now) });
-              if (routine.nextRunAt != null && routine.nextRunAt <= now) this.advancePastOccurrence(routine, now, routine.nextRunAt);
-              delete routine.wakeAt;
-              continue;
-            }
             const pendingAt = routine.nextRunAt!;
             const late = now - pendingAt;
             const scheduledFor = routine.schedule.type === "interval" && late <= CATCH_UP_MS
@@ -1069,7 +1057,10 @@ export class RoutineManager {
       for (const run of scheduledRuns) {
         if (run.status === "missed") this.options.onRunFailed?.(cloneRun(run));
       }
-      for (const { id, hold } of checks) this.runChecks(id, hold).catch((error) => console.error(`routines: the checks of ${id} failed`, error));
+      for (const { id, checks } of due) {
+        if (!checks || this.checking.has(id)) continue;
+        this.runChecks(id, checkHold(this.runs, id, now)).catch(error => console.error(`routines: the checks of ${id} failed`, error));
+      }
 
       // Oldest first, by id: a rollback across awaits can replace the run objects.
       for (const id of this.runs.map((run) => run.id)) {
@@ -1172,12 +1163,14 @@ export class RoutineManager {
               run.runOn ?? "maus",
               triggerSource,
               (message) => this.failThread(task.threadId, message, { cause: "refused" }),
+              run.id,
             );
           }
         } catch (error) {
           this.failThread(task.threadId, error instanceof Error ? error.message : String(error), dispatchRefusal(error));
         }
       }
+      if (!this.closing && !this.unreadable && !this.holds.length) this.options.roomSchedules?.(this.now(), CATCH_UP_MS);
     } finally {
       this.ticking = false;
     }
@@ -1187,7 +1180,9 @@ export class RoutineManager {
    * Nothing new leaves no run behind a scheduled check, and a quiet completed one behind a manual check. */
   private async runChecks(routineId: string, hold: CheckHold | undefined, manual?: string): Promise<void> {
     const hook = this.options.checks, key = manual ?? routineId, routine = this.routines.find((candidate) => candidate.id === routineId);
-    if (this.closing || !hook || !routine || this.checking.has(key)) return;
+    if (this.closing || !hook || !routine?.checks || this.checking.has(key)) return;
+    const startedAt = this.now();
+    if (manual === undefined && !checkDue(routine, startedAt)) return;
     const revision = routine.updatedAt;
     this.checking.add(key);
     let result: RoutineCheckResult;
@@ -1213,8 +1208,11 @@ export class RoutineManager {
     let run: RoutineRun | undefined;
     try {
       this.commitMutation(() => {
+        if (manual === undefined && current.nextRunAt != null && current.nextRunAt <= startedAt) {
+          this.advancePastOccurrence(current, startedAt, current.nextRunAt);
+        }
         for (const field of ["wakeAt", "checkTrouble"] as const) delete current[field];
-        Object.assign(current, result.wakeAt === undefined ? {} : { wakeAt: result.wakeAt }, result.trouble ? { checkTrouble: result.trouble.slice(0, 300) } : {},
+        Object.assign(current, result.wakeAt === undefined || !current.enabled ? {} : { wakeAt: result.wakeAt }, result.trouble ? { checkTrouble: result.trouble.slice(0, 300) } : {},
           result.trouble || result.run ? {} : { checkedAt: this.now() });
         if (result.run) {
           run = queued ?? this.newRun(current, this.now(), false, allocations);
@@ -1222,6 +1220,7 @@ export class RoutineManager {
             timeoutMinutes: current.timeoutMinutes,
             resultsThreadId: resolveRoutineResultsThread(current, this.options.resolveResultsThread, allocations, this.now(), run.sourceThreadId),
           });
+          if (!current.execution) delete run.execution;
           if (run.timeoutMinutes === undefined) delete run.timeoutMinutes;
           Object.assign(run, { prompt: result.run.prompt, checkKey: result.run.key });
         } else if (queued && !result.trouble) {
@@ -1241,16 +1240,13 @@ export class RoutineManager {
   handleRuntimeEvent(event: RuntimeEvent): RoutineRun | null {
     const run = this.runs.find((r) => r.threadId === event.threadId && ["running", "waiting"].includes(r.status));
     if (!run || (run.target === "bot" && run.status === "waiting" && !run.asked && this.options.routineTurn?.(event.threadId) === false)) return null;
+    if (roomGoalAwaitsPerson(run)) return null;
+    accountExecutionWait(run, event, this.now());
     if (event.type === "turn.started" || event.type === "turn.completed") settleAsk(run, undefined, this.now());
-    // A room goal's orchestrator owns its result (finishGoalRun); a member's completion is intermediate.
-    if (
-      run.target === "room-goal" &&
-      (
-        run.goalStatus === "needs-input" || run.goalStatus === "paused" ||
-        event.type === "turn.completed" || (event.type === "item.completed" && event.itemType === "assistant_text")
-      )
-    ) return null;
+    if (run.target === "room-goal" && (event.type === "turn.completed" ||
+        (event.type === "item.completed" && event.itemType === "assistant_text"))) return null;
     if (event.type === "turn.started") {
+      accountDelegationWait(run, false, this.now());
       run.status = "running";
       run.attention = undefined;
     } else if (event.type === "request.opened") {
@@ -1259,13 +1255,13 @@ export class RoutineManager {
     } else if (event.type === "request.resolved") {
       const unanswered = settleAsk(run, event, this.now());
       if (unanswered) {
-        void this.stopRun(run, unanswered, "stopped");
+        void this.stopRun(run, unanswered, "stopped").catch(error => console.error("Routine stop failed", redactSecretsInText(String(error))));
         return cloneRun(run);
       }
       run.status = "running";
       run.attention = undefined;
     } else if (event.type === "item.completed" && event.itemType === "assistant_text") {
-      run.output = redactSecretsInText(event.text).trim().slice(0, 2_000);
+      run.output = keptRunOutput(run.output, redactSecretsInText(event.text).trim(), 2_000);
     } else if (event.type === "runtime.error") {
       run.error = redactSecretsInText(event.message).slice(0, 500);
       this.failureFacts.set(run.id, engineFacts(event));
@@ -1278,7 +1274,7 @@ export class RoutineManager {
         return cloneRun(run);
       }
       this.failureFacts.delete(run.id);
-      if (this.options.hasPendingDelegations?.(event.threadId) === true) this.wait(run, "Waiting for delegated work to finish");
+      if (this.options.hasPendingDelegations?.(event.threadId) === true) this.waitForDelegation(run, event.threadId);
       else {
         Object.assign(run, { status: "completed", attention: undefined, finishedAt: this.now() } satisfies Partial<RoutineRun>);
         this.ownerNotices = this.ownerNotices.filter((notice) => notice.botId !== run.botId);
@@ -1318,12 +1314,18 @@ export class RoutineManager {
     queueMicrotask(() => this.tickInBackground());
   }
 
+  finishAgy(threadId: string, runId: string, status: string, detail: string) {
+    const run = this.runs.find(r => r.id === runId && r.target === "bot" && r.threadId === threadId && r.status === "waiting" && !r.asked);
+    if (!run || !["completed", "cancelled", "failed"].includes(status)) return;
+    accountDelegationWait(run, false, this.now());
+    if (status === "failed") this.failRun(run, detail || "AGY did not finish");
+    else this.finishReport(run, status === "cancelled", redactSecretsInText(detail).trim());
+    queueMicrotask(() => this.tickInBackground());
+    return cloneRun(run);
+  }
+
   finishGoalRun(runId: string, status: GroupGoalRunStatus, detail: string): RoutineRun | null {
-    const run = this.runs.find(
-      (candidate) => candidate.id === runId &&
-        candidate.target === "room-goal" &&
-        ["running", "waiting"].includes(candidate.status),
-    );
+    const run = this.runs.find(r => r.id === runId && r.target === "room-goal" && ["running", "waiting"].includes(r.status));
     if (!run || status === "working") return null;
     const safeDetail = redactSecretsInText(detail).trim();
     run.goalStatus = status;
@@ -1338,17 +1340,24 @@ export class RoutineManager {
       run.error = undefined;
       this.save();
       this.emitRun(run);
-    } else {
-      run.status = status === "stopped" ? "cancelled" : "completed";
-      run.attention = undefined;
-      run.finishedAt = this.now();
-      run.error = undefined;
-      if (status !== "stopped") run.output = safeDetail.slice(0, 2_000) || undefined;
-      this.save();
-      this.emitRun(run);
-    }
+    } else this.finishReport(run, status === "stopped", safeDetail);
     queueMicrotask(() => this.tickInBackground());
     return cloneRun(run);
+  }
+
+  private finishReport(run: RoutineRun, stopped: boolean, detail: string) {
+    run.status = stopped ? "cancelled" : "completed";
+    run.attention = undefined;
+    run.finishedAt = this.now();
+    run.error = undefined;
+    if (!stopped) run.output = detail.slice(0, 2_000) || undefined;
+    this.save();
+    this.emitRun(run);
+  }
+
+  private waitForDelegation(run: RoutineRun, threadId: string) {
+    this.wait(run, "Waiting for delegated work to finish");
+    if (this.options.sharedExecutionBudget && this.options.handedOffWorkLive?.(threadId)) accountDelegationWait(run, true, this.now());
   }
 
   /** Timed from when it began, so a later occurrence can tell a wait that went unanswered. */
@@ -1360,10 +1369,11 @@ export class RoutineManager {
 
   private async stopRun(run: RoutineRun, detail: string, status: "stopped" | "limit-reached") {
     if (run.target === "room-goal") run.goalStatus = status;
-    this.failRun(run, detail);
-    if (!run.threadId) return;
-    if (run.target === "room-goal") await this.options.interruptGoal?.(run.groupId, run.threadId, { status, detail }).catch(() => {});
-    else await this.options.interruptTurn?.(run.botId, run.threadId).catch(() => {});
+    try { this.failRun(Object.assign(run, { partial: Boolean(run.output) || undefined }), detail); }
+    finally {
+      if (run.threadId && run.target === "room-goal") await this.options.interruptGoal?.(run.groupId, run.threadId, { status, detail }).catch(() => {});
+      else if (run.threadId) await this.options.interruptTurn?.(run.botId, run.threadId).catch(() => {});
+    }
   }
 
   private failRun(run: RoutineRun, message: string, status: "failed" | "missed" = "failed", alert?: RoutineAlert | null) {
@@ -1379,13 +1389,9 @@ export class RoutineManager {
 
   private advancePastOccurrence(routine: Routine, now: number, occurrence: number) {
     if (routine.schedule.type === "limit_reset" && routine.schedule.repeat === "every_reset") routine.schedule = this.timedSchedule(routine.schedule, routine.id, occurrence);
-    routine.nextRunAt =
-      runsOnce(routine.schedule) ? null : nextOccurrence(routine.schedule, Math.max(now, occurrence));
-    // Not a definition edit: bumping updatedAt here would stale a pending confirmation card.
-    if (runsOnce(routine.schedule)) {
-      routine.enabled = false;
-      routine.updatedAt = Math.max(now, routine.updatedAt + 1);
-    } else if (routine.schedule.type === "interval" && routine.nextRunAt === null) {
+    const once = runsOnce(routine.schedule);
+    routine.nextRunAt = once ? null : nextOccurrence(routine.schedule, Math.max(now, occurrence));
+    if (once || (routine.schedule.type === "interval" && routine.nextRunAt === null)) {
       routine.enabled = false;
       routine.updatedAt = Math.max(now, routine.updatedAt + 1);
     }
@@ -1492,14 +1498,8 @@ export class RoutineManager {
   private matchingRoutineRequestReceipt(request: RoutineRequestCommit): RoutineRequestReceipt | null {
     const receipt = this.routineRequestReceipts.find((candidate) => candidate.requestId === request.requestId);
     if (!receipt) return null;
-    if (
-      receipt.action !== request.action ||
-      receipt.messageId !== request.messageId ||
-      receipt.botId !== request.botId ||
-      receipt.threadId !== request.threadId ||
-      receipt.fingerprintVersion !== request.fingerprintVersion ||
-      receipt.fingerprint !== request.fingerprint
-    ) {
+    if (routineRequestOwnerKey(receipt) !== routineRequestOwnerKey(request) || receipt.action !== request.action ||
+        receipt.fingerprintVersion !== request.fingerprintVersion || receipt.fingerprint !== request.fingerprint) {
       throw new Error("Routine request receipt does not match this confirmation card");
     }
     return receipt;

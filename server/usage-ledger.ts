@@ -18,6 +18,7 @@ export type UsageTrigger =
 
 export interface UsageRow {
   at: string;
+  appVersion?: string;
   botId: string;
   botName: string;
   threadId: string;
@@ -27,6 +28,7 @@ export interface UsageRow {
   input: number;
   output: number;
   cachedInput?: number;
+  optimization?: ReturnType<import("./turn-optimization.ts").TurnOptimization["usage"]>["optimization"];
   promptBytes?: { stable: number; volatile: number };
   costUsd: number | null;
   costSource?: CostSource;

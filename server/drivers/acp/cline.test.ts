@@ -12,6 +12,7 @@ import { BUILT_IN_DRIVERS } from "../builtIn.ts";
 import { ClineAgentDriver } from "./cline.ts";
 import { supportsApprovalMode } from "../../../shared/approval-mode.ts";
 import { assertToolScopeSupported } from "../../../shared/tool-scope-support.ts";
+import * as procs from "../../procs.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "../../testing/fake-acp-cli.ts");
 
@@ -126,6 +127,22 @@ describe("Cline ACP driver", () => {
     await instance.dispose();
     expect(existsSync(first.path)).toBe(false);
     expect(existsSync(second.path)).toBe(false);
+  });
+
+  it("retains native MCP settings until provider retirement is confirmed", async () => {
+    const { instance, recorder } = await create("stall-after-text");
+    await instance.adapter.sendTurn({ threadId: "cline-retiring", text: "hello" });
+    await recorder.until((event) => event.type === "content.delta");
+    const path = JSON.parse(readFileSync(join(scratch, "launch.json"), "utf8")).env.CLINE_MCP_SETTINGS_PATH as string;
+    const stop = vi.spyOn(procs, "killCliTree").mockResolvedValue(false);
+    try {
+      await expect(instance.dispose()).rejects.toThrow(/could not stop safely/);
+      expect(existsSync(path)).toBe(true);
+    } finally {
+      stop.mockRestore();
+      await instance.dispose();
+    }
+    expect(existsSync(path)).toBe(false);
   });
 
   it("fails the turn rather than silently using a fallback model", async () => {

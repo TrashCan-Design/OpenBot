@@ -12,7 +12,11 @@ export type EventRunReceipt = z.infer<typeof receiptSchema>;
 export const EVENT_RETRY_WINDOW_MS = 7 * 24 * 60 * 60_000;
 export const MAX_EVENT_RECEIPTS = 20_000;
 
-/** The saved receipts, plus one for each recent run that names its event but lost its receipt. */
+export function retainEventReceipt(receipt: EventRunReceipt, now: number, waitDeliveryPending?: (id: string) => boolean): boolean {
+  return receipt.acceptedAt >= now - EVENT_RETRY_WINDOW_MS ||
+    (receipt.webhookId === `wait:${receipt.deliveryId}` && (waitDeliveryPending?.(receipt.deliveryId) ?? true));
+}
+
 export function loadEventReceipts(
   saved: unknown,
   runs: ReadonlyArray<{ id: string; webhookId?: string; deliveryId?: string; createdAt: number }>,
@@ -24,10 +28,12 @@ export function loadEventReceipts(
   }) : [];
   const known = new Set(receipts.map((receipt) => JSON.stringify([receipt.webhookId, receipt.deliveryId])));
   for (const run of runs) {
-    if (!run.webhookId || !run.deliveryId || run.createdAt < now - EVENT_RETRY_WINDOW_MS) continue;
+    if (!run.webhookId || !run.deliveryId) continue;
+    const receipt = { webhookId: run.webhookId, deliveryId: run.deliveryId, runId: run.id, acceptedAt: run.createdAt };
+    if (!retainEventReceipt(receipt, now)) continue;
     const key = JSON.stringify([run.webhookId, run.deliveryId]);
     if (known.has(key)) continue;
-    receipts.push({ webhookId: run.webhookId, deliveryId: run.deliveryId, runId: run.id, acceptedAt: run.createdAt });
+    receipts.push(receipt);
     known.add(key);
   }
   return receipts;

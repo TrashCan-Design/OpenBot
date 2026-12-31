@@ -42,3 +42,10 @@ it("does not repeat the operation or claim failure when storing its output fails
   expect(reply).toContain("The original operation was not retried");
   expect(reply).not.toContain(id);
 });
+
+it("removes serialized image data before creating text previews or saving overflow", async () => {
+  const save = vi.fn();
+  const text = "before iVBORw0KGgo" + "A".repeat(40_153) + " after";
+  expect(await boundedAgentResult(text, save)).toBe("before [inline image omitted from text] after");
+  expect(save).not.toHaveBeenCalled();
+});

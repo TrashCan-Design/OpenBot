@@ -1,24 +1,35 @@
 # Bring Your Own VPS
 
-OpenMausBot can turn a Linux server you already own into a bot's computer. The agent process stays on your
-machine; Docker's own SSH transport reaches the daemon on the VPS, and each bot gets one managed, hardened
-Cua container there — a Linux desktop it can see and control. SSH is the only credential involved and the
-only surface exposed: OpenMausBot never opens a public port on the VPS, never stores your SSH key or
-passphrase, and never runs an agent remotely.
+Use a Linux server with Docker as a computer for your bots. OpenBot runs
+the agent on the machine hosting the OpenBot server and connects to the
+desktop over SSH. To run the agents around the clock on a separate
+machine, see [self-hosting](self-hosting.md) and the [deployment roles](../long.txt).
 
-## What works
+## Choose a desktop
 
-- A per-bot Linux desktop in a managed container on your VPS, driven through the official Cua tools.
-- Live screen preview in the Computer panel and in transcripts, same as a Boat.
-- Explicit **Cloud** with the **Self-hosted VPS** backend provisions or starts the container. **Auto** reuses
-  a ready container by default; an off-by-default **Start VPS automatically** switch lets that bot prepare
-  or wake its managed container when needed. Scheduled and manually triggered routine runs always start it,
-  and never fall back to this computer's own desktop when the VPS cannot be reached.
-- Interactive **Take control** locally or from a paired desktop client: the Computer panel's picture becomes the
-  live desktop. The host binds noVNC only to a random `127.0.0.1` port, closes the tunnel soon after you hand control
-  back, and never publishes VNC on the VPS. A paired client
-  receives a short-lived, device-scoped relay through managed HTTPS or Tailscale only after **Cloud desktop
-  access** is enabled for that device on the host.
+Choose **Self-hosted VPS** in the Computer panel. Open **Advanced** to
+inspect or change the desktop mode.
+
+- **Shared VPS Desktop** gives bots in this installation a single desktop
+  on the default SSH host. The panel selects this on the first switch to
+  VPS if the bot has neither a prior VPS backend nor a saved mode.
+- **Per-Bot VPS** gives each bot a separate container. OpenBot preserves
+  this choice, including older VPS configurations without a mode. A bot
+  can use its own SSH alias in this mode.
+
+In dual-engine mode an assigned native browser profile can own a separate
+desktop and control key. Bots assigned to that profile may use the same guest.
+Check the effective target before taking action.
+
+**Self-hosted VPS** can provision or start the selected computer. **Auto** normally
+reuses a ready computer. The optional **Start VPS automatically** setting
+allows Auto to prepare or wake it. Scheduled work that needs a VPS must
+respect the selected destination even if the host cannot be reached.
+
+The Computer panel shows a preview. **Take control** opens the interactive
+viewer for an authorized session. A paired client also needs permission to
+access the desktop. The host uses private SSH transport and a loopback
+viewer endpoint. Leave Docker and VNC ports unpublished.
 
 ## Prerequisites
 
@@ -34,10 +45,10 @@ not one that also holds things you would not hand to the agent.
 
 ## The required SSH config alias
 
-OpenMausBot connects only through a named alias in your `~/.ssh/config` — you type the alias into
+OpenBot connects only through a named alias in your `~/.ssh/config` — you type the alias into
 Settings → API keys, nothing else. Every bot action becomes a `docker exec` over SSH, so the app
 supplies connection sharing and fail-fast timeouts itself: it runs each VPS command through its own
-`ssh_config` (under `~/.openmausbot/ssh/`) that includes your file first and fills in `ControlMaster`,
+`ssh_config` (under `~/.openbot/ssh/`) that includes your file first and fills in `ControlMaster`,
 `ControlPersist`, keepalives and a connect timeout wherever your alias leaves them unset. Anything your
 alias sets wins. Startup, previews, bot tools and their connection probes use the same settings.
 For long data-directory paths, the app keeps its control socket in a private, user-owned directory
@@ -63,25 +74,19 @@ Host my-vps
 - `ServerAliveInterval`/`ServerAliveCountMax`/`ConnectTimeout` — a dropped VPS must fail fast (under a
   minute, and ten seconds to connect), not hang a turn waiting on a dead TCP session.
 
-### One server per bot
+### Choose and verify an alias
 
-The app-level alias (Settings → API keys) is the default server for every bot. A bot can also be pointed at
-its own alias: Bot Settings → Access → **Server (SSH alias)** appears whenever the **Self-hosted VPS**
-backend is chosen, and an empty field means "use the default". The bot's own server then wins for everything
-that matters to that bot — provisioning, status checks, previews, screenshots, watched desktop sessions, its
-computer tools, and deletion cleanup. The Settings inventory spans every server in play and tags each
-computer with the alias that holds it.
+Configure the default VPS alias in Settings. A saved per-bot override
+applies to that bot's provisioning, previews, viewer, tools and cleanup.
+Shared mode always uses the installation default. The inventory includes
+hosts with per-bot overrides.
 
-A bot cannot be moved to another server while its computer still lives on the old one, and the default alias
-cannot change while any computer it manages still exists: remove the computer first from Settings → Local VM →
-Self-hosted VPS computers (or by hand: `docker -H ssh://old-server rm -f openmausbot-vps-<bot>-<hash>`). A server
-that cannot be reached never traps a bot: moving the bot to another server, switching its computer, or deleting
-it goes ahead, and the app says what may be left on that server and the command that removes it once the server
-is back. (Changing the default alias still waits until its server can be listed.) Any alias from your
-`~/.ssh/config`, host key already verified by hand, is all it takes. The field is in a saved bot's settings; a new
-bot starts on the default server.
+Before changing an alias check which desktops it owns, including stopped
+ones. Preserve the old host details until you can verify its inventory.
+If an inspection fails, restore connectivity first. Never remove a container
+by name to bypass an ownership or migration check.
 
-**Host key first, by hand.** Connect once manually before pointing OpenMausBot at the alias:
+**Host key first, by hand.** Connect once manually before pointing OpenBot at the alias:
 
 ```sh
 ssh my-vps true
@@ -92,44 +97,45 @@ host is unknown simply fails until you have done this once.
 
 ## Security
 
-- **No public ports.** The managed container is created with no published ports, and OpenMausBot refuses to
+- **No public ports.** The managed container is created with no published ports, and OpenBot refuses to
   use a container that publishes any — the check runs before every attach, not just at creation. Live view
   reaches the container's private bridge address through SSH and is loopback-only on your computer.
-- **Firewall the VPS to SSH only**, ideally from your IP. Nothing OpenMausBot does needs any other inbound
+- **Firewall the VPS to SSH only**, ideally from your IP. Nothing OpenBot does needs any other inbound
   port open, so anything else open is pure attack surface.
-- **Nothing sensitive is stored.** The only thing OpenMausBot persists is the alias name itself
-  (`~/.openmausbot/config.json`, plus a bot's own alias in `bots.json` when it has one); keys, passphrases,
-  and agent state stay with SSH. Aliases are also kept out of the settings and bot records that paired phones
-  and members of a shared workspace receive — they get configured-or-not, never the name. An SSH or Docker
-  error that a bot reports in its conversation can still quote a server's name.
+- **SSH keeps the credentials.** OpenBot saves the host alias. The private key,
+  passphrase and agent remain under SSH control. Protect the data directory,
+  operational records and logs. Error messages can mention a host alias.
+
 - The container itself runs hardened: capabilities dropped, private network/IPC/cgroup namespaces, no host
   mounts or devices, and no automatic removal. Ownership, pinned-image and isolation checks still apply
   when reusing a container; a container that fails them is refused, not repaired.
 
 ## Container lifecycle
 
-Each bot owns one container on the VPS, named `openmausbot-vps-<bot>-<hash>` — stable across restarts and
-independent of the bot's display name. It lives on the bot's server: the default alias, or the bot's own
-when it has one.
+The managed shared container belongs to the installation. Deleting one
+member bot leaves it intact. A per-bot computer has its own target. OpenBot
+checks identity and isolation before reuse.
 
-New containers default to 4 GiB memory with no extra swap, 2 CPUs, 512 PIDs, 512 MiB shared memory and an
-`unless-stopped` restart policy. These are creation defaults, not compatibility requirements. Existing
-managed containers can keep customized resource and OOM settings, unlimited budgets, or other restart
-policies, including the legacy `no` policy. OpenMausBot does not reset those settings or recreate a
-container to enforce its defaults. Restart behavior follows the chosen Docker policy; for example,
-`always` can wake a slept container after a Docker daemon restart.
+New per-bot desktops use 4 GiB of RAM. Shared desktops can use 6 GiB when
+Docker reports at least 7.5 GiB of host memory. Without that measurement or
+headroom, a new shared desktop uses 4 GiB. OpenBot can raise a smaller shared
+limit in place and preserves higher or unlimited limits. New desktop defaults
+include 2 CPUs, 4,096 PIDs, 512 MiB of shared memory, no extra swap and the
+`unless-stopped` restart policy. A previous 512 PID limit can be raised in
+place. Existing restart policies determine what happens after a host reboot.
 
-- **Provision** (choosing **Cloud** for the bot, or the panel's button): builds the pinned Cua image on the
-  VPS if needed, creates the container if missing, starts it if stopped, and waits until the desktop answers.
-- **Start** only wakes an existing stopped container; it never creates one.
-- **Sleep** stops the container. The VPS stops spending CPU on it; the filesystem stays put.
-- **Remove** is yours, done by hand when a bot no longer needs the server:
-  `docker -H ssh://my-vps rm -f <container>`. OpenMausBot never deletes a container on its own.
+| Action | Effect |
+| --- | --- |
+| Provision | Build the pinned image if needed, create a missing container, start it and check readiness. |
+| Start or Sleep | Wake or stop an existing container. Its writable files survive. |
+| Reset desktop | After resolving active work, confirm a stop and restart of the same inspected shared container. Unsaved work can be lost. |
+| Replace or remove | The writable layer, installed apps and in-container logins can be lost. Save important files outside the container and verify the exact target before confirming. |
 
-What survives what: sleep/start preserves the container's filesystem; removal — including the recreate that
-follows a Cua image upgrade, since a container pinned to an old image is refused rather than reused — wipes
-it. Treat the container filesystem as **disposable**: anything a bot must keep should leave the VPS (pushed,
-uploaded, or pasted back into chat) before the container is removed.
+For a blocked shared operation, open **Settings → Bot desktops**. Stop the
+active turn first. Use **Reset desktop** for the current image. For an
+outdated managed image, the recovery button says **Stop** and leaves the
+container stopped. An image update that replaces the container requires
+separate confirmation. Do not retry an uncertain desktop write.
 
 A bot set to **Auto** is lifecycle-read-only by default. It attaches only when the container is already
 running and verified. If no local fallback exists, the turn still runs, so work that needs no screen (a
@@ -141,27 +147,82 @@ managed container; the switch is deliberately off by default.
 Each turn checks the container when it starts, because the computer tools connect into the running container
 the moment the engine launches them. Turns that start together share one check instead of queueing one each.
 
-## Several turns at once
+## Power on a stopped shared VPS
 
-Each bot has one container, but the container is not the bottleneck — the desktop inside it is. Any number of
-the bot's threads (chats, tasks, routines) can run with the VPS mounted at the same time. The desktop goes to
-the first thread that calls a computer tool (a screenshot, a click, a command through the Cua driver) and stays
-with that turn until it ends; threads that never touch the computer tools are never held up. A thread that
-reaches for the screen while another holds it shows
+**Start VPS automatically** normally manages a desktop on a reachable server.
+To let a turn power on a stopped machine, an administrator must separately
+install a local provider hook. This opt-in applies only to the shared desktop
+on the configured default SSH alias. Starting a machine may incur hosting
+charges. Grant the hook only status and start access to that one machine.
+OpenBot requests neither provisioning nor reboot through this interface.
 
-> Waiting for its turn on this computer — *position* in queue — *bot* is running *thread*. Starts automatically when the turns ahead of it finish.
+Install the hook on each authorized executor. Main uses
+`/etc/openbot/vps-power` on Linux. Windows uses
+`%ProgramFiles%\OpenBot Power`. Use a root-owned directory with no group or
+other write permission on Linux. On Windows, restrict writes to Administrators
+and SYSTEM and run OpenBot without elevation. Grant the OpenBot account read
+and execute access. Keep provider credentials in a separate broker or secure
+store under the operator's control. OpenBot supplies no cloud credentials.
 
-and its computer call waits for the desktop, up to 45 seconds, and answers the moment it is free; a call that
-runs out tells the model the desktop is still taken and to keep waiting with another call rather than end its
-turn. A call that waited more than five seconds is not performed even then — an action started that late could
-outlast the engine's limit for one tool call and run twice when the model retries — so the model calls again,
-and that call acts at once: the desktop is its turn's by then. The chip settles as "Computer free — continuing"
-when the desktop lands, or "Stopped waiting for the computer" if the turn ends first. A long wait parks the
-turn at the ceiling (30 minutes by default), still naming the holder, and it resumes on its own when the
-computer is free. A call made while a person has taken control waits for them the same way; once they hand it
-back it is not performed (the screen may have moved), and the model takes a fresh screenshot. A hold older
-than the same ceiling is not waited for: the bot stops and says it is waiting for control back. Container
-lifecycle actions (create, start, stop) are still one at a time per container.
+Place the reviewed executable named `provider` on Linux or `provider.exe`
+on Windows in that directory. Add a file named `power.json` beside it.
+Replace every sample value with the actual identity, container, selected
+bot IDs and SHA-256 of the executable on that executor.
+
+```json
+{
+  "alias": "work-vps",
+  "instance": "provider-instance-id",
+  "container": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "bots": ["2d21abe3-270a-4e9f-bf98-e9792b26460b"],
+  "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}
+```
+
+Use the full Docker ID of the existing managed desktop. Verify the alias and SSH
+host key independently on each executor. After deliberately replacing a desktop
+or updating the hook, verify and update the corresponding pin. Removing the
+grant revokes future power requests. Keep the bot's automatic startup option
+enabled and approve laptop desktop access separately. A turn outside Full
+access also asks before dispatch. The same control queue and recovery checks
+apply to human takeover.
+
+The hook must target exactly one fixed instance. OpenBot runs it directly with
+two arguments, either `status OPERATION_UUID` or `start OPERATION_UUID`. There
+is no model input, shell command or stdin payload. Each successful call must
+exit zero within 15 seconds and return one JSON object under 4 KiB on stdout.
+Echo the actual operation ID and the provider's independently observed
+instance ID. The allowed states are `stopped`, `starting` and `running`.
+
+```json
+{"instance":"provider-instance-id","operation":"b249ae06-55f7-43b6-8f13-4713a6129b49","state":"starting"}
+```
+
+Implement `status` as a read-only operation. Make `start` idempotent for
+the supplied operation ID and conditional on the instance still being stopped.
+Avoid retries, detached processes and output containing secrets. OpenBot
+requires a positive stopped status before sending a single start request.
+A failed SSH connection alone never authorizes a power action. The two-minute
+readiness window covers provider checks, Docker over the original SSH alias
+and the original hardened desktop. If the managed desktop is still stopped,
+OpenBot can start that same container once. It checks readiness again.
+
+If startup is uncertain after dispatch, OpenBot retains the operation and
+holds the desktop across restarts. Inspect the provider request and verify the
+actual host and container before using desktop recovery. Never resend the
+request to test whether it worked.
+
+## Several turns on Shared VPS Desktop
+
+Threads can work concurrently. Desktop control is exclusive. A person can
+request control, cancel a pending request or hand back. An admitted write
+must settle before another writer acts. An interrupted active bot gets the
+next bot slot, then the other bots continue in order. The next writer needs
+a fresh observation. A saved preview grants no input authority.
+
+If the interrupted turn ended, use **Resume interrupted task** while the
+checkpoint is available. See [Shared VPS Desktop](verification/shared-vps-desktop.md)
+for leases, idle return, verification and recovery.
 
 ## Troubleshooting
 
@@ -177,8 +238,30 @@ Work up the same path the app takes, cheapest signal first:
    not set up; a host-key prompt means the first manual connect has not happened yet.
 2. **Docker over SSH reaches the daemon:** `docker -H ssh://my-vps info` prints server details. A permission
    error means the SSH user is not in the `docker` group.
-3. **Provision:** choose **Cloud** with the **Self-hosted VPS** backend in the bot's Computer panel. The
+3. **Provision:** choose **Self-hosted VPS** in the bot's Computer panel. The
    first provision pulls and builds the Cua image on the VPS, which can take minutes; later ones are fast.
 4. **Read the status states.** The panel surfaces exactly what the server found, in check order: alias not
    configured → daemon unreachable → image missing → container missing / stopped → container unmanaged or
    unsafe (ports, mounts, hardening) → desktop not ready. Each message names the step to fix.
+
+### Provider-neutral HTTPS startup
+
+For a provider with a status GET and a start POST or PUT, set `"transport": "https"` in the same `power.json` grant. Pin the SHA-256 of `provider.json` instead of the executable. Store a short-lived, narrowly scoped bearer token in `provider.token` beside it. Use root ownership and 0640 with a dedicated reader group on Linux. On Windows restrict read access to the OpenBot account, SYSTEM and administrators. Never copy the token into a profile, log or conversation.
+
+An example for a provider whose server ID is `42` follows. Use `"instance": "42"` in the grant.
+
+```json
+{
+  "status": "https://compute.example/v2/servers/42",
+  "start": "https://compute.example/v2/servers/42/actions",
+  "method": "POST",
+  "body": { "action": "power_on" },
+  "idField": "server.id",
+  "stateField": "server.status",
+  "stopped": ["off"],
+  "starting": ["booting"],
+  "running": ["on"]
+}
+```
+
+Both URLs must use the same HTTPS origin and include the exact instance ID as a path segment. Fields support dotted keys and numeric array indices. For an API key header, set `"header": "X-API-Key"`. The adapter rechecks the machine identity and stopped state immediately before the start request and supplies the operation UUID as the Idempotency-Key. The provider's running state still requires independent SSH and desktop verification. A changed grant, unexpected identity, unknown state or redirect stops the operation. Providers using signed requests, regional endpoints on different origins or custom authentication can use the executable contract above.

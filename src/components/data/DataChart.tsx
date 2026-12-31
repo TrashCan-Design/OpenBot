@@ -94,7 +94,14 @@ export function DataChart({ botId, cardId, spec, rowCount, theme, revision, inli
     void (async () => {
       const [{ default: embed }, rows] = await Promise.all([import("vega-embed"), fetchChartRows(botId, cardId, rowCount, abort.signal)]);
       if (!alive) return;
-      const bound = bindChartRows(JSON.parse(specText) as Record<string, unknown>, rows);
+      // Stored cards may contain vega-embed overrides that would disable the interpreter.
+      const displaySpec = JSON.parse(specText, (key, value: unknown) => {
+        if (key === "usermeta" && value && typeof value === "object" && "embedOptions" in value) {
+          Reflect.deleteProperty(value, "embedOptions");
+        }
+        return value;
+      }) as Record<string, unknown>;
+      const bound = bindChartRows(displaySpec, rows);
       const unit = "mark" in bound || "layer" in bound;
       let naturalHeight = unit && typeof bound.height === "number" ? bound.height : undefined;
       if (naturalHeight && element.clientHeight > 0) bound.height = Math.min(naturalHeight, element.clientHeight);
