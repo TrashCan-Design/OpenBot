@@ -488,3 +488,22 @@ export class BrowserSweep {
     }));
   }
 }
+
+export function createBrowserCleanup(file: string, erase: (request: BrowserCleanupWireRequest) => Promise<boolean>) {
+  const browserCleanup: BrowserCleanupCoordinator = new BrowserCleanupCoordinator({
+    file,
+    send: (request) => {
+      // Never acknowledge an erase that did not happen: a failure leaves the intent pending for retry.
+      void erase(request).catch((error: unknown) => {
+        console.warn("browser cleanup: could not clear saved session state", error);
+        return false;
+      }).then((ok) => {
+        browserCleanup.receive({ type: "openmausbot:browser-lifecycle-result", requestId: request.requestId, ok });
+      }).catch((error) => {
+        console.warn("browser cleanup: could not acknowledge cleanup", error);
+      });
+      return true;
+    },
+  });
+  return browserCleanup;
+}

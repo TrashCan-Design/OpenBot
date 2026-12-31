@@ -23,6 +23,8 @@ const NO_TURN = "The requesting turn has no root (no turn)";
 
 const BRIEF_MAX = 12_000;
 const RUNTIME_DEPTH = /^Assignment depth limit reached/;
+const NOTHING_TO_ASK = new Set(["none", "nothing", "n/a", "nil", "-", "—", "none needed", "nothing needed", "no input needed", "无", "無", "没有", "沒有", "无需", "暂无", "なし", "없음", "нет",
+  "ninguna", "ninguno", "nada", "aucune", "aucun", "rien", "keine", "nichts", "nenhuma", "nenhum", "không", "ไม่มี"]);
 const NEEDS_INPUT = /^needs input:/i;
 
 /** Per-turn stalls belong to the host's watchdog: this only keeps the runtime's window out of its way. */
@@ -71,7 +73,10 @@ export function needsInputQuestion(text: string): string | undefined {
   const at = /^default:/i.test(lines[last]!.trim()) ? filled(last - 1) : last;
   const line = at < 0 ? "" : lines[at]!.trim();
   if (!NEEDS_INPUT.test(line)) return undefined;
-  const question = [line.slice("NEEDS INPUT:".length), ...lines.slice(at + 1)].join("\n").trim();
+  const value = line.slice("NEEDS INPUT:".length).trim();
+  const head = withDefault(value).question.replace(/[.!。！]+$/u, "").toLowerCase();
+  if (!head || NOTHING_TO_ASK.has(head)) return undefined;
+  const question = [value, ...lines.slice(at + 1)].join("\n").trim();
   return question || undefined;
 }
 

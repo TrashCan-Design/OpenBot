@@ -1,3 +1,4 @@
+import { compactWindow } from "./browser-compact.ts";
 import { desktopBrowserTool, verifyPageTool, type createSharedBrowser } from "./shared-vps-browser.ts";
 import { imagesIn, windowEvidence } from "./browser-observations.ts";
 import type { BrowserWork } from "./browser-work.ts";
@@ -16,6 +17,7 @@ export interface SharedVpsTarget {
   openBrowser?: ReturnType<typeof createSharedBrowser>;
   browsing?: BrowserWork;
   temporaryProfile?: boolean;
+  rawBrowserState?: boolean;
   toolScope?: ToolScope;
 }
 export interface SharedVpsBackend {
@@ -386,6 +388,9 @@ export class SharedVpsGateway {
       const epoch = this.seat.version(target.alias);
       if (target.openBrowser?.targets({ window_id: request.window_id })) {
         if (!target.openBrowser.targets(request)) return failure("The PID does not match the assigned browser. Check its window identity before continuing.");
+        if (observations && request.element_token != null && !observations.permitsElement(name, request, epoch)) {
+          return failure("No action performed. Inspect this window again and use a current, enabled element token without coordinates or an index.");
+        }
         if (observations?.needsImage(name, request, epoch)) return failure("No action performed. Read this window with include_screenshot=true before using coordinates.");
       }
       const scoped = target.openBrowser && observations?.ready(target.openBrowser, caller.owner, epoch) && observations.permits(target.openBrowser, name, request);
@@ -448,7 +453,8 @@ export class SharedVpsGateway {
         }
         browsing?.observed(name, request, epoch);
       }
-      return result;
+      return windowRead && observations && !target.rawBrowserState && target.openBrowser?.targets(request)
+        ? compactWindow(result) : result;
     } finally { this.activeCalls -= 1; if (writing && this.writing.get(target.alias) === writing) this.writing.delete(target.alias); }
   }
   async recover(target: SharedVpsTarget, stopAndStart: () => Promise<void>): Promise<void> {

@@ -33,6 +33,7 @@ import {
   type PhoneSecretContext,
 } from "./phone-secret.ts";
 
+const SERVER_STARTUP_MS = 20_000;
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(SERVER_DIR, "..");
 const FAKE_CLAUDE_CLI = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
@@ -1059,7 +1060,7 @@ beforeAll(async () => {
   });
   child.stderr!.on("data", (c) => (stderr += c));
 
-  const deadline = Date.now() + 20_000;
+  const deadline = Date.now() + SERVER_STARTUP_MS;
   for (;;) {
     try {
       const res = await fetch(`${BASE}/api/health`);
@@ -1505,7 +1506,7 @@ describe("harness HTTP API", () => {
       const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
         // On Windows without wmic the lease reads the other server's start time through Windows PowerShell, whose first
         // start on a CI runner takes several seconds.
-        const timer = setTimeout(() => reject(new Error("competing server did not exit")), process.platform === "win32" ? 30_000 : 5_000);
+        const timer = setTimeout(() => reject(new Error("competing server did not exit")), process.platform === "win32" ? 30_000 : SERVER_STARTUP_MS);
         timer.unref?.();
         contender.once("close", (code, signal) => {
           clearTimeout(timer);

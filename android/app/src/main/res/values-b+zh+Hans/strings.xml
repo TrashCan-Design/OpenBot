@@ -1207,4 +1207,9 @@
     <string name="mobile_skill_assign_load_error">无法加载分配。请检查连接后刷新。</string>
     <string name="mobile_skill_assign_changed">分配或技能库选项已变化。请刷新并重新审核。</string>
     <string name="mobile_skill_assign_uncertain">无法确认保存结果。再次更改前请刷新分配。</string>
+    <string name="mobile_skill_enable">启用技能</string>
+    <string name="mobile_skill_disable">停用技能</string>
+    <string name="mobile_skill_confirm">确认更改</string>
+    <string name="mobile_skill_effect">这会更改所有 %2$d 个已分配机器人的 %1$s 设置。将来分配时也会使用此设置。</string>
+    <string name="mobile_skill_check">未确认更改。请重新打开技能库检查技能及其分配情况。</string>
 </resources>

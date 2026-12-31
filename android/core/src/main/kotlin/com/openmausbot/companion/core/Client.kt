@@ -445,9 +445,32 @@ class CompanionClient(
         return send<LibrarySkillList>(makeRequest("GET", "/api/skills-library")).checked()
     }
 
-    suspend fun librarySkillText(name: String): String {
+    suspend fun librarySkillText(name: String): String = librarySkillDetails(name).text
+
+    suspend fun librarySkillDetails(name: String): LibrarySkillText {
         if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
-        return send<LibrarySkillText>(makeRequest("GET", "/api/skills-library/${checkedLibrarySkillName(name)}")).checked()
+        return send<LibrarySkillText>(makeRequest("GET", "/api/skills-library/${checkedLibrarySkillName(name)}")).also {
+            it.checked()
+            if (it.review != null && it.review.skill.name != name) throw APIError.Transport("Skill changed.")
+        }
+    }
+
+    suspend fun confirmLibraryReview(review: LibraryReview) {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        require(review.valid)
+        val name = checkedLibrarySkillName(review.skill.name)
+        val enabled = !review.skill.enabled
+        val body = buildJsonObject {
+            put("review", buildJsonObject {
+                put("revision", review.revision)
+                put("enabled", enabled)
+                put("confirmed", true)
+            })
+        }
+        val saved = send<SavedLibraryReview>(
+            makeRequest("PATCH", "/api/skills-library/$name", body = body), singleAttemptClient,
+        )
+        if (saved.name != name || saved.enabled != enabled) throw APIError.Transport("Check the current skill state.")
     }
 
     suspend fun botLibraryAssignments(botId: String): List<String> {
@@ -626,8 +649,13 @@ class CompanionClient(
 
     internal suspend fun executionHistory(before: Long? = null): ExecutionHistoryPage {
         if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
-        val query = before?.let { listOf("before" to it.toString()) }.orEmpty()
+        val query = listOf("links" to "1") + before?.let { listOf("before" to it.toString()) }.orEmpty()
         return send<ExecutionHistoryPage>(makeRequest("GET", "/api/execution/history", query)).checked(before)
+    }
+
+    internal suspend fun checkExecutionEffect(body: JsonObject): EffectResponse {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        return send(makeRequest("POST", "/api/execution/history", body = body), singleAttemptClient)
     }
 
     internal suspend fun checkExecutionBranch(body: JsonObject): ExecutionBranchResponse {
@@ -658,11 +686,13 @@ class CompanionClient(
         return send<ExecutionStatus>(makeRequest("PUT", "/api/execution", body = body)).checked()
     }
 
-    internal suspend fun reconcileExecution(id: String, confirmedStopped: Boolean): ExecutionStatus {
+    internal suspend fun reconcileExecution(id: String, confirmedStopped: Boolean, skip: Boolean = false, remainingWork: String? = null): ExecutionStatus {
         require(ExecutionStatus.stepId.matches(id) && confirmedStopped)
         val body = buildJsonObject {
             put("id", id)
             put("confirmedStopped", confirmedStopped)
+            if (skip) put("skipInterruptedStep", true)
+            remainingWork?.let { put("remainingWork", it) }
         }
         return send<ExecutionStatus>(makeRequest("POST", "/api/execution/reconcile", body = body), singleAttemptClient).checked()
     }
@@ -967,7 +997,7 @@ class CompanionClient(
     }
 
     /** Retry-safe send: [threadId] is fixed at destination selection, never inferred on retry. */
-    suspend fun send(text: String, to: MessageDestination, sendId: String): SendReceipt {
+    suspend fun send(text: String, to: MessageDestination, sendId: String, voiceReply: Boolean = false): SendReceipt {
         val route = when (to) {
             is MessageDestination.Bot -> "/api/bots/${safeRouteId(to.id)}/messages"
             is MessageDestination.Room -> "/api/groups/${safeRouteId(to.id)}/messages"
@@ -980,6 +1010,7 @@ class CompanionClient(
                 put("text", text)
                 put("threadId", to.threadId)
                 put("sendId", sendId)
+                if (voiceReply && to is MessageDestination.Bot) put("voiceReply", true)
             },
         ))
     }

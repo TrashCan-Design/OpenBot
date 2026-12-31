@@ -1,0 +1,12 @@
+<resources>
+    <string name="local_microphone">Microphone</string>
+    <string name="local_dictate">Dictate · Local</string>
+    <string name="local_voice">Voice mode · Local</string>
+    <string name="online_voice">OpenAI Live · Online</string>
+    <string name="local_failed">Local speech failed · Dismiss</string>
+    <string name="local_playing">Reading reply · Stop</string>
+    <string name="local_waiting">Waiting for spoken reply · Cancel</string>
+    <string name="local_review">Voice mode · Review and send to hear the reply · Cancel</string>
+    <string name="local_starting">Preparing microphone… Wait for Listening.</string>
+    <string name="local_automatic">Voice mode · Sends after 3 seconds of silence · Stop</string>
+</resources>

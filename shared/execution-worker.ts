@@ -26,6 +26,7 @@ export const workerInput = z.discriminatedUnion("kind", [
       items.reduce((sum, item) => sum + item.data.length * 3 / 4 - (item.data.endsWith("==") ? 2 : item.data.endsWith("=") ? 1 : 0), 0) <= WORKER_IMAGE_BYTES).optional(),
     effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
   }).strict(),
+  workerModel.extend({ ...chat, kind: z.literal("data"), target: desktopTarget }).strict(),
   workerModel.extend({ ...chat, kind: z.literal("desktop"), target: desktopTarget }).strict(),
 ]).refine(data => JSON.stringify(data.kind === "chat" ? { ...data, images: undefined } : data).length <= 400_000);
 export type WorkerInput = z.infer<typeof workerInput>;
@@ -46,6 +47,7 @@ export const workerAssignment = z.object({
 }).strict();
 export type WorkerAssignment = z.infer<typeof workerAssignment>;
 
+export type DataToolInput = Extract<WorkerInput, { kind: "data" }>;
 export type DesktopInput = Extract<WorkerInput, { kind: "desktop" }>;
 const operation = z.string().uuid();
 export const desktopStep = z.discriminatedUnion("action", [

@@ -3,6 +3,7 @@ import type { DesktopAction, ExecutionHistory, ExecutionHistoryEntry } from "../
 import { accessRefused } from "@/lib/admin-scope";
 import { activeLocale, t } from "@/lib/i18n";
 import { api } from "@/state/store";
+import { EffectChecks } from "./EffectChecks";
 import { BranchChecks } from "./BranchChecks";
 
 const state = {
@@ -48,6 +49,8 @@ function Entry({ entry, onRefused }: { entry: ExecutionHistoryEntry; onRefused: 
         {handoff.activeMs !== undefined && <> · {handoff.activeMs.toLocaleString(activeLocale())} ms</>}
       </div>}
       <DesktopActions actions={entry.desktopActions} />
+      {entry.effectChecks && started !== undefined &&
+        <EffectChecks id={id} started={started} initial={entry.effectChecks} kinds={entry.receiptKinds} onRefused={onRefused} />}
       {entry.branchChecks && <BranchChecks id={id} initial={entry.branchChecks} onRefused={onRefused} />}
     </li>
   );

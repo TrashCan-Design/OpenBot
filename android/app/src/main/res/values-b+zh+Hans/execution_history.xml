@@ -27,4 +27,26 @@
     <string name="history_unverified">无法验证分支</string>
     <string name="history_expected">预期提交 · %1$s</string>
     <string name="history_observed">实际提交 · %1$s</string>
+    <string name="history_effects">核对外部结果</string>
+    <string name="history_pull">拉取请求</string>
+    <string name="history_deployment">部署</string>
+    <string name="history_workflow">工作流运行</string>
+    <string name="history_receipt">签名回执</string>
+    <string name="history_evidence_notice">OpenBot 只将公开仓库和编号发送至 GitHub。请使用同一仓库的源分支，并分别核对版本和状态。本轮保存最近五次结果。核对不会重试操作或解除暂停。</string>
+    <string name="history_receipt_notice">请粘贴本轮的签名回执。Main 会在本地验证并保存详情。请勿粘贴凭据。支持的类型 · %1$s</string>
+    <string name="history_reference">编号或运行 ID</string>
+    <string name="history_source">源分支或引用</string>
+    <string name="history_base">目标分支</string>
+    <string name="history_environment">环境</string>
+    <string name="history_workflow_path">工作流文件路径</string>
+    <string name="history_verify">验证回执</string>
+    <string name="history_merge">合并提交 · %1$s</string>
+    <string name="history_mismatch">版本不符</string>
+    <string name="history_matched">版本一致</string>
+    <string name="history_unresolved">结果未核实</string>
+    <string name="history_issuer">签名者指纹 · %1$s</string>
+    <string name="history_exit">退出状态 · %1$s</string>
+    <string name="mobile_execution_skip">跳过中断的步骤并继续团队的剩余工作</string>
+    <string name="mobile_execution_remaining">剩余工作的说明（可选）</string>
+    <string name="mobile_execution_continue">按说明继续</string>
 </resources>

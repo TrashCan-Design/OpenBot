@@ -283,3 +283,20 @@ test("while the move goes, this computer's screen names the server; once home is
   assert.equal(done.own.offers(garage), false);
   done.own.close();
 });
+
+test("a verified rollback clears a stale choice after restart and allows a new explicit move", async () => {
+  const { own, asked } = install({
+    answers: { [family.origin]: { own: true, execution: false } },
+    journal: { v: 1, phase: "back", cloud: { origin: garage.origin, account: "own:" + ID }, told: true, rollbackId: ID },
+    choice: { v: 1, id: garage.id, origin: garage.origin, environmentId: ID, name: garage.name, freshAuth: true, at: 1 },
+  });
+  try {
+    assert.equal(own.active(), true);
+    await own.kick();
+    assert.equal(own.active(), false);
+    assert.equal(asked.length, 0);
+    assert.deepEqual(await own.start(family.id), { started: true });
+    assert.equal(own.chosen().origin, family.origin);
+    assert.equal(own.journal()?.rollbackId, undefined);
+  } finally { own.close(); }
+});

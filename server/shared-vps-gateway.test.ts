@@ -464,7 +464,7 @@ it("waits for a dispatched mutation then preserves the last confirmed tool acros
 });
 
 function desktopTrial(probe = "desktop", empty = false, returnedPid?: number, windowText = "University - qutebrowser") {
-  const tools = ["get_window_state", "press_key", "bring_to_front", "double_click"].map(name => ({
+  const tools = ["get_window_state", "press_key", "bring_to_front", "double_click", "click"].map(name => ({
     name, inputSchema: { type: "object", properties: { include_screenshot: { type: "boolean" } } },
   }));
   const parameters: unknown[] = [];
@@ -581,6 +581,27 @@ describe("assigned browser observation", () => {
       await expect(f.rpc("double_click", coordinates)).resolves.toMatchObject({ isError: true });
       const images = probe === "desktop" ? 1 : 2;
       expect(f.counts).toMatchObject({ pixelActions: 1, captured: images, imagesReturned: images });
+    } finally { f.close(); }
+  });
+
+  it("requires current element evidence even after a full desktop observation", async () => {
+    const f = desktopTrial("desktop", false, undefined, JSON.stringify({ ...window, elements: [
+      { element_token: "visible", enabled: true }, { element_token: "disabled", enabled: false },
+    ] }));
+    const click = { ...window, delivery_mode: "foreground", element_token: "visible" };
+    try {
+      await f.rpc("open_bot_browser", { prepare_only: true });
+      await f.rpc("open_bot_browser");
+      await f.rpc("get_desktop_state");
+      expect(f.seat.hasObservation(target.alias, f.a.caller.owner)).toBe(true);
+      await f.rpc("get_window_state", window);
+      const before = f.parameters.length;
+      await expect(f.rpc("click", { ...click, element_token: "disabled" })).resolves.toMatchObject({ isError: true });
+      await expect(f.rpc("click", click)).resolves.toMatchObject({ content: [{ type: "text" }] });
+      await expect(f.rpc("click", click)).resolves.toMatchObject({ isError: true });
+      await f.rpc("get_window_state", { ...window, include_screenshot: true });
+      await expect(f.rpc("click", { ...click, x: 2, y: 3 })).resolves.toMatchObject({ isError: true });
+      expect(f.parameters.slice(before)).toEqual([click, { ...window, include_screenshot: true }]);
     } finally { f.close(); }
   });
 

@@ -88,6 +88,26 @@ calls or webhooks. A matching active automation on the server blocks the
 move. The fixture does not exercise a real laptop, production accounts or
 the full device-linking and recovery sequence.
 
+### Room state, linked notes and restoring the desktop
+
+Use only disposable homes. Include a room plan and a closed conversation.
+Confirm both on Main after the switch. A membership mismatch or a conflicting
+plan must stop the transfer. Link the owner on Main before copying desktop
+notes. Check the note count in the separate Windows confirmation. Verify
+that a conflicting destination note remains untouched.
+
+For recovery, pause Main, turn off AGY and resolve active, queued and uncertain jobs. On the original Windows installation choose **File → Restore original desktop workspace…**. Cancel first and confirm the desktop remains frozen.
+
+Choose **Bring back work…** and a private folder outside the workspace. OpenBot freezes Main, compares file digests and copies newer work before reopening the desktop. Verify that a missing direct message appears only once, an eligible new document or image returns and an existing desktop file keeps its original contents. The private recovery directory contains an `index.json` mapping numbered files to their original names, hashes and chat pages. It can contain sensitive material. Room history, unmatched conversations, conflicts and other portable changes remain available for review. Credential paths are excluded. An interruption during the copy keeps both workspaces protected. Retry the restore and keep the complete indexed directory. **Restore original only** skips the return copy and retains newer changes on frozen Main.
+
+Check that Main refuses a new bot, the desktop still opens after restart, local automations are disabled and pending room schedules require review.
+
+The [rollback tests](../../electron/own-home-rollback.node-test.mjs) drop the
+Main freeze response and the desktop restore response separately. Each retry
+uses the original attempt ID. The [desktop session tests](../../electron/own-home-main.node-test.mjs)
+cover a restart between recording a successful recovery and clearing the
+selected server. Check that a new move requires an explicit choice.
+
 ## Bots in two places, noticed
 
 ```sh

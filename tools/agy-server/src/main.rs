@@ -126,6 +126,16 @@ impl Config {
     }
 }
 
+fn listener_socket(addr: SocketAddr) -> io::Result<TcpSocket> {
+    let socket = if addr.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    socket.set_reuseaddr(true)?;
+    Ok(socket)
+}
+
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let confirm = match env::args().skip(1).collect::<Vec<_>>().as_slice() {
@@ -164,11 +174,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|_| "no unresolved worker with that id")?;
         return Ok(());
     }
-    let socket = if config.bind.is_ipv4() {
-        TcpSocket::new_v4()?
-    } else {
-        TcpSocket::new_v6()?
-    };
+    let socket = listener_socket(config.bind)?;
     // A CGNAT address alone does not establish that the packet arrived over Tailscale.
     let interface = c"tailscale0";
     if unsafe {

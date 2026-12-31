@@ -44,6 +44,7 @@ function fixture(dataDir = temporaryHome(), enabled = true, recoverAgy?: Coordin
     dataDir, now: () => now, log: line => logs.push(line),
     serialHandoffs: {
       budget: () => admission.handoffBudget({ id: "routine" }),
+      teamReview: (id, attempt) => admission.teamReview(id, attempt),
       dispatched: (id, attempt) => admission.handoffDispatched(id, attempt),
     },
     host: {
@@ -79,7 +80,7 @@ function fixture(dataDir = temporaryHome(), enabled = true, recoverAgy?: Coordin
     admission.close();
   };
   cleanups.push(close);
-  return { coordinator, dataDir, start, calls, reports, claim, close, logs,
+  return { coordinator, admission, dataDir, start, calls, reports, claim, close, logs,
     defer: () => { deferReport = true; },
     revoke: () => { revoked = "parent"; }, expire: () => { now += 61_000; } };
 }
@@ -433,4 +434,63 @@ it("expires an AGY queue wait across restart using its original ready time", asy
   after.coordinator.tick();
   expect(after.coordinator.node("parent")).toMatchObject({ status: "failed", outcome: "expired" });
   expect(after.calls).toHaveLength(0);
+});
+
+it.each([true, false])("holds a cut teammate until review and never repeats its attempt, skip=%s", async skip => {
+  const before = fixture();
+  const parent = await before.claim(before.start());
+  const { node } = before.coordinator.enqueue(owner, "parent", undefined, teammate, "Check references");
+  parent.finish("completed", 10_000);
+  before.coordinator.endTurn("parent", done);
+  before.coordinator.tick();
+  const interrupted = await before.claim(before.calls[0]!.node);
+  interrupted.finish("uncertain", 5_000);
+  before.close();
+  const review = fixture(before.dataDir);
+  review.coordinator.tick();
+  const [held] = review.admission.ownerStatus().steps ?? [];
+  expect(held).toMatchObject({ state: "uncertain", teamReview: true });
+  expect(review.calls).toHaveLength(0);
+  expect(review.admission.reconcile(held!.id, "failed", skip)).toBe(true);
+  expect(review.admission.reconcile(held!.id, "failed", true)).toBe(false);
+  review.close();
+  const after = fixture(before.dataDir);
+  after.coordinator.tick();
+  expect(after.coordinator.node(node.id)).toMatchObject({ status: "failed", outcome: "interrupted" });
+  expect(after.calls.map(item => item.node.id)).toEqual(skip ? ["parent"] : []);
+  if (skip) {
+    expect(after.calls[0]!.text).toContain("Do not repeat");
+    const resumed = await after.claim(after.calls[0]!.node);
+    expect(resumed.allowanceMs).toBe(285_000);
+    resumed.finish("completed");
+  }
+});
+
+it("resumes an interrupted root only from a confirmed owner note, across another restart", async () => {
+  const before = fixture();
+  const parent = await before.claim(before.start());
+  parent.finish("uncertain", 12_000);
+  before.close();
+  const review = fixture(before.dataDir);
+  review.coordinator.tick();
+  const [held] = review.admission.ownerStatus().steps ?? [];
+  expect(held?.recoverableTurn).toBe(true);
+  expect(held?.teamReview).toBeUndefined();
+  expect(review.calls).toHaveLength(0);
+  expect(review.admission.reconcile(held!.id, "failed", true)).toBe(false);
+  const note = "Submission verified. Only summarize the receipt.";
+  expect(review.admission.reconcile(held!.id, "failed", false, note)).toBe(true);
+  expect(review.admission.reconcile(held!.id, "failed", false, note)).toBe(false);
+  review.close();
+  const after = fixture(before.dataDir);
+  after.coordinator.tick();
+  expect(after.calls).toHaveLength(1);
+  expect(after.calls[0]!.text).toContain(note);
+  expect(after.calls[0]!.text).not.toContain("Review");
+  const resumed = await after.claim(after.calls[0]!.node);
+  expect(resumed.allowanceMs).toBe(288_000);
+  resumed.finish("completed");
+  after.calls[0]!.finish(done);
+  await nextTurn();
+  expect(after.coordinator.active()).toEqual([]);
 });

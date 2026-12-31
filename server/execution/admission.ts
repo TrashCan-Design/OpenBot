@@ -1,6 +1,7 @@
+import type { EffectCheck } from "../../shared/execution-evidence.ts";
 import type { LaptopDesktop } from "./laptop-desktop.ts";
 import type { DataPreviewChoice } from "../../shared/data-preview.ts";
-import type { WorkerImage, LaptopInput, WorkerModel, WorkerResult } from "../../shared/execution-worker.ts";
+import { workerInput, type WorkerImage, type LaptopInput, type WorkerModel, type WorkerResult } from "../../shared/execution-worker.ts";
 import { randomUUID } from "node:crypto";
 import { UnverifiedStopError } from "../contracts.ts";
 import type { BranchCheck, ExecutionPolicy, ExecutionStatus, ExecutionStep, LaptopState, PrimaryState, RoutineExecution } from "../../shared/execution-policy.ts";
@@ -30,6 +31,7 @@ interface Claim {
   threadId?: string;
   laptop?: LaptopInput;
   valid?(): boolean;
+  laptopDocuments?(prompt: string): string | undefined;
   laptopImages?(): WorkerImage[] | undefined;
   desktop?: LaptopDesktop;
   id?: string;
@@ -70,11 +72,20 @@ export class ExecutionAdmission {
   private revision: number;
   private policy: ExecutionPolicy;
 
-  constructor(store: ExecutionStore, presence: (disconnectMinutes: number) => PrimaryState = () => "unconfigured") {
+  readonly serverOnly: boolean;
+
+  constructor(store: ExecutionStore, presence: (disconnectMinutes: number) => PrimaryState = () => "unconfigured",
+    serverOnly = false) {
+    this.serverOnly = serverOnly;
     this.store = store;
     this.presence = presence;
     store.recover(Date.now());
     ({ revision: this.revision, policy: this.policy } = store.settings());
+  }
+
+  canLaunchAgy() {
+    const primary = this.presence(this.policy.disconnectMinutes);
+    return primary === "offline" || (this.serverOnly && primary === "unconfigured");
   }
 
   laptopStatus(state: LaptopState) {
@@ -87,6 +98,10 @@ export class ExecutionAdmission {
       policy: effectivePolicy(this.policy, run), readyAt: Math.min(run?.createdAt ?? Date.now(), Date.now()),
       ...(run?.id ? { runId: run.id } : {}),
     };
+  }
+
+  teamReview(id: string, attempt: number) {
+    return this.store.teamReview(id, attempt);
   }
 
   handoffDispatched(assignmentId: string, attempt: number) {
@@ -104,6 +119,12 @@ export class ExecutionAdmission {
     };
   }
 
+  readyForRollback(revision: number): boolean {
+    if (this.closed || revision !== this.revision || !this.policy.paused || this.policy.agyEnabled) return false;
+    return !this.selected && !this.laptops.size && !this.parked.size && !this.queue.length &&
+      !this.store.uncertain().length && !this.store.unresolvedSteps().length;
+  }
+
   waiting(threadId: string): boolean {
     if (this.closed) return false;
     const matches = ({ request }: Ticket) => request.threadId === threadId && !request.signal?.aborted;
@@ -119,12 +140,16 @@ export class ExecutionAdmission {
     return !this.closed && this.store.canCheckBranch(id);
   }
 
+  recordEffectCheck(id: string, check: EffectCheck) {
+    if (!this.closed) return this.store.recordEffectCheck(id, check);
+  }
+
   recordBranchCheck(id: string, check: BranchCheck) {
     if (!this.closed) return this.store.recordBranchCheck(id, check);
   }
 
-  history(before?: number) {
-    return this.store.history(before);
+  history(before?: number, links = false) {
+    return this.store.history(before, links);
   }
 
   ownerStatus(links = false): ExecutionStatus {
@@ -172,20 +197,23 @@ export class ExecutionAdmission {
     return true;
   }
 
-  reconcile(id: string, state: "completed" | "failed" | "cancelled" | "expired" = "failed") {
-    if (this.closed || !this.store.reconcile(id, Date.now(), state)) return false;
+  reconcile(id: string, state: "completed" | "failed" | "cancelled" | "expired" = "failed", skip = false, note?: string) {
+    if (this.closed || !this.store.reconcile(id, Date.now(), state, skip, note)) return false;
     this.wake();
     return true;
   }
 
-  offerLaptop(models: WorkerModel[], desktops: string[] = [], imageModels: WorkerModel[] = [], previews: DataPreviewChoice[] = []) {
+  offerLaptop(models: WorkerModel[], desktops: string[] = [], imageModels: WorkerModel[] = [], previews: DataPreviewChoice[] = [], dataTargets: string[] = []) {
     if (this.closed || this.selected || this.policy.paused || this.store.uncertain().length ||
         this.presence(this.policy.disconnectMinutes) !== "online") return;
     for (const ticket of this.queue) {
       const { desktop, laptop } = ticket.request;
       const job = desktop?.offer ?? laptop;
-      if (!job || Date.now() >= ticket.expires || !currentAssignment(ticket) || (job.kind === "desktop" &&
-          (!desktop || !desktops.includes(job.target) || !desktop.current()))) continue;
+      if (!job || Date.now() >= ticket.expires || !currentAssignment(ticket)) continue;
+      if (job.kind === "desktop" || job.kind === "data") {
+        const targets = job.kind === "desktop" ? desktops : dataTargets;
+        if (!desktop || !targets.includes(job.target) || !desktop.current()) continue;
+      }
       if (job.kind === "preview") {
         if (previews.some(choice => choice.target === job.preview.target && choice.botId === job.preview.botId)) {
           return { id: ticket.id, kind: job.kind, target: job.preview.target, botId: job.preview.botId };
@@ -201,11 +229,20 @@ export class ExecutionAdmission {
     }
   }
 
-  claimLaptop(id: string, models: WorkerModel[], call: NonNullable<ExecutionPermit["laptop"]>, desktops: string[] = [], imageModels: WorkerModel[] = [], previews: DataPreviewChoice[] = []) {
-    if (this.offerLaptop(models, desktops, imageModels, previews)?.id !== id) return;
+  claimLaptop(id: string, models: WorkerModel[], call: NonNullable<ExecutionPermit["laptop"]>, desktops: string[] = [], imageModels: WorkerModel[] = [], previews: DataPreviewChoice[] = [], dataTargets: string[] = []) {
+    if (this.offerLaptop(models, desktops, imageModels, previews, dataTargets)?.id !== id) return;
     const ticket = this.queue.find(t => t.id === id);
     let input = ticket?.request.laptop;
     const desktop = ticket?.request.desktop;
+    if (ticket?.request.laptopDocuments) {
+      const text = input?.kind === "chat" && ticket.request.laptopDocuments(input.text);
+      const parsed = workerInput.safeParse({ ...input, text });
+      if (!parsed.success || parsed.data.kind !== "chat") {
+        this.remove(ticket, "failed", "The reviewed documents are no longer available");
+        return;
+      }
+      input = parsed.data;
+    }
     if (ticket?.request.laptopImages) {
       const images = ticket.request.laptopImages();
       if (!images || input?.kind !== "chat") {

@@ -13,8 +13,9 @@ import { ComputerControl } from "../computer-control.ts";
 import { SharedVpsGateway } from "../shared-vps-gateway.ts";
 import { SharedVpsSeat } from "../shared-vps-seat.ts";
 import { TurnResources } from "../turn-resources.ts";
-import { desktopKey, LaptopDesktop } from "./laptop-desktop.ts";
+import { desktopKey, LaptopDesktop, laptopDataTarget } from "./laptop-desktop.ts";
 import { bindWorkerVps } from "./worker-vps.ts";
+import { enableGeminiWorker } from "../drivers/gemini-worker.ts";
 import { prepareTurn } from "./preparation.ts";
 import { ExecutionAdmission } from "./admission.ts";
 import { createDesktopWorker } from "./desktop-worker.ts";
@@ -64,6 +65,9 @@ function setup(driverKind = laptopModel.driverKind) {
 }
 
 function connect(a: ReturnType<typeof setup>, provider: ProviderInstance, options: { environmentId?: string; rejectOnce?: boolean; dropReceipt?: number; loseResponse?: number;
+  models?: Array<typeof laptopModel>;
+  bots?: Parameters<typeof createDesktopWorker>[0]["bots"];
+  dataGrants?: Array<typeof laptopModel & { file: string; target: string }>;
   images?: boolean; target?: string; open?: Parameters<typeof createDesktopWorker>[0]["connect"];
   preview?: NonNullable<Parameters<typeof createDesktopWorker>[0]["preview"]>; previewGrant?: boolean;
   networkDown?: boolean; clock?: () => number } = {}) {
@@ -71,11 +75,11 @@ function connect(a: ReturnType<typeof setup>, provider: ProviderInstance, option
   const actions: object[] = [];
   const proc = Object.assign(new EventEmitter(), { postMessage: (msg: object) => { actions.push(msg); worker.receive(msg); } });
   const worker = createDesktopWorker({
-    preview: options.preview,
+    preview: options.preview, bots: options.bots,
     desktops: () => options.target ? [{ target: options.target, label: "VPS" }] : [],
     connect: options.open, provider: () => provider, allowed: () => true, post: msg => proc.emit("message", msg) });
   const client = createExecutionWorker({
-    config: { ...config, imageModels: options.images ? config.models : undefined,
+    config: { ...config, models: options.models ?? config.models, dataGrants: options.dataGrants, imageModels: options.images ? options.models ?? config.models : undefined,
       previews: options.previewGrant ? options.preview?.choices().map(item => item.target) : undefined,
       desktops: options.target ? [options.target] : [] }, key: privateKey, home: () => config, server: () => proc, idle: () => state,
     now: options.clock,
@@ -154,7 +158,7 @@ it.each(["codex", "claudeAgent"])("hands %s one inline replay and keeps native s
   const a = setup(model.driverKind);
   const input = {
     threadId: driverKind, model: model.model, text: "User: earlier\n\nCurrent turn", system: "Brief",
-    ...(driverKind === "codex" ? { effort: "high" as const } : {}),
+    effort: "high" as const,
     transcript: [{ role: "user" as const, text: "earlier" }], toolScope: { allow: [] }, cwd: "/private", sessionReset: true,
   };
   const pending = a.instance.adapter.sendTurn(input);
@@ -163,7 +167,7 @@ it.each(["codex", "claudeAgent"])("hands %s one inline replay and keeps native s
   const task = a.queue.claimLaptop(offer!.id, [model], {
     result: Promise.resolve({ status: "completed", text: "answer" }), cancel: vi.fn(),
   });
-  expect(task?.input).toEqual({ ...model, text: input.text, system: "Brief", ...("effort" in input ? { effort: "high" } : {}), kind: "chat" });
+  expect(task?.input).toEqual({ ...model, text: input.text, system: "Brief", effort: "high", kind: "chat" });
   await pending;
   const recoveryText = "User: earlier\nAssistant: previous\n\nLatest turn";
   const resume = a.instance.adapter.sendTurn({ ...input, text: "Latest turn", sessionReset: false,
@@ -173,7 +177,7 @@ it.each(["codex", "claudeAgent"])("hands %s one inline replay and keeps native s
   const resumed = a.queue.claimLaptop(resumedOffer!.id, [model], {
     result: Promise.resolve({ status: "completed", text: "resumed answer" }), cancel: vi.fn(),
   });
-  expect(resumed?.input).toEqual({ ...model, text: recoveryText, system: "Brief", ...("effort" in input ? { effort: "high" } : {}), kind: "chat" });
+  expect(resumed?.input).toEqual({ ...model, text: recoveryText, system: "Brief", effort: "high", kind: "chat" });
   await resume;
   const incomplete = a.instance.adapter.sendTurn({ ...input, text: "Latest turn", sessionReset: false });
   expect(a.queue.offerLaptop([model])).toBeUndefined();
@@ -842,4 +846,107 @@ it("binds a one-time startup to the desktop grant and still requires a fresh scr
   a.send({ ...ref, op: "finish", result: { status: "completed", text: "ready" } });
   await vi.waitFor(() => expect(a.store.state(ref.id)).toBe("completed"));
   a.close();
+});
+
+it.each(["approved", "replaced", "revoked", "paged"])("enforces a separate Data grant and one-time approval with the file %s", async outcome => {
+  const a = setup();
+  const paging = outcome === "paged";
+  const bot = { id: "report", computer: "off", toolScope: { allow: ["mcp:data:data_describe", ...(paging ? ["mcp:data:data_rows"] : [])] },
+    modelSelection: { instanceId: laptopModel.instanceId, model: laptopModel.model } };
+  const target = laptopDataTarget(bot, laptopModel)!;
+  expect(target).toBeTruthy();
+  expect(laptopDataTarget({ ...bot, computer: "cloud" }, laptopModel)).toBeUndefined();
+  expect(laptopDataTarget({ ...bot, toolScope: { allow: ["mcp:data:*"] } }, laptopModel)).toBeUndefined();
+  expect(laptopDataTarget({ ...bot, toolScope: { ...bot.toolScope, deny: ["mcp:data:*"] } }, laptopModel)).toBeUndefined();
+  expect(laptopDataTarget(bot, { ...laptopModel, model: "other" })).not.toBe(target);
+  const owner = { threadId: "report", generation: randomUUID() };
+  let current = true;
+  const desktop = new LaptopDesktop({ kind: "data", model: laptopModel, botId: bot.id, owner, target, current: () => current });
+  const pending = prepareTurn(a.queue, { routine: () => undefined, notify: vi.fn() }, {
+    instance: a.instance, threadId: owner.threadId, desktop, current: () => true, publish: vi.fn(),
+  }).then(preparation => a.instance.adapter.sendTurn({
+    preparation, threadId: owner.threadId, botId: bot.id, model: laptopModel.model, text: "Summarize daily sales",
+    approvalMode: "ask", toolScope: bot.toolScope,
+  }));
+  let file = "f".repeat(64);
+  const preview = { choices: () => [{ botId: bot.id, target: file, label: "Report" }],
+    run: vi.fn(async () => {
+      if (outcome === "revoked") current = false;
+      return { tables: [], page: { columns: [{ name: "total", type: "INTEGER" }, { name: "password", type: "TEXT" }],
+      rows: [[1543, "private-value"]], rowCount: 1, offset: 0 } };
+    }) };
+  const requests: any[] = [];
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    expect(init.redirect).toBe("error");
+    requests.push(JSON.parse(String(init.body)));
+    const message = requests.length === 1 ? { content: null, tool_calls: [{
+      id: "call", type: "function", function: { name: paging ? "data_data_rows" : "data_data_describe", arguments: paging ? '{"target":"sales","offset":40}' : '{"target":"sales"}' },
+    }] } : { content: "Daily report complete" };
+    return Response.json({ choices: [{ message, finish_reason: requests.length === 1 ? "tool_calls" : "stop" }] });
+  });
+  const provider = await OpenAICompatDriver.create({
+    ...laptopModel, displayName: "Test", enabled: true,
+    config: OpenAICompatDriver.decodeConfig({ url: "https://model.test/v1", apiKeyEnv: "MINIMAX_API_KEY", model: laptopModel.model }),
+    environment: { MINIMAX_API_KEY: "local-only-key" },
+  });
+  const options = { preview, bots: () => [bot] };
+  const previewOnly = connect(a, provider, { ...options, previewGrant: true, target });
+  await previewOnly.client.tick();
+  expect(a.queue.status().queued).toBe(1);
+  expect(requests).toHaveLength(0);
+  previewOnly.client.close();
+  const { client } = connect(a, provider, { ...options, dataGrants: [{ ...laptopModel, file, target }] });
+  try {
+    await client.tick();
+    await pending;
+    const card = () => a.events.find(event => event.type === "request.opened");
+    await vi.waitFor(() => expect(card(), JSON.stringify(a.events)).toBeDefined(), { timeout: 8000 });
+    const opened = card()!;
+    expect(opened).toMatchObject({ tool: paging ? "mcp__data__data_rows" : "mcp__data__data_describe", allowSession: false });
+    expect(requests[0].tools.map((tool: any) => tool.function.name)).toEqual(paging ? ["data_data_describe", "data_data_rows"] : ["data_data_describe"]);
+    expect(preview.run).not.toHaveBeenCalled();
+    if (outcome === "replaced") file = "a".repeat(64);
+    expect(await a.instance.adapter.respondToRequest(owner.threadId, opened.requestId!, { behavior: "allow" })).toBe("allowed-once");
+    await vi.waitFor(() => expect(a.events.at(-1)).toMatchObject({ type: "turn.completed", ok: paging || outcome === "approved" }), { timeout: 8000 });
+    expect(a.localChat).not.toHaveBeenCalled();
+    if (!paging && outcome !== "approved") {
+      expect(preview.run).toHaveBeenCalledTimes(outcome === "revoked" ? 1 : 0);
+      expect(requests).toHaveLength(1);
+    } else {
+      expect(preview.run).toHaveBeenCalledExactlyOnceWith({ target: file, table: "sales", botId: bot.id, ...(paging ? { offset: 40 } : {}) }, expect.any(AbortSignal));
+      expect(JSON.stringify(requests[1])).toContain("1543");
+      expect(JSON.stringify(requests[1])).not.toMatch(/private-value|local-only-key/);
+      expect(a.events.at(-2)).toMatchObject({ text: "Daily report complete" });
+    }
+  } finally {
+    client.close();
+    a.close();
+    await provider.dispose();
+  }
+});
+
+it("routes an enrolled Gemini chat through the signed laptop worker with the key confined to its provider request", async () => {
+  const model = { ...laptopModel, driverKind: "geminiAgent", model: "gemini-2.5-flash" };
+  const a = setup(model.driverKind);
+  const models = { default: model.model, options: [{ id: model.model, label: model.model }] };
+  Object.assign(a.instance, { models });
+  const grant = { OPENBOT_GEMINI_WORKER_API: "1" };
+  enableGeminiWorker(a.instance, grant);
+  const laptop = { ...model, enabled: true, models } as unknown as ProviderInstance;
+  enableGeminiWorker(laptop, { ...grant, GEMINI_API_KEY: "worker-only-key" });
+  const request = vi.fn(async () => Response.json({
+    candidates: [{ finishReason: "STOP", content: { role: "model", parts: [{ text: "Laptop reply" }] } }],
+  }));
+  vi.stubGlobal("fetch", request);
+  const { client, actions } = connect(a, laptop, { models: [model] });
+  try {
+    const pending = a.instance.adapter.sendTurn({ threadId: "gemini", model: model.model, text: "hello", toolScope: { allow: [] } });
+    expect(a.queue.offerLaptop([model])?.kind).toBe("chat");
+    await client.tick();
+    await pending;
+    await vi.waitFor(() => expect(a.events).toContainEqual(expect.objectContaining({ type: "turn.completed", ok: true })));
+    expect(JSON.stringify(actions)).not.toContain("worker-only-key");
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(a.localChat).not.toHaveBeenCalled();
+  } finally { client.close(); a.close(); }
 });

@@ -92,6 +92,8 @@ data class ExecutionStep(
     val deadline: Long? = null,
     val threadId: String? = null,
     val runId: String? = null,
+    val teamReview: Boolean = false,
+    val recoverableTurn: Boolean = false,
     val desktopActions: List<DesktopAction> = emptyList(),
 ) {
     fun activity(state: CompanionState): ExecutionActivity {
@@ -112,6 +114,7 @@ data class ExecutionStep(
     internal val valid: Boolean get() = ExecutionStatus.stepId.matches(id) &&
         listOfNotNull(threadId, runId).all { linkId.matches(it) } &&
         listOfNotNull(started, deadline).all { it in 0..8_640_000_000_000_000L } &&
+        (!(teamReview || recoverableTurn) || (kind == "turn" && state == "uncertain" && started != null)) &&
         desktopActions.validFor(kind, executor, started)
 }
 
@@ -168,9 +171,13 @@ class ExecutionControl internal constructor(
     suspend fun save(policy: ExecutionPolicy): ExecutionControl =
         request { updateExecution(status.revision, policy) }.withLinks()
 
-    suspend fun reconcile(id: String, confirmedStopped: Boolean): ExecutionControl {
+    suspend fun reconcile(id: String, confirmedStopped: Boolean, skip: Boolean = false, remainingWork: String? = null): ExecutionControl {
         require(id in status.uncertain && confirmedStopped)
-        return request { reconcileExecution(id, confirmedStopped) }.withLinks()
+        require(!skip || status.steps.any { it.id == id && it.teamReview })
+        val note = remainingWork?.trim()
+        require(note == null || (!skip && note.length in 1..2000 && '\u0000' !in note &&
+            status.steps.any { it.id == id && it.recoverableTurn }))
+        return request { reconcileExecution(id, confirmedStopped, skip, note) }.withLinks()
     }
 
     private suspend fun withLinks(): ExecutionControl {

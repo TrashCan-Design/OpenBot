@@ -1,9 +1,10 @@
+import { composeMessage } from "../../src/lib/composer-attachments.ts";
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { launchOwnHomeFixture } from "../../scripts/testing/own-home-fixture.ts";
-import { desktopKey } from "./laptop-desktop.ts";
+import { desktopKey, laptopDataTarget } from "./laptop-desktop.ts";
 import { hostTimeout } from "../testing/host-timeout.ts";
 
 it.skipIf(process.platform !== "linux")("hands a paired owner's tool-free turn to the pinned laptop and stores the answer once", async () => {
@@ -48,7 +49,13 @@ it.skipIf(process.platform !== "linux")("hands a paired owner's tool-free turn t
     });
     expect(created.status, JSON.stringify(created.body.error)).toBe(201);
     const { id: botId, threadId } = created.body.bot;
-    const sent = await api("POST", "/api/bots/" + botId + "/messages", { threadId, text: "My laptop question" });
+    const file = join(data, "attachments", randomUUID() + ".txt");
+    mkdirSync(join(data, "attachments"), { recursive: true });
+    writeFileSync(file, "Owner-approved input");
+    const text = composeMessage("@laptop+files My laptop question", [
+      { id: "draft", kind: "file", path: file, name: "draft.txt", size: 20 },
+    ]);
+    const sent = await api("POST", "/api/bots/" + botId + "/messages", { threadId, text });
     expect(sent.status, JSON.stringify(sent.body.error)).toBe(202);
     await expect.poll(async () => (await api("GET", "/api/execution")).body.queued, options).toBe(1);
     expect((await call(probe)).body).toEqual({ challenge: probe.challenge, ready: false });
@@ -61,6 +68,8 @@ it.skipIf(process.platform !== "linux")("hands a paired owner's tool-free turn t
     })).status).toBe(403);
     const job = await api("POST", path, accept);
     expect(job.body.input.text).toContain("My laptop question");
+    expect(job.body.input.text).toContain("Owner-approved input");
+    expect(JSON.stringify(job.body)).not.toContain(file);
     expect(JSON.stringify(job.body)).not.toContain("fixture-only-key");
     expect((await api("POST", path, accept)).status).toBe(403);
     const result = { op: "finish", id, attempt, result: { status: "completed", text: "Answer from the enrolled laptop" } };
@@ -102,6 +111,28 @@ it.skipIf(process.platform !== "linux")("hands a paired owner's tool-free turn t
     const step = { action: "request", name: "click", args: { x: 1 }, operation, container: "a".repeat(64) };
     expect((await call({ op: "step", ...ref, step })).body.decision).toBe("stopped");
     expect((await call({ op: "finish", ...ref, result: { status: "cancelled" } })).body.ok).toBe(true);
+    await expect.poll(async () => (await api("GET", "/api/execution")).body.active, options).toBe(false);
+    const toolScope = { allow: ["mcp:data:data_describe"] };
+    const reader = (await api("POST", "/api/bots", {
+      name: "Data reader", modelSelection: { instanceId: model.instanceId, model: model.model }, settings: { toolScope },
+    })).body.bot;
+    expect((await api("PATCH", "/api/bots/" + reader.id, { computer: "off" })).status).toBe(200);
+    const dataTarget = laptopDataTarget({ id: reader.id, computer: "off", toolScope }, model);
+    expect((await api("POST", "/api/bots/" + reader.id + "/messages", {
+      threadId: reader.threadId, text: "Show the laptop Data catalog.",
+    })).status).toBe(202);
+    await expect.poll(async () => (await api("GET", "/api/execution")).body.queued, options).toBeGreaterThan(0);
+    expect((await call({ ...poll, desktops: [dataTarget] })).body.offer?.kind).not.toBe("data");
+    const dataOffer = (await call({ ...poll, dataTargets: [dataTarget] })).body.offer;
+    expect(dataOffer).toMatchObject({ ...model, kind: "data", target: dataTarget });
+    const dataRef = { id: dataOffer.id, attempt: dataOffer.attempt };
+    expect((await call({ op: "accept", ...dataRef })).body.waiting).toBe(true);
+    await expect.poll(async () => (await call({ op: "start", ...dataRef })).body.input?.kind, options).toBe("data");
+    for (const [name, args] of [["data_sql", { sql: "SELECT 1" }], ["data_describe", { id: "c_1" }], ["click", {}]]) {
+      const request = { action: "request", container: dataTarget, operation: randomUUID(), name, args };
+      expect((await call({ op: "step", ...dataRef, step: request })).body.decision).toBe("stopped");
+    }
+    expect((await call({ op: "finish", ...dataRef, result: { status: "cancelled" } })).body.ok).toBe(true);
     await expect.poll(async () => (await api("GET", "/api/execution")).body.active, options).toBe(false);
   } finally {
     await fixture.close();

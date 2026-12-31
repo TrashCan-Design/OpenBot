@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { Select } from "./Select";
 import { useModalDialog } from "@/hooks/use-modal-dialog";
 import { t } from "@/lib/i18n";
 import { ApiError, api } from "@/state/api";
@@ -16,6 +17,7 @@ const button = "rounded-lg px-3 py-2 text-[13px] font-medium text-ink hover:bg-r
 const primary = "rounded-lg bg-accent px-3 py-2 text-[13px] font-medium text-white disabled:opacity-50";
 
 export function AgyFileEffect({ jobId, onClose }: { jobId: string; onClose(): void }) {
+  const folderId = useId();
   const dialog = useRef<HTMLDivElement>(null);
   const request = useRef<AbortController | null>(null);
   const submitted = useRef(false);
@@ -151,12 +153,12 @@ export function AgyFileEffect({ jobId, onClose }: { jobId: string; onClose(): vo
       {error && <p role="alert" className="text-danger">{t(reviewChanged ? "agy.fileReviewChanged" : "agy.fileUnavailable")}</p>}
       {choices?.length === 0 && <p>{t("agy.fileNoFolder")}</p>}
       {choices && choices.length > 0 && !preview && !submitted.current && <>
-        <label className="block space-y-1"><span>{t("agy.fileFolder")}</span>
-          <select value={choice} disabled={busy} onChange={event => setChoice(event.target.value)}
-            className="w-full rounded-lg border border-hairline bg-inset px-3 py-2">
+        <div className="space-y-1">
+          <label className="block" htmlFor={folderId}>{t("agy.fileFolder")}</label>
+          <Select id={folderId} className="w-full" value={choice} disabled={busy} onChange={event => setChoice(event.target.value)}>
             {choices.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-          </select>
-        </label>
+          </Select>
+        </div>
         <label className="block space-y-1"><span>{t("agy.filePath")}</span>
           <input value={path} disabled={busy} onChange={event => setPath(event.target.value)}
             className="w-full rounded-lg border border-hairline bg-inset px-3 py-2" placeholder="notes/review.md" />

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { createHash } from "node:crypto";
 import { FILE_MAX_BYTES } from "../../shared/upload-limits.ts";
 import type { ExecutionPolicy, RoutineExecution } from "../../shared/execution-policy.ts";
@@ -36,7 +37,14 @@ export interface AgyResult {
 }
 const statuses = ["staged", "running", "stopping", "completed", "partial", "failed", "uncertain", "cancelled", "expired"] as const;
 export type AgyStatus = typeof statuses[number];
+const tokens = z.number().int().nonnegative().safe();
+export const agyUsage = z.object({
+  input_tokens: tokens, output_tokens: tokens, cache_read_tokens: tokens.nullish(),
+  thinking_tokens: tokens.nullish(), total_tokens: tokens.nullish(),
+});
+export type AgyUsage = z.infer<typeof agyUsage>;
 export interface Receipt {
+  usage?: AgyUsage;
   revision: number;
   status: AgyStatus;
   code?: string;
@@ -134,6 +142,10 @@ export function receipt(ref: AgyRef, raw: unknown, minimum = 1): Receipt {
   check(r && r.version === 1 && r.job_id === ref.id && r.generation === ref.generation && r.digest === ref.digest);
   check(Number.isSafeInteger(r.revision) && r.revision >= minimum && typeof r.acknowledged === "boolean" && statuses.includes(r.status));
   const out: Receipt = { status: r.status, revision: r.revision, acknowledged: r.acknowledged };
+  if (r.usage !== undefined && !["staged", "running", "stopping"].includes(r.status)) {
+    const usage = agyUsage.safeParse(r.usage);
+    if (usage.success) out.usage = usage.data;
+  }
   if (r.code !== undefined) {
     check(codes.has(r.code));
     out.code = r.code;

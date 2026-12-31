@@ -9,6 +9,7 @@ import type { WidgetAction } from "../../shared/widget.ts";
 import type { ResolvedSender, SteerQueueReason } from "../../shared/wire.ts";
 import { admit } from "../admission.ts";
 import { agyMarker, reviewRequest, type AgyOwner } from "../agy/grants.ts";
+import { reviewLaptopDocuments, type LaptopDocuments } from "../execution/laptop-documents.ts";
 import { dismissQuestionCard } from "../card-dismissal.ts";
 import { AppMessageRate, appContextBlock, prepareAppMessage } from "../chat-apps.ts";
 import { prepareWidgetPress, reopenCancelledPress } from "../chat-widgets.ts";
@@ -62,6 +63,7 @@ export interface BotMessageRouteDeps {
   directTurnDispatchClaims: { get(threadId: string): { threadId: string } | undefined };
   groupSpeakers: ReadonlyMap<string, { botId: string }>;
   desktopManaged: boolean;
+  laptopOwner?(auth: RequestAuth): boolean;
   agyOwner?(auth: RequestAuth): string | undefined;
   canReorder?(auth: RequestAuth, botId: string, threadId: string): boolean;
   cloudHome: boolean;
@@ -69,7 +71,7 @@ export interface BotMessageRouteDeps {
   acceptDirectSend(
     input: {
       botId: string; threadId: string; text: string; sendId?: string; replyTo?: Message; sender?: ResolvedSender;
-      trigger: UsageTrigger; dataContext?: DataContext; personPresent: boolean; agyOwner?: AgyOwner;
+      voiceReply?: boolean; trigger: UsageTrigger; dataContext?: DataContext; personPresent: boolean; agyOwner?: AgyOwner; laptopDocuments?: LaptopDocuments;
       app?: { context?: string; fromApp?: Message["fromApp"]; pointed?: Message["pointed"] };
     },
     guardedStart?: (currentAtStart: BotRecord) => Promise<DirectSendReceipt>,
@@ -314,11 +316,18 @@ export function createBotMessageRoutes(deps: BotMessageRouteDeps): RouteHandler 
       if (phone && sendId) notePhoneSend(sendId);
       if (pressKey) pressesInFlight.set(pressKey, sendId);
       try {
+        let laptopDocuments: LaptopDocuments | undefined;
+        if (/^@laptop\+files(?:\s|$)/i.test(text)) {
+          if (guarded || pressed || fromAnApp || pointing || dataContext) return json(res, 400, { error: "Share laptop documents in a direct message without additional tools." });
+          try { laptopDocuments = reviewLaptopDocuments(text, () => deps.laptopOwner?.(auth) === true); } catch { laptopDocuments = undefined; }
+          if (!laptopDocuments) return json(res, 400, { error: "Use a paired owner session and up to four distinct text uploads totaling 64 KiB." });
+        }
         const agyOwner = !guarded && !pressed && !fromAnApp && !pointing && !dataContext && agyMarker.test(text)
           ? reviewRequest(deps.agyOwner?.(auth), text) : undefined;
         const receipt = await acceptDirectSend({
           botId: bot.id, threadId, text, sendId, replyTo, sender, trigger, dataContext, ...(app ? { app } : {}),
-          ...(agyOwner ? { agyOwner } : {}),
+          ...(body.voiceReply === true && !guarded && !press && !appSent ? { voiceReply: true } : {}),
+          ...(agyOwner ? { agyOwner } : {}), ...(laptopDocuments ? { laptopDocuments } : {}),
           // The bot's own shell reaches this route on a headless server (loopback is the owner), so only a
           // paired session or the desktop capability proves a person and lifts the webhook block.
           personPresent: auth.kind === "session" || DESKTOP_MANAGED,

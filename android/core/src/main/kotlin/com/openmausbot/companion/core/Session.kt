@@ -1377,7 +1377,10 @@ class Session(
      * delay can move the message elsewhere. Callers only clear their draft when
      * this returns true.
      */
-    suspend fun send(text: String, attachments: List<PendingMessageAttachment>, to: Chat): Boolean {
+    suspend fun send(
+        text: String, attachments: List<PendingMessageAttachment>, to: Chat,
+        spokenReceipt: ((String) -> Unit)? = null,
+    ): Boolean {
         if (to is Chat.RoomChat && (to.room.threadClosed ||
                 (_state.value.chat(to.target) as? Chat.RoomChat)?.room?.threadClosed == true)
         ) return false
@@ -1440,10 +1443,11 @@ class Session(
                 attachments = uploaded,
             )
             if (!current()) return false
-            val receipt = activeClient.send(message, destination, sendId)
+            val receipt = activeClient.send(message, destination, sendId, voiceReply = spokenReceipt != null)
             gate.withLock {
                 if (!current()) return false
                 record(receipt, text, message, to.threadId)
+                if (to is Chat.BotChat && (receipt !is SendReceipt.Sent || !receipt.steered)) spokenReceipt?.invoke(sendId)
                 attachmentSendIds.remove(key)
                 _actionError.value = null
                 true

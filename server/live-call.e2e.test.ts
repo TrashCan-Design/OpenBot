@@ -85,7 +85,7 @@ posixOnly("Live call e2e", () => {
     chmodSync(FAKE_CODEX, 0o755);
     live = await startFakeOpenAiLive();
     home = mkdtempSync(join(tmpdir(), "omb-live-call-"));
-    mkdirSync(join(home, ".openmausbot"), { recursive: true });
+    mkdirSync(join(home, ".openmausbot"), { recursive: true, mode: 0o700 });
     steerGate = join(home, "steer.gate");
     titleRoutes = join(home, "title-routes.json");
     writeFileSync(titleRoutes, JSON.stringify({ "Requests:\nwhat is six times seven": "Times table question" }));
@@ -654,7 +654,7 @@ posixOnly("Live call on the person's Cloud", () => {
     live = await startFakeOpenAiLive();
     home = mkdtempSync(join(tmpdir(), "omb-live-cloud-"));
     const dataDir = join(home, ".openmausbot");
-    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     writeFileSync(join(dataDir, "config.json"), JSON.stringify({
       instances: {
         // Pin the fleet's other defaults so this never probes an installed CLI.
@@ -773,7 +773,7 @@ posixOnly("Live calls for everyone, with the person's own OpenAI key", () => {
     live = await startFakeOpenAiLive();
     home = mkdtempSync(join(tmpdir(), "omb-live-byok-"));
     const dataDir = join(home, ".openmausbot");
-    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     writeFileSync(join(dataDir, "config.json"), JSON.stringify({
       instances: {
         // Pin the fleet's other defaults so this never probes an installed CLI.

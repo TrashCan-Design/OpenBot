@@ -37,7 +37,16 @@ if len(sys.argv)==1:
  kind=wnck.wnck_window_get_window_type(active) if active else 1
  print(json.dumps('desktop' if kind==1 else 'window' if kind==0 and wnck.wnck_window_get_pid(active)>0 else 'unknown'))
  sys.exit(0)
-pid,start,xid=sys.argv[1:]
+pid,start,xid=sys.argv[1:4]
+if len(sys.argv)==5:
+ wnck.wnck_window_get_transient.restype=c.c_void_p
+ parent=wnck.wnck_window_get_transient(active) if active else None
+ if (parent and wnck.wnck_window_get_xid(c.c_void_p(parent))==int(xid) and
+     wnck.wnck_window_get_pid(active)==int(pid) and wnck.wnck_window_get_window_type(active)==3 and
+     open('/proc/'+pid+'/stat').read().rsplit(')',1)[1].split()[19]==start):
+  print(json.dumps(wnck.wnck_window_get_xid(active)))
+ else: print('null')
+ sys.exit(0)
 title=''
 if active and wnck.wnck_window_get_xid(active)==int(xid) and wnck.wnck_window_get_pid(active)==int(pid) and not wnck.wnck_window_is_minimized(active):
  if open('/proc/'+pid+'/stat').read().rsplit(')',1)[1].split()[19]==start:
@@ -100,6 +109,15 @@ export function createSharedBrowser(input: {
     info: () => opened && { browser, fallback, window: opened.window },
     targets: (args: Record<string, unknown>) => !!opened && String(args.window_id) === String(opened.window) &&
       (args.pid == null || String(args.pid) === String(opened.pid)),
+    async fileDialog() {
+      const window = opened;
+      if (!window) return;
+      const args = ["exec", "-u", "cua", input.container, "/opt/venv/bin/python", "-I", "-c", foregroundPage,
+        String(window.pid), window.start, String(window.window), "dialog"];
+      const { stdout } = await run(vpsDockerArgs(input.alias, args), { timeoutMs: 4_000 });
+      const xid = JSON.parse(stdout);
+      if (opened === window && Number.isSafeInteger(xid) && xid > 0 && xid !== window.window) return { window_id: xid, pid: window.pid };
+    },
     async inspectDesktop() {
       const args = ["exec", "-u", "cua", input.container, "/opt/venv/bin/python", "-I", "-c", foregroundPage];
       const { stdout } = await run(vpsDockerArgs(input.alias, args), { timeoutMs: 4_000 });

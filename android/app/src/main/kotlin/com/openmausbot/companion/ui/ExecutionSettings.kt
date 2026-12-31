@@ -130,7 +130,7 @@ internal fun ExecutionFields(
 }
 
 @Composable
-internal fun ExecutionSettings(session: Session, connectionId: String, name: String) {
+internal fun ExecutionSettings(session: Session, connectionId: String, name: String, onThread: ((String) -> Unit)? = null) {
     key(session, connectionId) {
         var control by remember { mutableStateOf<ExecutionControl?>(null) }
         LaunchedEffect(session) { control = session.executionControl(connectionId) }
@@ -138,9 +138,16 @@ internal fun ExecutionSettings(session: Session, connectionId: String, name: Str
         if (current != null) {
             SettingsSection(stringResource(R.string.mobile_execution_title, name)) {
                 val state by session.state.collectAsState()
-                ExecutionPanel(current, state, onChanged = { control = it })
+                val connected by session.connection.collectAsState()
+                val status by session.status.collectAsState()
+                val open = onThread?.takeIf { connected?.id == connectionId && status == Session.Status.Live }?.let { navigate ->
+                    { id: String ->
+                        if (session.connection.value?.id == connectionId && session.status.value == Session.Status.Live) navigate(id)
+                    }
+                }
+                ExecutionPanel(current, state, open, onChanged = { control = it })
                 key(current) {
-                    ExecutionHistoryPanel(current) { control = null }
+                    ExecutionHistoryPanel(current, open) { control = null }
                     OwnerDeviceSettings(current) { control = null }
                 }
             }
@@ -149,7 +156,7 @@ internal fun ExecutionSettings(session: Session, connectionId: String, name: Str
 }
 
 @Composable
-private fun ExecutionPanel(control: ExecutionControl, snapshot: CompanionState, onChanged: (ExecutionControl?) -> Unit) {
+private fun ExecutionPanel(control: ExecutionControl, snapshot: CompanionState, onThread: ((String) -> Unit)?, onChanged: (ExecutionControl?) -> Unit) {
     val scope = rememberCoroutineScope()
     val status = control.status
     var expanded by remember { mutableStateOf(false) }
@@ -233,7 +240,7 @@ private fun ExecutionPanel(control: ExecutionControl, snapshot: CompanionState, 
             Text(stringResource(R.string.mobile_step_details))
         }
         if (details) {
-            status.steps.forEach { StepDetails(it, snapshot) }
+            status.steps.forEach { StepDetails(it, snapshot, onThread) }
             if (status.queued > 32) Text(stringResource(R.string.mobile_step_queue_limit))
         }
     }
@@ -269,7 +276,7 @@ private fun ExecutionPanel(control: ExecutionControl, snapshot: CompanionState, 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val interrupted = status.steps.firstOrNull { it.id == id }
             if (interrupted == null) Text(id, style = MaterialTheme.typography.bodySmall)
-            else StepDetails(interrupted, snapshot)
+            else StepDetails(interrupted, snapshot, onThread)
             SwitchRow(stringResource(R.string.mobile_execution_confirm), verified == id, enabled && !dirty) {
                 verified = if (it) id else null
             }
@@ -280,6 +287,8 @@ private fun ExecutionPanel(control: ExecutionControl, snapshot: CompanionState, 
         }
     }
     releaseCandidate?.let { id ->
+        var remaining by remember(id) { mutableStateOf("") }
+        var skip by remember(id) { mutableStateOf(false) }
         val interrupted = status.steps.firstOrNull { it.id == id }
         AlertDialog(
             onDismissRequest = { if (!pending) releaseCandidate = null },
@@ -288,6 +297,18 @@ private fun ExecutionPanel(control: ExecutionControl, snapshot: CompanionState, 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.mobile_execution_release_review))
                     interrupted?.let { StepDetails(it, snapshot) }
+                    if (interrupted?.recoverableTurn == true && !skip) {
+                        OutlinedTextField(
+                            value = remaining,
+                            onValueChange = { if (it.length <= 2000) remaining = it },
+                            enabled = !pending,
+                            maxLines = 4,
+                            label = { Text(stringResource(R.string.mobile_execution_remaining)) },
+                        )
+                    }
+                    if (interrupted?.teamReview == true && remaining.isBlank()) {
+                        SwitchRow(stringResource(R.string.mobile_execution_skip), skip, !pending) { skip = it }
+                    }
                 }
             },
             confirmButton = {
@@ -295,9 +316,9 @@ private fun ExecutionPanel(control: ExecutionControl, snapshot: CompanionState, 
                     enabled = !pending && !dirty && error == null && verified == id && id in status.uncertain,
                     onClick = {
                         releaseCandidate = null
-                        request(recovery = true) { control.reconcile(id, confirmedStopped = true) }
+                        request(recovery = true) { control.reconcile(id, confirmedStopped = true, skip = skip, remainingWork = remaining.takeIf { it.isNotBlank() }) }
                     },
-                ) { Text(stringResource(R.string.mobile_execution_release)) }
+                ) { Text(stringResource(if (remaining.isNotBlank()) R.string.mobile_execution_continue else R.string.mobile_execution_release)) }
             },
             dismissButton = {
                 TextButton(onClick = { releaseCandidate = null }, enabled = !pending) {
@@ -342,7 +363,7 @@ internal fun ExecutionHeading(kindName: String, executorName: String, stateName:
 }
 
 @Composable
-private fun StepDetails(step: ExecutionStep, snapshot: CompanionState) {
+private fun StepDetails(step: ExecutionStep, snapshot: CompanionState, onThread: ((String) -> Unit)? = null) {
     val activity = remember(step, snapshot) { step.activity(snapshot) }
     val formatter = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.LONG)
         .withZone(ZoneId.systemDefault())
@@ -352,7 +373,8 @@ private fun StepDetails(step: ExecutionStep, snapshot: CompanionState) {
         step.deadline?.let { Text(stringResource(R.string.mobile_step_deadline, formatter.format(Instant.ofEpochMilli(it)))) }
         step.threadId?.let { id ->
             val title = activity.conversation?.let { (name, task) -> "$name · $task" } ?: id
-            Text(stringResource(R.string.mobile_step_thread, title))
+            if (onThread == null) Text(stringResource(R.string.mobile_step_thread, title))
+            else TextButton(onClick = { onThread(id) }) { Text(stringResource(R.string.mobile_step_thread, title)) }
         }
         step.runId?.let { id ->
             Text(stringResource(R.string.mobile_step_run, activity.routineName?.let { "$it · $id" } ?: id))

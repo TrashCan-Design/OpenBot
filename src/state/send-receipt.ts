@@ -31,6 +31,7 @@ export async function submitChat(
   const { text, replyToId } = action;
   const address = action.type === "send" ? `bots/${action.botId}` : `groups/${action.groupId}`;
   const options = action.type === "send" ? {
+    voiceReply: action.voiceReply === true && action.mode !== "goal" ? true : undefined,
     dataContext: action.dataContext, pointed: action.pointed?.length ? action.pointed : undefined,
     mode: action.mode === "goal" ? "goal" : undefined,
   } : { mode: action.mode ?? "chat" };

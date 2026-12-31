@@ -99,7 +99,7 @@ posixOnly("admin activity log", () => {
   beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), "omb-admin-activity-"));
     data = join(home, ".openmausbot");
-    mkdirSync(join(data, "decisions"), { recursive: true });
+    mkdirSync(join(data, "decisions"), { recursive: true, mode: 0o700 });
     writeFileSync(join(data, "config.json"), JSON.stringify({ signIn: { admins: [BOSS], members: [ADA] } }));
     // One card Ada answered earlier, as the decision log recorded it.
     writeFileSync(join(data, "decisions", `${month()}.ndjson`), [

@@ -86,6 +86,21 @@ private val appVersionCode = run {
     parts[0] * 1_000_000 + parts[1] * 1_000 + parts[2]
 }
 
+val speechAssets = rootProject.file(".gradle/local-speech")
+val prepareLocalSpeech by tasks.registering(Exec::class) {
+    val tools = rootProject.file("../tools/local-voice")
+    val python = providers.environmentVariable("OPENBOT_VOICE_PYTHON").orElse(
+        if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
+    )
+    inputs.files(fileTree(tools) { include("*.py", "*.LICENSE", "*.NOTICE", "requirements.txt") })
+    outputs.dir(speechAssets)
+    commandLine(python.get(), tools.resolve("android_pack.py"), speechAssets.resolve("voice"))
+}
+
+tasks.configureEach {
+    if (name.startsWith("merge") && name.endsWith("Assets")) dependsOn(prepareLocalSpeech)
+}
+
 android {
     namespace = "com.openmausbot.companion"
     compileSdk = 37
@@ -175,6 +190,9 @@ android {
         compose = true
     }
 
+    sourceSets["main"].assets.directories.add(speechAssets.toString())
+    androidResources.noCompress += "onnx"
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -205,6 +223,7 @@ kotlin {
 }
 
 dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
     implementation(project(":core"))
     // Live calls: a prebuilt libwebrtc (BSD-3), the phone's own audio path to
     // OpenAI GPT-Live. Only `audio/WebRtcLiveCallTransport.kt` may import

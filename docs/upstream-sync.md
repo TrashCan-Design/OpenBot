@@ -362,3 +362,37 @@ Vendor hosting and Boat integrations remain excluded. The affected local
 checks passed: 100 renderer attachment and sign-in cases, 278 focused server
 cases with one skip, a separate Claude redaction case, and 316 Codex and MCP
 gate cases. The disposable fake-engine chat settled and returned its reply.
+
+## Three-machine rehearsal — 30 December 2026 (UTC)
+
+Fetched [`5750fe7e381b112063c25d7043d8aa8b7ceb625e`](https://github.com/milind-soni/OpenMausBot/commit/5750fe7e381b112063c25d7043d8aa8b7ceb625e)
+from `milind-soni/OpenMausBot` and compared the 85 commits since `5b1412c98`
+with the retained paths at fork base `14d756d2f` plus the local work in progress.
+
+| Upstream | Decision |
+| --- | --- |
+| `e8e6b86cb`, `0468ec1f4` | Ported Windows device filename handling, original attachment matching and clear size errors for proxy-rejected composer and browser uploads. |
+| `0acc719b9`, `12f6c87f9` | Ported full-width file identities to log readers and split UTF-8 decoding to fake engines. Existing numeric sentinel offsets remain readable. |
+| `3e7e5fb43`, `a611f70e7` | Adapted quota wording and embedded 429 handling. A partial reply or an executed tool prevents replay. |
+| `6e2d30070` | Verified stored memory after writing, returned the saved revision and guarded archive retries. This fork has no corresponding thread-notes module. |
+| `b10be6c11` | Scoped browser instructions to turns that actually have the built-in browser. Kept the shared VPS guidance separate. |
+| `e67d391b2`, `6c35eb751`, `88a5ff164`, `ec19d65df` | The local ACP reader already dispatches only newline-terminated frames. The upstream all-bots marker, Antigravity skill stager and Responses driver are absent here. |
+| `f107994a1`, `b2f3b9969`, `22143dcce`, `f1594a789` | The newer computer-call gate and driver changes depend on a different bridge and desktop image. Retained the fork's worker checks and pinned Cua build for this rehearsal. |
+| Other changes | Kept vendor hosting, Boat, hosted transfers, store pairing and release bumps out of the fork. The new outbox protocol, suggestions, ACP UI, research, terminal, file browser and performance work require separate feature review. |
+
+The focused renderer, driver, file, memory, browser and prompt checks passed.
+The isolated fake-engine chat settled with the expected reply.
+
+## Local voice verification — 31 December 2026 (UTC)
+
+Fetched `milind-soni/OpenMausBot` at `e1db4f961b5a0969170d47a5d55ca2e862620e99`
+and compared the seven first-parent changes since `5750fe7e3` with `14d756d2f`
+and the working tree. Adapted `388a1ecec` and `1e7e135e9` to ignore empty
+handoff questions and bound default parsing. Adapted `64305da40` to mask
+echoed command arguments in the retained MCP tool metadata. This probe
+already discards stderr. Tool budgeting retains all names here. The newer
+display driver, workflow portfolio, upload parts, OAuth refresh queue,
+outbox, feedback classifier and hosted account paths differ or are absent.
+Kept the pinned desktop runtime and excluded hosting, Boat and new features.
+
+The three affected test files passed all 125 checks.

@@ -9,7 +9,7 @@ import { sharedComputerNeverLeased } from "../shared-computers.ts";
 import { claimSharedFileTarget, fileReceiptReviewed, prepareFileReceipts, SharedFileTargetHeld } from "../shared-file-effect-claims.ts";
 import { PASS, type RouteHandler } from "../routes/table.ts";
 import type { AgyScope } from "./assignments.ts";
-import { committedReply, sourceMessage, type ChatStore } from "./delivery.ts";
+import { committedReply, outputName, sourceMessage, type ChatStore } from "./delivery.ts";
 import type { AgyDispatcher } from "./dispatcher.ts";
 import { check, digest } from "./wire.ts";
 
@@ -105,7 +105,7 @@ export function createAgyFileEffects(deps: Deps) {
     check(reply?.role === "bot" && reply.turnId === "agy-" + jobId && reply.turnSucceeded &&
       reply.replyToId === scope.requestId && reply.attachments?.length === 1);
     const file = reply.attachments[0]!;
-    check(file.kind === "file" && file.name === output.path && /\.(txt|md|csv|json)$/i.test(file.name));
+    check(file.kind === "file" && file.name === outputName(output.path) && /\.(txt|md|csv|tsv|json)$/i.test(file.name));
     const content = await withStoredAttachment(ATTACHMENTS_DIR, file.path, maxSharedFileBytes, async (handle, size) => {
       check(size > 0 && size === output.size);
       const chunks: Buffer[] = [];

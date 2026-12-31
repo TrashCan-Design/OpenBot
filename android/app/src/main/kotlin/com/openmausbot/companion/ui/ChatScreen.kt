@@ -246,6 +246,8 @@ private fun LoadedChat(
     val environment = LocalCompanion.current
     val session = environment.session
     val dictation = environment.dictation
+    val speech = rememberLocalVoice(threadId, session)
+    var micMenu by remember(threadId) { mutableStateOf(false) }
     val chatDrafts = environment.chatDrafts
     val liveCalls = environment.liveCalls
     val liveCall by liveCalls.state.collectAsState()
@@ -258,7 +260,13 @@ private fun LoadedChat(
     // is app-scoped and the call runs on while the person reads another chat,
     // where dictation's audio focus would end it as "another app took the audio".
     val callHoldsMic = liveCall.holdsMedia
-    LaunchedEffect(callHoldsMic) { if (callHoldsMic) dictation.stop() }
+    LaunchedEffect(callHoldsMic) {
+        if (callHoldsMic) {
+            micMenu = false
+            speech.cancel()
+            dictation.stop()
+        }
+    }
     val haptics = rememberHaptics()
     val scope = rememberCoroutineScope()
     var threadOpenJob by remember { mutableStateOf<Job?>(null) }
@@ -593,7 +601,7 @@ private fun LoadedChat(
     // session, and applying that on open would clobber this chat's draft.
     // Merged text stays in the volatile draft / holder — never in the
     // saveable typed snapshot.
-    LaunchedEffect(threadId, dictation) {
+    LaunchedEffect(threadId, dictation, speech) {
         var first = true
         dictation.transcript.collect { next ->
             if (first) {
@@ -601,6 +609,7 @@ private fun LoadedChat(
                 return@collect
             }
             val merged = Dictation.draft(base = dictation.base, transcript = next)
+            if (next.isNotBlank()) speech.heard()
             composer.onDictation(merged)
             publishFrom(composer)
         }
@@ -703,6 +712,15 @@ private fun LoadedChat(
     }
 
     val bot = (chat as? Chat.BotChat)?.bot
+    speech.Playback(rawTranscript)
+    fun onlineCall() {
+        if (bot == null || callHoldsMic) return
+        speech.cancel()
+        dictation.stop()
+        focusManager.clearFocus()
+        val call = PendingLiveCall(bot.id, threadId, bot.name)
+        if (liveCalls.disclosureDue) pendingLiveCall = call else startLiveCall(call)
+    }
     val connectionStatus by session.status.collectAsState()
     val access = if (connectionStatus == Session.Status.Live) connection?.let { session.conversationAccess(it.id, chat) } else null
     var panel by remember(connection, chat.target, bot?.modelSelection, connectionStatus, access != null) {
@@ -803,6 +821,7 @@ private fun LoadedChat(
         val connectionId = session.connection.value?.id
         val outgoing = attachments.toList()
         val draftAtSend = draft
+        val spokenReceipt = speech.takeReceipt(explicitText == null && bot != null && !chat.busy && question == null)
         sendingMessage = true
         attachmentError = null
         showingPlus = false
@@ -818,7 +837,7 @@ private fun LoadedChat(
                         return@launch
                     }
                     TypedAnswerResult.Gone, null -> {
-                        val sent = session.send(text, outgoing, chat)
+                        val sent = session.send(text, outgoing, chat, spokenReceipt)
                         if (session.connection.value?.id != connectionId) return@launch
                         if (!sent) {
                             attachmentError = session.actionError ?: "Couldn't send this message. Try again."
@@ -836,6 +855,30 @@ private fun LoadedChat(
             } finally {
                 sendingMessage = false
             }
+        }
+    }
+
+    val voiceEligible = bot != null && !callHoldsMic && !pendingApproval && composerQuestion == null &&
+        !preparingAttachments && attachments.isEmpty() && composer.scheduleId == null && !hudOpen &&
+        !showingPlus && !showingTasks && !showingProfile && connectionStatus == Session.Status.Live
+
+    fun beginLocal(read: Boolean) {
+        val automatic = read && draft.isEmpty() && voiceEligible && !chat.busy && !sendingMessage
+        speech.begin(read, automatic)
+        dictation.toggle(capturing = draft, afterPause = if (automatic) speech::pause else null)
+    }
+
+    LaunchedEffect(speech, speech.completed, draft, dictationLocked) {
+        if (dictationLocked || speech.completed != draft) return@LaunchedEffect
+        if (speech.takeCompleted(draft, voiceEligible && !sendingMessage && !chat.busy)) submit()
+    }
+    LaunchedEffect(speech, speech.resume, chat.busy, sendingMessage, voiceEligible, draft) {
+        if (!speech.resume || sendingMessage) return@LaunchedEffect
+        if (!voiceEligible || draft.isNotEmpty() || dictation.locksComposer()) speech.cancel()
+        else if (!chat.busy) beginLocal(true)
+        else {
+            delay(5000)
+            if (speech.resume) speech.cancel()
         }
     }
 
@@ -1075,17 +1118,7 @@ private fun LoadedChat(
                         dictation.stop()
                         if (bot != null) onOpenComputer(bot.id, bot.threadId)
                     },
-                    onCall = {
-                        if (bot != null) {
-                            // MicPermissionController holds one pending callback:
-                            // dictation must be off before the call asks.
-                            dictation.stop()
-                            focusManager.clearFocus()
-                            val call = PendingLiveCall(bot.id, threadId, bot.name)
-                            // A phone's first Live call says first what a call sends to OpenAI.
-                            if (liveCalls.disclosureDue) pendingLiveCall = call else startLiveCall(call)
-                        }
-                    },
+                    onCall = { onlineCall() },
                     showCall = LiveCallRules.offersCall(liveCall, state.liveCall),
                     // A bot's face is the door to its profile. A room has no
                     // profile and its face opens nothing.
@@ -1106,6 +1139,8 @@ private fun LoadedChat(
                     .padding(horizontal = 12.dp),
             )
 
+            if (dictationStarting) Text(stringResource(R.string.local_starting))
+            else speech.Status(dictationListening) { speech.cancel(); dictation.stop() }
             val room = (chat as? Chat.RoomChat)?.room
             if (room != null) RoomDelegations(room, state.bots)
             if (room?.threadClosed == true) {
@@ -1130,7 +1165,7 @@ private fun LoadedChat(
                 commands = commands,
                 chips = predictiveChips,
                 plusOpen = showingPlus,
-                dictationListening = dictationListening,
+                dictationListening = dictationListening && !dictationStarting,
                 dictationLocked = dictationLocked,
                 dictationError = dictationError,
                 attachments = attachments,
@@ -1198,13 +1233,21 @@ private fun LoadedChat(
                 },
                 onDraftChange = { next ->
                     if (dictationLocked) return@Composer
+                    speech.cancel()
                     composer.onTypedChange(next)
                     publishFrom(composer)
                 },
                 onToggleDictation = {
                     if (callHoldsMic) return@Composer
                     focusManager.clearFocus()
-                    dictation.toggle(capturing = draft)
+                    if (dictationLocked) {
+                        speech.cancel()
+                        dictation.finish()
+                    }
+                    else {
+                        speech.cancel()
+                        micMenu = true
+                    }
                 },
                 onSend = { submit() },
                 onToggleHud = {
@@ -1251,6 +1294,18 @@ private fun LoadedChat(
                 onOpenOverview(it)
                 showingProfile = false
             },
+        )
+    }
+
+    if (micMenu && !callHoldsMic) {
+        MicrophoneMenu(
+            direct = bot != null,
+            onDismiss = { micMenu = false },
+            onLocal = { read ->
+                micMenu = false
+                beginLocal(read)
+            },
+            onLive = { micMenu = false; onlineCall() },
         )
     }
 

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExecutionAdmission, ExecutionPermit } from "../execution/admission.ts";
 import { AgyJobNotFound, AgyTransport, form, privateFiles, stage } from "./transport.ts";
-import { check, prepare, receipt, validateIdentity, validateRef, type AgyRef, type AgyStatus, type AgyTask, type Part, type Receipt } from "./wire.ts";
+import { check, prepare, receipt, validateIdentity, validateRef, type AgyRef, type AgyStatus, type AgyTask, type AgyUsage, type Part, type Receipt } from "./wire.ts";
 
 export type { AgyTask, AgyRef } from "./wire.ts";
 export interface AgyDelivery {
@@ -26,9 +26,10 @@ export interface AgyHooks {
   beforeRelease?(outcome: AgyOutcome): Promise<AgyOutcome>;
   canDeliver?(): boolean;
   /** Import once by job and result digest. Confirm only after durable import and independent verification of requested effects. */
-  deliver(result: AgyDelivery): Promise<"confirmed" | "uncertain">;
+  deliver(result: AgyDelivery, launch?: () => AbortSignal): Promise<"confirmed" | "uncertain">;
 }
 export interface AgyOutcome {
+  usage?: AgyUsage;
   status: AgyStatus;
   code?: string;
   revision?: number;
@@ -37,8 +38,9 @@ export interface AgyOutcome {
   resultDigest?: string;
 }
 const uncertain: AgyOutcome = Object.freeze({ status: "uncertain", code: "reconciliation_required" });
-function summary({ status, revision, code, acknowledged, result_digest, reconciled }: Receipt): AgyOutcome {
-  return { status, revision, code, acknowledged, ...(result_digest ? { resultDigest: result_digest } : {}),
+function summary({ status, revision, code, acknowledged, result_digest, reconciled, usage }: Receipt, prior?: Receipt): AgyOutcome {
+  usage ??= prior?.usage;
+  return { status, revision, code, acknowledged, ...(usage ? { usage } : {}), ...(result_digest ? { resultDigest: result_digest } : {}),
     ...(reconciled ? { contentExpired: true } : {}) };
 }
 
@@ -108,13 +110,13 @@ export class AgyClient {
         })),
       });
     });
-    if (imported !== "confirmed") return uncertain;
+    if (imported !== "confirmed") return r.usage ? { ...uncertain, usage: r.usage } : uncertain;
     const ack = JSON.stringify({ version: 1, op: "ack", job_id: ref.id, revision: r.revision, result_digest: resultDigest });
     try {
       const accepted = receipt(ref, await this.transport.json("/jobs", ack, guard), r.revision + 1);
       check(accepted.acknowledged && !accepted.reconciled && accepted.revision === r.revision + 1 &&
         accepted.status === r.status && accepted.result_digest === resultDigest);
-      return summary(accepted);
+      return summary(accepted, r);
     } catch {
       return summary(r);
     }
@@ -140,7 +142,7 @@ export class AgyClient {
         const accepted = receipt(ref, await this.transport.json("/jobs", reconcile, guard), r.revision + 1);
         check(accepted.reconciled && accepted.revision === r.revision + 1 && accepted.code === r.code &&
           accepted.status === r.status && accepted.result_digest === r.result_digest);
-        return summary(accepted);
+        return summary(accepted, r);
       }
       return await this.deliver(ref, r, hooks);
     } catch { return uncertain; }
@@ -185,7 +187,7 @@ export class AgyClient {
     let launched = false;
     let revision = 1;
     try {
-      const guard = () => check(permit.current() && this.admission.status().primary === "offline" && hooks.allowed());
+      const guard = () => check(permit.current() && this.admission.canLaunchAgy() && hooks.allowed());
       guard();
       check(permit.id === task.id);
       const { ref, manifest } = prepare(task, permit.policy, performance.now() - queuedAt, permit.allowanceMs);
@@ -242,7 +244,15 @@ export class AgyClient {
           first = await this.poll(ref, revision);
           check(first.status === "staged" || first.revision > revision);
         }
-        outcome = await this.watch(ref, first, hooks, deadline, r => {
+        outcome = await this.watch(ref, first, {
+          ...hooks, deliver: result => hooks.deliver(result, () => {
+            guard();
+            const remaining = Math.floor(deadline - performance.now());
+            check(remaining > 0);
+            const timeout = AbortSignal.timeout(remaining);
+            return signal ? AbortSignal.any([signal, timeout]) : timeout;
+          }),
+        }, deadline, r => {
           if (r.revision > revision) {
             revision = r.revision;
             hooks.observed?.(ref, revision);

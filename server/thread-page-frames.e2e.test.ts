@@ -65,7 +65,7 @@ describe("transcript pages on bot and room frames", () => {
   beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), "omb-thread-page-frames-"));
     const data = join(home, ".openmausbot");
-    mkdirSync(data, { recursive: true });
+    mkdirSync(data, { recursive: true, mode: 0o700 });
     // one deliberately unknown driver: no engine CLI runs, nothing answers
     writeFileSync(join(data, "config.json"), JSON.stringify({
       features: { browser: false },

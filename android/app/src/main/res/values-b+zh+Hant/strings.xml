@@ -1207,4 +1207,9 @@
     <string name="mobile_skill_assign_load_error">無法載入分配。請檢查連線後重新整理。</string>
     <string name="mobile_skill_assign_changed">分配或技能庫選項已變更。請重新整理並再次檢查。</string>
     <string name="mobile_skill_assign_uncertain">無法確認儲存結果。再次變更前請重新整理分配。</string>
+    <string name="mobile_skill_enable">啟用技能</string>
+    <string name="mobile_skill_disable">停用技能</string>
+    <string name="mobile_skill_confirm">確認變更</string>
+    <string name="mobile_skill_effect">這會變更所有 %2$d 個已指派機器人的 %1$s 設定。日後指派時也會使用此設定。</string>
+    <string name="mobile_skill_check">未確認變更。請重新開啟技能庫檢查技能及其指派情況。</string>
 </resources>

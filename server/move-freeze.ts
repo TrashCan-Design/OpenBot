@@ -49,12 +49,12 @@ export interface MoveAutomations {
  * "app-event:<id>", "wait:<id>"); the person can switch each on again by hand, and a wait is cancelled. Done while frozen,
  * so none of them runs once the freeze lifts. One that can't be switched off is logged, never a reason to stay frozen.
  * The keys of those switched off. */
-export async function switchAutomationsOff(automations: MoveAutomations, only?: ReadonlySet<string>): Promise<string[]> {
+export async function switchAutomationsOff(automations: MoveAutomations, only?: ReadonlySet<string>, strict = false): Promise<string[]> {
   const done: string[] = [];
   const off = async (kind: string, id: string, work: () => unknown) => {
     const key = `${kind}:${id}`;
     if (only && !only.has(key)) return;
-    try { await work(); done.push(key); } catch (error) { console.warn(`move freeze: could not switch ${kind} ${id} off (${(error as Error).message})`); }
+    try { await work(); done.push(key); } catch (error) { if (strict) throw error; console.warn(`move freeze: could not switch ${kind} ${id} off (${(error as Error).message})`); }
   };
   const routines = automations.routines(), calls = automations.calls(), webhooks = automations.webhooks(), appEvents = automations.appEvents(), waits = automations.waits();
   for (const routine of routines?.listRoutines() ?? []) if (routine.enabled) await off("routine", routine.id, () => routines!.update(routine.id, { enabled: false }));
@@ -68,7 +68,7 @@ export async function switchAutomationsOff(automations: MoveAutomations, only?: 
 export function createMoveFreeze({ dataDir, exportOnly = false }: { dataDir: string; exportOnly?: boolean }) {
   const file = join(dataDir, "moved.json");
   let frozen = exportOnly || existsSync(file);
-  const named = (field: "cloud" | "place"): string | null => {
+  const named = (field: "cloud" | "place" | "rollback"): string | null => {
     try { const value: unknown = JSON.parse(readFileSync(file, "utf8")); const named = Reflect.get(Object(value), field); return typeof named === "string" ? named : null; } catch { return null; }
   };
   let movedTo = frozen && !exportOnly ? named("cloud") : null;
@@ -84,6 +84,7 @@ export function createMoveFreeze({ dataDir, exportOnly = false }: { dataDir: str
   return {
     frozen: () => frozen,
     /** The Cloud this computer's bots moved to, as the freeze named it. */
+    rollback: () => frozen ? named("rollback") : null,
     cloud: () => movedTo,
     /** The server of the person's own this computer's bots moved to, by the name they know it by; null for My Cloud. */
     place: () => place,
@@ -107,9 +108,9 @@ export function createMoveFreeze({ dataDir, exportOnly = false }: { dataDir: str
     refuses(method: string, path: string): string | null {
       return frozen && !READS.has(method.toUpperCase()) && !STILL_CHANGES.test(path) ? refusal() : null;
     },
-    freeze(cloud: string | null, named: string | null = null): void {
+    freeze(cloud: string | null, named: string | null = null, rollback?: string): void {
       if (frozen) return;
-      writeFileAtomic(file, JSON.stringify({ v: 1, at: Date.now(), ...(cloud ? { cloud } : {}), ...(named ? { place: named } : {}) }), { mode: 0o600 });
+      writeFileAtomic(file, JSON.stringify({ v: 1, at: Date.now(), rollback, ...(cloud ? { cloud } : {}), ...(named ? { place: named } : {}) }), { mode: 0o600 });
       frozen = true;
       movedTo = cloud;
       place = named;

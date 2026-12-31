@@ -43,6 +43,7 @@ function ExecutionCard({ initial }: { initial: ExecutionStatus }) {
   const [status, setStatus] = useState<ExecutionStatus | null>(initial);
   const [draft, setDraft] = useState<ExecutionPolicy>();
   const [verified, setVerified] = useState<string>();
+  const [remaining, setRemaining] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -84,10 +85,11 @@ function ExecutionCard({ initial }: { initial: ExecutionStatus }) {
   const edit = (patch: Partial<ExecutionPolicy>) => {
     setSaved(false);
     setDraft({ ...policy, ...patch });
+    setRemaining("");
     setVerified(undefined);
   };
 
-  const request = async (operation: "refresh" | "save" | "release", id?: string) => {
+  const request = async (operation: "refresh" | "save" | "release", id?: string, skipInterruptedStep?: true, remainingWork?: string) => {
     if (locked.current || (operation === "release" && (!id || id !== verified || !status.uncertain.includes(id)))) return;
     locked.current = true;
     setPending(true);
@@ -95,7 +97,7 @@ function ExecutionCard({ initial }: { initial: ExecutionStatus }) {
     setSaved(false);
     try {
       const next = operation === "release"
-        ? await api<ExecutionStatus>("/api/execution/reconcile", { method: "POST", body: JSON.stringify({ id, confirmedStopped: true }) })
+        ? await api<ExecutionStatus>("/api/execution/reconcile", { method: "POST", body: JSON.stringify({ id, confirmedStopped: true, skipInterruptedStep, remainingWork }) })
         : await api<ExecutionStatus>("/api/execution", operation === "save"
           ? { method: "PUT", body: JSON.stringify({ revision: status.revision, policy }) }
           : undefined);
@@ -151,11 +153,19 @@ function ExecutionCard({ initial }: { initial: ExecutionStatus }) {
             <code className="block break-all">{id}</code>
             <label className="flex items-center gap-2">
               <input type="checkbox" disabled={!!draft} checked={verified === id} className="accent-accent"
-                onChange={event => setVerified(event.target.checked ? id : undefined)} />
+                onChange={event => { setRemaining(""); setVerified(event.target.checked ? id : undefined); }} />
               {t("execution.confirmStopped")}
             </label>
             <button type="button" className={action + " bg-inset"} disabled={verified !== id || !!draft}
               onClick={() => void request("release", id)}>{t("execution.release")}</button>
+            {recovery.get(id)?.recoverableTurn && verified === id && <>
+              <textarea aria-label={t("execution.remainingWork")} placeholder={t("execution.remainingWork")} maxLength={2000}
+                className="w-full rounded border border-hairline/40 bg-inset p-2" value={remaining} onChange={e => setRemaining(e.target.value)} />
+              <button type="button" className={action + " bg-inset"} disabled={!remaining.trim() || !!draft}
+                onClick={() => void request("release", id, undefined, remaining.trim())}>{t("execution.continueRemaining")}</button>
+            </>}
+            {recovery.get(id)?.teamReview && <button type="button" className={action + " bg-inset"} disabled={verified !== id || !!draft}
+              onClick={() => void request("release", id, true)}>{t("execution.skipInterrupted")}</button>}
           </div>
         ))}
       </fieldset>

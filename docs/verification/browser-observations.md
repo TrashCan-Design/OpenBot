@@ -95,3 +95,13 @@ that automatic fold before calling any configured summary helper.
 Manual compaction uses bounded excerpts. Earlier restrictions, task
 records and uncertain outcomes are historical evidence. Check the original
 conversation for details before acting on an incomplete record.
+
+## Live browser actions
+
+Run `pnpm exec vitest run server/agy/browser-live.test.ts server/browser-compact.test.ts server/shared-vps-gateway.test.ts`. These fixtures cover new element handles after a layout change, protected inputs, the assigned file picker, ambiguous matches, a lost submit response, independent receipt verification and screenshot-free reads. The compact responses keep the original structured data for local checks.
+
+An isolated X11 run on 30 December used Cua Driver 0.37.0, Qutebrowser 2.5.4 and local HTML. The local harness mapped the fixture file URL to the approved test origin and simulated the gateway's browser selection and title check. Cua located and filled two fields. The accessibility reader confirmed focus and both values before the button click. The receipt check declined the unexpected trailing question mark on the result URL and succeeded with that exact URL approved, without another click. This run used no external account. Repeat on the shared VPS with its own Qutebrowser build and signed-in test destinations before relying on automatic submission.
+
+A desktop observation alone does not validate an element token. In the assigned browser, read the window immediately before acting. A token must belong to the current window observation and control epoch. Use foreground delivery without mixing the token with coordinates or an element index. An action consumes the observation. When the driver supplies both structured controls and Markdown, only the structured controls establish visibility and enabled state.
+
+The 40-button synthetic JSON case in `server/browser-compact.test.ts` shrank from 5,318 characters to 2,364 with the page text retained. Encoding just that text with tiktoken gave 1,462 to 872 tokens on `cl100k_base` and 1,463 to 872 on `o200k_base`. These figures apply to that tool result. They exclude other messages, model output and images. Native Markdown responses already use a shorter representation, so the savings vary. Measure a full turn with provider usage events before estimating cost.

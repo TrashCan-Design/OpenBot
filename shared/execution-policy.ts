@@ -1,3 +1,5 @@
+import type { EffectCheck, ReceiptKind } from "./execution-evidence.ts";
+
 export const EXECUTION_LIMITS = {
   executionMinutes: [5, 240],
   queueMinutes: [1, 10_080],
@@ -31,6 +33,8 @@ export interface DesktopAction {
 
 /** Owner-only progress. Times are Unix milliseconds. Never include prompts, user paths or tool arguments. */
 export interface ExecutionStep {
+  teamReview?: true;
+  recoverableTurn?: true;
   threadId?: string;
   runId?: string;
   id: string;
@@ -63,10 +67,14 @@ export interface BranchCheck extends BranchTarget {
 }
 
 export interface ExecutionHistoryEntry {
+  threadId?: string;
   /** Up to five recent VPS actions, newest first. Releasing a hold cannot confirm a missing result. */
   desktopActions?: DesktopAction[];
   /** Present only on turns eligible for an owner-requested check. Newest first. */
   branchChecks?: BranchCheck[];
+  /** Independent observations never release a hold or authorize a retry. */
+  effectChecks?: EffectCheck[];
+  receiptKinds?: ReceiptKind[];
   id: string;
   kind: ExecutionStep["kind"];
   executor: ExecutionStep["executor"];

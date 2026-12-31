@@ -160,6 +160,37 @@ class ExecutionClientTest {
     }
 
     @Test
+    fun resumeOnlyTheAcknowledgedTurnWithRemainingInstructions() = runBlocking {
+        val step = """{"id":"example-id","kind":"turn","executor":"main","state":"uncertain","started":1,"recoverableTurn":true}"""
+        val held = status.dropLast(1) + ""","steps":[$step]}"""
+        val control = ExecutionControl(client, CompanionJson.decodeFromString<ExecutionStatus>(held)) { true }
+        assertFailsWith<IllegalArgumentException> { control.reconcile("example-id", false, remainingWork = "Finish") }
+        assertFailsWith<IllegalArgumentException> { control.reconcile("example-id", true, remainingWork = "  ") }
+        enqueue(status.replace("""["example-id"]""", "[]"))
+        control.reconcile("example-id", true, remainingWork = " Check totals ")
+        val sent = take("POST", "/api/execution/reconcile")
+        assertEquals(
+            CompanionJson.parseToJsonElement("""{"id":"example-id","confirmedStopped":true,"remainingWork":"Check totals"}"""),
+            CompanionJson.parseToJsonElement(sent.body.readUtf8()),
+        )
+    }
+
+    @Test
+    fun skipNeedsTeamReviewAndExplicitConfirmation() = runBlocking {
+        val step = """{"id":"example-id","kind":"turn","executor":"main","state":"uncertain","started":1,"teamReview":true}"""
+        val held = status.dropLast(1) + ""","steps":[$step]}"""
+        val control = ExecutionControl(client, CompanionJson.decodeFromString<ExecutionStatus>(held)) { true }
+        assertFailsWith<IllegalArgumentException> { control.reconcile("example-id", false, skip = true) }
+        enqueue(status.replace("""["example-id"]""", "[]"))
+        control.reconcile("example-id", true, skip = true)
+        val sent = take("POST", "/api/execution/reconcile")
+        assertEquals(
+            CompanionJson.parseToJsonElement("""{"id":"example-id","confirmedStopped":true,"skipInterruptedStep":true}"""),
+            CompanionJson.parseToJsonElement(sent.body.readUtf8()),
+        )
+    }
+
+    @Test
     fun lostReleaseResponseIsNotResentAndCanBeRechecked() = runBlocking {
         val control = ExecutionControl(client, CompanionJson.decodeFromString<ExecutionStatus>(status)) { true }
         server.enqueue(MockResponse().setBody(environment))
@@ -176,6 +207,7 @@ class ExecutionClientTest {
     @Test
     fun recoveryRequiresAnExplicitConfirmationForAnUncertainStep() = runBlocking {
         val control = ExecutionControl(client, CompanionJson.decodeFromString<ExecutionStatus>(status)) { true }
+        assertFailsWith<IllegalArgumentException> { control.reconcile("example-id", true, skip = true) }
         assertFailsWith<IllegalArgumentException> { control.reconcile("another-id", true) }
         assertFailsWith<IllegalArgumentException> { control.reconcile("example-id", false) }
         assertFailsWith<IllegalArgumentException> { client.reconcileExecution("../example-id", true) }

@@ -230,7 +230,7 @@ it("pages through retained steps and preserves handoff ancestry after the assign
   expect(page.before).toBeDefined();
   store.queue("new", "helper", 300, 1000);
   expect(store.history(page.before)).toEqual({ entries: [{
-    id: "step", kind: "turn", ready: 100, started: 123, ended: 200, state: "completed", executor: "laptop", branchChecks: [],
+    id: "step", kind: "turn", ready: 100, started: 123, ended: 200, state: "completed", executor: "laptop", branchChecks: [], effectChecks: [],
     handoff: { root: "root", parent: "parent", assignment: "child", attempt: 2, activeMs: 62 },
   }] });
   expect(store.links("step")).toEqual({ runId: "private-run", threadId: "private-thread" });

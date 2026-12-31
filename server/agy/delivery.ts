@@ -42,9 +42,15 @@ function uploadId(result: AgyDelivery, output: Output) {
   return [hex.slice(0, 8), hex.slice(8, 12), "8" + hex.slice(13, 16), "8" + hex.slice(17, 20), hex.slice(20, 32)].join("-");
 }
 
+const sourceCode = /\.(?:py|js|ts|java|kt|rs|go|sql|yaml|yml|toml|diff|patch)$/i;
+
+export function outputName(path: string) {
+  return basename(path) + (sourceCode.test(path) ? ".txt" : "");
+}
+
 async function saveOutput(result: AgyDelivery, output: Output, guard: () => void): Promise<Attachment> {
   const id = uploadId(result, output);
-  const name = basename(output.path);
+  const name = outputName(output.path);
   const mime = mimeFor(name);
   async function* chunks() {
     const hash = createHash("sha256");
@@ -74,6 +80,7 @@ async function saveOutput(result: AgyDelivery, output: Output, guard: () => void
 }
 
 export function supportedOutput(path: string) {
+  if (sourceCode.test(path)) return true;
   const mime = mimeFor(path);
   return !!(extensionForMime(mime) || extensionForFileMime(mime));
 }
@@ -99,7 +106,7 @@ async function validArtifact(output: Output, guard: () => void) {
       const normalized = JSON.stringify(JSON.parse(text));
       if (holdsCredential(normalized) || redactSecretsInText(normalized) !== normalized) return false;
     }
-    if (/\.csv$/i.test(output.path) && (text.startsWith("\uFEFF") || /(?:^|[,;\t\r\n])[ "]*[=+@-]/.test(text))) return false;
+    if (/\.(csv|tsv)$/i.test(output.path) && (text.startsWith("\uFEFF") || /(?:^|[,;\t\r\n])[ "]*[=+@-]/.test(text))) return false;
     return true;
   } catch { return false; }
 }

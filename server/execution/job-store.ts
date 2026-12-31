@@ -1,3 +1,4 @@
+import { effectCheck, type EffectCheck } from "../../shared/execution-evidence.ts";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { chmodSync, closeSync, openSync } from "node:fs";
 import { DEFAULT_EXECUTION_POLICY, type BranchCheck, type DesktopAction, type ExecutionHistory, type ExecutionHistoryEntry, type ExecutionPolicy } from "../../shared/execution-policy.ts";
@@ -39,11 +40,16 @@ export class ExecutionStore {
       );
       CREATE INDEX IF NOT EXISTS execution_handoff_idx ON execution_handoffs(assignment_id, attempt);
       CREATE INDEX IF NOT EXISTS execution_root_idx ON execution_handoffs(root_id);
+      CREATE TABLE IF NOT EXISTS execution_team_reviews (
+        step TEXT PRIMARY KEY, skip INTEGER NOT NULL DEFAULT 0
+      );
       CREATE TABLE IF NOT EXISTS execution_desktop_actions (
         operation TEXT PRIMARY KEY, step TEXT NOT NULL, tool TEXT NOT NULL, authorized_at INTEGER NOT NULL,
         result TEXT CHECK(result IN ('completed','failed'))
       );
       CREATE INDEX IF NOT EXISTS execution_desktop_step_idx ON execution_desktop_actions(step);
+      CREATE TABLE IF NOT EXISTS execution_effect_checks (step TEXT NOT NULL, observation TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS execution_effect_step_idx ON execution_effect_checks(step);
       CREATE TABLE IF NOT EXISTS execution_branch_checks (
         step TEXT NOT NULL, repository TEXT NOT NULL, branch TEXT NOT NULL,
         expected TEXT NOT NULL, observed TEXT, checked_at INTEGER NOT NULL
@@ -51,6 +57,9 @@ export class ExecutionStore {
       CREATE INDEX IF NOT EXISTS execution_branch_step_idx ON execution_branch_checks(step);
       CREATE UNIQUE INDEX IF NOT EXISTS execution_single_step ON execution_steps((1)) WHERE state='running';
     `);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('execution_team_reviews') WHERE name='note'").get()) {
+      db.exec("ALTER TABLE execution_team_reviews ADD COLUMN note TEXT");
+    }
     if (!db.prepare("SELECT 1 FROM pragma_table_info('execution_steps') WHERE name='executor'").get()) {
       db.exec("ALTER TABLE execution_steps ADD COLUMN executor TEXT CHECK(executor IN ('main','second','laptop'))");
     }
@@ -71,7 +80,9 @@ export class ExecutionStore {
 
   recover(now: number): void {
     this.db.prepare("UPDATE execution_steps SET state='failed', ended=? WHERE read_only=1 AND state IN ('running','laptop')").run(now);
-    // A crash loses in-memory continuations. Never replay an accepted external effect on a restart.
+    this.db.prepare(`UPDATE execution_handoffs SET active_ms=MAX(COALESCE(active_ms,0),
+      ? - (SELECT started FROM execution_steps WHERE id=step))
+      WHERE step IN (SELECT id FROM execution_steps WHERE state IN ('running','laptop') AND started IS NOT NULL)`).run(now);
     this.db.prepare(`UPDATE execution_steps SET state='uncertain', executor=COALESCE(executor,
       CASE WHEN state='laptop' THEN 'laptop' WHEN kind='agy' THEN 'second' ELSE 'main' END)
       WHERE state IN ('running','laptop')`).run();
@@ -83,9 +94,26 @@ export class ExecutionStore {
     )` : "";
     this.db.prepare(`DELETE FROM execution_steps WHERE ended IS NOT NULL AND ended<? AND state!='uncertain' ${preserve}`).run(now - 30 * 86400_000);
     this.db.exec("DELETE FROM execution_routines WHERE NOT EXISTS (SELECT 1 FROM execution_steps WHERE id=step)");
+    this.db.exec("DELETE FROM execution_team_reviews WHERE NOT EXISTS (SELECT 1 FROM execution_steps WHERE id=step)");
     this.db.exec("DELETE FROM execution_handoffs WHERE NOT EXISTS (SELECT 1 FROM execution_steps WHERE id=step)");
+    this.db.exec("DELETE FROM execution_effect_checks WHERE NOT EXISTS (SELECT 1 FROM execution_steps WHERE id=step)");
     this.db.exec("DELETE FROM execution_branch_checks WHERE NOT EXISTS (SELECT 1 FROM execution_steps WHERE id=step)");
     this.db.exec("DELETE FROM execution_desktop_actions WHERE NOT EXISTS (SELECT 1 FROM execution_steps WHERE id=step)");
+  }
+
+  teamReview(assignmentId: string, attempt: number) {
+    const row = this.db.prepare(`SELECT s.id, s.state, s.ended, r.skip, r.note FROM execution_steps s
+      JOIN execution_handoffs h ON h.step=s.id LEFT JOIN execution_team_reviews r ON r.step=s.id
+      WHERE h.assignment_id=? AND h.attempt=? AND s.started IS NOT NULL AND s.kind='turn'`).all(assignmentId, attempt);
+    if (row.length !== 1) return;
+    const step = row[0]!;
+    if (step.state === "failed" && typeof step.note === "string" && step.ended != null) {
+      return { note: step.note, readyAt: Number(step.ended) };
+    }
+    if (step.state === "failed" && step.skip === 1) return "skip";
+    if (step.state !== "uncertain") return;
+    if (step.skip === null) this.db.prepare("INSERT OR IGNORE INTO execution_team_reviews(step) VALUES(?)").run(String(step.id));
+    return "held";
   }
 
   handoffDispatched(assignmentId: string, attempt: number) {
@@ -227,6 +255,34 @@ export class ExecutionStore {
     return !!this.db.prepare(`SELECT 1 FROM execution_steps s WHERE s.id=? AND ${branchEligible}`).get(id);
   }
 
+  private effectChecks(ids: string[]) {
+    const results = new Map<string, EffectCheck[]>(ids.map(id => [id, []]));
+    if (!ids.length) return results;
+    const rows = this.db.prepare(`SELECT step, observation FROM execution_effect_checks
+      WHERE step IN (SELECT value FROM json_each(?)) ORDER BY rowid DESC`).all(JSON.stringify(ids));
+    for (const row of rows) {
+      const check = effectCheck.parse(JSON.parse(String(row.observation)));
+      if ("evidence" in check && check.evidence.step !== row.step) throw new Error("Receipt belongs to another turn");
+      results.get(String(row.step))!.push(check);
+    }
+    return results;
+  }
+
+  recordEffectCheck(id: string, check: EffectCheck) {
+    return this.transaction(() => {
+      if (!this.canCheckBranch(id)) return;
+      if ("evidence" in check && (check.evidence.step !== id || !this.db.prepare(
+        "SELECT 1 FROM execution_steps WHERE id=? AND started<=?"
+      ).get(id, check.evidence.at))) return;
+      const observation = JSON.stringify(effectCheck.parse(check));
+      this.db.prepare("INSERT INTO execution_effect_checks VALUES(?,?)").run(id, observation);
+      this.db.prepare(`DELETE FROM execution_effect_checks WHERE step=? AND rowid NOT IN (
+        SELECT rowid FROM execution_effect_checks WHERE step=? ORDER BY rowid DESC LIMIT 5
+      )`).run(id, id);
+      return this.effectChecks([id]).get(id);
+    });
+  }
+
   private branchChecks(ids: string[]) {
     const checks = new Map<string, BranchCheck[]>(ids.map(id => [id, []]));
     if (!ids.length) return checks;
@@ -270,22 +326,25 @@ export class ExecutionStore {
     };
   }
 
-  history(before = Number.MAX_SAFE_INTEGER): ExecutionHistory {
+  history(before = Number.MAX_SAFE_INTEGER, links = false): ExecutionHistory {
     const assignments = this.hasAssignments();
-    const rows = this.db.prepare(`SELECT s.rowid AS cursor, s.id, s.kind, s.state, s.executor, s.ready, s.started, s.ended,
+    const rows = this.db.prepare(`SELECT s.rowid AS cursor, s.id, s.thread_id, s.kind, s.state, s.executor, s.ready, s.started, s.ended,
         (${branchEligible}) AS check_branch,
         h.root_id, h.assignment_id, h.attempt, h.active_ms, ${assignments ? "COALESCE(h.parent_id, a.parent_id)" : "h.parent_id"} AS parent
       FROM execution_steps s LEFT JOIN execution_handoffs h ON h.step=s.id
       ${assignments ? "LEFT JOIN assignments a ON a.id=h.assignment_id AND a.root_id=h.root_id" : ""}
       WHERE s.rowid < ? ORDER BY s.rowid DESC LIMIT 51`).all(before);
     const page = rows.slice(0, 50);
-    const checks = this.branchChecks(page.filter(row => row.check_branch).map(row => String(row.id)));
+    const eligible = page.filter(row => row.check_branch).map(row => String(row.id));
+    const checks = this.branchChecks(eligible);
+    const effects = this.effectChecks(eligible);
     const entries = page.map((row): ExecutionHistoryEntry => ({
       id: String(row.id), kind: row.kind as ExecutionKind, executor: (row.executor ?? "unknown") as Executor,
       state: row.state === "laptop" ? "running" : row.state as ExecutionHistoryEntry["state"], ready: Number(row.ready),
       ...(row.started != null ? { started: Number(row.started) } : {}),
       ...(row.ended != null ? { ended: Number(row.ended) } : {}),
-      ...(row.check_branch ? { branchChecks: checks.get(String(row.id)) } : {}),
+      ...(links && row.thread_id ? { threadId: String(row.thread_id) } : {}),
+      ...(row.check_branch ? { branchChecks: checks.get(String(row.id)), effectChecks: effects.get(String(row.id)) } : {}),
       ...(row.assignment_id ? { handoff: {
         root: String(row.root_id), assignment: String(row.assignment_id), attempt: Number(row.attempt),
         ...(row.parent ? { parent: String(row.parent) } : {}),
@@ -300,15 +359,22 @@ export class ExecutionStore {
     return { entries, ...(rows.length > 50 ? { before: Number(rows[49]!.cursor) } : {}) };
   }
 
-  unresolvedSteps(): { id: string; kind: ExecutionKind; started: number; executor: Executor }[] {
-    return this.db.prepare(`SELECT id, kind, started, executor FROM execution_steps
+  unresolvedSteps(): { id: string; kind: ExecutionKind; started: number; executor: Executor; teamReview?: true; recoverableTurn?: true }[] {
+    return this.db.prepare(`SELECT id, kind, started, executor,
+      EXISTS (SELECT 1 FROM execution_team_reviews WHERE step=id) AS review,
+      EXISTS (SELECT 1 FROM execution_handoffs WHERE step=id AND assignment_id!=root_id) AS teammate FROM execution_steps
       WHERE state='uncertain' ORDER BY started, id`).all().map(row => ({
-      id: String(row.id), kind: row.kind as ExecutionKind, started: Number(row.started), executor: (row.executor ?? "unknown") as Executor,
+      id: String(row.id), kind: row.kind as ExecutionKind, started: Number(row.started), ...(row.review ? { recoverableTurn: true as const } : {}), ...(row.review && row.teammate ? { teamReview: true as const } : {}), executor: (row.executor ?? "unknown") as Executor,
     }));
   }
 
-  reconcile(id: string, now: number, state: "completed" | "failed" | "cancelled" | "expired" = "failed") {
+  reconcile(id: string, now: number, state: "completed" | "failed" | "cancelled" | "expired" = "failed", skip = false, note?: string) {
     return this.transaction(() => {
+      if (note !== undefined && (skip || state !== "failed" || !note.trim() || !this.db.prepare(`UPDATE execution_team_reviews SET note=?
+        WHERE step=? AND note IS NULL AND skip=0 AND EXISTS (SELECT 1 FROM execution_steps WHERE id=step AND state='uncertain')`).run(note, id).changes)) return false;
+      if (skip && (state !== "failed" || !this.db.prepare(`UPDATE execution_team_reviews SET skip=1
+        WHERE step=? AND skip=0 AND note IS NULL AND EXISTS (SELECT 1 FROM execution_handoffs WHERE step=execution_team_reviews.step AND assignment_id!=root_id)
+        AND EXISTS (SELECT 1 FROM execution_steps WHERE id=step AND state='uncertain')`).run(id).changes)) return false;
       const receipt = this.db.prepare("UPDATE execution_steps SET state=?, ended=? WHERE id=? AND state='uncertain' RETURNING kind, started")
         .get(state, now, id);
       if (receipt?.kind === "agy" && receipt.started !== null) {

@@ -18,8 +18,11 @@ export function createMainExecution(dataDir: string, embedded: boolean, hooks: E
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const store = new ExecutionStore(join(dataDir, "runtime.db"));
   const presence = new PrimaryPresence();
-  const admission = new ExecutionAdmission(store, minutes =>
-    profile === "serial" ? "unconfigured" : hooks.singleOwner() ? presence.state(Date.now(), minutes) : "unknown");
+  const admission = new ExecutionAdmission(store, minutes => {
+    if (profile === "serial") return "unconfigured";
+    if (!hooks.singleOwner()) return "unknown";
+    return profile === "server" ? "unconfigured" : presence.state(Date.now(), minutes);
+  }, profile === "server");
   const key = process.env.OPENBOT_PRIMARY_WORKER_KEY?.trim();
   const worker = profile === "primary" && device && key ? new WorkerRegistry(key, device, admission, presence) : undefined;
   const heartbeat = worker && setInterval(() => worker.tick(), 2000);

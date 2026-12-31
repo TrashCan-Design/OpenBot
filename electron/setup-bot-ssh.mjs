@@ -2,19 +2,24 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, win32 } from "node:path";
+import { deflateSync } from "node:zlib";
 
-export const SCRIPT_DIGEST = "2a18774b7c5d147f89d67a3f968b3dc2b64800be1c79cf8cb2378f577e48dada";
-const names = ["release", "resources", "host", "provision"];
+export const SCRIPT_DIGEST = "ecae5e47256264f7da0e3b1d49b7f6fc5a356f2f447c185dd77ad3f4331c2499";
+const names = ["release", "resources", "host", "prerequisites", "idle", "login", "provision"];
 const loader = `import hashlib,json,sys,types
 src=sys.stdin.buffer.readline(131072)
 if hashlib.sha256(src.rstrip(b"\\n")).hexdigest() != "${SCRIPT_DIGEST}":
     sys.exit(1)
-for name,text in json.loads(src).items():
+sources=json.loads(src)
+for name,text in sources.items():
+    if name in ("idle","login"):
+        continue
     module=types.ModuleType(name)
     sys.modules[name]=module
     exec(compile(text,name+".py","exec"),vars(module))
+sys.modules["provision"].IDLE_SOURCE=sources["idle"]
 request=json.loads(sys.stdin.buffer.readline(8192))
-print(json.dumps(sys.modules["provision"].desktop(request)))`;
+print(json.dumps(sys.modules["provision"].desktop(request, sys.argv[1] if len(sys.argv)==2 else None)))`;
 export const remoteCommand = `/usr/bin/sudo -n -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C /usr/bin/python3 -ISB -c '${loader}'`;
 
 function check(ok) {
@@ -119,10 +124,29 @@ function windowsRun(command, args, input = "", timeout = 15_000) {
   });
 }
 
-export function setupTransport({ home, temp, run = windowsRun, systemRoot = process.env.SystemRoot, programs = process.env.ProgramFiles }) {
+function utf16(text) {
+  return Buffer.from(text, "utf16le").toString("base64");
+}
+
+function quoteWindows(arg) {
+  return '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1") + '"';
+}
+
+function loginTerminal(exe, args) {
+  const decode = value => `[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(value).toString("base64")}'))`;
+  const launch = `$ErrorActionPreference='Stop'
+$file = ${decode(exe)}
+$arguments = ${decode(args.map(quoteWindows).join(" "))}
+$p = Start-Process -FilePath $file -ArgumentList $arguments -Wait -PassThru
+exit $p.ExitCode`;
+  return ["-NoProfile", "-NonInteractive", "-EncodedCommand", utf16(launch)];
+}
+
+export function setupTransport({ home, temp, pilot = null, run = windowsRun, systemRoot = process.env.SystemRoot, programs = process.env.ProgramFiles }) {
   const ssh = join(systemRoot, "System32", "OpenSSH");
   const scripts = scriptPayload();
   return {
+    pilotPin: pilot?.pin,
     profiles() {
       return savedHosts(readFileSync(join(home, ".ssh", "config"), "utf8"), home);
     },
@@ -136,6 +160,24 @@ export function setupTransport({ home, temp, run = windowsRun, systemRoot = proc
       const records = await run(join(ssh, "ssh-keygen.exe"), ["-F", host, "-f", join(home, ".ssh", "known_hosts")]);
       return pinnedHost(saved, records);
     },
+    async login(saved, role, host, commit) {
+      check(["main", "second"].includes(role) && /^[a-f0-9]{64}$/.test(host) &&
+        (commit === "tailscale" || /^[a-f0-9]{40}$/.test(commit)));
+      const dir = mkdtempSync(join(temp, "openbot-login-"));
+      try {
+        const known = join(dir, "known_hosts");
+        writeFileSync(known, `openbot-target ssh-ed25519 ${saved.key}\n`, { mode: 0o600, flag: "wx" });
+        const args = sshArgs(saved, known);
+        args[args.indexOf("-T")] = "-tt";
+        const code = deflateSync(JSON.parse(scripts).login).toString("base64");
+        args[args.length - 1] = `/usr/bin/sudo -n -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C /usr/bin/python3 -ISB -c 'import base64,zlib;exec(zlib.decompress(base64.b64decode("${code}")))' ${role} ${host} ${commit}`;
+        const launcher = loginTerminal(join(ssh, "ssh.exe"), args);
+        check(launcher.at(-1).length < 32_000);
+        await run(join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), launcher, "", 15 * 60_000);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
     async send(saved, request, secret = "") {
       check(!secret || (request.action === "activate" && /^[A-Za-z0-9_-]{43}$/.test(secret)));
       const dir = mkdtempSync(join(temp, "openbot-setup-"));
@@ -143,7 +185,13 @@ export function setupTransport({ home, temp, run = windowsRun, systemRoot = proc
         const known = join(dir, "known_hosts");
         writeFileSync(known, `openbot-target ssh-ed25519 ${saved.key}\n`, { mode: 0o600, flag: "wx" });
         const input = scripts + "\n" + JSON.stringify(request) + "\n" + secret;
-        const output = await run(join(ssh, "ssh.exe"), sshArgs(saved, known), input, 15 * 60_000);
+        const args = sshArgs(saved, known);
+        const local = pilot && request.action === "stage";
+        if (local) {
+          check(/^[a-f0-9]{64}$/.test(pilot.pin.manifest) && request.pin?.manifest === pilot.pin.manifest);
+          args[args.length - 1] += " " + pilot.pin.manifest;
+        }
+        const output = await run(join(ssh, "ssh.exe"), args, local ? pilot.payload(input) : input, 15 * 60_000);
         check(output.length <= 65536);
         return JSON.parse(output);
       } finally {

@@ -61,7 +61,7 @@ function publicProbeError(kind: "spawn" | "timeout" | "protocol" | "closed" | "c
 
 function redactConfiguredValues(value: string, secrets: Record<string, string>): string {
   let redacted = value;
-  for (const secret of Object.values(secrets)) {
+  for (const secret of Object.values(secrets).sort((a, b) => b.length - a.length)) {
     if (secret) redacted = redacted.split(secret).join("[redacted]");
   }
   return redacted;
@@ -223,7 +223,12 @@ function probeStdioMcpServer(
         return;
       }
       observeProbe(options, result.tools, uiExtension);
-      finish({ ok: true, ...publicTools(result.tools, server.env) });
+      const values = server.args.flatMap(arg => {
+        const assigned = /^[^=]+=(.+)$/s.exec(arg)?.[1];
+        return assigned ? [arg, assigned] : arg.startsWith("-") ? [] : [arg];
+      });
+      const secrets = Object.fromEntries([...Object.values(server.env), ...values].entries());
+      finish({ ok: true, ...publicTools(result.tools, secrets) });
     });
 
     timer = setTimeout(() => {

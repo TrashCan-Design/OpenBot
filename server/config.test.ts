@@ -52,6 +52,13 @@ const reloaded = (patch: object, cfg: AppConfig = {}) =>
   changedInstanceIds(engineLaunches(instanceConfigs(cfg), {}), engineLaunches(instanceConfigs({ ...cfg, ...patch } as AppConfig), {}));
 
 describe("configuration boundaries", () => {
+  it.skipIf(process.platform === "win32")("creates private application, event and native directories", () => {
+    ensureDirs();
+    for (const dir of [DATA_DIR, join(DATA_DIR, "events"), join(DATA_DIR, "native")]) {
+      expect(statSync(dir).mode & 0o077).toBe(0);
+    }
+  });
+
   it("requires an explicit backup to opt into automatic recovery without reloading engines", () => {
     expect(parseStoredConfig({}).automaticRecovery).toBeUndefined();
     expect(parseConfigPatch({ automaticRecovery: { enabled: false } })).toEqual({ automaticRecovery: { enabled: false } });

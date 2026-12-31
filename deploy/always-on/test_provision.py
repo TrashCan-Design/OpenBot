@@ -90,6 +90,47 @@ class ReleaseTest(unittest.TestCase):
                                 [self.published] if "?" in path else self.published))
         self.enterContext(patch.object(release, "fetch", side_effect=lambda url: io.BytesIO(self.files[url.split("/")[-1]])))
 
+    def pilot(self, **changes):
+        names = (release.SERVER, release.RUNNER)
+        manifest = {"kind": "openbot-linux-x64-pilot", "version": PIN["version"], "protocol": 1,
+                    "assets": {name: metadata(self.files[name]) for name in names}}
+        line = json.dumps(dict(manifest, **changes), separators=(",", ":")).encode()
+        digest = hashlib.sha256(line).hexdigest()
+        return (dict(PIN, commit=digest[:40], manifest=digest),
+                line + b"\n" + b"".join(self.files[name] for name in names))
+
+    def test_pilot_verifies_both_packages_offline_and_stages_only_selected_role(self):
+        pin, data = self.pilot()
+        with patch.object(release, "published", side_effect=AssertionError("unexpected release lookup")):
+            for role, expected, excluded in (("main", "dist/index.html", "agy-server"),
+                                             ("second", "agy-server", "dist")):
+                base = self.root / role
+                base.mkdir()
+                def stage():
+                    return release.stage(pin, role, base, pilot=(pin["manifest"], io.BytesIO(data)))
+                self.assertEqual(stage(), stage())
+                self.assertTrue((base / pin["version"] / expected).is_file())
+                self.assertFalse((base / pin["version"] / excluded).exists())
+
+    def test_pilot_rejects_changed_incomplete_extra_and_wrong_version_payloads(self):
+        pin, data = self.pilot()
+        split = data.index(b"\n") + 1
+        for identity, body in ((pin, data[1:]), (pin, data[:-1]), (pin, data + b"x"),
+                               (pin, data[:split] + b"x" + data[split+1:]), (pin, data[:-1] + b"x"),
+                               (dict(pin, commit="0" * 40), data), self.pilot(protocol=True),
+                               self.pilot(version="0.1.162"), self.pilot(assets={})):
+            with self.subTest(size=len(body)), self.assertRaises(release.Stop):
+                release.stage(identity, "second", self.root, pilot=(identity["manifest"], io.BytesIO(body)))
+            self.assertFalse(list(self.root.iterdir()))
+
+    def test_pilot_digest_cannot_authorize_other_operations(self):
+        pin, _ = self.pilot()
+        for action in ("probe", "resolve", "activate", "verify", "pair", "install-package", "apply-rollback"):
+            with self.assertRaisesRegex(release.Stop, "Unexpected test installer"):
+                setup.desktop({"action": action, "role": "main", "pin": pin}, pin["manifest"])
+        with self.assertRaisesRegex(release.Stop, "Unexpected test installer"):
+            setup.desktop({"action": "stage", "role": "main", "pin": pin}, "a" * 64)
+
     def test_resolve_stage_main_repeat_and_detect_tampering(self):
         self.assertEqual(release.latest(), self.pin)
         fingerprint = release.stage(self.pin, "main", self.root)
@@ -185,6 +226,22 @@ class ReleaseTest(unittest.TestCase):
 
 
 class HostTest(unittest.TestCase):
+    def test_supported_ubuntu_lts_hosts_still_require_systemd_and_cgroup_v2(self):
+        with patch.object(host.os, "geteuid", return_value=0), patch.object(host.platform, "system", return_value="Linux"), \
+             patch.object(host.platform, "machine", return_value="x86_64"), patch.object(Path, "is_dir", return_value=True), \
+             patch.object(Path, "exists", return_value=True) as available, patch.object(host, "program_inventory", return_value=([], {})), \
+             patch.object(host.platform, "freedesktop_os_release") as release_info:
+            for version in ("24.04", "26.04"):
+                release_info.return_value = {"ID": "ubuntu", "VERSION_ID": version}
+                self.assertEqual(host.host_status("main", probe_only=True), ({}, None))
+            for name, version in (("ubuntu", "25.10"), ("other", "26.04")):
+                release_info.return_value = {"ID": name, "VERSION_ID": version}
+                with self.assertRaisesRegex(release.Stop, "Expected Ubuntu"):
+                    host.host_status("main", probe_only=True)
+            available.return_value = False
+            with self.assertRaisesRegex(release.Stop, "cgroup v2"):
+                host.host_status("main", probe_only=True)
+
     def test_program_inventory_rejects_replaceable_symlink_entry(self):
         with patch.object(host.shutil, "which", side_effect=lambda name, path: "/usr/bin/agy" if name == "agy" else None), \
              patch.object(Path, "resolve", return_value=Path("/usr/bin/agy")), \

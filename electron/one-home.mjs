@@ -539,6 +539,7 @@ export function createOneHome(deps) {
   async function run() {
     noted = null;
     let journal = read();
+    if (journal?.rollbackId) return;
     const cloud = deps.cloud();
     // A move left off while My Cloud was away goes on as soon as it is back, unless it failed frozen: that waits its hour.
     const cameBack = cloud?.ready === true && wasReady === false;
@@ -623,6 +624,7 @@ export function createOneHome(deps) {
     /** Home is My Cloud: the switch happened, My Cloud has not ended, and this computer's bots are not home yet. */
     away: () => awayIn(read()),
     /** A move or a send under way that restarting this app would cut into. */
+    transferring: () => Boolean(running || deps.send.snapshot?.()?.running),
     busy: () => Boolean(running) || Boolean(deps.send.snapshot?.()?.running) || CUT_SHORT.has(read()?.phase ?? ""),
     /** This computer keeps its bots here: the person's own choice. */
     keeps: kept,

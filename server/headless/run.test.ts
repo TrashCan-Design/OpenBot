@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import type { HeadlessIo } from "./output.ts";
+import { projectMessage } from "../../scripts/mcp-message-projection.ts";
 import { runHeadless } from "./main.ts";
 
 type Rec = Record<string, any>;
@@ -70,6 +71,19 @@ describe("run", () => {
       reply: { text: expect.stringContaining("Report:"), files: ["report.md", "shots/1.png"] } });
     expect(progress[0]).toMatchObject({ event: "started", threadId: "t1", messageId: "m1", since: 1_000 });
     expect(progress[1]).toMatchObject({ event: "job", state: "completed" });
+  });
+
+  it("reports an attachment-only final answer without exposing server paths or a previous reply", async () => {
+    const message = projectMessage({ role: "bot", kind: "text", attachments: [
+      { kind: "file", name: "tally.json", path: "/private/server/id.json" },
+      { kind: "image", name: "../bad.png", path: "/private/server/id.png" },
+      { kind: "file", name: "unsafe\nlog.txt" },
+    ] });
+    expect(JSON.stringify(message)).not.toContain("/private");
+    const messages = [{ role: "bot", kind: "text", text: "Working" }, message];
+    const h = harness([waited("settled", "completed", job("completed", "v2"), { messages })]);
+    const { result } = await h.run(["run", "Room Lead", "Return a file", "--json"]);
+    expect(result.reply).toEqual({ text: "", files: ["tally.json"] });
   });
 
   it("fails (1) when no turn ran for the message, where wait on an idle conversation is done", async () => {

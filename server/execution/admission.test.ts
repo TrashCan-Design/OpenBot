@@ -21,6 +21,46 @@ it("leaves desktop, hosted and ordinary self-hosted servers alone", () => {
   expect(() => executionProfile({ ...env, OPENBOT_MAX_CONCURRENT_TURNS: "2" }, "linux", false)).toThrow();
 });
 
+it("requires an explicit server-only host with no primary device or worker", () => {
+  const env = { OPENBOT_ALWAYS_ON: "1", OPENBOT_SERVER_ONLY: "1" };
+  expect(executionProfile(env, "linux", false)).toBe("server");
+  expect(executionProfile(env, "linux", true)).toBeNull();
+  expect(executionProfile(env, "win32", false)).toBeNull();
+  expect(() => executionProfile({ OPENBOT_SERVER_ONLY: "1" }, "linux", false)).toThrow();
+  for (const conflict of [{ OPENBOT_PRIMARY_DEVICE_ID: "laptop" }, { OPENBOT_PRIMARY_WORKER_KEY: "worker" },
+    { OPENBOT_MAX_CONCURRENT_TURNS: "2" }]) {
+    expect(() => executionProfile({ ...env, ...conflict }, "linux", false)).toThrow();
+  }
+  const store = new ExecutionStore(":memory:");
+  try {
+    expect(new ExecutionAdmission(store).canLaunchAgy()).toBe(false);
+    let state: PrimaryState = "unconfigured";
+    const admission = new ExecutionAdmission(store, () => state, true);
+    expect(admission.canLaunchAgy()).toBe(true);
+    state = "unknown";
+    expect(admission.canLaunchAgy()).toBe(false);
+    state = "online";
+    expect(admission.canLaunchAgy()).toBe(false);
+  } finally { store.close(); }
+});
+
+it("requires a paused, idle, current server without parked approvals before rollback", async () => {
+  const queue = new ExecutionAdmission(new ExecutionStore(":memory:"));
+  try {
+    expect(queue.readyForRollback(1)).toBe(false);
+    const turn = await queue.acquire({ kind: "turn" });
+    turn.park(100);
+    expect(queue.update(1, { ...defaults, paused: true })).toBe(true);
+    expect(queue.status()).toMatchObject({ active: false, queued: 0 });
+    expect(queue.readyForRollback(2)).toBe(false);
+    turn.finish("cancelled");
+    expect(queue.readyForRollback(1)).toBe(false);
+    expect(queue.readyForRollback(2)).toBe(true);
+    expect(queue.update(2, { ...defaults, paused: true, agyEnabled: true })).toBe(true);
+    expect(queue.readyForRollback(3)).toBe(false);
+  } finally { queue.close(); }
+});
+
 it("limits per-routine overrides and requires an exact policy", () => {
   for (const invalid of [{ paused: false }, { queueMinutes: 0 }, { approvalMinutes: 0.1 }, { disconnectMinutes: 1 }, [], null]) {
     expect(parseRoutineExecution(invalid)).toBeNull();

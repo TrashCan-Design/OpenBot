@@ -179,12 +179,9 @@ export async function uploadPreviewStreamFiles(
     credentials: chooser.credentials ? "include" : "omit",
   });
   if (!response.ok) {
-    const text = await response.text();
-    let message = text;
-    try {
-      message = (JSON.parse(text) as { error?: string }).error ?? text;
-    } catch {}
-    throw new Error(message || "The upload was refused.");
+    const detail = await response.json().catch(() => null) as { error?: unknown } | null;
+    const fallback = response.status === 413 ? "That's too large to send. Try a smaller file or a shorter message." : "The upload was refused.";
+    throw new Error(typeof detail?.error === "string" && detail.error.trim() ? detail.error : fallback);
   }
 }
 

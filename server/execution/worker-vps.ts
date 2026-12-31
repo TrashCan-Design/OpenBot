@@ -7,10 +7,14 @@ import type { ChatTransport } from "../drivers/mcp-lazy-catalog.ts";
 import { annotateSandboxInputResult, foregroundSandboxInput } from "../sandbox-desktop-input.ts";
 import type { BrowserTurns } from "../browser-work.ts";
 import type { BotRecord } from "../store.ts";
-import { wakeDesktop } from "./worker-wake.ts";
+import { runWorkerTools } from "./worker-tools.ts";
+import { wakeDesktop, wakeVpsHost } from "./worker-wake.ts";
+import { configuredVpsPower } from "../vps-power.ts";
 import { desktopKey } from "./laptop-desktop.ts";
 import { vpsConfigForBot, vpsSshAliasForBot } from "../vps-hosts.ts";
 import type { AppConfig } from "../config.ts";
+import { browserEvidence, type BrowserEvidence } from "./browser-evidence.ts";
+import { approvedUpload } from "./browser-upload.ts";
 import { inspectVpsForAuto } from "../vps-computer.ts";
 import { createSharedBrowser } from "../shared-vps-browser.ts";
 import { SHARED_FRESH_OBSERVATION, sharedObservationTool, sharedVpsOwnerId, sharedVpsResource } from "../shared-vps.ts";
@@ -23,6 +27,10 @@ export interface WorkerVps {
   container: string;
   scope?: ToolScope;
   rpc(frame: unknown): Promise<unknown>;
+  evidence?(pid: number, title: string, labels: string[], expected: string[]): Promise<BrowserEvidence>;
+  foreground?(): Promise<boolean>;
+  fileDialog?(): Promise<{ pid: number; window_id: number } | undefined>;
+  uploadPath?(name: string, sha256: string): Promise<string>;
   close(): void;
   uncertain(): boolean;
 }
@@ -46,9 +54,9 @@ export function createWorkerComputers(host: DesktopHost) {
   }
   const desktops = () => host.bots().flatMap(bot => {
     const info = target(bot);
-    return info ? [{ target: info.target, label: bot.name + " — " + info.alias + (info.autoStartVps ? " (may start a stopped desktop)" : "") }] : [];
+    return info ? [{ target: info.target, label: bot.name + " — " + info.alias + (info.autoStartVps ? " (may start its desktop and an approved VPS host)" : "") }] : [];
   });
-  async function connect(input: DesktopInput, attempt: string, current: () => boolean, step: Run["step"], signal: AbortSignal) {
+  async function connect(input: Pick<DesktopInput, "target" | "text">, attempt: string, current: () => boolean, step: Run["step"], signal: AbortSignal, rawBrowserState = false) {
     const bot = host.bots().find(candidate => target(candidate)?.target === input.target);
     const alias = bot && vpsSshAliasForBot(host.config, bot);
     const { browserTurns, gateway, seat, resources } = host.controls();
@@ -57,8 +65,13 @@ export function createWorkerComputers(host: DesktopHost) {
     const prompt = input.text, session = host.session(bot);
     let status = await inspectVpsForAuto(config, sharedVpsOwnerId(alias));
     const owner = { threadId: attempt, generation: attempt };
-    if (bot.autoStartVps && status.container === "stopped") {
-      status = await wakeDesktop({ status, alias, config, owner, seat, resources, current, step, signal });
+    if (bot.autoStartVps) {
+      const granted = () => current() && host.bots().some(candidate => candidate.id === bot.id && target(candidate)?.target === input.target);
+      const wake = { status, alias, config, owner, seat, resources, current: granted, step, signal };
+      const power = !status.daemonUp && configuredVpsPower(alias, bot.id);
+      if (power) status = await wakeVpsHost(wake, power);
+      else if (status.container === "stopped") status = await wakeDesktop(wake);
+      if (!granted()) throw new Error("The laptop desktop grant changed during startup");
     }
     const container = status.container_id;
     if (!current() || status.sshAlias !== alias || !status.ready || !status.managed || !status.imageMatches ||
@@ -72,10 +85,23 @@ export function createWorkerComputers(host: DesktopHost) {
       owner, scope: JSON.stringify([bot.id, session]), openBrowser, text: prompt, continuing: false,
       epoch: () => seat.version(alias), busy: () => seat.recovering(alias) || seat.requested(alias),
     });
-    return bindWorkerVps({ alias, container, openBrowser, temporaryProfile, browsing, toolScope: bot.toolScope },
+    return bindWorkerVps({ alias, container, openBrowser, temporaryProfile, browsing, rawBrowserState, toolScope: bot.toolScope },
       owner, current, gateway, seat, resources, () => browserTurns.end(owner));
   }
-  return { target, desktops, connect };
+  async function actionBrowser(botId: string, alias: string, profile: string, container: string, current: () => boolean, signal: AbortSignal) {
+    const identify = () => host.bots().find(bot => bot.id === botId && (bot.browserProfile ?? "default") === profile &&
+      profile !== "guest" && target(bot)?.alias === alias);
+    const bot = identify();
+    const key = bot && target(bot)?.target;
+    if (!key) throw new Error("The approved browser is unavailable");
+    const active = () => {
+      const fresh = identify();
+      return !signal.aborted && current() && !!fresh && target(fresh)?.target === key;
+    };
+    return connect({ target: key, text: "Inspect the prepared browser page in this bot's browser." }, randomUUID(), active,
+      async request => request.action === "complete" ? "received" : request.action === "request" && request.container === container ? "allow" : "deny", signal, true);
+  }
+  return { target, desktops, connect, actionBrowser };
 }
 
 export function bindWorkerVps(target: SharedVpsTarget, owner: TurnOwner, current: () => boolean,
@@ -88,6 +114,22 @@ export function bindWorkerVps(target: SharedVpsTarget, owner: TurnOwner, current
   };
   return {
     container, scope: target.toolScope,
+    async evidence(pid, title, labels, expected) {
+      if (!active() || !resources.owns(resource, owner) || target.openBrowser?.readTarget()?.pid !== pid) throw new Error("Browser control lost");
+      return browserEvidence(alias, container, pid, title, labels, expected);
+    },
+    async foreground() {
+      const state = active() && await target.openBrowser?.checkForeground("");
+      return active() && (state === "blank" || state === "different");
+    },
+    async fileDialog() {
+      const dialog = active() && await target.openBrowser?.fileDialog();
+      if (dialog && active()) return dialog;
+    },
+    async uploadPath(name, sha256) {
+      if (!active() || !resources.owns(resource, owner)) throw new Error("Browser control lost");
+      return approvedUpload(alias, container, name, sha256);
+    },
     async rpc(frame) {
       if ((frame as { method: string }).method === "tools/call") await claim();
       return gateway.rpc(target, { owner: owner.threadId + ":" + owner.generation, active, claim }, frame);
@@ -154,36 +196,14 @@ function desktopTransport(run: Run, receipts: Set<string>): ChatTransport {
 }
 
 export async function runWorkerDesktop(run: Run) {
-  const { input, signal, desktop, current, provider } = run;
-  const threadId = randomUUID();
+  const { desktop, provider } = run;
   const pendingReceipts = new Set<string>();
   const runtime = provider.workerDesktop?.(desktopTransport(run, pendingReceipts));
   if (!runtime) throw new Error("This model cannot use the shared desktop");
-  let text = "";
-  let resolve!: (value: boolean) => void;
-  const done = new Promise<boolean>(finish => { resolve = finish; });
-  const off = runtime.adapter.onEvent(event => {
-    if (event.threadId !== threadId) return;
-    if (event.type === "item.completed" && event.itemType === "assistant_text") text = event.text ?? "";
-    if (event.type === "thread.token-usage.updated") run.onUsage({ model: input.model, input: event.input, output: event.output, cachedInput: event.cachedInput });
-    if (event.type === "turn.completed") resolve(event.ok);
+  const text = await runWorkerTools(run, runtime, {
+    allow: desktop.scope?.allow?.filter(selector => selector.startsWith("mcp:computer:")) ?? ["mcp:computer:*"],
+    deny: desktop.scope?.deny ?? [],
   });
-  const stop = () => { void runtime.adapter.interruptTurn(threadId).catch(() => resolve(false)); };
-  signal.addEventListener("abort", stop, { once: true });
-  try {
-    signal.throwIfAborted();
-    await runtime.adapter.sendTurn({
-      threadId, text: input.text, model: input.model, system: input.system, transcript: input.transcript,
-      toolScope: { allow: desktop.scope?.allow?.filter(selector => selector.startsWith("mcp:computer:")) ?? ["mcp:computer:*"], deny: desktop.scope?.deny ?? [] },
-      executionAllowed: () => current() && !signal.aborted,
-    });
-    if (signal.aborted) stop();
-    if (!await done) text = "";
-  } finally {
-    signal.removeEventListener("abort", stop);
-    off();
-    await runtime.dispose();
-  }
   if (pendingReceipts.size || desktop.uncertain()) throw new UnverifiedStopError();
   return text;
 }

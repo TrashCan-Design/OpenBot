@@ -48,6 +48,8 @@ export function installOwnHome(deps: {
   log?(line: string): void;
 }): {
   kick(): Promise<void>;
+  restoreDesktop(approve: (origin: string, required?: boolean) => Promise<boolean | string>): Promise<boolean>;
+  copyNotes(approve: (review: { count: number; origin: string }) => Promise<boolean>): Promise<{ verified: number; skipped: number } | null>;
   view(): (OneHomeView & { freshAuth?: true; omitted?: Omitted }) | null;
   seen(): OneHomeView | null;
   retry(): Promise<void>;

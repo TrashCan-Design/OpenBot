@@ -9,6 +9,7 @@ import { redactSecretsInText } from "../redact.ts";
 import { PASS, type RouteHandler } from "../routes/table.ts";
 import type { Message } from "../store.ts";
 import { sourceMessage, type ChatStore } from "./delivery.ts";
+import { actions } from "./actions.ts";
 import { createAgyDelegation, delegationAllowed, type DelegationHost } from "./delegation.ts";
 import { AgyDispatcher, type AgyScope } from "./dispatcher.ts";
 import { createAgyFileEffects, type AgyFileEffectBridge } from "./file-effects.ts";
@@ -27,6 +28,7 @@ interface RouteDeps {
   levelOf(auth: RequestAuth, botId: string): string;
   blocked(botId: string, threadId: string): boolean;
   fileEffect?: AgyFileEffectBridge;
+  browser?: import("./action-browser.ts").BrowserConnection;
 }
 const sourceIds = {
   botId: z.string().uuid(), threadId: z.string().uuid(), requestId: z.string().uuid(),
@@ -69,6 +71,18 @@ export function createAgyRoutes(deps: RouteDeps) {
     return phase === "deliver" || !deps.blocked(botId, threadId);
   };
   const dispatcher: AgyDispatcher = new AgyDispatcher(deps.dataDir, admission, {
+    async performEffect(scope, id, signal, prepare) {
+      const effect = scope.effect;
+      check(effect?.profile && effect.revision);
+      await actions.invoke("run", { ...effect, profile: effect.profile, revision: effect.revision }, scope.botId, id, signal,
+        deps.browser, () => delegationAllowed({ ...deps, grants: dispatcher.grants }, scope), prepare);
+    },
+    async verifyEffect(scope, id, prepared) {
+      const effect = scope.effect;
+      check(effect?.profile && effect.revision);
+      return await actions.invoke("verify", { ...effect, profile: effect.profile, revision: effect.revision }, scope.botId, id, undefined,
+        deps.browser, () => delegationAllowed({ ...deps, grants: dispatcher.grants }, scope), () => check(prepared)) ?? "uncertain";
+    },
     store, authorized: (scope, phase) => {
       if (scope.handoff) return delegationAllowed({ ...deps, grants: dispatcher.grants }, scope);
       const auth = actors.get(scope.grantId);
@@ -131,7 +145,7 @@ export function createAgyRoutes(deps: RouteDeps) {
       return json(res, 409, { error: "New AGY requests disabled", code: "agy_disabled" });
     }
     if (!allowed(auth, scope, "execute")) return unavailable();
-    if (!policy.agyEnabled || policy.paused || primary === "unconfigured" ||
+    if (!policy.agyEnabled || policy.paused || (primary === "unconfigured" && !admission.serverOnly) ||
         actors.has(scope.grantId) || existing) return conflict();
     let task: AgyTask;
     try {

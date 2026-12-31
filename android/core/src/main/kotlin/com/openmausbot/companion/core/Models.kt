@@ -257,6 +257,9 @@ data class Message(
     /** Completed provider turns can fold narration without guessing which reply is final. */
     val turnId: String? = null,
     val turnTerminal: Boolean? = null,
+    val turnSucceeded: Boolean? = null,
+    val requestMessageId: String? = null,
+    val sendId: String? = null,
     /**
      * "api" for a user line that arrived through the computer's HTTP API,
      * "call" for a request the person spoke on a Live call.

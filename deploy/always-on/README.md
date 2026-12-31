@@ -2,12 +2,23 @@
 
 The packaged Windows app offers **File → Set up servers…** for a new, dedicated Main and Second. Choose Main first. Choosing Second authorizes the reviewed setup or resumes an interrupted installation of that pair. Cancel before choosing Second to leave the machines untouched. The optional [Setup Bot guide](../../skills/setup-bot/SKILL.md) explains the choices. Chat has no setup authority.
 
+## Unpublished test builds
+
+Use **OpenBot Pilot** in a separate Windows test profile with two disposable hosts. The [pilot build](../../docs/verification/windows-cross-package.md#three-machine-pilot) uses a separate installation and workspace, skips automatic updates and leaves the normal app's URL handlers alone. It does not copy the existing desktop workspace. Keep production accounts, backups and data out of this test.
+
+1. Compare the installer SHA-256 to your trusted build record. It is unsigned. The checksums supplied alongside the installer establish consistency only.
+2. Open **File → Set up servers…**. Compare **Test build SHA-256** to the digest of `pilot.json`, then choose **Use test packages**. The default is **Cancel**. Select Main first and Second last.
+3. Both machines receive the two matching Linux packages through the pinned SSH connection. Each verifies the manifest and both file digests, then stages only its own files. The installer skips GitHub release discovery. Network access for prerequisites and provider sign-in may still be needed.
+4. Resume with the exact same installer, aliases and Windows profile. A different build, including a rebuild with a reused version and different bytes, cannot replace a staged release. Use **Verify and manage sign-in** after pairing. Pilot has no previous patch to restore.
+
+The pilot manifest SHA-256 identifies the pair. For compatibility the receipt's `commit` field contains its first 40 hex characters. It is not a Git commit. Standard installers and the operator CLI keep the GitHub release checks described below.
+
 ## Windows requirements
 
 - Use a local Windows installation with built-in OpenSSH, Tailscale in its standard installation directory, the Windows account's secure storage and an active tailnet connection.
 - Save two direct SSH connections in the Windows user's `.ssh/config`. Each needs a unique literal `Host` alias, explicit `HostName` and `User`. The controller also supports `Port`, `IdentitiesOnly` and a single `IdentityFile` using an absolute drive path or `~/`. Use a saved key or agent that can authenticate without prompting. Verify each server's Ed25519 host key independently and save it in `.ssh/known_hosts` before setup.
 - The controller reads simple profiles locally. Complex selectors, wildcard groups, `Match` or `Include` make the file ineligible. Profiles using proxies, remote commands or other unsupported directives are excluded. Setup uses strict host checking, the single pinned key for each connection and public key authentication. It disables forwarding and never copies the laptop key.
-- Each selected SSH account needs noninteractive installer rights through `sudo -n`. The controller sends only the four packaged Python modules, a fixed operation and validated data over SSH stdin. The controller and the isolated remote Python process check the same source digest. The modules run in memory. The app does not accept scripts, installation paths, release URLs or credentials from chat.
+- Each selected SSH account needs noninteractive installer rights through `sudo -n`. For provisioning the controller sends only the packaged Python modules, a fixed operation and validated data over SSH stdin. Interactive sign-in uses the bundled login helper in a separate pinned SSH terminal. The controller and the isolated remote Python process check the same source digest. The modules run in memory. The app does not accept scripts, installation paths, release URLs or credentials from chat.
 
 ## Desktop contract
 
@@ -27,10 +38,31 @@ For a rehearsal, set up a disposable shared desktop before moving the workspace.
 
 ## Current boundaries
 
-- The scripts target Ubuntu 24.04 x86-64, systemd, cgroup v2 and Python 3.12. They require installer rights on the selected host. No cross-compilation or local Node build occurs.
+- The scripts target Ubuntu 24.04 or 26.04 x86-64, systemd, cgroup v2 and the distribution Python 3. They require installer rights on the selected host. No cross-compilation or local Node build occurs.
 - Both machines need an authenticated kernel-mode Tailscale installation, a healthy tailnet, `tailscale0` and visibility of their selected peer. Main also requires MagicDNS, Tailscale HTTPS and the primary laptop's stable Tailscale device ID. Wazuh presence is inventoried only. Neither Wazuh nor any existing Tailscale login, ACL, route advertisement or unrelated Serve handler is managed here.
-- Main requires trusted system installations of Node 24, Codex, the OpenSSH client, the Docker client and Python CSV/SQLite. Second requires the unmodified official `agy` executable and Ubuntu's non-setuid `/usr/bin/bwrap`. Both hosts need [Ubuntu's `systemd-zram-generator` package](https://packages.ubuntu.com/noble/amd64/systemd-zram-generator) if zram is absent. The executables must live under root-controlled system paths. The initial host probe lists missing or untrusted executables, broken Python CSV/SQLite support, an incompatible Node version and an unsupported bubblewrap path before release resolution or any host change. Correct those privately and repeat setup with the same pinned SSH hosts. If only the zram generator is missing, Windows shows a separate approval for that exact package and machine. The host first simulates the pinned package plan and refuses it if another package would be installed or removed. It records an attempt before invoking the package manager; an interruption requires private package-manager review before retrying. Tailscale, Node, Codex, Docker, AGY, account authentication and other prerequisite acquisition remain separate work.
-- The Windows controller supports first installation and repeated verification. The operator CLI can switch compatible staged patch releases and return to the retained previous release after the owner drains both services and confirms compatibility. Ordinary activation refuses to replace a workspace or change the active version. Job draining, migration, compatibility review and account authentication remain separate work. No backup, data import, provider sign-in, VPS deployment, real task or synthetic keepalive is initiated.
+- Setup supports initial installation, repeated verification and a confirmed return to the retained previous patch. The operator CLI also supports compatible staged upgrades. Ordinary activation refuses to replace a workspace or change the active version. The owner handles job draining, migration, compatibility review and interactive authentication. No backup, data import, VPS deployment, real task or synthetic keepalive is initiated.
+
+## Install prerequisites and open sign-in
+
+The initial probe checks for trusted executables, Node 24 on Main, Python CSV and SQLite support on Main, and Ubuntu's non-setuid bubblewrap on Second. Correct a broken or untrusted installation privately. Setup never replaces it. During first installation the Windows dialog can offer the following choices for an absent program on a new host.
+
+| Host | Prerequisite | Source |
+| --- | --- | --- |
+| Either | Tailscale | Already configured official stable Ubuntu APT repository |
+| Either | systemd-zram-generator, when zram is absent | Ubuntu APT |
+| Main | OpenSSH client | Ubuntu APT |
+| Main | Node 24 | Already configured NodeSource 24.x APT repository |
+| Main | Docker client | Already configured official Docker Ubuntu APT repository |
+| Second and Main when staging Codex | bubblewrap | Ubuntu APT |
+| Main or Second | Codex on Main, AGY on Second | Independently verified standalone Linux x86-64 executable staged by the owner |
+
+Review the host's package sources and signing keys privately first. Setup does not import keys, add repositories or run downloaded installer scripts. Each missing package requires native approval for the named machine. The installer simulates the exact version before installing it and refuses plans that would install, upgrade or remove another package. When additional dependencies are required, review those separately. An interrupted package operation leaves a root-only attempt record and blocks retries until private review. The Docker daemon and DuckDB are excluded.
+
+For an absent CLI, stage the unmodified official executable in the root-owned directory `/opt/openbot-prerequisites` under the exact name `codex` or `agy`. The directory and executable must be protected from non-root writes. Independently check the publisher and binary digest. Approve the SHA-256 shown in Windows only if it matches. Setup verifies the bytes again before installing a new file in `/usr/local/bin`. An existing program, symlink or different digest stops the installation. The displayed hash alone cannot establish the publisher.
+
+Codex 0.180.0 needs `codex-code-mode-host` beside `codex` for tool calls. Stage both from the same verified Linux distribution. Setup checks the installed binary for the helper name and requests a separate hash approval for a missing helper. If Codex is outside `/usr/local/bin`, install the matching helper beside it through the original installation method. Verify an actual tool call after sign-in.
+
+On a new machine that reports a missing Tailscale login, Windows offers a private SSH terminal using the selected pinned host. Complete the login there. Setup rechecks the same machine's identity and private network membership. After initial pairing, choose the same pair and **Verify and manage sign-in**. Windows can then open Codex device sign-in as `openbot-main` or AGY sign-in as `openbot-second`. Use **Skip** for existing logins. The installer checks Codex login status before starting a device flow and checks that AGY advertises `acp --login`. Both sign-in commands run inside Ubuntu bubblewrap with only the provider home writable on disk. An existing Main without trusted `/usr/bin/bwrap` requires separate installation of bubblewrap for this optional flow. The owner must verify the intended accounts privately. A terminal exit does not certify a working provider session. Never share codes, terminal output or private links in chat.
 
 ## Invocation contract
 
@@ -74,9 +106,18 @@ For an unused newer version, run `unstage` directly on each host with the same r
 
 Withdrawing a stage leaves the active version, service units, Serve routes, swap and workspace unchanged. The installer refuses to withdraw the running or retained previous version.
 
+### Roll back the active pair from Windows
+
+Use the same Windows profile, saved connections and laptop identity that verified the installed pair. Start with the compatibility review and service drain in steps 1 and 2 below. Confirm that both hosts retain the same previous patch and that it can enforce the current workspace and job records.
+
+1. Open **File → Set up servers…** and select the same Main and Second. Choose **Review rollback…**.
+2. Check both aliases and the current and previous release commits. Confirm idle services, data compatibility and your recovery choice. Choose the verified backup option only after personally verifying a requested backup. Neither choice exports or restores data.
+3. Windows checks the drained hosts, relays a fresh Main receipt to Second, verifies Second and supplies its receipt to Main. Both services must pass verification and Main must preserve its environment before Windows saves the previous pin. Keep execution paused until the checks in step 5 below are complete.
+4. After a lost response, reopen **Review rollback…**. The controller recognizes an already verified host, checks a running candidate in place and requires explicit review before restarting an interrupted candidate. A changed peer, mismatched release, incompatible data, uncertain stop or different environment requires private review. Use the operator recovery procedure below to abandon an interrupted change.
+
 ### Operator-controlled upgrade and rollback
 
-Use only a trusted local copy of these scripts on each host, including [idle.py](idle.py). Run with the same role, peer, primary device and worker options as the original installation. These commands are unavailable through chat and the Windows setup action. The owner must authorize the exact change. Rehearse this procedure on disposable hosts before rollout.
+Use only a trusted local copy of these scripts on each host, including [idle.py](idle.py). Run with the same role, peer, primary device and worker options as the original installation. These commands are unavailable through chat. The Windows rollback action uses the same host checks and performs the peer receipt exchange for you. The owner must authorize the exact change. Rehearse this procedure on disposable hosts before rollout.
 
 1. Verify both current services. Record the release pins, environment and host identities privately. For an upgrade, resolve once and stage the same pin on both hosts. For rollback, select the immediately previous lower pin already retained on both machines. Both builds must use protocol 1 and the same major and minor version. Confirm from the release changes that **both** binaries can read and enforce the current workspace, assignment, permission and receipt formats after the change. The installer checks known schema and work state. It cannot infer migration safety from version numbers. Stop for separate recovery if either direction is incompatible or uncertain.
 2. Disable AGY delegation and pause execution on Main. Reconcile laptop and server jobs, pending results, desktop operations and external effects. Verify the current owner and outcome of each operation. Only after draining, stop and disable the dedicated Main service, then Second. Keep the workspace paused throughout. The installer will not kill processes, discard work, change execution policy or choose a backup location.
@@ -108,4 +149,4 @@ Existing disk swap stays active. On supported ext4 hosts an additional managed f
 
 From the repository root run `/usr/bin/python3 -B -m unittest discover -s deploy/always-on -p 'test_*.py'` and `node --test electron/setup-bot.node-test.mjs`. Tests use synthetic releases, disposable directories, mock SSH channels and mocked inventory. Where available, `systemd-analyze verify` reads the generated units under a temporary root. The suite performs no installation, remote connection, service change or swap activation.
 
-Review any Python source changes before updating `SCRIPT_DIGEST` in [the SSH transport](../../electron/setup-bot-ssh.mjs). The SHA-256 input is UTF-8 `JSON.stringify` of a plain object with keys `release`, `resources`, `host`, `provision` in that order. Each value is the corresponding Python file decoded as UTF-8 with CRLF normalized to LF.
+Review any Python source changes before updating `SCRIPT_DIGEST` in [the SSH transport](../../electron/setup-bot-ssh.mjs). The SHA-256 input is UTF-8 `JSON.stringify` of a plain object with keys `release`, `resources`, `host`, `prerequisites`, `idle`, `login`, `provision` in that order. Each value is the corresponding Python file decoded as UTF-8 with CRLF normalized to LF.

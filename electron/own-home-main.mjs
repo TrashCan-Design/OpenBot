@@ -7,6 +7,9 @@
 // the choice is bound to that server's identity, so another server behind the same address takes nothing of this
 // computer's and is never lent it.
 import { createCloudSend } from "./cloud-send.mjs";
+import { copyDesktopNotes } from "./own-home-notes.mjs";
+import { restoreDesktop } from "./own-home-rollback.mjs";
+import { transferRooms } from "./own-home-rooms.mjs";
 import { assertPaused, portableManifest } from "./cloud-send-portable.mjs";
 import { freezeAnswer } from "./one-home-main.mjs";
 import { awayIn, createOneHome, parseJournal } from "./one-home.mjs";
@@ -153,13 +156,28 @@ export function installOwnHome({ localRequest, fetch: fetchImpl, environments, h
     if (state.phase === "switch") {
       if (!state.holdFrozen || !place.omitted) throw tagged("Check the move and its execution settings before switching.", "execution_changed");
       const source = await local.json("/api/cloud-send/manifest");
+      await assertLaptop(place);
       assertPaused(source.items, await session.call("GET", "/api/cloud-send/manifest"), true);
+      await transferRooms(source, place.origin, local.call, session.call);
+      const freeze = await local.json("/api/move/freeze");
+      if (freeze?.frozen !== true || freeze.cloud !== place.origin) throw tagged("Check the original workspace freeze.", "freeze_unverified");
     }
     await assertLaptop(place);
     return session;
   }
 
   const local = {
+    async upload(route, bytes) {
+      const response = await localRequest(route, { method: "POST", body: bytes, headers: { "content-type": "application/octet-stream" }, signal: AbortSignal.timeout(120_000) });
+      return { status: response.status, body: await response.json() };
+    },
+    async attachment(route, bytes) {
+      const saved = await localRequest(route, { method: "POST", body: bytes, headers: { "content-type": "application/octet-stream" }, signal: AbortSignal.timeout(120_000) });
+      if (!saved.ok) return;
+      await saved.text();
+      const check = await localRequest(route, { signal: AbortSignal.timeout(120_000) });
+      if (check.ok) return Buffer.from(await check.arrayBuffer());
+    },
     call: async (method, route, body) => answer(await localRequest(route, { method, signal: AbortSignal.timeout(120_000),
       ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) })),
     async json(route) {
@@ -267,6 +285,7 @@ export function installOwnHome({ localRequest, fetch: fetchImpl, environments, h
   };
   const moving = () => { const kept = parseJournal(journal.read()); return Boolean(kept) && kept.phase !== "back"; };
   const cloudMoving = () => { const kept = parseJournal(cloudJournal()); return Boolean(kept) && kept.phase !== "back"; };
+  let recovering = false;
   let retry = null;
   /** Goes on with the move; a choice whose server was forgotten here before anything ran there is let go of, and one whose
    * move could not begin yet begins once it can. */
@@ -275,6 +294,13 @@ export function installOwnHome({ localRequest, fetch: fetchImpl, environments, h
     await home.kick();
     const picked = chosen(), state = parseJournal(journal.read());
     if (!picked) return;
+    if (state?.phase === "back" && state.rollbackId) {
+      if (picked.origin === state.cloud.origin && state.cloud.account === "own:" + picked.environmentId) {
+        choice.write(null);
+        onChange();
+      }
+      return;
+    }
     if (!moving() && !placeOf(picked)) { choice.write(null); onChange(); return; }
     if (moving() && (state?.phase !== "done" || state.lent === true && state.phoneStopped === true)) return;
     retry = setTimeout(() => { retry = null; void kick().catch((error) => log(`own home: ${error?.message ?? error}`)); }, START_RETRY_MS);
@@ -283,13 +309,29 @@ export function installOwnHome({ localRequest, fetch: fetchImpl, environments, h
 
   return {
     kick,
+    async restoreDesktop(approve) {
+      if (recovering) throw new Error("A recovery is already in progress.");
+      recovering = true;
+      try {
+        return await restoreDesktop({ chosen, journal, choice, session: place => openServerSession(place, fetchImpl),
+          local, available: () => !!placeOf() && !home.transferring() && !cloudMoving(), approve });
+      } finally { recovering = false; onChange(); }
+    },
+    copyNotes: approve => copyDesktopNotes({
+      approve, local: local.call, open: place => openServerSession(place, fetchImpl),
+      current: () => {
+        const place = chosen(), state = parseJournal(journal.read());
+        return !recovering && place?.freshAuth && placeOf(place) && state?.phase === "done" && !state.rollbackId && state.holdFrozen &&
+          state.cloud.origin === place.origin && state.cloud.account === "own:" + place.environmentId ? place : null;
+      },
+    }),
     view() {
       const view = home.view(), place = chosen();
       return view?.phase === "done" && place?.freshAuth ? { ...view, freshAuth: true, omitted: place.omitted } : view;
     },
     seen: () => home.seen(),
     retry: () => home.retry(),
-    busy: () => home.busy(),
+    busy: () => recovering || home.busy(),
     /** Home is the chosen server: its switch happened. */
     away: () => home.away(),
     /** A server of the person's own is chosen as home: no move to My Cloud starts. */
@@ -334,6 +376,8 @@ export function installOwnHome({ localRequest, fetch: fetchImpl, environments, h
       const freshAuth = await requiresFreshAuth(server);
       if (freshAuth) await assertLaptop({ origin: place.origin, environmentId: who.environmentId });
       if (moving() || chosen() || cloudMoving()) throw new Error("Your bots are already moving.");
+      const previous = parseJournal(journal.read());
+      if (previous?.phase === "back" && previous.rollbackId) journal.write(null);
       choice.write({ v: 1, id: place.id, origin: place.origin, environmentId: who.environmentId, name: place.name, at: now(),
         ...(freshAuth ? { freshAuth: true } : {}) });
       onChange();

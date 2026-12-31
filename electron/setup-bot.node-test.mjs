@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { generateKeyPairSync } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { inflateSync } from "node:zlib";
+import { bundledPilot, pilotManifest } from "./setup-pilot.mjs";
 import { chooseServers, provisionPair, setupJournal } from "./setup-bot.mjs";
 import { pinnedHost, remoteCommand, savedHosts, scriptPayload, setupTransport, sshArgs } from "./setup-bot-ssh.mjs";
 
@@ -76,7 +78,7 @@ test("reviewed scripts match the Windows package and any source change stops dis
   assert.match(bundle, /- deploy\/always-on\/\*\.py/);
   assert.match(bundle, /!deploy\/always-on\/test_\*\.py/);
   const source = scriptPayload();
-  assert.deepEqual(Object.keys(JSON.parse(source)), ["release", "resources", "host", "provision"]);
+  assert.deepEqual(Object.keys(JSON.parse(source)), ["release", "resources", "host", "prerequisites", "idle", "login", "provision"]);
   assert.equal(scriptPayload(path => readFileSync(path, "utf8").replace(/\r?\n/g, "\r\n")), source);
   assert.throws(() => scriptPayload(path => readFileSync(path, "utf8") + "\n"));
 });
@@ -372,4 +374,261 @@ test("private recovery record requires encryption, ignores no errors and forgets
   assert.deepEqual(journal.read(), { complete: true });
   writeFileSync(file, "bad");
   assert.throws(() => journal.read());
+});
+
+test("private sign-in uses the same pinned SSH account, a separate terminal and fixed account arguments", async t => {
+  const folder = temp(t);
+  const calls = [];
+  const transport = setupTransport({ home, temp: folder, systemRoot: "C:/Windows", programs: "C:/Program Files",
+    async run(command, args, input) {
+      assert.equal(input, "");
+      assert.ok(command.endsWith("powershell.exe"));
+      assert.ok(args.at(-1).length < 32000);
+      const source = Buffer.from(args.at(-1), "base64").toString("utf16le");
+      const [exe, line] = [...source.matchAll(/FromBase64String\('([^']+)'\)/g)].map(match => Buffer.from(match[1], "base64").toString());
+      assert.ok(exe.endsWith("ssh.exe"));
+      assert.match(line, /"-tt"/);
+      assert.match(line, /StrictHostKeyChecking=yes/);
+      assert.match(line, /openbot-login-/);
+      assert.ok(line.includes(`main ${"a".repeat(64)} ${pin.commit}`));
+      const encoded = line.match(/b64decode\(\\"([A-Za-z0-9+/=]+)/)[1];
+      assert.equal(inflateSync(Buffer.from(encoded, "base64")).toString(), JSON.parse(scriptPayload()).login);
+      assert.ok(!line.includes(key(1)));
+      calls.push(line);
+    },
+  });
+  const saved = { ...main, key: key(1) };
+  await transport.login(saved, "main", "a".repeat(64), pin.commit);
+  await assert.rejects(transport.login(saved, "second;anything", "a".repeat(64), pin.commit));
+  await assert.rejects(transport.login(saved, "main", "a".repeat(64), pin.commit + " --anything"));
+  assert.equal(calls.length, 1);
+  assert.deepEqual(readdirSync(folder), []);
+});
+
+test("new host plans and approvals are bound to machine, package version and staged provider hash", async () => {
+  for (const fault of ["plan", "declined", "postcondition", null]) {
+    const f = fixture();
+    const send = f.params.transport.send;
+    const plans = {
+      agy: { package: "agy", name: "agy", sha256: "9".repeat(64) },
+      bwrap: { package: "bubblewrap", name: "bwrap", version: "0.1.2-1" },
+    };
+    f.probes.second.missing = ["agy", "bwrap"];
+    const installed = [];
+    f.params.approvePackage = async ({ host, alias, role, ...plan }) => {
+      assert.equal(host, f.probes.second.host);
+      assert.equal(alias, second.alias);
+      assert.equal(role, "second");
+      assert.deepEqual(plan, plans[plan.name]);
+      return fault !== "declined";
+    };
+    f.params.transport.send = (host, request, secret) => {
+      const { action, name, probe } = request;
+      if (action === "plan-package") {
+        return { probe, plan: fault === "plan" ? { ...plans[name], package: "unrelated" } : plans[name] };
+      }
+      if (action === "install-package") {
+        assert.deepEqual(probe, f.probes.second);
+        assert.deepEqual(request.plan, plans[name]);
+        assert.equal(request.approved, true);
+        installed.push(name);
+        if (fault !== "postcondition") f.probes.second = { ...probe, missing: probe.missing.filter(item => item !== name) };
+        return { probe: f.probes.second, plan: request.plan };
+      }
+      return send(host, request, secret);
+    };
+    if (fault) {
+      await assert.rejects(f.run());
+      assert.equal(f.params.journal.read(), null);
+      assert.equal(installed.length, fault === "postcondition" ? 1 : 0);
+    } else {
+      await f.run();
+      assert.deepEqual(installed, ["agy", "bwrap"]);
+    }
+  }
+});
+
+test("a newly installed Codex can require its own separately approved tool host", async () => {
+  const f = fixture();
+  const send = f.params.transport.send;
+  const helper = "codex-code-mode-host";
+  f.probes.main.missing = ["codex"];
+  const approvals = [];
+  f.params.approvePackage = async ({ name, role, sha256 }) => {
+    assert.equal(role, "main");
+    approvals.push([name, sha256]);
+    return true;
+  };
+  f.params.transport.send = (host, request, secret) => {
+    const { action, name, probe } = request;
+    if (action === "plan-package") {
+      return { probe, plan: { name, package: name, sha256: (name === helper ? "a" : "b").repeat(64) } };
+    }
+    if (action === "install-package") {
+      assert.equal(request.approved, true);
+      f.probes.main = { ...probe, missing: name === "codex" ? [helper] : [] };
+      return { probe: f.probes.main, plan: request.plan };
+    }
+    return send(host, request, secret);
+  };
+  await f.run();
+  assert.deepEqual(approvals, [["codex", "b".repeat(64)], [helper, "a".repeat(64)]]);
+});
+
+test("tailnet sign-in must return the original machine before setup can reach either provider", async () => {
+  for (const fault of ["declined", "substitution", null]) {
+    const f = fixture();
+    const mainProbe = f.probes.main;
+    f.probes.main = { host: mainProbe.host, role: "main", tailnet: "login", missing: [] };
+    const logins = [];
+    f.params.approveLogin = ({ provider }) => provider !== "AGY" && fault !== "declined";
+    f.params.transport.login = (saved, role, host, commit) => {
+      assert.equal(saved.key, key(1));
+      assert.equal(role, "main");
+      assert.equal(host, mainProbe.host);
+      logins.push(commit);
+      if (commit === "tailscale") {
+        f.probes.main = fault === "substitution" ? { ...mainProbe, host: "c".repeat(64) } : mainProbe;
+      } else assert.equal(f.params.journal.read().complete, true);
+    };
+    if (fault) {
+      await assert.rejects(f.run());
+      assert.ok(!f.actions.includes("resolve/main"));
+    } else {
+      await f.run();
+      assert.deepEqual(logins, ["tailscale"]);
+      await f.run();
+      assert.deepEqual(logins, ["tailscale", pin.commit]);
+    }
+  }
+});
+
+test("native rollback uses peer receipts, resumes an interrupted pair and refreshes the pin only after verification", async () => {
+  const previous = { version: "0.1.160", commit: "e".repeat(40), manifest: "7".repeat(64) };
+  for (const fault of ["declined", "different", "environment", "mismatch", "second-response", "pending", null]) {
+    const f = fixture();
+    await f.run();
+    const send = f.params.transport.send;
+    const changed = new Set(), writes = [];
+    let interrupted = false;
+    f.params.approveRollback = ({ source, pin: target, confirmRestart }) => {
+      assert.deepEqual(source, pin);
+      assert.deepEqual(target, previous);
+      assert.equal(confirmRestart, fault === "pending");
+      return fault === "declined" ? null : "retain";
+    };
+    f.params.transport.send = (host, request, secret) => {
+      const { role, action, target } = request;
+      if (action === "probe") return send(host, request, secret);
+      const other = role === "main" ? "second" : "main";
+      const change = { action: "rollback", source: pin, destination: previous, peer: f.probes[other].host, recovery: "retain" };
+      if (action === "inspect") {
+        const value = { inventory: { target }, active: pin.version, environmentId, missing: [], phase: "ready", previous };
+        if (fault === "different" && role === "second") value.previous = { ...previous, manifest: "f".repeat(64) };
+        if (changed.has(role)) return { ...value, active: previous.version, change: { ...change, health: "verified" } };
+        if (fault === "pending" && role === "second") {
+          return { ...value, phase: "switching", pending: { ...change, attempted: true, service: "inactive" } };
+        }
+        return value;
+      }
+      assert.deepEqual(request.pin, previous);
+      assert.equal(secret, "");
+      if (action === "apply-rollback") {
+        assert.equal(request.approved, true);
+        assert.equal(request.recovery, "retain");
+        assert.equal(request.confirmRestart, fault === "pending");
+        assert.equal(request.proof.target.host, f.probes[other].host);
+        assert.equal(request.proof.status, role === "second" ? "switch-ready" : "service-verified");
+        assert.equal(changed.has(role), false);
+        changed.add(role);
+        writes.push(role);
+        if (fault === "second-response" && !interrupted) {
+          interrupted = true;
+          throw new Error("lost response");
+        }
+      } else if (action === "verify") assert.ok(changed.has(role));
+      else assert.equal(action, "review-rollback");
+      return { target: fault === "mismatch" ? { ...target, host: "wrong-host" } : target, pin: previous,
+        verifiedAt: Math.floor(Date.now() / 1000), environmentId: fault === "environment" ? "unexpected" : environmentId,
+        status: action === "review-rollback" ? "switch-ready" : "service-verified" };
+    };
+    if (fault && fault !== "pending") {
+      await assert.rejects(f.run());
+      assert.deepEqual(f.params.journal.read().pin, pin);
+      if (fault !== "second-response") {
+        if (fault !== "environment") assert.deepEqual(writes, []);
+        continue;
+      }
+    }
+    assert.deepEqual(await f.run(), { status: "rollback-verified", version: previous.version });
+    assert.deepEqual(f.params.journal.read().pin, previous);
+    assert.deepEqual(writes, ["second", "main"]);
+  }
+});
+
+test("test setup pins both stages, resumes without release lookup and refuses a changed installer", async () => {
+  const f = fixture();
+  f.params.transport.pilotPin = pin;
+  const send = f.params.transport.send;
+  let interrupted = false;
+  f.params.transport.send = (host, request, secret) => {
+    if (!interrupted && request.action === "stage" && request.role === "second") {
+      interrupted = true;
+      throw new Error("transfer interrupted");
+    }
+    return send(host, request, secret);
+  };
+  await assert.rejects(f.run(), /interrupted/);
+  assert.equal(f.secrets.length, 0);
+  const saved = f.params.journal.read();
+  f.params.transport.pilotPin = { ...pin, manifest: "b".repeat(64) };
+  await assert.rejects(f.run(), /identity/);
+  f.params.transport.pilotPin = pin;
+  await f.run();
+  await f.run();
+  assert.ok(!f.actions.includes("resolve/main"));
+  assert.deepEqual(f.secrets, [saved.secret, saved.secret]);
+  assert.deepEqual(f.actions.filter(x => x.startsWith("stage/")), ["stage/main", "stage/main", "stage/second"]);
+});
+
+test("only a pinned test installer transmits Linux bytes, only on stage, with a fresh digest per transfer", async t => {
+  const resources = temp(t);
+  const directory = join(resources, "linux-pilot");
+  mkdirSync(directory);
+  const server = Buffer.from([0, 10, 255, 13]);
+  const runner = Buffer.from([255, 0, 10]);
+  const binary = join(directory, "agy-server-linux-x86_64");
+  writeFileSync(join(directory, "openbot-server-linux.tar.gz"), server);
+  writeFileSync(binary, runner);
+  const line = pilotManifest(directory, pin.version);
+  const openbotPilot = createHash("sha256").update(line).digest("hex");
+  const metadata = { version: pin.version, openbotPilot };
+  assert.equal(bundledPilot({ version: pin.version }, resources), null);
+  assert.throws(() => bundledPilot({ ...metadata, version: "0.1.162" }, resources));
+  const pilot = bundledPilot(metadata, resources);
+  const target = { ...main, key: key(1) };
+  const stage = { action: "stage", role: "main", pin: pilot.pin };
+  let calls = 0;
+  const transport = setupTransport({ home, temp: resources, systemRoot: "C:/Windows", pilot,
+    async run(_cmd, args, input) {
+      calls++;
+      if (calls === 1) {
+        assert.equal(args.at(-1), remoteCommand);
+        assert.equal(input, scriptPayload() + '\n{"action":"probe","role":"main"}\n');
+      } else {
+        assert.equal(args.at(-1), remoteCommand + " " + openbotPilot);
+        const header = scriptPayload() + "\n" + JSON.stringify(stage) + "\n" + line + "\n";
+        assert.deepEqual(input, Buffer.concat([Buffer.from(header), server, runner]));
+      }
+      return "{}";
+    },
+  });
+  await transport.send(target, { action: "probe", role: "main" });
+  await transport.send(target, stage);
+  await assert.rejects(transport.send(target, { ...stage, pin }));
+  writeFileSync(binary, Buffer.alloc(runner.length));
+  await assert.rejects(transport.send(target, stage), /changed/);
+  assert.throws(() => bundledPilot(metadata, resources), /changed/);
+  assert.equal(calls, 2);
+  assert.deepEqual(readdirSync(resources), ["linux-pilot"]);
 });

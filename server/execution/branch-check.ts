@@ -1,3 +1,4 @@
+import { githubRead } from "./github-read.ts";
 import { z } from "zod";
 import { validBranchTarget, type BranchCheck, type BranchTarget } from "../../shared/execution-policy.ts";
 
@@ -16,30 +17,7 @@ const reference = z.object({
 
 async function head(repository: string, branch: string): Promise<string | null> {
   const root = "https://api.github.com/repos/" + repository + "/git";
-  const response = await fetch(root + "/ref/heads/" + branch, {
-    method: "GET", redirect: "error", credentials: "omit", cache: "no-store",
-    headers: { Accept: "application/vnd.github+json", "User-Agent": "OpenBot" },
-    signal: AbortSignal.timeout(8_000),
-  });
-  if (response.status !== 200 || response.redirected || !response.body) {
-    await response.body?.cancel();
-    return null;
-  }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  try {
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      bytes += chunk.value.length;
-      if (bytes > 16_384) return null;
-      chunks.push(chunk.value);
-    }
-  } finally {
-    await reader.cancel();
-  }
-  const parsed = reference.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+  const parsed = reference.parse(await githubRead(repository + "/git/ref/heads/" + branch, AbortSignal.timeout(8_000), 16_384));
   const url = root + "/commits/" + parsed.object.sha;
   if (parsed.ref !== "refs/heads/" + branch || parsed.object.url.toLowerCase() !== url.toLowerCase()) return null;
   return parsed.object.sha;

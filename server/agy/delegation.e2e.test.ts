@@ -85,11 +85,11 @@ it.skipIf(process.platform !== "linux")("hands off a marked routine only after i
         { steps: [handoff], reply: "Requested AGY" },
         { steps: [{ ...handoff, expectError: true }], reply: "No delegation" },
       ] },
-      [direct.id]: { steps: [
+      [direct.id]: { expectContextIncludes: ["Call the agents tool delegate_agy exactly once"], steps: [
         { ...handoff, arguments: { instructions: "Contact the recipient" }, expectError: true },
         handoff,
       ], reply: "Handed over" },
-      [forged.id]: { steps: [{ ...handoff, expectError: true }], reply: "Declined unpaired request" },
+      [forged.id]: { expectContextIncludes: ["Please check my wording."], steps: [{ ...handoff, expectError: true }], reply: "Declined unpaired request" },
     }));
     const start = async (prompt: string) => {
       const made = await api("POST", "/api/routines", { botId: bot, name: "Review", prompt, enabled: false,
@@ -170,14 +170,14 @@ it.skipIf(process.platform !== "linux")("hands off a marked routine only after i
   } finally { await fixture.close(); }
 }, hostTimeout(160_000));
 
-it.skipIf(process.platform !== "linux")("recovers a dispatched routine after Main exits during launch, without starting AGY again", async () => {
+it.skipIf(process.platform !== "linux").each(["primary", "server"])("recovers a dispatched routine after Main exits during launch, without starting AGY again (%s)", async mode => {
   const fixture = await launchOwnHomeFixture();
   try {
     const home = join(fixture.root, "server-1");
     const plan = join(home, "turns.json");
     const { load, evidence } = fakeSecond(home);
     const env = {
-      OPENBOT_ALWAYS_ON: "1", OPENBOT_PRIMARY_DEVICE_ID: "test-laptop",
+      OPENBOT_ALWAYS_ON: "1", ...(mode === "server" ? { OPENBOT_SERVER_ONLY: "1" } : { OPENBOT_PRIMARY_DEVICE_ID: "test-laptop" }),
       OPENBOT_AGY_URL: "http://100.64.42.100:8798", OPENBOT_AGY_TOKEN_FILE: join(home, "unused"),
       FAKE_CLAUDE_ROOM_PLAN: plan, NODE_OPTIONS: "--import=" + load,
     };

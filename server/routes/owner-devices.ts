@@ -81,5 +81,5 @@ export function createOwnerDevices(deps: DeviceDependencies & { sharing?: { comp
     };
   }
 
-  return { key: links.key, sessionKey: links.sessionKey, routes, folders };
+  return { key: links.key, sessionKey: links.sessionKey, status: links.status, routes, folders };
 }

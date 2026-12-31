@@ -17,6 +17,7 @@ const command = z.discriminatedUnion("op", [
   z.object({ ...identity, op: z.literal("poll"), models: z.array(workerModel).max(32),
     previews: z.array(dataPreviewChoice).max(32).optional(),
     imageModels: z.array(workerModel).max(32).optional(),
+    dataTargets: z.array(desktopTarget).max(32).optional(),
     desktops: z.array(desktopTarget).max(32).optional(),
     state: z.enum(["locked", "busy", "unavailable", "ready"]).optional(),
     running: z.array(z.object(ref).strict()).max(8) }).strict(),
@@ -46,7 +47,7 @@ export class WorkerRegistry {
   private readonly presence: PrimaryPresence;
   private readonly seen = new Map<string, number>();
   private readonly active = new Map<string, Claim>();
-  private offer?: { session: string; id: string; attempt: string; expires: number; revision: number; models: WorkerModel[]; imageModels?: WorkerModel[]; desktops?: string[]; previews: DataPreviewChoice[] };
+  private offer?: { session: string; id: string; attempt: string; expires: number; revision: number; models: WorkerModel[]; imageModels?: WorkerModel[]; desktops?: string[]; dataTargets?: string[]; previews: DataPreviewChoice[] };
   private previewCatalog?: { at: number; choices: DataPreviewChoice[] };
   private closed = false;
   constructor(key: string, deviceId: string, admission: ExecutionAdmission, presence: PrimaryPresence) {
@@ -112,7 +113,7 @@ export class WorkerRegistry {
     if (cmd.op === "start" || cmd.op === "step") {
       const claim = this.active.get(cmd.id);
       if (claim?.session !== session || claim.attempt !== cmd.attempt || !claim.desktop) return;
-      if (cmd.op === "step" && cmd.step.action === "complete") return { decision: claim.desktop.step(cmd.step) };
+      if (cmd.op === "step" && cmd.step.action === "complete" && claim.desktop.offer.kind === "desktop") return { decision: claim.desktop.step(cmd.step) };
       const status = this.admission.status();
       if (claim.stopping || status.policy.paused || status.primary !== "online" || status.uncertain.length || !this.presence.reachable(now)) return;
       if (cmd.op === "step") return { decision: claim.desktop.step(cmd.step) };
@@ -144,10 +145,10 @@ export class WorkerRegistry {
       this.admission.laptopStatus(state);
       if (state !== "ready" || !this.presence.reachable(now)) return { keep };
       const previews = cmd.previews ?? [];
-      const offered = this.admission.offerLaptop(cmd.models, cmd.desktops, cmd.imageModels, previews);
+      const offered = this.admission.offerLaptop(cmd.models, cmd.desktops, cmd.imageModels, previews, cmd.dataTargets);
       if (!offered) return { keep };
       const attempt = randomUUID();
-      this.offer = { session, previews, id: offered.id, attempt, expires: now + 10_000, revision: this.admission.status().revision, models: cmd.models, imageModels: cmd.imageModels, desktops: cmd.desktops };
+      this.offer = { session, previews, id: offered.id, attempt, expires: now + 10_000, revision: this.admission.status().revision, models: cmd.models, imageModels: cmd.imageModels, desktops: cmd.desktops, dataTargets: cmd.dataTargets };
       return { keep, offer: { ...offered, attempt } };
     }
     const offer = this.offer;
@@ -167,7 +168,7 @@ export class WorkerRegistry {
         claim.stopping = true;
         claim.desktop?.cancel();
       },
-    }, offer.desktops, offer.imageModels, offer.previews);
+    }, offer.desktops, offer.imageModels, offer.previews, offer.dataTargets);
     if (!accepted) return;
     claim.deadline = accepted.deadline;
     this.active.set(cmd.id, claim);

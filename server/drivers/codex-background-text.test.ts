@@ -208,6 +208,24 @@ describe("Codex generateMemoryText (fake CLI)", () => {
     expect(modelsRun()).toEqual([model]);
   });
 
+  it("passes verified laptop images from a private turn folder and removes them on exit", async () => {
+    const codex = await create({ FAKE_CODEX_ASTRA: "1", FAKE_CODEX_TEXT_REPLY: "described" });
+    const model = "gpt-6-astra";
+    const image = { mimeType: "image/jpeg" as const, data: "/9j/2Q==" };
+    expect(codex.workerImages?.(model)).toBe(true);
+    expect(codex.workerImages?.("other::gpt-6-astra")).toBe(false);
+    await expect(codex.isolatedChat!({ text: "Look", images: [image, image] }, { model })).resolves.toBe("described");
+    const [call] = calls();
+    expect(call!.argv.filter(item => item === "--image")).toHaveLength(2);
+    expect(call!.argv).toEqual(expect.arrayContaining([join(call!.cwd, "attachment-0.jpeg"), join(call!.cwd, "attachment-1.jpeg"),
+      "--ignore-user-config", "--ephemeral", "read-only", "features.view_image=false"]));
+    expect(call!.argv.join(" ")).not.toContain(image.data);
+    expect(existsSync(call!.cwd)).toBe(false);
+    await expect(codex.isolatedChat!({ text: "Look", images: [{ ...image, data: "AAAA" }] }, { model })).rejects.toThrow(/Image bytes/);
+    await expect(codex.isolatedChat!({ text: "Look", images: Array(5).fill(image) }, { model })).rejects.toThrow(/budget/);
+    expect(modelsRun()).toEqual([model]);
+  });
+
   it("keeps a Company's routing and approved models, and refuses without its key", async () => {
     const codex = await create({}, true);
     expect(codex.isolatedChat).toBeUndefined();

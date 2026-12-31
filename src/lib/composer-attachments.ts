@@ -271,8 +271,10 @@ async function uploadWithRetry<T>(url: string, init: RequestInit): Promise<T> {
         await response.body?.cancel().catch(() => undefined);
         continue;
       }
-      const detail = (await response.json().catch(() => ({ error: response.statusText }))) as { error?: string };
-      throw Object.assign(new Error(detail.error ?? "upload failed"), { status: response.status });
+      const detail = await response.json().catch(() => null) as { error?: unknown } | null;
+      const fallback = response.status === 413 ? "That's too large to send. Try a smaller file or a shorter message." : response.statusText || "upload failed";
+      const reason = typeof detail?.error === "string" && detail.error.trim() ? detail.error : fallback;
+      throw Object.assign(new Error(reason), { status: response.status });
     }
     try {
       return await response.json() as T;

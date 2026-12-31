@@ -39,13 +39,14 @@ import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.launch
 
-private fun historyTime(at: Long) = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM).format(Date(at))
+internal fun historyTime(at: Long) = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM).format(Date(at))
 
 @Composable
-internal fun ExecutionHistoryPanel(control: ExecutionControl, onRefused: () -> Unit) {
+internal fun ExecutionHistoryPanel(control: ExecutionControl, onThread: ((String) -> Unit)?, onRefused: () -> Unit) {
     val scope = rememberCoroutineScope()
     var page by remember { mutableStateOf<ExecutionHistory?>(null) }
     var selected by remember { mutableStateOf<ExecutionHistoryEntry?>(null) }
+    var effect by remember { mutableStateOf<ExecutionHistoryEntry?>(null) }
     var pending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Int?>(null) }
     var unavailable by remember { mutableStateOf(false) }
@@ -53,6 +54,7 @@ internal fun ExecutionHistoryPanel(control: ExecutionControl, onRefused: () -> U
         if (pending) return
         pending = true
         selected = null
+        effect = null
         error = null
         scope.launch {
             try {
@@ -94,12 +96,23 @@ internal fun ExecutionHistoryPanel(control: ExecutionControl, onRefused: () -> U
                         Text(stringResource(R.string.history_attempt, handoff.attempt))
                         handoff.activeMs?.let { Text(stringResource(R.string.history_active, it)) }
                     }
+                    entry.threadId?.let { thread ->
+                        if (onThread != null) TextButton(enabled = !pending, onClick = { onThread(thread) }) {
+                            Text(stringResource(R.string.mobile_open_thread))
+                        }
+                    }
                     DesktopActions(entry.desktopActions)
                     entry.branchChecks?.let { checks ->
                         TextButton(enabled = !pending, onClick = { selected = entry }) {
                             Text(stringResource(R.string.history_check_title))
                         }
                         checks.forEach { Observation(it) }
+                    }
+                    entry.effectChecks?.let { checks ->
+                        TextButton(enabled = !pending, onClick = { effect = entry }) {
+                            Text(stringResource(R.string.history_effects))
+                        }
+                        checks.forEach { EffectObservation(it) }
                     }
                     HorizontalDivider()
                 }
@@ -112,6 +125,11 @@ internal fun ExecutionHistoryPanel(control: ExecutionControl, onRefused: () -> U
         }
         if (history.hasOlder) TextButton(enabled = !pending, onClick = { request { history.older() } }) {
             Text(stringResource(R.string.history_older))
+        }
+    }
+    effect?.let { entry ->
+        EffectDialog(entry, onDismiss = { effect = null }) { target, signed ->
+            request(check = true) { history.checkEffect(entry.id, true, target, signed) }
         }
     }
     selected?.let { entry ->

@@ -6,6 +6,7 @@ import { serverRequests } from "./own-home-main.mjs";
 
 const channel = "openbot:primary-worker";
 export const sameModel = (a, b) => a.instanceId === b.instanceId && a.driverKind === b.driverKind && a.model === b.model;
+const targetId = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const uuid = value => typeof value === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(value);
 
 export function workerIdentity(dir, storage) {
@@ -37,6 +38,10 @@ export function workerSettings(dir, storage) {
           (config.previews !== undefined && (!Array.isArray(config.previews) || config.previews.length > 32 ||
             config.previews.some(id => typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id)) ||
             new Set(config.previews).size !== config.previews.length)) ||
+          (config.dataGrants !== undefined && (!Array.isArray(config.dataGrants) || config.dataGrants.length > 32 ||
+            config.dataGrants.some(item => !targetId(item?.file) || !targetId(item.target) ||
+              !config.models.some(model => sameModel(model, item))) ||
+            new Set(config.dataGrants.map(item => item.target)).size !== config.dataGrants.length)) ||
           (config.desktops !== undefined && (!Array.isArray(config.desktops) || config.desktops.length > 32 ||
             config.desktops.some(id => typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id)))) ||
           config.models.length > 32 || !Number.isInteger(config.concurrency) || config.concurrency < 1 ||
@@ -122,10 +127,14 @@ export function createExecutionWorker({ config, key, home, server, idle, fetch, 
     if (!match()) throw new Error("Laptop workspace changed");
     return result;
   };
-  async function launch(proc, offer, desktops, imageModels, previews) {
+  async function launch(proc, offer, desktops, imageModels, previews, dataGrants) {
     const { id, attempt } = offer;
     const ref = { id, attempt };
     if (!available() || !uuid(id) || !uuid(attempt)) return;
+    if (!["chat", "question", "preview", "desktop", "data"].includes(offer.kind)) return;
+    const withTools = offer.kind === "desktop" || offer.kind === "data";
+    const grant = dataGrants.find(entry => entry.target === offer.target && sameModel(entry, offer));
+    if (offer.kind === "data" && !grant) return;
     if (offer.kind === "preview") {
       if (!previews.some(item => item.target === offer.target && item.botId === offer.botId)) return;
     } else if (!config.models.some(model => sameModel(model, offer))) return;
@@ -138,7 +147,7 @@ export function createExecutionWorker({ config, key, home, server, idle, fetch, 
     catch (error) { if (error?.code !== "ENOENT") throw error; history = []; }
     if (!Array.isArray(history) || history.some(entry => entry.id === id)) return;
     let task = await post({ op: "accept", ...ref });
-    if (offer.kind === "desktop") {
+    if (withTools) {
       for (let i = 0; task.waiting && i < 20 && available() && proc === server(); i++) {
         if (i) await delay(150);
         task = await post({ op: "start", ...ref });
@@ -147,7 +156,7 @@ export function createExecutionWorker({ config, key, home, server, idle, fetch, 
     const inputMatches = offer.kind === "preview"
       ? task?.input?.kind === "preview" && task.input.preview?.target === offer.target && task.input.preview?.botId === offer.botId
       : task?.input?.kind === offer.kind && sameModel(task.input, offer) &&
-        !!task.input.images === !!offer.images && (offer.kind !== "desktop" || task.input.target === offer.target);
+        !!task.input.images === !!offer.images && (!withTools || task.input.target === offer.target);
     const validTimes = Number.isSafeInteger(task?.startBy) && Number.isSafeInteger(task?.deadline) &&
       task.startBy > now() && task.deadline > now();
     if (!available() || proc !== server() || task?.id !== id || task.attempt !== attempt ||
@@ -162,13 +171,12 @@ export function createExecutionWorker({ config, key, home, server, idle, fetch, 
       return;
     }
     const controller = new AbortController();
-    const desktop = offer.kind === "desktop";
     let cleanup;
     const call = {
       ref, lastSeen: now(),
       keep() {
         if (call.stopping) return;
-        if (desktop) {
+        if (withTools) {
           if (!available() || proc !== server() || now() - call.lastSeen >= 15_000 || now() < call.lastSeen) return call.stop();
           try { proc.postMessage({ type: channel, action: "keep", id: attempt }); } catch { return call.stop(); }
         }
@@ -183,11 +191,11 @@ export function createExecutionWorker({ config, key, home, server, idle, fetch, 
       },
     };
     active.set(attempt, call);
-    const signal = desktop ? controller.signal :
+    const signal = withTools ? controller.signal :
       AbortSignal.any([controller.signal, AbortSignal.timeout(Math.max(1, Math.min(241 * 60_000, task.deadline - now() + 5000)))]);
     const authorize = async step => {
       const current = () => available() && !call.stopping && proc === server() && now() >= call.lastSeen && now() - call.lastSeen < 15_000;
-      if (offer.kind !== "desktop" || (step.action !== "complete" && !current())) return "stopped";
+      if (!withTools || ((offer.kind === "data" || step.action !== "complete") && !current())) return "stopped";
       const message = { ...ref, op: "step", step };
       const reply = step.action === "complete"
         ? await post(message, 3000).catch(() => post(message, 3000))
@@ -196,9 +204,9 @@ export function createExecutionWorker({ config, key, home, server, idle, fetch, 
         await post({ ...ref, op: "step", step: { action: "complete", operation: step.operation, ok: false } });
         return "stopped";
       }
-      return reply.decision;
+      return offer.kind === "data" && !current() ? "stopped" : reply.decision;
     };
-    void localRequest(proc, { action: "run", id: attempt, assignment: task }, signal, authorize)
+    void localRequest(proc, { action: "run", id: attempt, assignment: task, ...(offer.kind === "data" ? { dataFile: grant.file } : {}) }, signal, authorize)
       .then(result => post({ op: "finish", ...ref, result }))
       .catch(() => {})
       .finally(() => { clearTimeout(cleanup); active.delete(attempt); });
@@ -222,8 +230,11 @@ export function createExecutionWorker({ config, key, home, server, idle, fetch, 
         ? "busy" : models.length || previews.length ? "ready" : "unavailable";
       const imageModels = models.filter(model => config.imageModels?.some(m => sameModel(m, model)) &&
         check?.imageModels?.some(m => sameModel(m, model)));
+      const dataGrants = config.dataGrants?.filter(entry => models.some(model => sameModel(entry, model)) &&
+        check?.dataGrants?.some(candidate => candidate.target === entry.target && candidate.file === entry.file && sameModel(candidate, entry))) ?? [];
       const desktops = config.desktops?.filter(id => check?.desktops?.some(candidate => candidate.target === id)) ?? [];
       const response = await post({ op: "poll", models, running, state, ...(previews.length ? { previews } : {}),
+        ...(dataGrants.length ? { dataTargets: dataGrants.map(entry => entry.target) } : {}),
         ...(imageModels.length ? { imageModels } : {}), ...(desktops.length ? { desktops } : {}) });
       if (!match() || !Array.isArray(response.keep)) return stop();
       for (const [attempt, call] of active) {
@@ -232,7 +243,7 @@ export function createExecutionWorker({ config, key, home, server, idle, fetch, 
       }
       if (proc && state === "ready" && response.offer && (response.offer.kind === "preview"
         ? previews.some(item => item.target === response.offer.target && item.botId === response.offer.botId)
-        : models.some(model => sameModel(model, response.offer)))) await launch(proc, response.offer, desktops, imageModels, previews);
+        : models.some(model => sameModel(model, response.offer)))) await launch(proc, response.offer, desktops, imageModels, previews, dataGrants);
     } catch {
       if (!match()) stop();
     } finally { polling = false; }

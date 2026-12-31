@@ -1966,7 +1966,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     /** One-shot call, prompt on stdin (approval summaries can hold secrets), no tools or MCP servers. */
     const supportsBackground = (flag: Parameters<typeof claudeCliSupports>[1]) => cliVersion !== null && claudeCliSupports(cliVersion, flag);
     const generateReview = async (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], timeoutMs?: number, named?: string, requireIsolation = false,
-      images?: import("../../shared/execution-worker.ts").WorkerImage[]): Promise<string> => {
+      images?: import("../../shared/execution-worker.ts").WorkerImage[], effort?: SendTurnInput["effort"]): Promise<string> => {
       await ensureCliVersion(environment());
       signal?.throwIfAborted();
       if (config.requireApiKey && !input.environment.ANTHROPIC_API_KEY) throw new Error(NO_ANTHROPIC_KEY);
@@ -1974,7 +1974,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const env = environment(model);
       const isolated = !inheritsUserConfig(env);
       if (requireIsolation && !isolatedCallAvailable(isolated, supportsBackground)) throw new Error("Isolated text is unavailable");
-      return runBackgroundCall(config.cli, env, prompt, { model, signal, onUsage, timeoutMs }, isolated, supportsBackground, images);
+      return runBackgroundCall(config.cli, env, prompt, { model, signal, onUsage, timeoutMs }, isolated, supportsBackground, images, effort);
     };
 
     return {
@@ -2049,8 +2049,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       get isolatedChat(): ProviderInstance["isolatedChat"] {
         if (!isolatedCallAvailable(!inheritsUserConfig(environment()), supportsBackground)) return undefined;
         return async ({ text, system, effort, transcript, images }, opts) => {
-          if (effort || transcript?.length) throw new Error("Claude needs the conversation in the turn text without effort overrides");
-          return generateReview(system ? system + "\n\n" + text : text, opts.signal, opts.onUsage, opts.timeoutMs, opts.model, true, images);
+          if (transcript?.length) throw new Error("Claude needs the conversation in the turn text");
+          return generateReview(system ? system + "\n\n" + text : text, opts.signal, opts.onUsage, opts.timeoutMs, opts.model, true, images, effort);
         };
       },
       workerImages: () => isolatedCallAvailable(!inheritsUserConfig(environment()), supportsBackground),

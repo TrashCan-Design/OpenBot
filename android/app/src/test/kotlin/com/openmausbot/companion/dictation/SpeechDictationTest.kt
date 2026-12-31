@@ -391,6 +391,27 @@ class SpeechDictationTest {
     }
 
     @Test
+    fun voiceSendsOnlyTheFinalRevisionOnceAndIgnoresStaleCallbacks() {
+        val fake = FakeEngineFactory()
+        val dictation = newDictation(fake, granted = true)
+        val sent = mutableListOf<String>()
+        dictation.toggle("") { sent.add(it) }
+        assertTrue(fake.engine!!.lastRequest!!.voice)
+        val listener = fake.engine!!.listener!!
+        listener.onPartial("The blue trainer")
+        assertTrue(sent.isEmpty())
+        listener.onPauseFinal("Train times tomorrow")
+        assertEquals("Train times tomorrow", dictation.transcript.value)
+        assertFalse(dictation.isListening.value)
+        listener.onPauseFinal("late")
+        dictation.toggle("") { sent.add(it) }
+        val next = fake.engine!!.listener!!
+        dictation.finish()
+        next.onPauseFinal("cancelled")
+        assertEquals(listOf("Train times tomorrow"), sent)
+    }
+
+    @Test
     fun finalResultStopsListening() {
         val fake = FakeEngineFactory()
         val dictation = newDictation(fake, granted = true)

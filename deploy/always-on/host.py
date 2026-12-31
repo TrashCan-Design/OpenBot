@@ -2,6 +2,7 @@ import base64
 import hashlib
 import ipaddress
 import json
+import mmap
 import os
 import platform
 import re
@@ -49,9 +50,29 @@ def program_inventory(role):
     return programs, bins
 
 
+CODEX_HOST = "codex-code-mode-host"
+
+
+def missing_codex_host(executable):
+    binary = Path(executable)
+    helper = binary.with_name(CODEX_HOST)
+    if trustworthy(helper):
+        return False
+    # Codex 0.180.0 looks for the code-mode host beside its executable.
+    with binary.open("rb") as stream:
+        if not os.fstat(stream.fileno()).st_size:
+            return False
+        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            return data.find(CODEX_HOST.encode()) >= 0
+
+
 def prerequisite_gaps(role):
     programs, bins = program_inventory(role)
     missing = sorted(set(programs) - bins.keys())
+    if role == "main" and "codex" in missing and not trustworthy(Path("/usr/bin/bwrap")):
+        missing.insert(0, "bwrap")
+    if role == "main" and "codex" in bins and missing_codex_host(bins["codex"]):
+        missing.append(CODEX_HOST)
     if role == "main" and "node" in bins:
         try:
             if not run(bins["node"], "--version").startswith("v24."):
@@ -66,7 +87,8 @@ def prerequisite_gaps(role):
             missing.append("python-csv")
         try:
             import sqlite3
-            with sqlite3.connect(":memory:") as connection:
+            from contextlib import closing
+            with closing(sqlite3.connect(":memory:")) as connection:
                 connection.execute("SELECT 1").fetchone()
         except Exception:
             missing.append("python-sqlite")
@@ -79,7 +101,7 @@ def dependencies(role):
     programs, bins = program_inventory(role)
     check(len(bins) == len(programs), "Missing trusted executables " + ", ".join(sorted(set(programs) - bins.keys())))
     if role == "main":
-        check(not prerequisite_gaps(role), "Node 24 and Python CSV/SQLite required")
+        check(not prerequisite_gaps(role), "Check Node 24, Codex and its helper, and Python CSV/SQLite")
     else:
         check(bins["bwrap"] == "/usr/bin/bwrap", "Use non-setuid Ubuntu bubblewrap")
     return bins
@@ -134,11 +156,17 @@ def host_status(role, probe_only=False):
           Path("/run/systemd/system").is_dir() and Path("/sys/fs/cgroup/cgroup.controllers").exists(),
           "Requires an x86-64 Linux systemd host with cgroup v2 and installer rights")
     system = platform.freedesktop_os_release()
-    check(system["ID"] == "ubuntu" and system["VERSION_ID"] == "24.04", "Expected Ubuntu 24.04 LTS")
+    check(system["ID"] == "ubuntu" and system["VERSION_ID"] in ("24.04", "26.04"),
+          "Expected Ubuntu 24.04 or 26.04 LTS")
     bins = program_inventory(role)[1] if probe_only else dependencies(role)
+    if probe_only and "tailscale" not in bins:
+        return bins, None
     check("tailscale" in bins, "Expected a trusted system Tailscale installation")
+    status = json.loads(run(bins["tailscale"], "status", "--json"))
+    if probe_only and status.get("BackendState") == "NeedsLogin":
+        return bins, status
     check(Path("/sys/class/net/tailscale0").exists(), "Expected Tailscale kernel networking")
-    return bins, json.loads(run(bins["tailscale"], "status", "--json"))
+    return bins, status
 
 
 def machine():
@@ -149,6 +177,9 @@ def machine():
 
 def probe(role):
     _, status = host_status(role, probe_only=True)
+    if status is None or status.get("BackendState") == "NeedsLogin":
+        return {"host": machine(), "role": role, "tailnet": "absent" if status is None else "login",
+                "missing": prerequisite_gaps(role)}
     own = status["Self"]
     ips = [item for item in own["TailscaleIPs"] if address(item)]
     check(status.get("BackendState") == "Running" and own.get("Online") is True and

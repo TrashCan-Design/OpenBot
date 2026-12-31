@@ -586,6 +586,19 @@ class ClientTest {
     }
 
     @Test
+    fun spokenReplyIsOptInAndDirectOnly() = runBlocking {
+        val bot = MessageDestination.Bot("bot-1", "task_1")
+        val room = MessageDestination.Room("room-1", "task_1")
+        for ((to, spoken) in listOf(bot to true, bot to false, room to true)) {
+            server.enqueue(json("{}"))
+            client.send("Status", to, "voice_1234567890123456", voiceReply = spoken)
+            val body = server.takeRequest().body.readUtf8()
+            assertEquals(spoken && to == bot, body.contains("\"voiceReply\":true"))
+            assertEquals(spoken && to == bot, body.contains("voiceReply"))
+        }
+    }
+
+    @Test
     fun sharedSendAndUploadIdsRejectUnsafeValuesBeforeNetworking() = runBlocking {
         assertFailsWith<APIError.BadUrl> {
             client.send("No", MessageDestination.Bot("../config", "task"), "share_1234567890123456")

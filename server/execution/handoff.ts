@@ -16,6 +16,7 @@ export interface HandoffClaim extends HandoffBudget {
 
 export interface SerialHandoffs {
   budget(threadId: string): HandoffBudget;
+  teamReview?(assignmentId: string, attempt: number): "held" | "skip" | { note: string; readyAt: number } | undefined;
   dispatched(assignmentId: string, attempt: number): boolean;
   waiting?(threadId: string): boolean;
 }

@@ -11,6 +11,13 @@ const MAX_ARGUMENT_CHARS = 256_000;
 
 export class ChatProtocolError extends Error {}
 
+export class StreamTruncatedError extends ChatProtocolError {
+  constructor(message = "Stream ended before completion") {
+    super(message);
+    this.name = "StreamTruncatedError";
+  }
+}
+
 export function requireFinishedText(reason: string | null) {
   if (reason && reason !== "stop") throw new ChatProtocolError(`provider did not finish the response (${reason})`);
 }

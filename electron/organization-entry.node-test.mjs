@@ -49,7 +49,9 @@ test("consuming a launch action prevents it replaying on a later restart without
 
 test("desktop relaunch accepts every platform once, guards its sender, and preserves consumed arguments and normal shutdown", () => {
   const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-  const source = main.slice(main.indexOf('ipcMain.handle("desktop:relaunch"'), main.indexOf("const talk = installTalk("))
+  const start = main.indexOf('ipcMain.handle("desktop:relaunch"');
+  assert.notEqual(start, -1);
+  const source = main.slice(start, main.indexOf("\n}));", start) + 5)
     + main.slice(main.indexOf("function requireMainWindowSender("), main.indexOf('ipcMain.handle("desktop-remote:state"'));
   const argv = ["/fixture/OpenMausBot", "--fixture", "openmausbot://organization", "openmausbot://organization?ignored"];
   takeOrganizationDeepLink(argv);

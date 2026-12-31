@@ -332,6 +332,7 @@ impl Service {
             slot.closed = true;
         }
         r.advance(outcome.status, outcome.code);
+        r.usage = outcome.usage;
         r.result = outcome.answer;
         r.result_digest = r.result.as_ref().map(digest);
         save(dir, &r)?;
@@ -412,6 +413,7 @@ impl Service {
             result: None,
             result_digest: None,
             acknowledged: false,
+            usage: None,
             reconciled: false,
         };
         slot.publish(self.staging()?.path(), &dir, &r)?;

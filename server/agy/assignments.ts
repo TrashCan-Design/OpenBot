@@ -2,12 +2,13 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import type { AgyDelivery, AgyOutcome } from "./client.ts";
+import { actionKind } from "./actions.ts";
 import { AgyGrants } from "./grants.ts";
-import { check, digest, validateRef, type AgyRef } from "./wire.ts";
+import { agyUsage, check, digest, validateRef, type AgyRef } from "./wire.ts";
 
 const key = z.string().trim().min(1).max(256).regex(/^[^\p{Cc}\p{Cs}]+$/u);
 const effect = z.object({
-  kind: z.enum(["application", "message", "repository", "commit", "push", "pull_request", "merge", "deploy", "build", "install"]),
+  kind: actionKind, profile: key.optional(), revision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   targetId: key, accountId: key, precondition: key,
 }).strict();
 export const scopeSchema = z.object({
@@ -32,6 +33,7 @@ export interface Assignment {
   resultStatus?: string;
   messageId?: string;
   attachmentDigest?: string;
+  actionStarted?: boolean;
   proof?: EffectProof;
 }
 
@@ -53,6 +55,15 @@ export class AgyAssignments {
       CREATE INDEX IF NOT EXISTS agy_pending ON agy_assignments(updated_at) WHERE ref IS NOT NULL;
     `);
     this.grants = new AgyGrants(db);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('agy_assignments') WHERE name='usage'").get()) {
+      db.exec("ALTER TABLE agy_assignments ADD COLUMN usage TEXT");
+    }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('agy_assignments') WHERE name='action_prepared'").get()) {
+      db.exec("ALTER TABLE agy_assignments ADD COLUMN action_prepared INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('agy_assignments') WHERE name='action_started'").get()) {
+      db.exec("ALTER TABLE agy_assignments ADD COLUMN action_started INTEGER NOT NULL DEFAULT 0");
+    }
     if (!db.prepare("SELECT 1 FROM pragma_table_info('agy_assignments') WHERE name='attachment_digest'").get()) {
       db.exec("ALTER TABLE agy_assignments ADD COLUMN attachment_digest TEXT");
     }
@@ -156,9 +167,11 @@ export class AgyAssignments {
   }
 
   status(id: string, ownerId: string) {
-    const row = this.db.prepare("SELECT status,code,ref IS NOT NULL OR status='queued' AS pending,stopping FROM agy_assignments WHERE id=? AND owner_hash=?")
+    const row = this.db.prepare("SELECT status,code,usage,ref IS NOT NULL OR status='queued' AS pending,stopping FROM agy_assignments WHERE id=? AND owner_hash=?")
       .get(id, digest(ownerId));
-    return row && { status: String(row.status), ...(row.code ? { code: String(row.code) } : {}),
+    const usage = typeof row?.usage === "string" && agyUsage.safeParse(JSON.parse(String(row.usage)));
+    return row && { ...(usage && usage.success ? { usage: usage.data } : {}),
+      status: String(row.status), ...(row.code ? { code: String(row.code) } : {}),
       pending: !!row.pending, stopping: !!row.pending && !!row.stopping };
   }
 
@@ -178,6 +191,7 @@ export class AgyAssignments {
       ...(row.result_status ? { resultStatus: String(row.result_status) } : {}),
       ...(row.message_id ? { messageId: String(row.message_id) } : {}),
       ...(row.attachment_digest ? { attachmentDigest: String(row.attachment_digest) } : {}),
+      actionStarted: !!row.action_started,
       ...(row.effect_proof ? { proof: proofSchema.parse(JSON.parse(String(row.effect_proof))) } : {}),
     };
   }
@@ -196,6 +210,22 @@ export class AgyAssignments {
     check(this.db.prepare(`UPDATE agy_assignments SET revision=?,updated_at=?
       WHERE id=? AND input_digest=? AND ref IS NOT NULL AND result_digest IS NULL AND revision<=?`)
       .run(revision, Date.now(), ref.id, ref.digest, revision).changes === 1);
+  }
+
+  prepareAction(id: string) {
+    check(this.db.prepare(`UPDATE agy_assignments SET action_prepared=1, updated_at=?
+      WHERE id=? AND action_started=1 AND action_prepared=0 AND stopping=0 AND effect_proof IS NULL AND ref IS NOT NULL`)
+      .run(Date.now(), id).changes === 1);
+  }
+
+  prepared(id: string) {
+    return !!this.db.prepare("SELECT 1 FROM agy_assignments WHERE id=? AND action_prepared=1").get(id);
+  }
+
+  claimAction(id: string, resultDigest: string) {
+    check(this.db.prepare(`UPDATE agy_assignments SET action_started=1, updated_at=?
+      WHERE id=? AND result_digest=? AND result_status='completed' AND ref IS NOT NULL AND stopping=0
+      AND action_started=0 AND effect_proof IS NULL AND launched=1`).run(Date.now(), id, resultDigest).changes === 1);
   }
 
   proof(id: string, proof: EffectProof) {
@@ -229,11 +259,11 @@ export class AgyAssignments {
   }
 
   record(id: string, outcome: AgyOutcome, done: boolean) {
-    check(this.db.prepare(`UPDATE agy_assignments SET status=?,code=?,updated_at=?,revision=COALESCE(?,revision),
+    check(this.db.prepare(`UPDATE agy_assignments SET status=?,code=?,updated_at=?,revision=COALESCE(?,revision),usage=COALESCE(usage,?),
       ref=CASE WHEN ? THEN NULL ELSE ref END,scope=CASE WHEN ? THEN NULL ELSE scope END
       WHERE id=? AND ref IS NOT NULL AND revision<=COALESCE(?,revision)`)
       .run(outcome.status, outcome.code ?? null, Date.now(), outcome.revision ?? null,
-        Number(done), Number(done), id, outcome.revision ?? null).changes === 1);
+        outcome.usage ? JSON.stringify(outcome.usage) : null, Number(done), Number(done), id, outcome.revision ?? null).changes === 1);
   }
 
   close() { this.db.close(); }

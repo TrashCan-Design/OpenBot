@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 
 import type { SkillsLibrarySkillWire } from "../../shared/wire.ts";
@@ -26,6 +27,34 @@ export interface BotSkillsRouteDeps {
 
 export function createBotSkillsRoutes(deps: BotSkillsRouteDeps): RouteHandler {
   const { store, cfg, listBotSkills, readBotSkillFile, stagedSkillListing } = deps;
+  function library() {
+    const index = readSkillLibraryIndex();
+    const skills: SkillsLibrarySkillWire[] = listLibrarySkills()
+      .map((listing): SkillsLibrarySkillWire => ({
+        name: listing.name,
+        description: listing.description,
+        source: listing.source,
+        enabled: listing.enabled,
+        everyBot: index[listing.name]?.everyBot === true,
+        tags: listing.tags ?? [],
+        version: index[listing.name]?.package?.release ?? null,
+        importedAt: listing.importedAt,
+        ...(listing.license ? { license: listing.license } : {}),
+        ...(listing.compatibility ? { compatibility: listing.compatibility } : {}),
+        warnings: listing.warnings,
+        assignedBots: store.bots
+          .filter((bot) => index[listing.name]?.everyBot === true || bot.assignedSkills?.includes(listing.name))
+          .map((bot) => ({ id: bot.id, name: bot.name })),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return skills;
+  }
+  function review(name: string, text: string) {
+    const skill = library().find(item => item.name === name);
+    if (!skill || skill.source !== "local-import" || skill.everyBot || skill.version || skill.assignedBots.length > 10) return;
+    const revision = createHash("sha256").update(JSON.stringify([text, skill])).digest("hex");
+    return { revision, skill };
+  }
   return async ({ req, res, url, path, method, auth, json, readBody }) => {
     let m: RegExpMatchArray | null = null;
     m = path.match(/^\/api\/bots\/([\w-]+)\/skill-recovery$/);
@@ -142,25 +171,7 @@ export function createBotSkillsRoutes(deps: BotSkillsRouteDeps): RouteHandler {
     m = path.match(/^\/api\/skills-library$/);
     if (m && method === "GET") {
       if (!skillsLibraryEnabled(cfg)) return json(res, 404, { error: "skills library is not enabled" });
-      const index = readSkillLibraryIndex();
-      const skills: SkillsLibrarySkillWire[] = listLibrarySkills()
-        .map((listing): SkillsLibrarySkillWire => ({
-          name: listing.name,
-          description: listing.description,
-          source: listing.source,
-          enabled: listing.enabled,
-          everyBot: index[listing.name]?.everyBot === true,
-          tags: listing.tags ?? [],
-          version: index[listing.name]?.package?.release ?? null,
-          importedAt: listing.importedAt,
-          ...(listing.license ? { license: listing.license } : {}),
-          ...(listing.compatibility ? { compatibility: listing.compatibility } : {}),
-          warnings: listing.warnings,
-          assignedBots: store.bots
-            .filter((bot) => index[listing.name]?.everyBot === true || bot.assignedSkills?.includes(listing.name))
-            .map((bot) => ({ id: bot.id, name: bot.name })),
-        }))
-        .sort((a, b) => a.name.localeCompare(b.name));
+      const skills = library();
       return json(res, 200, { skills });
     }
     if (m && method === "POST") {
@@ -187,12 +198,31 @@ export function createBotSkillsRoutes(deps: BotSkillsRouteDeps): RouteHandler {
       if (!skillsLibraryEnabled(cfg)) return json(res, 404, { error: "skills library is not enabled" });
       const text = readLibrarySkillFile(m[1]!);
       if (text === null) return json(res, 404, { error: "no such skill" });
-      return json(res, 200, { text });
+      res.setHeader("Cache-Control", "no-store");
+      return json(res, 200, { text, review: ownerOrAdmin(auth) ? review(m[1]!, text) : undefined });
     }
     if (m && method === "PATCH") {
       if (!skillsLibraryEnabled(cfg)) return json(res, 404, { error: "skills library is not enabled" });
+      const input = await readBody(req);
+      if (input && typeof input === "object" && "review" in input) {
+        if (!ownerOrAdmin(auth)) return json(res, 403, { error: "Owner approval required" });
+        const parsed = z.object({ review: z.object({
+          revision: z.string().regex(/^[a-f0-9]{64}$/), enabled: z.boolean(), confirmed: z.literal(true),
+        }).strict() }).strict().safeParse(input);
+        if (!parsed.success) return json(res, 400, { error: "Confirm a reviewed skill" });
+        const { revision, enabled } = parsed.data.review;
+        const name = m[1]!;
+        const text = readLibrarySkillFile(name);
+        const current = text === null ? undefined : review(name, text);
+        if (current?.revision !== revision || current.skill.enabled === enabled) {
+          return json(res, 409, { error: "Review the skill and its assignments again" });
+        }
+        const result = setLibrarySkillReviewState(name, enabled ? "approved" : "disabled");
+        if ("error" in result || result.enabled !== enabled) return json(res, 409, { error: "Verify the current skill" });
+        return json(res, 200, { name, enabled });
+      }
       const parsed = z.object({ enabled: z.boolean().optional(), everyBot: z.boolean().optional() })
-        .refine((body) => (body.enabled !== undefined) !== (body.everyBot !== undefined)).safeParse(await readBody(req));
+        .refine((body) => (body.enabled !== undefined) !== (body.everyBot !== undefined)).safeParse(input);
       if (!parsed.success) return json(res, 400, { error: "enabled or everyBot must be true or false" });
       const result = parsed.data.enabled !== undefined
         ? setLibrarySkillReviewState(m[1]!, parsed.data.enabled ? "approved" : "disabled")

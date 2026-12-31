@@ -331,6 +331,12 @@ export function createRoomSchedules(deps: RoomScheduleDeps) {
     }
   }
   return {
+    pauseForRollback() {
+      if (unreadable || rows.some(row => row.status === "uncertain")) throw new Error("Check scheduled room sends before restoring this workspace");
+      if (rows.some(row => row.status === "pending") && !save(rows.map(row => row.status === "pending" ? review(row) : row))) {
+        throw new Error("Could not pause scheduled room sends");
+      }
+    },
     route, tick, pending: (threadId: string) => rows.some(row => row.threadId === threadId),
     previewTransfer, transfer, committed: (transaction: string) => unreadable ? undefined : lastTransaction === transaction,
   };

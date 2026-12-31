@@ -376,6 +376,7 @@ private fun PairedScreen(
                 Destination.Roster -> RosterScreen(navigator)
                 Destination.Settings -> SettingsScreen(
                     onBack = navigator::pop,
+                    onExecutionThread = { navigator.push(Destination.Thread(it)) },
                     onOpenRoutines = { navigator.push(Destination.Routines) },
                     onOpenConnectedApps = { navigator.push(Destination.ConnectedApps) },
                 )

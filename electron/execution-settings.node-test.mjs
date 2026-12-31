@@ -11,7 +11,7 @@ import { workerSettings } from "./execution-worker.mjs";
 const target = { status: "service-verified", origin: "https://main.test", environmentId: randomUUID(), deviceId: "primary" };
 const models = [{ instanceId: "mine", driverKind: "openai-compat", model: "reader" }];
 
-function fixture(t, answers, allowed = true, fetch, desktops, desktopModels = models, imageModels, previews, catalogModels = models) {
+function fixture(t, answers, allowed = true, fetch, desktops, desktopModels = models, imageModels, previews, catalogModels = models, dataGrants) {
   const dir = mkdtempSync(join(tmpdir(), "openbot-enrollment-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const storage = { isEncryptionAvailable: () => true, encryptString: text => Buffer.from(text), decryptString: data => data.toString() };
@@ -20,7 +20,7 @@ function fixture(t, answers, allowed = true, fetch, desktops, desktopModels = mo
   const proc = new EventEmitter();
   proc.postMessage = msg => {
     assert.equal(msg.action, "catalog");
-    proc.emit("message", { type: msg.type, id: msg.id, result: { models: catalogModels, desktops, desktopModels, imageModels, previews } });
+    proc.emit("message", { type: msg.type, id: msg.id, result: { models: catalogModels, desktops, desktopModels, imageModels, previews, dataGrants } });
   };
   const controls = createLaptopControls({
     app: { getPath: () => dir }, storage, server: () => proc, available: () => allowed, fetch,
@@ -169,4 +169,19 @@ test("local Data preview works with its own grant when no model is ready", async
   await controls.menu.manage();
   assert.equal(settings.load().enabled, false);
   assert.equal(await controls.ready(target), false);
+});
+
+test("grants a model access to one Data file independently of previews and removes it on revocation", async t => {
+  const grant = { ...models[0], target: "a".repeat(64), file: "b".repeat(64) };
+  const entries = [{ ...grant, label: "Reports" }, { ...grant, label: "Other", model: "unapproved" }];
+  const { controls, settings, calls } = fixture(t, [0, 1, 1, 0, 1], true, undefined, undefined, models,
+    undefined, [{ target: grant.file, label: "Reports" }], models, entries);
+  await controls.menu.install();
+  assert.deepEqual(settings.load().dataGrants, [grant]);
+  assert.equal(settings.load().previews, undefined);
+  assert.equal(calls.filter(message => message === "Let this model read this bot’s laptop Data?").length, 1);
+  await controls.menu.manage();
+  assert.equal(settings.load().dataGrants, undefined);
+  settings.save({ ...settings.load(), dataGrants: [grant] });
+  assert.throws(() => settings.load(), /Invalid laptop settings/);
 });

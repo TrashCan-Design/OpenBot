@@ -94,6 +94,19 @@ export function createLaptopControls({ app, storage, dialog, install, available,
       concurrency = [1, 2, 4, 8][response];
       if (closed || !concurrency) return;
     }
+    const dataGrants = [];
+    for (const entry of catalog.dataGrants ?? []) {
+      const model = models.find(item => sameModel(item, entry));
+      if (!model) continue;
+      const answer = await prompt.showMessageBox({
+        type: "question", message: "Let this model read this bot’s laptop Data?",
+        detail: [target.origin, entry.label, model.instanceId + " — " + model.model, "",
+          "The model can see the table catalog and the first 20 rows of a named table. Results go to the model account on this laptop. Your bot’s approval settings apply to each request. This permission is separate from Data previews."].join("\n"),
+        buttons: ["Allow Data tool", "Skip this tool", "Cancel"], defaultId: 1, cancelId: 2,
+      });
+      if (answer.response === 2 || closed) return;
+      if (answer.response === 0) dataGrants.push({ ...model, target: entry.target, file: entry.file });
+    }
     const desktops = [];
     const desktopModels = models.filter(model => catalog.desktopModels?.some(candidate => sameModel(model, candidate)));
     for (const desktop of desktopModels.length ? catalog.desktops ?? [] : []) {
@@ -108,13 +121,14 @@ export function createLaptopControls({ app, storage, dialog, install, available,
     }
     if (proc !== server() || !sameTarget(target, load()) || worker?.busy()) throw new Error("Laptop changed");
     settings.save({ ...target, models, enabled: true, concurrency, imageModels: imageModels.length ? imageModels : undefined,
+      dataGrants: dataGrants.length ? dataGrants : undefined,
       previews: previews.length ? previews : undefined, desktops: desktops.length ? desktops : undefined });
     restart();
     if (!worker) throw new Error("Worker unavailable");
     await message("Laptop permissions saved", "Tasks can start when this server is your home, you are signed in and the laptop is idle. You can turn this off from the File menu.");
   }
   function turnOff(saved) {
-    settings.save({ ...saved, enabled: false, models: [], imageModels: undefined, previews: undefined, desktops: undefined });
+    settings.save({ ...saved, enabled: false, models: [], imageModels: undefined, previews: undefined, dataGrants: undefined, desktops: undefined });
     restart();
   }
   async function manage() {
@@ -123,7 +137,7 @@ export function createLaptopControls({ app, storage, dialog, install, available,
     if (saved.enabled) {
       const { response } = await dialog.showMessageBox({
         type: "question", message: "Run tasks on this laptop",
-        detail: [saved.origin, ...saved.models.map(m => m.instanceId + " — " + m.model), "Image permissions: " + (saved.imageModels?.length ?? 0), "Local Data previews: " + (saved.previews?.length ?? 0), "Shared VPS permissions: " + (saved.desktops?.length ?? 0), "", "Turning this off stops the laptop worker. New tasks wait while the laptop is online."].join("\n"),
+        detail: [saved.origin, ...saved.models.map(m => m.instanceId + " — " + m.model), "Image permissions: " + (saved.imageModels?.length ?? 0), "Local Data previews: " + (saved.previews?.length ?? 0), "Data tools: " + (saved.dataGrants?.length ?? 0), "Shared VPS permissions: " + (saved.desktops?.length ?? 0), "", "Turning this off stops the laptop worker. New tasks wait while the laptop is online."].join("\n"),
         buttons: ["Change permissions", "Turn off", "Cancel"], cancelId: 2, defaultId: 2,
       });
       if (closed || response === 2) return;

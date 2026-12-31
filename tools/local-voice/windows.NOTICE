@@ -1,0 +1,16 @@
+OpenBot local speech for Windows x64
+
+The accompanying windows-runtime.json lists the original CPython distribution
+and Python wheels with SHA-256 hashes. Python's license is in LICENSE.txt.
+Package notices are included in their distribution directories.
+
+eSpeak NG (GPL-3.0 or later)
+https://github.com/espeak-ng/espeak-ng
+https://pypi.org/project/espeakng-loader/0.2.4/
+The GPL version 3 text is included in models/tinyasr.LICENSE.
+
+PortAudio
+https://www.portaudio.com/
+https://pypi.org/project/sounddevice/0.5.6/
+
+Model sources and licenses are in models/.

@@ -61,6 +61,7 @@ export class Runtime {
   private closing = false;
   private ticking = false;
   private readonly turns = new Map<string, LiveTurn>();
+  private readonly teamReviews = new Set<string>();
   private readonly pendingAgyReceipts = new Set<string>();
   private readonly executionWaits = new Set<string>();
   private readonly rootActivity = new Map<string, number>();
@@ -101,6 +102,11 @@ export class Runtime {
             this.pendingAgyReceipts.add(n.id);
             this.store.update(n, { kind: "restart_reconciled", at: now, detail: "checking the existing AGY receipt" });
             this.touch(n);
+            continue;
+          }
+          if (n.execution && !n.agy && !this.store.children(n.id).some(child => !isTerminal(child)) &&
+              this.serialHandoffs.teamReview?.(n.id, n.executions)) {
+            this.teamReviews.add(n.id);
             continue;
           }
           this.cancelTree(this.store.get(n.rootId) ?? n, "The server restarted during an active step. Check its effects before continuing.", "failed", "interrupted");
@@ -325,7 +331,7 @@ export class Runtime {
       }
     }
     // Access is rechecked every tick, not only at dispatch, so no result crosses a boundary that closed under it.
-    const unverified = this.pendingAgyReceipts.size ? new Set<string>() : undefined;
+    const unverified = this.pendingAgyReceipts.size || this.teamReviews.size ? new Set<string>() : undefined;
     for (const snapshot of [...live].sort((a, b) => b.depth - a.depth)) {
       const n = this.store.get(snapshot.id);
       if (!n || isTerminal(n)) continue;
@@ -333,6 +339,34 @@ export class Runtime {
       const problem = this.safe("validate", () => this.runner.validate(n, parent));
       if (this.lastThrew) unverified?.add(n.rootId);
       else if (problem) this.cancelTree(n, problem, "failed", "refused");
+    }
+    for (const id of this.teamReviews) {
+      const n = this.store.get(id);
+      if (!n || isTerminal(n)) { this.teamReviews.delete(id); continue; }
+      this.rootActivity.set(n.rootId, now);
+      if (unverified?.has(n.rootId)) continue;
+      const decision = this.serialHandoffs?.teamReview?.(id, n.executions);
+      if (decision === "held") continue;
+      if (typeof decision === "object" && n.execution) {
+        this.teamReviews.delete(id);
+        delete n.answer;
+        delete n.answeredBy;
+        delete n.restart;
+        n.status = "queued";
+        n.execution.readyAt = decision.readyAt;
+        n.lastActivityAt = now;
+        n.continuation = {
+          note: "The owner verified the previous attempt stopped. Do not repeat its actions. Continue only the following remaining work within the original permissions.\n" + decision.note,
+          count: continuations(this.store, n.id) + 1,
+        };
+        this.store.update(n, { kind: "restart_reconciled", at: now, detail: "queued with owner instructions" });
+        this.touch(n);
+      } else if (decision === "skip") {
+        n.result = "Interrupted step skipped by the owner. Effects are unconfirmed. Do not repeat this step.";
+        this.settle(n, "failed", "interrupted", n.result);
+      } else {
+        this.cancelTree(this.store.get(n.rootId) ?? n, "The server restarted during an active step.", "failed", "interrupted");
+      }
     }
     const recover = this.runner.recoverAgy;
     if (unverified && recover) {
@@ -758,6 +792,7 @@ export class Runtime {
     });
     this.turns.get(n.id)?.controller.abort();
     this.turns.delete(n.id);
+    this.teamReviews.delete(n.id);
     this.pendingAgyReceipts.delete(n.id);
     this.executionWaits.delete(n.id);
     this.admissionNoted.delete(n.id);

@@ -41,9 +41,18 @@ internal data class LibrarySkillList(val skills: List<LibrarySkill>) {
 }
 
 @Serializable
-internal data class LibrarySkillText(val text: String) {
+data class LibraryReview(val revision: String, val skill: LibrarySkill) {
+    val valid: Boolean get() = revision.matches(Regex("[a-f0-9]{64}")) && skill.valid &&
+        skill.source == "local-import" && skill.version == null && !skill.everyBot && skill.assignedBots.size <= 10
+}
+
+@Serializable
+internal data class SavedLibraryReview(val name: String, val enabled: Boolean)
+
+@Serializable
+data class LibrarySkillText(val text: String, val review: LibraryReview? = null) {
     fun checked(): String {
-        if (text.length > 100_000 || text.any { it == '\u0000' }) {
+        if (review?.valid == false || text.length > 100_000 || text.any { it == '\u0000' }) {
             throw APIError.Transport("Unable to verify this skill.")
         }
         return text

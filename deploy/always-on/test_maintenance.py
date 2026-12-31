@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -342,6 +343,46 @@ class Maintenance(unittest.TestCase):
         self.change("abort-switch", OLD, confirm_restart=True)
         self.assertEqual(self.original, self.unit.read_bytes())
         self.assertEqual(provision.read_journal()["change"]["action"], "abort-switch")
+
+    def test_native_rollback_requires_fresh_peer_receipt_and_rechecks_workspace(self):
+        self.change()
+        self.state, self.boot = "inactive", "disabled"
+        target = dict(MAIN, worker="machine-key")
+        self.info["target"] = target
+        receipt = provision.read_journal()
+        receipt["target"] = target
+        provision.save(receipt)
+        self.unit.write_text(host.unit(target, self.info["bins"], provision.RELEASES / NEW["version"]))
+        self.info.update(swap={"zram_bytes": 1}, disk_free=10 << 30)
+        self.enterContext(patch.object(provision, "installer_lock", return_value=nullcontext()))
+        self.enterContext(patch.object(provision, "inventory", return_value=self.info))
+        self.enterContext(patch.object(provision, "plan_swap", return_value={}))
+        self.enterContext(patch.object(provision, "enroll_worker", return_value=target))
+        self.enterContext(patch.object(provision, "service_preflight"))
+        lstat = Path.lstat
+
+        def directory_meta(path):
+            if path in (provision.ROOT, provision.RELEASES):
+                mode = 0o700 if path == provision.ROOT else 0o755
+                return SimpleNamespace(st_uid=0, st_mode=0o040000 | mode)
+            return lstat(path)
+
+        root = provision.ROOT / "installer"
+        root.mkdir(mode=0o700)
+        self.enterContext(patch.object(provision, "ROOT", root))
+        self.enterContext(patch.object(Path, "lstat", directory_meta))
+        request = {"role": "main", "target": target, "action": "review-rollback", "pin": OLD,
+                   "source": NEW, "environmentId": "environment"}
+        self.assertEqual(provision.desktop(request)["status"], "switch-ready")
+        proof = {"pin": OLD, "status": "service-verified", "verifiedAt": int(time.time()), "target": SECOND}
+        request.update(action="apply-rollback", proof=proof, approved=True, recovery="retain")
+        for changes in ({"environmentId": "other"}, {"approved": False}, {"recovery": "erase"},
+                        {"source": OLD}, {"proof": dict(proof, verifiedAt=0)}, {"proof": dict(proof, target=MAIN)}):
+            with self.subTest(changes=changes), self.assertRaises(Stop):
+                provision.desktop(dict(request, **changes))
+            self.assertEqual(provision.read_journal()["active"], NEW["version"])
+        self.assertEqual(provision.desktop(request)["status"], "service-verified")
+        self.assertEqual(provision.read_journal()["active"], OLD["version"])
 
     def test_maintenance_commands_are_not_desktop_actions(self):
         for action in provision.SWITCH:

@@ -206,18 +206,47 @@ def withdraw(pin, releases, expected):
     flush_directory(releases)
 
 
-def stage(pin, role, releases):
-    assets = published(pin)
+def receive_pilot(tmp, pin, expected, stream):
+    validate_pin(pin)
+    line = stream.readline(LIMITS[READY])
+    check(line.endswith(b"\n") and hashlib.sha256(line[:-1]).hexdigest() == expected == pin["manifest"]
+          and pin["commit"] == expected[:40], "Test build identity mismatch")
+    body = json.loads(line)
+    check(type(body) is dict and body.keys() == {"kind", "version", "protocol", "assets"}
+          and body["kind"] == "openbot-linux-x64-pilot" and body["version"] == pin["version"]
+          and type(body["protocol"]) is int and body["protocol"] == 1 and type(body["assets"]) is dict
+          and body["assets"].keys() == {SERVER, RUNNER}, "Unexpected test build manifest")
+    for name in (SERVER, RUNNER):
+        asset = body["assets"][name]
+        check(type(asset) is dict and asset.keys() == {"size", "sha256"} and type(asset["size"]) is int
+              and 0 < asset["size"] <= LIMITS[name] and type(asset["sha256"]) is str
+              and re.fullmatch("[0-9a-f]{64}", asset["sha256"]), "Invalid test build asset")
+        remaining = asset["size"]
+        with (tmp / name).open("xb") as dest:
+            while remaining:
+                block = stream.read(min(remaining, 1 << 20))
+                check(block, "Incomplete test build transfer")
+                dest.write(block)
+                remaining -= len(block)
+        check(digest(tmp / name) == asset["sha256"], "Test build asset changed")
+    check(not stream.read(1), "Unexpected bytes after test build")
+
+
+def stage(pin, role, releases, *, pilot=None):
     version = pin["version"]
     with tempfile.TemporaryDirectory(dir=releases) as folder:
         tmp = Path(folder)
-        download(tmp, READY, version, assets[READY])
-        validate_manifest(json.loads((tmp / READY).read_bytes()), pin, assets)
-        download(tmp, SUMS, version, assets[SUMS])
-        check((tmp / SUMS).read_bytes() == "".join(
-            f"{assets[name]['sha256']}  {name}\n" for name in (SERVER, RUNNER)).encode(), "Checksum list mismatch")
-        for name in (SERVER, RUNNER):
-            download(tmp, name, version, assets[name])
+        if pilot is None:
+            assets = published(pin)
+            download(tmp, READY, version, assets[READY])
+            validate_manifest(json.loads((tmp / READY).read_bytes()), pin, assets)
+            download(tmp, SUMS, version, assets[SUMS])
+            check((tmp / SUMS).read_bytes() == "".join(
+                f"{assets[name]['sha256']}  {name}\n" for name in (SERVER, RUNNER)).encode(), "Checksum list mismatch")
+            for name in (SERVER, RUNNER):
+                download(tmp, name, version, assets[name])
+        else:
+            receive_pilot(tmp, pin, *pilot)
         with (tmp / RUNNER).open("rb") as binary:
             header = binary.read(64)
         check(len(header) == 64 and header[:6] == b"\x7fELF\x02\x01" and header[18:20] == b"\x3e\x00",

@@ -15,6 +15,11 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import com.openmausbot.companion.core.Connection
+import com.openmausbot.companion.core.Frame
+import com.openmausbot.companion.core.Session
+import com.openmausbot.companion.core.StreamFrame
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.flow
 import kotlin.test.assertEquals
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -50,17 +55,26 @@ class ExecutionHistoryWiringTest {
             val check = """{"repository":"owner/example","branch":"main","expected":"$commit","observed":null,"checkedAt":3}"""
             val action = """{"operation":"op1","tool":"click","authorizedAt":2,"result":"unverified"}"""
             val actions = List(5) { action.replace("op1", "op$it") }.joinToString()
-            val entry = """{"id":"turn","kind":"turn","executor":"laptop","state":"uncertain","ready":1,"started":2,"desktopActions":[$actions],"branchChecks":[$check]}"""
+            val target = """{"kind":"deployment","repository":"owner/example","reference":"9","source":"main","target":"stage","expected":"$commit"}"""
+            val pending = """{"request":$target,"observed":null,"state":"unknown","checkedAt":5}"""
+            val verified = """{"request":$target,"observed":"$commit","state":"success","checkedAt":6}"""
+            val entry = """{"id":"turn","threadId":"chat-1","kind":"turn","executor":"laptop","state":"uncertain","ready":1,"started":2,"desktopActions":[$actions],"branchChecks":[$check],"effectChecks":[$pending]}"""
             val result = check.replace("null", "\"$commit\"")
-            for (body in listOf("""{"serverExecution":true}""", status, """{"entries":[$entry]}""", """{"branchChecks":[$result]}""")) {
+            for (body in listOf("""{"serverExecution":true}""", status, """{"entries":[$entry]}""", """{"branchChecks":[$result]}""", """{"effectChecks":[$verified]}""")) {
                 server.enqueue(MockResponse().setBody("""{"environmentId":"test-server","label":"Main"}"""))
                 server.enqueue(MockResponse().setBody(body))
             }
-            val scene = WiringScene(connection = connection)
+            var opened: String? = null
+            val scene = WiringScene(connection = connection) {
+                flow {
+                    emit(StreamFrame(Frame.Hello(cursor = "s:1", resumed = true), seq = 1))
+                    awaitCancellation()
+                }
+            }
             compose.setContent {
                 CompanionTheme(darkTheme = false) {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
-                        ExecutionSettings(scene.session, connection.id, connection.name)
+                        ExecutionSettings(scene.session, connection.id, connection.name) { opened = it }
                     }
                 }
             }
@@ -83,6 +97,28 @@ class ExecutionHistoryWiringTest {
             val request = List(8) { server.takeRequest() }.last()
             assertEquals("POST", request.method)
             assertEquals("/api/execution/history", request.path)
+            compose.onNodeWithText("Check an external result").performScrollTo().performClick()
+            awaitText("Check on GitHub")
+            compose.onNodeWithText("Deployment ▾").assertExists()
+            assertEquals(8, server.requestCount)
+            compose.onNodeWithText("Check on GitHub").assertIsDisplayed().performClick()
+            awaitText("Revision matched")
+            compose.onNodeWithText("Revision matched").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Branch matched").assertExists()
+            compose.onNodeWithText("Stop unconfirmed").assertExists()
+            assertEquals(10, server.requestCount)
+            server.takeRequest()
+            val post = server.takeRequest()
+            assertEquals("POST", post.method)
+            assertEquals("/api/execution/history", post.path)
+            assertEquals(true, post.body.readUtf8().contains(target))
+            compose.onNodeWithText("Open thread").assertDoesNotExist()
+            server.enqueue(MockResponse().setBody("""{"environmentId":"test-server","label":"Main"}"""))
+            compose.runOnIdle { scene.session.connect() }
+            compose.waitUntil(20_000) { compose.runOnIdle { scene.session.status.value } == Session.Status.Live }
+            awaitText("Open thread")
+            compose.onNodeWithText("Open thread").performScrollTo().performClick()
+            compose.runOnIdle { assertEquals("chat-1", opened) }
         }
     }
 }

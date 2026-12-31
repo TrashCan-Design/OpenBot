@@ -108,8 +108,20 @@ On a paired owner device, **Settings → Usage this month** shows the server's
 current-month totals grouped by bot, model, person, day, engine or routine.
 Unpriced turns are counted separately. **Settings → Skills Library** lets the
 owner search the server's catalog and read an individual skill's instructions,
-warnings and assignments. This phone view makes no skill changes. The server
-may have the Skills Library switched off; in that case the phone says so.
+warnings and assignments. Eligible local imports show **Enable skill** or
+**Disable skill** after loading. Review the instructions and bot list, then
+confirm the change separately. A change to the skill or the affected bots
+invalidates that review. If a reply is lost, reopen the catalog to check the
+saved state. Packages, every-bot skills, skills with over ten assignments and
+servers without revision support keep the read-only view.
+
+Under **Settings → Server execution**, open a current step or use **Open thread**
+on a history entry to return to its chat while connected to that server.
+The owner can check a GitHub result or a signed receipt without repeating the
+operation. After verifying a teammate has stopped, the owner can skip that
+interrupted step and let its waiting parent receive the failure. For a recoverable
+root or teammate without a checkpoint, enter only the remaining instructions
+in the confirmation dialog to continue with the remaining budget.
 
 **Settings → Organization Library** lists the packages currently offered by
 the connected organization. Open an available package to review its summary,
@@ -230,12 +242,12 @@ native features available for testing from the remaining integration checks.
 | Owner settings | Capability check, server identity, laptop status, revision conflict, pause, AGY switch, all limits, refresh, confirmed release, paged execution history, shared desktop actions and public GitHub branch checks. See `ExecutionClientTest`, `ExecutionSettingsWiringTest`, `ExecutionHistoryTest` and `ExecutionHistoryWiringTest`. | Verify real server pairing, reconnect, and owner revocation during a request. |
 | Owner devices | Code approval, device expiry, removal and selective schedule transfer. See `OwnerDevicesTest` and `ExecutionSettingsWiringTest`. | Exercise replacement pairing, lost responses and revocation with real devices. |
 | AGY in direct chat | Inspect a saved message, confirm a summary or question, include attachments, view status, stop or check an uncertain result. See `AgyTest` and `AgyWiringTest`. | Verify a real paired phone receiving replies and attachments from Second. |
-| Tasks and routines | Creation, edits, run receipts, stop and approvals, sparse limits, explicit reset, draft restoration, executor, queue holds, deadlines, interrupted step details and owner-only conversation and routine links. See `RoutineClientTest`, `RoutineRunCardTest`, `ExecutionSettingsWiringTest` and `ApprovalCardTest`. | Verify step associations, messages and attachments with the real service. |
+| Tasks and routines | Creation, edits, run receipts, stop and approvals, sparse limits, explicit reset, draft restoration, executor, queue holds, deadlines, interrupted step details and owner-only conversation and routine links. See `RoutineClientTest`, `RoutineRunCardTest`, `ExecutionHistoryWiringTest`, `ExecutionSettingsWiringTest` and `ApprovalCardTest`. | Verify step associations, messages and attachments with the real service. |
 | Room collaboration | Group chats, confirmed close and reopen, completed history, member queue status, room plan revisions, manual approval and insertion into an unsent draft. See `ConversationDialogsTest`, `SessionTaskCrudTest` and `TaskRulesTest`. | Verify history and reopen on two paired phones. |
 | Private content | Linked notes, revision checks, confirmed device note import, explicit one-shot sharing, temporary side questions with optional quotes, draft insertion and new chat saves. See `ConversationAccessTest` and `ConversationDialogsTest`. | Verify real account switching, background expiry and offline revocation on a phone. |
 | Scheduled room messages | Create, edit by revision, review members and responders, reconfirm, cancel, return canceled text to the composer, and view or transfer linked sends. See `RoomSchedulesTest`, `RoomScheduleWiringTest` and `OwnerDevicesTest`. | Verify time pickers, sleep, reconnection and delivery on a phone paired to the host. |
 | Navigation | Thread switching, history, pins, Inbox, drafts, commands, single-reply Markdown export, delegation status, completed work, queued send cancellation and reordering. See `ConversationActivityTest`, `ThreadNavigationTest`, `AttentionInboxTest`, `ChatDraftHolderTest`, `ReplyExportTest` and `SlashCommandTest`. | Check concurrent queue changes and member handoffs on paired devices. |
-| Files and data | Uploads, downloads, attachment display, tables, model choice, owner usage report, saved Data chart images, organization Library package review, Skills Library catalog and per-bot assignments, shared-folder search, and hash-checked exact edits on an atomic-capable writable desktop. A saved edit receipt can be checked after a lost response. See `FileDownloadClientTest`, `TableReadingOrderTest`, `BotModelClientTest`, `UsageClientTest`, `OwnerReadViewsTest`, `SharedFileSearchTest` and `SharedFileEditTest`. | Verify the edit outcome on a disposable Windows desktop. Skill import, enablement and deletion require separate approval and remain desktop actions. |
+| Files and data | Uploads, downloads, attachment display, tables, model choice, owner usage report, saved Data chart images, organization Library package review, Skills Library catalog and per-bot assignments, shared-folder search, and hash-checked exact edits on an atomic-capable writable desktop. A saved edit receipt can be checked after a lost response. See `SkillsLibraryDialogTest`, `FileDownloadClientTest`, `TableReadingOrderTest`, `BotModelClientTest`, `UsageClientTest`, `OwnerReadViewsTest`, `SharedFileSearchTest` and `SharedFileEditTest`. | Verify the edit outcome on a disposable Windows desktop. Local imports support confirmed enablement and disabling. Import, deletion and organization package changes stay on desktop. |
 | Computer access | Viewer, control leases and browser input. See `ViewerHandleTest` and `BrowserControlWiringTest`. | Verify takeover and target changes during a laptop handoff. Windows worker installation and host provisioning stay on Windows. |
 | Alerts | Approval, question, sign-in and approval-grace alerts use the urgent channel; completion and routine failure use their existing channels. Notification content is private on the lock screen, taps preserve the server and thread destination, and the stream recovers after reconnect. See `NotificationMappingTest`, `NotificationDirectionTest`, `NotificationTapCoordinatorTest` and `SessionStreamRecoveryTest`. | Verify login expiry, delayed approval warning, duplicate suppression and private lock-screen content on a device. |
 

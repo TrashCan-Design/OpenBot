@@ -4,10 +4,14 @@ import { mimeFor } from "../message-file.ts";
 import { routineRunDefinition } from "../routine-run-definition.ts";
 import type { Routine, RoutineRun } from "../routines.ts";
 import type { Message } from "../store.ts";
+import { actionKind } from "./actions.ts";
 import { messageMaterial, messagePreview } from "./inputs.ts";
 import { check, digest } from "./wire.ts";
 
-export const agyMarker = /^@AGY(\+files(?:\(([a-z0-9_.,-]+)\))?)?(?:\+out\(([a-z0-9_.,-]+)\))?\s+/i;
+export const agyMarker = /^@AGY(\+files(?:\(([a-z0-9_.,-]+)\))?)?(?:\+out\(([a-z0-9_.,-]+)\))?(?:\+act\(([a-z_]+),([a-z][a-z0-9_-]{0,47}),([a-f0-9]{64})\))?\s+/i;
+export const agyHandoffPrompt = "The owner explicitly requested @AGY. Call the agents tool delegate_agy exactly once with no arguments. " +
+  "Main supplies the original request and authorized inputs to AGY. End your turn after the call. " +
+  "If unavailable, report the failure. Do not perform the task locally or call other tools.";
 export type AgyOwner = { session: string; revision: string };
 
 export function routineUploads(routine: Pick<Routine, "attachments">) {
@@ -17,7 +21,9 @@ export function routineUploads(routine: Pick<Routine, "attachments">) {
 export function delegatedMaterial(text: string, attachments?: Message["attachments"]) {
   const marker = agyMarker.exec(text);
   check(marker);
-  const [, share, selection, names] = marker;
+  const [, share, selection, names, kind, profile, revision] = marker;
+  const action = kind && profile && revision ? { kind: actionKind.parse(kind), profile, revision } : undefined;
+  check(!action || !names);
   const material = messageMaterial({ text: text.slice(marker[0].length), attachments: share ? attachments : undefined });
   check(material.text.trim() && !holdsCredential(material.text));
   if (!share) material.files = [];
@@ -34,11 +40,11 @@ export function delegatedMaterial(text: string, attachments?: Message["attachmen
   const paths = names?.split(",") ?? [];
   check(paths.length <= 10 && new Set(paths.map(path => path.toLowerCase())).size === paths.length);
   const outputs = paths.map((path, index) => {
-    check(/^[a-z0-9][a-z0-9_-]{0,79}\.(txt|md|json|csv)$/i.test(path) && !holdsCredential(path));
+    check(/^[a-z0-9][a-z0-9_-]{0,79}\.(txt|md|json|csv|tsv|py|js|ts|java|kt|rs|go|sql|yaml|yml|toml|diff|patch)$/i.test(path) && !holdsCredential(path));
     check(!/^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(path));
     return { id: "artifact_" + (index + 1), path };
   });
-  return { material, outputs, share: !!share };
+  return { material, outputs, action, share: !!share };
 }
 
 export function reviewedMaterial(text: string, attachments?: Message["attachments"]) {

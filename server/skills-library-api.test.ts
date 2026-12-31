@@ -58,6 +58,11 @@ describe("skills library routes through an isolated HTTP fixture", () => {
     expect(imported.status).toBe(201);
     expect(imported.body.skill).toMatchObject({ name: "order-audit" });
 
+    const path = "/api/skills-library/order-audit";
+    const first = (await api("GET", path)).body.review;
+    expect(first.skill.assignedBots).toEqual([]);
+    const change = (revision: string, enabled: boolean, confirmed = true) =>
+      api("PATCH", path, { review: { revision, enabled, confirmed } });
     const listed = await api("GET", "/api/skills-library");
     expect(listed.body.skills).toEqual([
       expect.objectContaining({
@@ -76,6 +81,13 @@ describe("skills library routes through an isolated HTTP fixture", () => {
       status: 200,
       body: { assignedSkills: ["order-audit"] },
     });
+    expect((await change(first.revision, true)).status).toBe(409);
+    const assigned = (await api("GET", path)).body.review;
+    expect(assigned.skill.assignedBots[0].id).toBe(botId);
+    expect((await change(assigned.revision, true, false)).status).toBe(400);
+    expect((await change(assigned.revision, true)).body).toEqual({ name: "order-audit", enabled: true });
+    expect((await change(assigned.revision, false)).status).toBe(409);
+    expect((await change((await api("GET", path)).body.review.revision, false)).status).toBe(200);
     const withSkill = await api("GET", `/api/bots/${botId}/skills`);
     expect(withSkill.body.skills).toEqual([expect.objectContaining({ name: "order-audit", origin: "library" })]);
     expect(withSkill.body.library).toEqual([]);
@@ -87,6 +99,7 @@ describe("skills library routes through an isolated HTTP fixture", () => {
     expect((await api("PATCH", "/api/skills-library/order-audit", { everyBot: true }))).toMatchObject({ status: 200 });
     const text = await api("GET", "/api/skills-library/order-audit");
     expect(text.body.text).toContain("Check every line item");
+    expect(text.body.review).toBeUndefined();
     const enabled = await api("GET", "/api/skills-library");
     expect(enabled.body.skills[0]).toMatchObject({ enabled: true, everyBot: true });
     expect(enabled.body.skills[0].assignedBots).toEqual(expect.arrayContaining([{ id: botId, name: "Skills fixture" }]));

@@ -1,6 +1,8 @@
 # Main's private AGY dispatcher
 
-Only the primary-aware Linux coordinator registers the routes. Configure `OPENBOT_AGY_URL` with Second's literal HTTP Tailscale IP and port, such as `http://100.64.0.2:8798`. Set `OPENBOT_AGY_TOKEN_FILE` to an absolute, private, service-owned file. Use the TUN interface `tailscale0` on both hosts and private disk-backed temporary storage with room for the largest authorized file set. Keep AGY off in Settings until Second's process containment, account, tool restrictions and outbound controls have been verified on the actual machine.
+On a standalone Linux coordinator, set `OPENBOT_ALWAYS_ON=1` and configure the primary laptop. To run without a laptop, explicitly set `OPENBOT_SERVER_ONLY=1` together with `OPENBOT_ALWAYS_ON=1` and leave both `OPENBOT_PRIMARY_DEVICE_ID` and `OPENBOT_PRIMARY_WORKER_KEY` unset. This mode permits the single owner to use Main and AGY without a laptop presence check. Enabling AGY in execution settings and approving each request are still required. Do not use this mode when a primary laptop controls placement.
+
+Configure `OPENBOT_AGY_URL` with Second's literal HTTP Tailscale IP and port, such as `http://100.64.0.2:8798`. Set `OPENBOT_AGY_TOKEN_FILE` to an absolute, private, service-owned file. Use the TUN interface `tailscale0` on both hosts and private disk-backed temporary storage with room for the largest authorized file set. Keep AGY off in Settings until Second's process containment, account, tool restrictions and outbound controls have been verified on the actual machine.
 
 ## Owner requests
 
@@ -28,7 +30,7 @@ The response is HTTP 202 with an opaque `id`. Acceptance can mean queued. While 
 
 | Method and path | Result |
 | --- | --- |
-| `GET /api/agy/<id>` | Local status, optional diagnostic code and whether cancellation or recovery is pending. A pending attempt with `recoverable: true` needs reconciliation. |
+| `GET /api/agy/<id>` | Local status, optional diagnostics, cancellation or recovery state and provider token counts in `usage` when reported. A pending attempt with `recoverable: true` needs reconciliation. |
 | `POST /api/agy/<id>/cancel` | Request cancellation. Poll status until cleanup is known. A lost response cannot authorize a retry. |
 | `POST /api/agy/<id>/recover` | Query the original receipt, finish a pending delivery or confirm acknowledgment. No create or launch request is sent. |
 
@@ -51,7 +53,7 @@ The prefix authorizes one answer for this request or occurrence. A compatible bo
 Write names without spaces, using ASCII letters, digits, underscores, dots and hyphens. A selected upload name must match exactly one attachment, including case. A missing or ambiguous name blocks the request. The selection controls what Main sends to Second. The original bot still sees the whole message.
 `+files` also requires at least one stored upload.
 
-For `+out`, request up to ten distinct files. Each name needs a simple base of up to 80 characters beginning with a letter or digit and a single extension of `.txt`, `.md`, `.csv` or `.json`. Use a new attachment name rather than a folder or path. Second reads outputs only from its isolated job directory. Each file must contain nonempty UTF-8 text of at most 1 MiB. Main checks byte counts and hashes, rejects malformed JSON, control characters, recognizable secrets and formula-like CSV fields, and verifies the saved copies. Missing or empty files yield a partial result with the available files. If a file fails a content check, Main withholds the set and marks the answer partial. These checks cannot establish the factual accuracy of the text. Review files before use.
+For `+out`, request up to ten distinct files. Each name needs a simple base of up to 80 characters beginning with a letter or digit and one extension from `.txt`, `.md`, `.csv`, `.tsv`, `.json`, `.py`, `.js`, `.ts`, `.java`, `.kt`, `.rs`, `.go`, `.sql`, `.yaml`, `.yml`, `.toml`, `.diff` or `.patch`. Main adds a text suffix to source and patch files before delivery. Use a new attachment name rather than a folder or path. Second reads outputs only from its isolated job directory. Each file must contain nonempty UTF-8 text of at most 1 MiB. Main checks byte counts and hashes, rejects malformed JSON, control characters, recognizable secrets and formula-like CSV fields, and verifies the saved copies. Missing or empty files yield a partial result with the available files. If a file fails a content check, Main withholds the set and marks the answer partial. These checks cannot establish the factual accuracy of the text. Review files before use.
 
 ### Apply a reviewed output to a shared folder
 
@@ -66,6 +68,22 @@ Confirmation needs both a successful desktop receipt and independent readback. A
 Save the marked prompt from a paired owner session with the intended schedule enabled to authorize scheduled runs. **Run now** also needs a paired owner session for that occurrence. For a changed schedule, destination, file set, execution limits or bot, save the marked prompt again. A paused routine needs fresh approval of the marked prompt to resume scheduled delegation. A revoked or expired authorizing session, a replaced upload or a changed source prevents delivery. Imported routines, loopback callers, webhooks, room goals, queued follow-up messages and model-written prefixes do not grant this permission.
 
 The bot finishes its turn before AGY starts. Main waits for confirmed offline placement and shares the original time budget across the handoff. A delegated answer appears in the requesting bot's task. A teammate's answer returns to its caller, and the routine reports the outcome through its usual destination. After a restart, an identical queued handoff can resume if its execution never started. For an already dispatched handoff, Main checks the existing receipt and the saved reply without launching another job. Treat an unresolved result as uncertain and inspect that attempt before starting other work.
+
+## Authorize one external action
+
+Use this only with an administrator-installed integration for an exact account and destination. In a direct request or an eligible routine begin with `@AGY+act(kind,profile,revision) ` and describe the intended action. For named inputs use `@AGY+files(notes.md)+act(kind,profile,revision) `. Return files use a separate request. Only the originating bot with full access can request the action. The saved-message menu and teammate requests cannot authorize it.
+
+For built-in [destination adapters](destinations.md) use an `adapter` object and the destination-specific files described there. Available targets include shared browser forms and messages, job portal APIs, GitHub operations, workflow dispatch, local host programs and deployment webhooks.
+
+For a custom integration the operator installs three files under `/etc/openbot/agy-actions.d` on Main. Use a lowercase profile name beginning with a letter and up to 47 more letters, digits, hyphens or underscores. The directory and files must belong to root and exclude group and other writes. Links and set-ID executables are refused. Keep each file within 64 KiB.
+
+- `profile.json` contains exactly `kind`, `botId`, `targetId`, `accountId`, `precondition`, `run` and `verify`. The last two are the distinct lowercase SHA-256 digests of the executable files. The revision in the owner request is the SHA-256 of the exact JSON file bytes. Review all three files before authorizing that revision.
+- `profile.run` carries out one fixed operation. Bind the account, approved material, expected remote state, allowed outbound destinations and any required computer lease in the integration. Enforce target protections and use the job ID for deduplication. The supported kinds are `application`, `message`, `repository`, `commit`, `push`, `pull_request`, `merge`, `deploy`, `build`, `install`, `command` and `edit`.
+- `profile.verify` independently reads the destination and emits a JSON object with `jobId`, `revision`, `state` and `receiptId`. Use `confirmed` or `absent` only with independent evidence. For an unknown outcome exit unsuccessfully. Keep the receipt ID opaque and exclude secrets.
+
+Each executable runs as the Main service with only the job ID and revision as arguments, a minimal PATH, closed stdin, a 15-second timeout and 4 KiB output limit. Programs must finish their own cleanup. For a long job submit to a service with a durable receipt. Keep credentials inside that integration. OpenBot supplies no site-specific credentials or programs.
+
+Second reviews the request and returns text. Only an exact `READY` answer from a complete review can trigger Main's original dispatch while authority and placement are valid. Main saves the attempt first. Recovery can check the original destination without calling the action again. An absent result is partial. An ambiguous check keeps the hold.
 
 ## Trusted callers
 

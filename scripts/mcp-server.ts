@@ -665,12 +665,9 @@ function messageNeedsInput(message: Record<string, any>): boolean {
 function dispatchFailedAfterLatestUser(messages: Array<Record<string, any>>): boolean {
   const lastUser = messages.findLastIndex((message) => message.role === "user");
   const turnMessages = messages.slice(lastUser + 1);
-  // Only an explicit terminal receipt overrides prose. Existing providers
-  // also emit diagnostics on intentional cancellation, which remain settled.
   if (turnMessages.some((message) => message.tool?.terminal === true && message.tool.ok === false)) return true;
-  if (turnMessages.some((message) => message.role === "bot" && message.kind === "text" && message.text?.trim())) {
-    return false;
-  }
+  if (turnMessages.some((message) => message.role === "bot" && message.kind === "text" &&
+    (message.text?.trim() || message.attachments?.length))) return false;
   return turnMessages.some(
     (message) =>
       message.kind === "activity" &&
@@ -1153,7 +1150,10 @@ export async function handleToolCall(
           instanceId: instance.instanceId,
           driverKind: instance.driverKind,
           displayName: instance.displayName,
-          snapshot: { state: instance.snapshot?.state },
+          snapshot: {
+            state: instance.snapshot?.state,
+            ...(typeof instance.snapshot?.authenticated === "boolean" ? { authenticated: instance.snapshot.authenticated } : {}),
+          },
           models: instance.models,
           capabilities: instance.capabilities,
           access: instance.access,

@@ -8,7 +8,7 @@ import type { RoutineExecution } from "../../shared/execution-policy.ts";
 import type { ExecutionAdmission, ExecutionPermit } from "./admission.ts";
 import { routeTextCalls } from "./text.ts";
 import { ApprovalDeadlines } from "./approval-deadline.ts";
-import { workerSelectedModel, workerTextProvider } from "./worker-provider.ts";
+import { workerSelectedModel, workerEffortProvider, workerTextProvider } from "./worker-provider.ts";
 import type { HandoffClaim } from "./handoff.ts";
 
 export interface ExecutionHooks {
@@ -120,7 +120,7 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
       const laptopInput = workerTextProvider(instance) && workerSelectedModel(instance, selectedModel) &&
         instance.isolatedChat && input.toolScope?.allow?.length === 0 &&
         oneShotText && (nativeSession || input.resumeCursor == null) && !input.variant && !input.guestConfined &&
-        (!input.effort || instance.driverKind === "codex" && adapter.capabilities.effortLevels?.includes(input.effort))
+        (!input.effort || workerEffortProvider(instance.driverKind) && adapter.capabilities.effortLevels?.includes(input.effort))
         ? workerInput.safeParse({
             kind: "chat", instanceId: instance.instanceId, driverKind: instance.driverKind, model: selectedModel,
             text: oneShotText, system: input.system, effort: input.effort,
@@ -131,7 +131,7 @@ export function withExecution(instance: ProviderInstance, admission: ExecutionAd
       let permit: ExecutionPermit | undefined;
       try {
         permit = input.preparation?.take() ?? await admission.acquire({
-          laptop: laptopInput?.success && (!input.images?.length || images) ? laptopInput.data : undefined, laptopImages: images,
+          laptop: laptopInput?.success && (!input.images?.length || images) ? laptopInput.data : undefined, laptopImages: images, laptopDocuments: input.laptopDocuments,
           kind: "turn", threadId, signal: controller.signal, routine: hooks.routine(threadId),
           handoff: hooks.handoff?.(threadId),
           waiting,

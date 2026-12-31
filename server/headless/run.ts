@@ -121,8 +121,12 @@ const HEADLINE: Record<number, string> = {
 };
 
 function finalReply(messages: readonly Rec[] | undefined): { text: string; from?: string; files: string[] } | undefined {
-  const reply = [...(messages ?? [])].reverse().find((message) => message.role === "bot" && message.kind === "text" && message.text?.trim());
-  return reply ? { text: reply.text, ...(reply.from?.name ? { from: reply.from.name } : {}), files: messageFileTargets(reply.text) } : undefined;
+  const reply = [...(messages ?? [])].reverse().find((message) => message.role === "bot" && message.kind === "text" &&
+    (message.text?.trim() || message.files?.length));
+  if (!reply) return;
+  const text = reply.text ?? "";
+  const files = [...new Set([...messageFileTargets(text), ...(reply.files ?? [])])];
+  return { text, ...(reply.from?.name ? { from: reply.from.name } : {}), files };
 }
 
 const waitAgain = (watching: Watching): string => `openmausbot wait --thread ${watching.threadId}${watching.since !== undefined ? ` --since ${watching.since}` : ""}`;

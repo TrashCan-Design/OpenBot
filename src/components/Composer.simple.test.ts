@@ -409,3 +409,92 @@ describe("the Advanced composer", () => {
     expect(fixture.groupCall).toBeNull();
   });
 });
+
+it.each([false, true])("asks for a spoken reply only after Voice mode is chosen (%s)", (read) => {
+  type Bridge = NonNullable<NonNullable<Window["ogb"]>["localSpeech"]>;
+  let notify!: Parameters<Bridge["subscribe"]>[0];
+  const run = vi.fn<Bridge["run"]>(() => new Promise(() => {}));
+  const localSpeech: Bridge = { run, subscribe: listener => { notify = listener; return vi.fn(); } };
+  window.ogb = { localSpeech } as typeof window.ogb;
+  try {
+    render({ bot });
+    click(container.querySelector('button[aria-label="Start dictation"]'));
+    const options = Array.from(container.querySelectorAll("button"));
+    expect(options.some(b => b.textContent === "OpenAI Live · Online")).toBe(true);
+    expect(run).not.toHaveBeenCalled();
+    click(options.find(b => b.textContent === (read ? "Voice mode · Local" : "Dictate · Local")) ?? null);
+    flushSync(() => notify({ id: run.mock.calls[0]![0].id, text: "Train time", partial: false }));
+    expect(container.querySelector("textarea")!.value).toBe("Train time");
+    expect(fixture.dispatch.mock.calls.some(([a]) => a.type === "send")).toBe(false);
+    click(sendButton());
+    const action = fixture.dispatch.mock.calls.find(([a]) => a.type === "send")![0];
+    expect(action.text).toBe("Train time");
+    expect(action.voiceReply).toBe(read || undefined);
+  } finally {
+    delete window.ogb;
+  }
+});
+
+it("sends a finalized pause exactly once, reads only its reply, then listens for the next turn", async () => {
+  type Bridge = NonNullable<NonNullable<Window["ogb"]>["localSpeech"]>;
+  let notify!: Parameters<Bridge["subscribe"]>[0];
+  const settle: Array<(ok: boolean) => void> = [];
+  const run = vi.fn<Bridge["run"]>(() => new Promise(resolve => settle.push(resolve)));
+  const localSpeech: Bridge = { run, subscribe: listener => { notify = listener; return vi.fn(); } };
+  window.ogb = { localSpeech } as typeof window.ogb;
+  const sends = () => fixture.dispatch.mock.calls.filter(([a]) => a.type === "send");
+  try {
+    render({ bot });
+    click(container.querySelector('button[aria-label="Start dictation"]'));
+    click(Array.from(container.querySelectorAll("button")).find(b => b.textContent === "Voice mode · Local") ?? null);
+    const id = run.mock.calls[0]![0].id;
+    expect(run.mock.calls[0]![0].voiceId).toBe(id);
+    flushSync(() => notify({ id, text: "Train at nine PM", partial: true }));
+    expect(sends()).toHaveLength(0);
+    flushSync(() => notify({ id, text: "Train tomorrow", partial: false, paused: true }));
+    settle[0]!(true);
+    await vi.waitFor(() => expect(sends()).toHaveLength(1));
+    expect(sends()[0]![0]).toMatchObject({ voiceReply: true, text: "Train tomorrow" });
+    const answered: Bot = { ...bot, messages: [
+      { id: "question", role: "user", kind: "text", at: 1, sendId: sends()[0]![0].sendId, text: "Train tomorrow" },
+      { id: "answer", role: "bot", kind: "text", at: 2, requestMessageId: "question", turnTerminal: true, text: "At nine." },
+    ] };
+    render({ bot: answered });
+    expect(run.mock.calls[1]?.[0]).toMatchObject({ mode: "read", voiceId: id, text: "At nine." });
+    expect(run.mock.calls).toHaveLength(2);
+    settle[1]!(true);
+    await vi.waitFor(() => expect(run.mock.calls[2]?.[0]).toMatchObject({ mode: "listen", voiceId: id }));
+    const next = run.mock.calls[2]![0].id;
+    expect(next).not.toBe(id);
+    flushSync(() => notify({ id: next, text: "Second question", partial: false, paused: true }));
+    settle[2]!(true);
+    await vi.waitFor(() => expect(sends()).toHaveLength(2));
+    expect(sends()[1]![0]).toMatchObject({ voiceReply: true, text: "Second question" });
+    click(container.querySelector('button[aria-label="Stop voice mode"]'));
+    expect(run.mock.lastCall?.[0].mode).toBe("cancel");
+  } finally { delete window.ogb; }
+});
+
+it.each(["draft", "stop", "partial", "failure"])("never auto-sends on %s", async reason => {
+  type Bridge = NonNullable<NonNullable<Window["ogb"]>["localSpeech"]>;
+  let notify!: Parameters<Bridge["subscribe"]>[0];
+  let finish!: (ok: boolean) => void;
+  const run = vi.fn<Bridge["run"]>(request => request.mode === "listen" ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(true));
+  const localSpeech: Bridge = { run, subscribe: listener => { notify = listener; return vi.fn(); } };
+  window.ogb = { localSpeech } as typeof window.ogb;
+  try {
+    if (reason === "draft") restoreComposerDraft(`bot:${bot.id}:${bot.threadId}`, { text: "Unsent", attachments: [] });
+    render({ bot });
+    click(container.querySelector('button[aria-label="Start dictation"]'));
+    click(Array.from(container.querySelectorAll("button")).find(b => b.textContent === "Voice mode · Local") ?? null);
+    const id = run.mock.calls[0]![0].id;
+    if (reason === "stop") click(container.querySelector('button[aria-label="Stop voice mode"]'));
+    flushSync(() => notify({ id, text: "Speech", partial: reason === "partial", paused: true }));
+    finish(reason !== "failure");
+    await new Promise(resolve => setTimeout(resolve, 20));
+    render({ bot });
+    expect(fixture.dispatch.mock.calls.some(([a]) => a.type === "send")).toBe(false);
+    if (reason === "draft") expect(container.querySelector("textarea")!.value).toBe("Unsent Speech");
+    if (reason === "stop") expect(container.querySelector("textarea")!.value).toBe("");
+  } finally { delete window.ogb; }
+});

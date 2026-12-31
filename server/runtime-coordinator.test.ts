@@ -310,6 +310,11 @@ describe("needsInputQuestion", () => {
     expect(needsInputQuestion("NEEDS INPUT:")).toBeUndefined();
     expect(needsInputQuestion("")).toBeUndefined();
     expect(needsInputQuestion("Done.")).toBeUndefined();
+    for (const value of ["none", "None needed!", "no input needed", "无。", "nothing needed", ""]) {
+      expect(needsInputQuestion(`NEEDS INPUT: ${value}\nDefault: proceed`)).toBeUndefined();
+    }
+    expect(needsInputQuestion("NEEDS INPUT: none. Default: proceed")).toBeUndefined();
+    expect(needsInputQuestion("NEEDS INPUT: None of these? Default: wait")).toBe("None of these? Default: wait");
   });
 });
 

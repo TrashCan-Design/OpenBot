@@ -59,6 +59,18 @@ function record(status: string, revision: number, extra: object = {}) {
 function staged() { return record("staged", 1, { challenge: "1".repeat(64) }); }
 function completed() { return record("completed", 3, { result: answer, result_digest: digest(answer) }); }
 
+it("retains only valid terminal AGY counters without changing delivery or adding cached tokens twice", () => {
+  ref = prepare(task, DEFAULT_EXECUTION_POLICY).ref;
+  const counts = { input_tokens: 120, output_tokens: 17, cache_read_tokens: 90, thinking_tokens: 12, total_tokens: 137 };
+  expect(receipt(ref, { ...completed(), usage: { ...counts, prompt: "private" } }).usage).toEqual(counts);
+  expect(receipt(ref, { ...staged(), usage: counts }).usage).toBeUndefined();
+  for (const input_tokens of [-1, 1.5, 2 ** 53, "120"]) {
+    const parsed = receipt(ref, { ...completed(), usage: { ...counts, input_tokens } });
+    expect(parsed.usage).toBeUndefined();
+    expect(parsed.result).toEqual(answer);
+  }
+});
+
 it("accepts only a private literal tailnet endpoint supplied by the service", () => {
   for (const target of [
     "http://127.0.0.1:8798", "http://100.128.1.1:8798", "http://100.70.999.1:8798", "http://100.070.0.1:8798",
@@ -251,18 +263,20 @@ it("retains verified cancellation when the immediate stop response is lost", asy
 });
 
 it("preserves an unverified result for recovery with the worker disabled", async () => {
+  const usage = { input_tokens: 87, output_tokens: 15 };
   const send = vi.spyOn(AgyTransport.prototype, "json").mockImplementation(async (path, body, guard) => {
     guard?.();
     if (path === "/jobs" && JSON.parse(body as string).op === "create") return staged();
     if (path === "/jobs" && JSON.parse(body as string).op === "ack") return record("completed", 4, { acknowledged: true, result_digest: digest(answer) });
-    return completed();
+    return { ...completed(), usage };
   });
   const client = new AgyClient(admission);
   const result = await client.run(task, { ...hooks, deliver: async () => "uncertain" });
+  expect(result.usage).toEqual(usage);
   expect(result.status).toBe("uncertain");
   expect(send).toHaveBeenCalledTimes(2);
   admission.update(2, { ...DEFAULT_EXECUTION_POLICY, agyEnabled: false });
-  expect((await client.recover(ref, hooks)).acknowledged).toBe(true);
+  expect(await client.recover(ref, hooks)).toMatchObject({ acknowledged: true, usage });
   expect(hooks.deliver).toHaveBeenCalledOnce();
   expect(store.state(task.id)).toBe("uncertain");
 });
@@ -337,7 +351,7 @@ if (process.env.OPENBOT_TEST_AGY_SOCKET) {
       const reply = vi.fn(confirmed);
       const asked = await new AgyClient(admission).run({ id: "fixture-question", generation: 1, ...reviewed }, { ...hooks, deliver: reply });
       expect(asked).toMatchObject({ status: "completed", acknowledged: true });
-      expect(reply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: "finished", outputs: [] }));
+      expect(reply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: "finished", outputs: [] }), expect.any(Function));
       const expired: AgyRef = JSON.parse(process.env.OPENBOT_TEST_AGY_EXPIRED_REF!);
       const recover = () => new AgyClient(admission).recover(expired, {
         ...hooks, deliver: reply, delivered: r => r.status === "completed" && r.result_digest === digest(answer) &&
@@ -406,7 +420,7 @@ it("recovers a lost acknowledgement without repeating delivery or launch", async
   const client = new AgyClient(admission);
   expect((await client.run(task, hooks)).acknowledged).toBe(false);
   expect((await client.recover(ref, hooks)).acknowledged).toBe(true);
-  expect(hooks.deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ resultDigest: digest(answer) }));
+  expect(hooks.deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ resultDigest: digest(answer) }), expect.any(Function));
 });
 
 it.runIf(process.platform === "linux")("refuses to send the bearer when Tailscale is unavailable", async () => {

@@ -39,6 +39,7 @@ it.skipIf(process.platform !== "linux")("a paired owner controls the server queu
     const history = (await request("GET", "/api/execution/history")).body;
     expect(history.entries).toContainEqual(expect.objectContaining({ id: steps[0].id, state: "queued" }));
     expect(JSON.stringify(history)).not.toContain(threadId);
+    expect((await request("GET", "/api/execution/history?links=1")).body.entries).toContainEqual(expect.objectContaining({ threadId }));
     const check = { action: "checkGitHubBranch", id: steps[0].id, confirmed: true,
       repository: "tester/example", branch: "main", expected: "a".repeat(40) };
     expect((await fetch(base + "/api/execution/history", { method: "POST", body: JSON.stringify(check) })).status).toBe(403);
@@ -57,9 +58,15 @@ it.skipIf(process.platform !== "linux")("a paired owner controls the server queu
       repository: check.repository, branch: check.branch, expected: check.expected,
       observed: null, checkedAt: expect.any(Number),
     }]);
+    const deployment = { action: "checkGitHubResult", id: check.id, confirmed: true, request: {
+      kind: "deployment", reference: "15", repository: check.repository, source: check.branch, target: "test", expected: check.expected,
+    } };
+    const checked = await request("POST", "/api/execution/history", deployment);
+    expect(checked.status).toBe(200);
+    expect(checked.body.effectChecks).toEqual([{ request: deployment.request, checkedAt: expect.any(Number), state: "unknown", observed: null }]);
     const refreshed = await request("GET", "/api/execution/history");
     expect(refreshed.body.entries).toContainEqual(
-      expect.objectContaining({ id: check.id, state: "completed", branchChecks: offline.body.branchChecks }));
+      expect.objectContaining({ id: check.id, state: "completed", branchChecks: offline.body.branchChecks, effectChecks: checked.body.effectChecks }));
     expect(JSON.stringify(refreshed.body)).not.toContain(threadId);
   } finally {
     await fixture.close();

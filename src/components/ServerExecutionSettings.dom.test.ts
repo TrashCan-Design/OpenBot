@@ -198,6 +198,28 @@ describe("server execution settings", () => {
     expect(container.textContent).toBe("");
   });
 
+  it("only continues an acknowledged turn with the reviewed remaining work", async () => {
+    fixture.api.mockResolvedValueOnce({ ...status, uncertain: [id], steps: [
+      { id, kind: "turn", executor: "main", state: "uncertain", recoverableTurn: true },
+    ] });
+    await show();
+    expect(container.querySelector("textarea")).toBeNull();
+    await click(container.querySelector<HTMLInputElement>('input[type="checkbox"]')!);
+    const resume = button("Continue with these instructions");
+    expect(resume.disabled).toBe(true);
+    const note = container.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(note, "  Check the totals  ");
+      note.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(resume.disabled).toBe(false);
+    fixture.api.mockResolvedValueOnce({ ...status, uncertain: [] });
+    await click(resume);
+    expect(fixture.api).toHaveBeenLastCalledWith("/api/execution/reconcile", {
+      method: "POST", body: JSON.stringify({ id, confirmedStopped: true, remainingWork: "Check the totals" }),
+    });
+  });
+
   it("requires checking the exact stopped task before releasing a slot", async () => {
     fixture.api.mockResolvedValueOnce({ ...status, uncertain: [id, "another"] });
     await show();
@@ -341,4 +363,65 @@ it.each([401, 403])("clears all owner settings on branch check refusal (%i) desp
   expect(container.textContent).toBe("");
   await act(async () => finish());
   expect(container.textContent).toBe("");
+});
+
+it("shows the revision separately from the deployment status and rejects unrelated responses", async () => {
+  await show();
+  const turn = { id, kind: "turn", ready: 100, started: 123, executor: "laptop", state: "uncertain", effectChecks: [] };
+  fixture.api.mockResolvedValueOnce({ entries: [turn] });
+  await click(button("History"));
+  await click(button("Check an external result"));
+  const select = container.querySelector("fieldset select") as HTMLSelectElement;
+  expect(select.querySelector('option[value="receipt"]')).toBeNull();
+  await act(async () => {
+    select.value = "deployment";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const request = { kind: "deployment", repository: "owner/example", reference: "45", source: "main", target: "stage", expected: "a".repeat(40) };
+  await fill(field("Public repository"), request.repository);
+  await fill(field("Source branch"), request.source);
+  await fill(field("Environment"), request.target);
+  await fill(field("Expected commit"), request.expected);
+  await fill(field("Number or run ID"), "01");
+  expect(button("Check on GitHub").disabled).toBe(true);
+  await fill(field("Number or run ID"), request.reference);
+  const result = { request, checkedAt: 200, state: "success", observed: "b".repeat(40) };
+  fixture.api.mockResolvedValueOnce({ effectChecks: [result] });
+  await click(button("Check on GitHub"));
+  expect(JSON.parse(fixture.api.mock.lastCall![1].body)).toEqual({ action: "checkGitHubResult", confirmed: true, id, request });
+  expect(container.textContent).toContain("Deployment #45 · success");
+  expect(container.textContent).toContain("Different revision");
+  expect(button("Release this slot").disabled).toBe(true);
+  fixture.api.mockResolvedValueOnce({ effectChecks: [{ ...result, request: { ...request, target: "production" } }] });
+  await click(button("Check on GitHub"));
+  expect(container.textContent).toContain("Could not verify and save");
+  expect(container.textContent).not.toContain("production");
+});
+
+it("offers signed receipts only for configured categories and removes the envelope after a check", async () => {
+  await show();
+  const turn = { id, kind: "turn", ready: 100, started: 123, executor: "main", state: "completed", effectChecks: [], receiptKinds: ["message"] };
+  fixture.api.mockResolvedValueOnce({ entries: [turn] });
+  await click(button("History"));
+  await click(button("Check an external result"));
+  const select = container.querySelector("fieldset select") as HTMLSelectElement;
+  await act(async () => {
+    select.value = "receipt";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const evidence = { kind: "message", step: id, reference: "sent-1", revision: "v1", at: 150, account: "sender", recipient: "reader", destination: "mail", result: "confirmed" };
+  const signed = JSON.stringify({ evidence, signature: "a".repeat(86) });
+  const input = container.querySelector("textarea")!;
+  const paste = (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await paste(signed.replace("message", "application"));
+  expect(button("Verify receipt").disabled).toBe(true);
+  await paste(signed);
+  fixture.api.mockResolvedValueOnce({ effectChecks: [{ evidence, checkedAt: 200, issuer: "a".repeat(64) }] });
+  await click(button("Verify receipt"));
+  expect(JSON.parse(fixture.api.mock.lastCall![1].body)).toEqual({ action: "verifyReceipt", confirmed: true, id, signed });
+  expect(input.value).toBe("");
+  expect(container.textContent).toContain("sender → reader");
 });

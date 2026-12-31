@@ -61,6 +61,8 @@ export function buildApplicationMenu({ environments, activeId, onSwitch, onAddFr
   const setup = process.platform === "win32" && serverSetup ? [
     { id: "setup-servers", label: "Set up servers…", click: serverSetup.install },
     { id: "laptop-execution", label: "Run tasks on this laptop…", click: serverSetup.manage },
+    ...(serverSetup.restore ? [{ id: "restore-desktop", label: "Restore original desktop workspace…", click: serverSetup.restore }] : []),
+    ...(serverSetup.notes ? [{ id: "desktop-notes", label: "Copy private notes to my server…", click: serverSetup.notes }] : []),
   ] : [];
   const template = [
     ...(isMac ? [{ label: app.name, submenu: [{ role: "about" }, { label: "Preferences…", accelerator: "CmdOrCtrl+,", click: () => onOpenSettings() }, ...atLogin, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { role: "quit" }] }] : []),

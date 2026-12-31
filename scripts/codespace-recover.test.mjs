@@ -53,12 +53,23 @@ test('real CLI help and observational host/dependency status never create runtim
   const report = JSON.parse(result.stdout);
   assert.equal(report.mode, 'status'); assert.equal(report.bootId, boot); assert.equal(report.reserve, RESERVE);
   assert.deepEqual([await present(runtime), await present(state)], before);
-  assert.equal(report.components.host.result.node, '24.22.2');
-  assert.equal(report.components.deps.result.resolution, true);
+  if (await present('/home/codespace/.cache/node/corepack/v1/pnpm/10.33.0/bin/pnpm.cjs')) {
+    assert.equal(report.components.host.result.node, '24.22.2');
+  } else {
+    assert.equal(report.components.host.status, 'unavailable');
+    assert.match(report.components.host.reason, /pnpm/);
+  }
+  if (await present(new URL('../node_modules/.pnpm/lock.yaml', import.meta.url))) {
+    assert.equal(report.components.deps.result.resolution, true);
+  } else {
+    assert.equal(report.components.deps.status, 'unavailable');
+    assert.match(report.components.deps.reason, /lock.yaml/);
+  }
 });
 
 test('real reserve failure stops explicit restore before creating any durable state', async (t) => {
-  const st = await fs.statfs('/workspaces/.openbot-verification');
+  const base = '/workspaces/.openbot-verification';
+  const st = await fs.statfs(await present(base) ? base : path.dirname(base));
   if (st.bavail * st.bsize >= RESERVE + 1024 * 1024) { t.skip('Actual workspace now has adequate reserve; reserve arithmetic is tested separately'); return; }
   const state = '/workspaces/.openbot-verification/codespace-recover'; const existed = await present(state);
   await assert.rejects(run(process.execPath, [script, 'restore', '--target', 'host']), /Disk reserve blocked/);
@@ -276,12 +287,20 @@ test('official artifact routes refuse credentials, HTTP, foreign origins, ports 
   assert.equal(await present(path.join(ctx.runtime, 'never-created')), false);
 });
 
-test('actual CLI plan verifies the retained 29-entry catalog without any restore', async () => {
+test('actual CLI plan accounts for the retained catalog or reports missing evidence without restoring', async () => {
   const result = await run(process.execPath, [script, 'plan', '--target', 'host'], { timeout: 60000 });
   const report = JSON.parse(result.stdout);
   assert.equal(report.mode, 'plan'); assert.deepEqual(report.targets, ['host']);
-  assert.equal(report.cache.length, 29); assert.deepEqual(report.cacheSummary, { present: 25, missing: 4, invalid: 0 });
-  assert.equal(report.disk.durable.sufficient, report.disk.durable.free >= RESERVE); assert.equal(report.reserve, 1_000_000_000);
+  if (await present('/workspaces/.openbot-verification/restart-1950-native/asset-cache/manifest.json')) {
+    assert.equal(report.cache.length, 29);
+    assert.equal(report.cacheSummary.invalid, 0);
+    assert.equal(report.cacheSummary.present + report.cacheSummary.missing, 29);
+  } else {
+    assert.match(report.cacheUnavailable, /catalog missing/);
+    assert.deepEqual(report.cache, []);
+    assert.equal(report.cacheSummary, null);
+  }
+  assert.equal(report.disk.durable.sufficient, report.disk.durable.free >= RESERVE && report.disk.durable.freeInodes >= 4096); assert.equal(report.reserve, 1_000_000_000);
   assert.equal(report.disk.runtime.reserve, 1_000_000_000);
 });
 

@@ -45,7 +45,7 @@ class ExecutionHistoryTest {
         server.enqueue(MockResponse().setBody("""{"environmentId":"env","label":"Main"}"""))
     }
 
-    private fun request(method: String = "GET", url: String = path): String {
+    private fun request(method: String = "GET", url: String = if (method == "GET") "$path?links=1" else path): String {
         assertNull(server.takeRequest().getHeader("Authorization"))
         val request = server.takeRequest()
         assertEquals("Bearer private-token", request.getHeader("Authorization"))
@@ -58,7 +58,7 @@ class ExecutionHistoryTest {
     fun cursorPaginationAndDependenciesStayWithTheCurrentOwner() = runBlocking {
         val first = """{"entries":[$turn],"before":9}"""
         enqueue(first)
-        enqueue("""{"entries":[{"id":"old","kind":"agy","executor":"second","state":"completed","ready":1,
+        enqueue("""{"entries":[{"id":"old","threadId":"thread-1","kind":"agy","executor":"second","state":"completed","ready":1,
             "handoff":{"root":"root","parent":"parent","assignment":"child","attempt":3,"activeMs":12}}]}""")
         enqueue(first)
         val history = ExecutionControl(client, status) { current }.history()
@@ -66,11 +66,12 @@ class ExecutionHistoryTest {
         assertFalse(history.hasNewer)
         val older = history.older()
         assertFalse(older.hasOlder)
+        assertEquals("thread-1", older.entries.single().threadId)
         assertEquals(ExecutionHandoff("root", "child", "parent", 3, 12), older.entries.single().handoff)
         assertFailsWith<IllegalArgumentException> { older.checkBranch("old", target, true) }
         assertEquals(history.entries, older.newer().entries)
         request()
-        request(url = "$path?before=9")
+        request(url = "$path?links=1&before=9")
         request()
         current = false
         assertFailsWith<APIError.Status> { history.older() }
@@ -174,6 +175,52 @@ class ExecutionHistoryTest {
         identity()
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
         assertFailsWith<APIError> { history.checkBranch("turn", target, true) }
+        assertEquals(6, server.requestCount)
+    }
+
+    @Test
+    fun githubResultIsBoundToTheTurnAndExactRequest() = runBlocking {
+        val entry = turn.dropLast(1) + ""","effectChecks":[]}"""
+        val wanted = GitHubTarget("deployment", "owner/repo", "13", "release", "staging", target.expected)
+        val github = """{"kind":"deployment","repository":"owner/repo","reference":"13","source":"release","target":"staging","expected":"${target.expected}"}"""
+        val response = """{"effectChecks":[{"request":$github,"checkedAt":55,"observed":"${target.expected}","state":"success"}]}"""
+        enqueue("""{"entries":[$entry]}""")
+        val history = ExecutionControl(client, status) { current }.history()
+        request()
+        assertFailsWith<IllegalArgumentException> { history.checkEffect("turn", false, wanted) }
+        assertFailsWith<IllegalArgumentException> { history.checkEffect("turn", true, wanted.copy(reference = "../1")) }
+        assertEquals(2, server.requestCount)
+        enqueue(response)
+        val updated = history.checkEffect("turn", true, wanted).entries.single()
+        assertEquals("uncertain", updated.state)
+        assertEquals("success", updated.effectChecks!!.single().state)
+        assertTrue(request("POST").contains(github))
+        for (bad in listOf(response.replace("staging", "prod"), response.replace("success", "merged"))) {
+            enqueue(bad)
+            assertFailsWith<APIError.Transport> { history.checkEffect("turn", true, wanted) }
+        }
+        current = false
+        assertFailsWith<APIError.Status> { history.checkEffect("turn", true, wanted) }
+        assertEquals(8, server.requestCount)
+    }
+
+    @Test
+    fun receiptRequiresAnAdvertisedSourceAndMatchingVerifiedDetails() = runBlocking {
+        val entry = turn.dropLast(1) + ""","effectChecks":[],"receiptKinds":["message"]}"""
+        val evidence = """{"kind":"message","destination":"mail","step":"turn","reference":"sent123","at":4,"recipient":"reader","account":"sender","revision":"v1","result":"confirmed"}"""
+        val signed = """{"evidence":$evidence,"signature":"${"c".repeat(86)}"}"""
+        val response = """{"effectChecks":[{"evidence":$evidence,"issuer":"${"a".repeat(64)}","checkedAt":5}]}"""
+        enqueue("""{"entries":[$entry]}""")
+        val history = ExecutionControl(client, status) { true }.history()
+        for (bad in listOf(signed.replace("message", "application"), signed.replace("turn", "other"))) {
+            assertFailsWith<IllegalArgumentException> { history.checkEffect("turn", true, signed = bad) }
+        }
+        assertEquals(2, server.requestCount)
+        enqueue(response)
+        val updated = history.checkEffect("turn", true, signed = signed)
+        assertEquals("sent123", updated.entries.single().effectChecks!!.single().evidence!!.reference)
+        enqueue(response.replace("reader", "wrong"))
+        assertFailsWith<APIError.Transport> { history.checkEffect("turn", true, signed = signed) }
         assertEquals(6, server.requestCount)
     }
 }

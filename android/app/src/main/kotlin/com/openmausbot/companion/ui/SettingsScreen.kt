@@ -73,6 +73,7 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(
     onBack: () -> Unit,
     onOpenRoutines: (() -> Unit)? = null,
+    onExecutionThread: ((String) -> Unit)? = null,
     onOpenConnectedApps: (() -> Unit)? = null,
     /** Offered instead of the computer's details when there is no pairing. */
     onConnect: (() -> Unit)? = null,
@@ -183,7 +184,7 @@ fun SettingsScreen(
                 }
             }
 
-            connection?.let { ExecutionSettings(session, it.id, it.name) }
+            connection?.let { ExecutionSettings(session, it.id, it.name, onExecutionThread) }
 
             if (ownerConnectionId != null) {
                 SettingsSection(stringResource(R.string.mobile_usage_title)) {

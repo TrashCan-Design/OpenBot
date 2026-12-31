@@ -27,4 +27,26 @@
     <string name="history_unverified">Could not verify the branch</string>
     <string name="history_expected">Expected · %1$s</string>
     <string name="history_observed">Observed · %1$s</string>
+    <string name="history_effects">Check an external result</string>
+    <string name="history_pull">Pull request</string>
+    <string name="history_deployment">Deployment</string>
+    <string name="history_workflow">Workflow run</string>
+    <string name="history_receipt">Signed receipt</string>
+    <string name="history_evidence_notice">OpenBot sends only the public repository and number to GitHub. Use a source branch in that repository. Check the revision and status separately. The last five results are saved for this turn. Checking cannot retry an action or release a hold.</string>
+    <string name="history_receipt_notice">Paste the signed receipt for this turn. Main verifies it locally and saves the details. Never paste credentials. Accepted types · %1$s</string>
+    <string name="history_reference">Number or run ID</string>
+    <string name="history_source">Source branch or ref</string>
+    <string name="history_base">Target branch</string>
+    <string name="history_environment">Environment</string>
+    <string name="history_workflow_path">Workflow file path</string>
+    <string name="history_verify">Verify receipt</string>
+    <string name="history_merge">Merge commit · %1$s</string>
+    <string name="history_mismatch">Different revision</string>
+    <string name="history_matched">Revision matched</string>
+    <string name="history_unresolved">Result unverified</string>
+    <string name="history_issuer">Signer fingerprint · %1$s</string>
+    <string name="history_exit">Exit status · %1$s</string>
+    <string name="mobile_execution_skip">Skip this interrupted step and continue the team’s remaining work</string>
+    <string name="mobile_execution_remaining">Optional instructions for the remaining work</string>
+    <string name="mobile_execution_continue">Continue with instructions</string>
 </resources>

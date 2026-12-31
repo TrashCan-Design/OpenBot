@@ -1,6 +1,8 @@
 package com.openmausbot.companion.core
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -54,14 +56,20 @@ data class ExecutionHistoryEntry(
     val ready: Long,
     val started: Long? = null,
     val ended: Long? = null,
+    val threadId: String? = null,
     val handoff: ExecutionHandoff? = null,
+    val effectChecks: List<EffectCheck>? = null,
+    val receiptKinds: List<String> = emptyList(),
     val branchChecks: List<BranchCheck>? = null,
     val desktopActions: List<DesktopAction> = emptyList(),
 ) {
     internal val valid: Boolean get() = ExecutionStatus.stepId.matches(id) &&
         listOfNotNull(ready, started, ended).all { it in timestamp } &&
         desktopActions.validFor(kind, executor, started) &&
-        (handoff == null || handoff.valid) &&
+        (threadId == null || dependency.matches(threadId)) && (handoff == null || handoff.valid) &&
+        receiptKinds.distinct() == receiptKinds && receiptKinds.all { it in supportedReceipts } &&
+        (if (effectChecks == null) receiptKinds.isEmpty() else (kind == "turn" && started != null && state in finished &&
+            effectChecks.size <= 5 && effectChecks.all { it.validFor(id, started) })) &&
         (branchChecks == null || (kind == "turn" && started != null && state in finished &&
             branchChecks.size <= 5 && branchChecks.all { it.valid }))
 }
@@ -97,6 +105,31 @@ class ExecutionHistory internal constructor(
         require(hasNewer)
         val previous = cursors.dropLast(1)
         return ExecutionHistory(control, control.checked { executionHistory(previous.lastOrNull()) }, previous)
+    }
+
+    suspend fun checkEffect(
+        id: String, confirmed: Boolean, request: GitHubTarget? = null, signed: String? = null,
+    ): ExecutionHistory {
+        val entry = requireNotNull(entries.singleOrNull { it.id == id })
+        require(confirmed && entry.effectChecks != null && (request == null) != (signed == null))
+        val evidence = signed?.let { requireNotNull(signedEvidence(it, entry)) }
+        val body = buildJsonObject {
+            put("id", id)
+            put("confirmed", true)
+            if (request != null) {
+                require(request.valid)
+                put("action", "checkGitHubResult")
+                put("request", Json.encodeToJsonElement(request))
+            } else {
+                put("action", "verifyReceipt")
+                put("signed", requireNotNull(signed))
+            }
+        }
+        val checks = control.checked { checkExecutionEffect(body) }.effectChecks
+        val latest = checks.firstOrNull() ?: invalidHistory()
+        val updated = entry.copy(effectChecks = checks)
+        if (!updated.valid || latest.request != request || latest.evidence != evidence) invalidHistory()
+        return ExecutionHistory(control, page.copy(entries = entries.map { if (it.id == id) updated else it }), cursors)
     }
 
     suspend fun checkBranch(id: String, target: BranchTarget, confirmed: Boolean): ExecutionHistory {

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { ModelCatalog } from "../../contracts.ts";
 import type { DeviceSignIn } from "../device-auth.ts";
 import { decodeInjectId, hostApiKey, LOCAL_HOSTS, localHost, mergeLocalInject } from "../local-inject.ts";
+import { enableDirectWorker } from "../direct-worker.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
 
 const STATIC_KIMI_MODELS: ModelCatalog = {
@@ -565,4 +566,12 @@ const support: AcpSupport = {
   buildPromptText: (turn) => (turn.system ? `${turn.system}\n\n${turn.text}` : turn.text),
 };
 
-export const KimiAgentDriver = createAcpDriver(support);
+const driver = createAcpDriver(support);
+export const KimiAgentDriver: typeof driver = {
+  ...driver,
+  async create(input) {
+    const instance = await driver.create(input);
+    enableDirectWorker(instance, input.environment);
+    return instance;
+  },
+};

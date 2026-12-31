@@ -154,6 +154,14 @@ pub struct Answer {
     pub text: String,
     pub outputs: Vec<Part>,
 }
+#[derive(Serialize, Deserialize, Clone, Copy)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: Option<u64>,
+    pub thinking_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+}
 #[derive(Serialize, Deserialize)]
 pub struct Record {
     pub version: u8,
@@ -176,6 +184,8 @@ pub struct Record {
     pub result_digest: Option<String>,
     #[serde(default)]
     pub acknowledged: bool,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub usage: Option<Usage>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reconciled: bool,
 }
@@ -198,6 +208,7 @@ impl Record {
             result: None,
             result_digest: None,
             acknowledged: false,
+            usage: None,
             reconciled: false,
         })
     }

@@ -11,7 +11,27 @@ use tower::ServiceExt;
 
 const PEER: &str = "100.64.42.101:1157";
 const KEY: &str = "synthetic-job-service-fixture-token-1";
-const SUCCESS: &str = r#"printf '%s\n' '{"status":"SUCCESS","response":"finished"}'"#;
+const SUCCESS: &str =
+    r#"printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"finished"}}'"#;
+
+#[tokio::test]
+async fn restart_after_server_closes_a_connection() {
+    use tokio::io::AsyncReadExt;
+
+    let addr = "127.0.0.1:0".parse().unwrap();
+    let socket = crate::listener_socket(addr).unwrap();
+    socket.bind(addr).unwrap();
+    let listener = socket.listen(1).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    drop(listener.accept().await.unwrap());
+    assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+    drop(client);
+    drop(listener);
+    let replacement = crate::listener_socket(addr).unwrap();
+    replacement.bind(addr).unwrap();
+    replacement.listen(1).unwrap();
+}
 
 struct Fixture {
     dir: TempDir,
@@ -34,7 +54,11 @@ impl Fixture {
         let config = config(dir.path());
         fs::create_dir(&config.state).unwrap();
         fs::create_dir(&config.home).unwrap();
-        fs::write(&config.cli, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
+        fs::write(
+            &config.cli,
+            format!("#!/bin/sh\nset -eu\nIFS= read -r task\n{script}\n"),
+        )
+        .unwrap();
         fs::set_permissions(&config.cli, fs::Permissions::from_mode(0o700)).unwrap();
         let service = Service::start(config).unwrap();
         Self { dir, service }
@@ -445,10 +469,9 @@ async fn creation_releases_an_expired_staged_slot_without_a_sweep() {
 async fn multipart_checks_inputs_and_streams_only_requested_outputs() {
     let cli = format!(
         r#"
-test "$#" -eq 6
-test "$1" = '-p'
-test "$3 $4 $5 $6" = '--output-format json --print-timeout 5000ms'
-case "$2" in *"private instructions"*) exit 1;; esac
+test "$*" = '--input-format stream-json --output-format stream-json --disable-slash-commands --print-timeout 5000ms'
+case "$task" in *"private instructions"*"abc"*|*"abc"*"private instructions"*) ;; *) exit 1;; esac
+if read -r extra; then exit 1; fi
 test -z "${{AGY_TOKEN_FILE:-}}"
 test -z "${{AGY_STATE_DIR:-}}"
 grep -q 'private instructions' brief.json
@@ -822,24 +845,32 @@ async fn diagnostics_do_not_leak_and_skipped_writes_are_partial() {
             "auth_required",
         ),
         (
-            "echo '{\"status\":\"ERROR\",\"error\":\"rate limit\"}'",
+            "echo '{\"event\":\"result\",\"result\":{\"status\":\"ERROR\",\"error\":\"rate limit\"}}'",
             "failed",
             "rate_limited",
         ),
-        ("echo '{\"status\":\"WAITING\"}'", "failed", "waiting"),
+        (
+            "echo '{\"event\":\"result\",\"result\":{\"status\":\"WAITING\"}}'",
+            "failed",
+            "waiting",
+        ),
         (
             "echo 'private malformed data'",
             "uncertain",
             "invalid_response",
         ),
         (
-            "echo '{\"status\":\"RUNNING\"}'",
+            "echo '{\"event\":\"result\",\"result\":{\"status\":\"RUNNING\"}}'",
             "uncertain",
             "interrupted",
         ),
-        ("echo '{\"status\":\"CANCELED\"}'", "cancelled", "cancelled"),
         (
-            "echo '{\"status\":\"SUCCESS\",\"response\":\"private text\"}'; exit 1",
+            "echo '{\"event\":\"result\",\"result\":{\"status\":\"CANCELED\"}}'",
+            "cancelled",
+            "cancelled",
+        ),
+        (
+            "echo '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"private text\"}}'; exit 1",
             "uncertain",
             "invalid_response",
         ),
@@ -932,4 +963,120 @@ fi
     }
     let record = fixture.service.get("job1").await.unwrap();
     assert!(record.reconciled && record.acknowledged && record.result.is_none());
+}
+
+#[tokio::test]
+async fn one_stream_result_keeps_usage_after_acknowledgement() {
+    let f = Fixture::new(
+        r#"
+echo '{"event":"init"}'
+echo '{"event":"delta","text":"not a final reply"}'
+echo '{"event":"result","result":{"status":"SUCCESS","response":"done","usage":{"input_tokens":112,"output_tokens":13,"thinking_tokens":2,"cache_read_tokens":88,"total_tokens":125,"user_email":"private"}}}'
+"#,
+    );
+    let done = f.run(task()).await;
+    assert_eq!(done["status"], "completed");
+    assert_eq!(done["result"]["text"], "done");
+    assert_eq!(done["usage"]["cache_read_tokens"], 88);
+    assert!(!done.to_string().contains("private"));
+    assert_eq!(f.send(ack(&done), 200).await["usage"], done["usage"]);
+}
+
+#[tokio::test]
+async fn denied_and_duplicate_results_cannot_deliver_an_empty_or_ambiguous_answer() {
+    for (script, code) in [
+        (
+            r#"echo '{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"tool":"view_file"}]}}'"#,
+            "permission_denied",
+        ),
+        (
+            r#"echo '{"event":"result","result":{"status":"SUCCESS","response":""}}'"#,
+            "empty_response",
+        ),
+        (
+            r#"echo '{"event":"result","result":{"status":"SUCCESS","response":"A"}}'
+echo '{"event":"result","result":{"status":"SUCCESS","response":"B"}}'"#,
+            "invalid_response",
+        ),
+    ] {
+        let done = Fixture::new(script).run(task()).await;
+        assert_eq!(done["code"], code);
+        assert!(done.get("result").is_none());
+    }
+}
+
+#[tokio::test]
+async fn structured_outputs_use_only_the_requested_flat_paths() {
+    let mut job = task();
+    job["outputs"] = json!([{"id":"artifact_1","path":"review.md"}]);
+    let f = Fixture::new(
+        r#"
+test "$1" = '--json-schema'
+echo '{"event":"result","result":{"status":"SUCCESS","response":"raw","structured_output":{"response":"reviewed","artifact_1":"hello"}}}'
+"#,
+    );
+    let done = f.run(job.clone()).await;
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(done["result"]["text"], "reviewed");
+    assert_eq!(
+        fs::read(f.record("job1").join("parts/artifact_1")).unwrap(),
+        b"hello"
+    );
+    for extra in ["", "touch outputs/review.md"] {
+        let f = Fixture::new(&format!(
+            r#"{extra}
+echo '{{"event":"result","result":{{"status":"SUCCESS","structured_output":{{"response":"ok","artifact_1":"data"{}}}}}}}'"#,
+            if extra.is_empty() {
+                r#","../unexpected":"bad""#
+            } else {
+                ""
+            }
+        ));
+        let done = f.run(job.clone()).await;
+        assert_eq!(done["code"], "invalid_output");
+        assert!(done.get("result").is_none());
+    }
+}
+
+#[test]
+fn a_full_reference_cannot_displace_the_question_or_inline_binary_data() {
+    use sha2::{Digest, Sha256};
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("inputs")).unwrap();
+    let mut job = task();
+    job.as_object_mut().unwrap().remove("op");
+    let mut parts = vec![];
+    for (id, data) in [
+        ("binary", vec![0, 1]),
+        ("message", vec![b'a'; 65536]),
+        ("question", b"Which?".to_vec()),
+        ("extra", vec![b'x']),
+    ] {
+        let path = format!("{id}.txt");
+        fs::write(root.path().join("inputs").join(&path), &data).unwrap();
+        parts.push(json!({"id":id,"path":path,"size":data.len(),"sha256":format!("{:x}", Sha256::digest(&data))}));
+    }
+    job["inputs"] = json!(parts);
+    let inputs =
+        crate::files::checked_inputs(root.path(), &serde_json::from_value(job).unwrap()).unwrap();
+    assert!(inputs[0].get("text").is_none());
+    assert_eq!(inputs[1]["text"].as_str().unwrap().len(), 65536);
+    assert_eq!(inputs[2]["text"], "Which?");
+    assert!(inputs[3].get("text").is_none());
+}
+
+#[tokio::test]
+async fn output_verification_failure_preserves_provider_usage() {
+    let f = Fixture::new(
+        r#"
+ln -s /etc/hosts outputs/report.txt
+echo '{"event":"result","result":{"status":"SUCCESS","response":"done","usage":{"input_tokens":107,"output_tokens":4}}}'
+"#,
+    );
+    let mut job = task();
+    job["outputs"] = json!([{"id":"report","path":"report.txt"}]);
+    let done = f.run(job).await;
+    assert_eq!(done["code"], "invalid_output");
+    assert_eq!(done["usage"]["input_tokens"], 107);
+    assert!(done.get("result").is_none());
 }

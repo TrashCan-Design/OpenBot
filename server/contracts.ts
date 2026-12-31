@@ -140,6 +140,7 @@ export interface SendTurnInput {
   confinedWhy?: string;
   /** Images for this user turn only; kept out of replay transcripts. */
   images?: TurnImageInput[];
+  laptopDocuments?: import("./execution/laptop-documents.ts").LaptopDocuments;
   model?: string;
   effort?: EffortLevel;
   variant?: string;
@@ -569,6 +570,8 @@ export interface ProviderInstance {
   workerText?(prompt: string, options: TextGenerationOptions & { model: string }): Promise<string>;
   /** A private runtime for a single enrolled laptop turn. The supplied computer transport authorizes each call with Main. */
   workerDesktop?(computer: import("./drivers/mcp-lazy-catalog.ts").ChatTransport): ProviderInstance;
+  /** A private runtime limited to the read-only Data transport with per-call authorization on Main. */
+  workerData?(data: import("./drivers/mcp-lazy-catalog.ts").ChatTransport): ProviderInstance;
   workerImages?(model: string): boolean;
   /** One tool-free completion using the supplied context without opening a persistent session. */
   isolatedChat?(input: Pick<SendTurnInput, "system" | "transcript" | "text" | "effort"> & { images?: import("../shared/execution-worker.ts").WorkerImage[] }, options: TextGenerationOptions & { model: string }): Promise<string>;

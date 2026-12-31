@@ -1208,4 +1208,9 @@
     <string name="mobile_skill_assign_load_error">Could not load assignments. Check the connection and refresh.</string>
     <string name="mobile_skill_assign_changed">Assignments or Library choices changed. Refresh and review again.</string>
     <string name="mobile_skill_assign_uncertain">The save result is unconfirmed. Refresh assignments before making another change.</string>
+    <string name="mobile_skill_enable">Enable skill</string>
+    <string name="mobile_skill_disable">Disable skill</string>
+    <string name="mobile_skill_confirm">Confirm change</string>
+    <string name="mobile_skill_effect">This changes %1$s for all %2$d assigned bots. Future assignments will use the same setting.</string>
+    <string name="mobile_skill_check">Change unconfirmed. Reopen the library to check the skill and its assignments.</string>
 </resources>

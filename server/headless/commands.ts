@@ -21,7 +21,9 @@ async function doctorOnce(ctx: VerbContext): Promise<VerbOutcome> {
   const [rawHealth, models] = await Promise.all([client.tool("get_system_health", {}), client.tool("list_available_models", {})]);
   const health = { ...rawHealth, endpoint: client.baseUrl };
   const instances: Rec[] = Array.isArray(models?.instances) ? models.instances : [];
-  const availableEngines = instances.filter((instance) => instance.snapshot?.state === "available").map((instance) => instance.instanceId);
+  const installed = instances.filter((instance) => instance.snapshot?.state === "available");
+  const availableEngines = installed.filter((instance) => instance.snapshot.authenticated !== false).map((instance) => instance.instanceId);
+  const signedOut = installed.filter((instance) => instance.snapshot.authenticated === false).map((instance) => instance.instanceId);
   const quietly = <T>(read: Promise<T>) => read.catch(() => null);
   const [server, session, config] = await Promise.all([
     quietly(client.json<Rec>("/.well-known/openbot/environment").catch((error: unknown) => {
@@ -37,7 +39,12 @@ async function doctorOnce(ctx: VerbContext): Promise<VerbOutcome> {
   if (!isOmb) problems.push(`${client.baseUrl} answered, but it is not OpenBot`);
   const tooOld = Boolean(server) && server!.capabilities?.jobs !== true;
   if (tooOld) problems.push(`OpenBot ${server!.version ?? "(unknown version)"} is too old for the headless commands: it cannot report a conversation's job`);
-  if (isOmb && !availableEngines.length) problems.push("no engine is available: set one up with `openbot engine set KIND --key-env VAR`");
+  if (isOmb && signedOut.length) {
+    const notices = availableEngines.length ? warnings : problems;
+    notices.push(`Sign in to ${signedOut.join(", ")} as the user running the OpenBot server.`);
+  } else if (isOmb && !availableEngines.length) {
+    problems.push("no engine is available: set one up with `openbot engine set KIND --key-env VAR`");
+  }
   if (session?.kind === "session" && typeof session.expiresAt === "number" && session.expiresAt - Date.now() < 14 * DAY) {
     warnings.push(`this session expires in ${Math.max(0, Math.floor((session.expiresAt - Date.now()) / DAY))} days: get a new one with openbot connect`);
   }

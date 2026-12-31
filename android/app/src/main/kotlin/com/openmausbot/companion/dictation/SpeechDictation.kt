@@ -22,35 +22,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/**
- * On-device dictation for the composer — Android counterpart of
- * `ios/App/SpeechDictation.swift`.
- *
- * Prefer an on-device recognizer when API 31+ and the device offers it.
- * If creating, starting, or serving that engine fails, degrade to
- * [SpeechRecognizer.createSpeechRecognizer] (the platform default, which may
- * use the network) — the same shape as iOS leaving
- * `requiresOnDeviceRecognition` unset when on-device is unavailable.
- *
- * Locale candidates from [Dictation.localeCandidates] are tried in order;
- * a language error advances to the next candidate, then the next engine.
- *
- * Audio never touches disk. A generation counter discards late callbacks from
- * a previous session after stop/start; an attempt counter discards callbacks
- * from a superseded engine while the same session degrades.
- *
- * A client error from the recognizer is a failed engine, not the user letting
- * go of the mic. Our own cancel already sets [stopping] before
- * [SpeechRecognizer.cancel], so that callback is ignored. An empty result
- * before the recognizer is ready fails the same way. An empty result after it
- * was ready is silence, and composer dictation keeps listening until the mic
- * is pressed again.
- *
- * Bind to the chat screen's [LifecycleOwner] (the Activity). [onStop] covers
- * backgrounding — the Android shape of iOS `scenePhase != .active` — without
- * registering a permanent ProcessLifecycle observer that would leak across
- * Activity recreations.
- */
 class SpeechDictation internal constructor(
     private val engineFactory: SpeechEngineFactory,
     private val hasRecordAudio: () -> Boolean,
@@ -70,7 +41,7 @@ class SpeechDictation internal constructor(
         preferredLanguages: () -> List<String>,
         currentLocale: () -> Locale = { Locale.getDefault() },
     ) : this(
-        engineFactory = AndroidSpeechEngineFactory(context.applicationContext),
+        engineFactory = SpeechEngineFactory { listOf(EngineOpener(true) { TinyRecognizer(context.applicationContext) }) },
         hasRecordAudio = hasRecordAudio,
         requestRecordAudio = requestRecordAudio,
         focus = DictationAudioFocusGate(context.applicationContext),
@@ -104,13 +75,23 @@ class SpeechDictation internal constructor(
     val transcript: StateFlow<String> = _transcript.asStateFlow()
     val error: StateFlow<String?> = _error.asStateFlow()
 
-    fun toggle(capturing: String) {
+    private var onPause: ((String) -> Unit)? = null
+
+    fun toggle(capturing: String, afterPause: ((String) -> Unit)? = null) {
         synchronized(lock) {
             if (_isListening.value || _isStarting.value) {
                 stopLocked()
             } else {
+                onPause = afterPause
                 startLocked(capturing)
             }
+        }
+    }
+
+    fun finish() {
+        synchronized(lock) {
+            onPause = null
+            if (engine is TinyRecognizer) engine?.finish() else stopLocked()
         }
     }
 
@@ -279,6 +260,7 @@ class SpeechDictation internal constructor(
                 RecognitionRequest(
                     languageTag = language,
                     preferOffline = false,
+                    voice = onPause != null,
                 ),
                 listener = EngineListener(
                     gen = gen,
@@ -295,7 +277,7 @@ class SpeechDictation internal constructor(
                 _isListening.value = false
                 return
             }
-            _isStarting.value = false
+            if (next !is TinyRecognizer) _isStarting.value = false
         } catch (_: Exception) {
             teardownLocked(abandonFocus = true)
             // startListening threw — try the next locale, then the next engine.
@@ -304,6 +286,7 @@ class SpeechDictation internal constructor(
     }
 
     private fun stopLocked() {
+        onPause = null
         generation += 1
         attempt += 1
         _isStarting.value = false
@@ -402,13 +385,23 @@ class SpeechDictation internal constructor(
             synchronized(lock) {
                 if (!live() || !_isListening.value) return
                 ready = true
+                _isStarting.value = false
             }
         }
 
         override fun onPartial(text: String) {
             synchronized(lock) {
                 if (!live() || !_isListening.value) return
-                _transcript.value = Dictation.updateTranscript(_transcript.value, text)
+                _transcript.value = if (engine is TinyRecognizer || onPause != null) text.trim() else Dictation.updateTranscript(_transcript.value, text)
+            }
+        }
+
+        override fun onPauseFinal(text: String) {
+            synchronized(lock) {
+                if (!live() || !_isListening.value || text.isBlank()) return
+                val complete = onPause
+                onFinal(text)
+                complete?.invoke(text)
             }
         }
 
@@ -426,7 +419,7 @@ class SpeechDictation internal constructor(
                     }
                     return
                 }
-                _transcript.value = Dictation.updateTranscript(_transcript.value, text)
+                _transcript.value = if (engine is TinyRecognizer || onPause != null) text.trim() else Dictation.updateTranscript(_transcript.value, text)
                 // A phrase with words is the end of this listen, matching iOS
                 // stopping when the recognizer finalizes.
                 stopLocked()
@@ -473,6 +466,7 @@ class SpeechDictation internal constructor(
 data class RecognitionRequest(
     val languageTag: String,
     val preferOffline: Boolean,
+    val voice: Boolean = false,
 )
 
 /**
@@ -493,6 +487,7 @@ interface SpeechEngine {
     val isOnDevice: Boolean
     fun start(request: RecognitionRequest, listener: Listener)
     fun cancel()
+    fun finish() = cancel()
     fun destroy()
 
     interface Listener {
@@ -500,6 +495,7 @@ interface SpeechEngine {
         fun onReady() {}
         fun onPartial(text: String)
         fun onFinal(text: String)
+        fun onPauseFinal(text: String) = onFinal(text)
         fun onError(kind: ErrorKind)
     }
 

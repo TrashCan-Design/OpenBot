@@ -516,6 +516,15 @@ describe("private document intake", () => {
   /** A file that reports a size without holding the bytes in the test. */
   const sized = (name: string, type: string, size: number) => Object.defineProperty(new File([new Uint8Array(3)], name, { type }), "size", { value: size });
 
+  it("explains a proxy size rejection without echoing its HTML", async () => {
+    const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("<html>proxy</html>", { status: 413 }));
+    try {
+      await expect(fileAttachmentFromFile(new File(["x"], "note.pdf", { type: "application/pdf" })))
+        .rejects.toMatchObject({ status: 413, message: expect.stringContaining("too large") });
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally { request.mockRestore(); }
+  });
+
   it("rejects oversized audio before uploading", async () => {
     const fetch = vi.spyOn(globalThis, "fetch");
     try {

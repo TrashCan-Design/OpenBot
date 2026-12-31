@@ -24,11 +24,15 @@ export function effectivePolicy(policy: ExecutionPolicy, routine?: { timeoutMinu
   return result;
 }
 
-export function executionProfile(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, embedded: boolean): "serial" | "primary" | null {
+export function executionProfile(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, embedded: boolean): "serial" | "primary" | "server" | null {
   if (embedded || platform !== "linux" || (env.OPENBOT_CLOUD_ROLE ?? env.OMB_CLOUD_ROLE)) return null;
   const primary = env.OPENBOT_ALWAYS_ON === "1";
+  const serverOnly = env.OPENBOT_SERVER_ONLY === "1";
+  if (serverOnly && (!primary || env.OPENBOT_PRIMARY_DEVICE_ID || env.OPENBOT_PRIMARY_WORKER_KEY)) {
+    throw new Error("Server-only execution requires OPENBOT_ALWAYS_ON=1 and no primary device or worker key");
+  }
   const limit = env.OPENBOT_MAX_CONCURRENT_TURNS ?? env.OMB_MAX_CONCURRENT_TURNS;
   if (!primary && (!limit || limit === "0")) return null;
   if (limit !== undefined && limit !== "1") throw new Error("Single-step execution requires OPENBOT_MAX_CONCURRENT_TURNS=1");
-  return primary ? "primary" : "serial";
+  return serverOnly ? "server" : primary ? "primary" : "serial";
 }

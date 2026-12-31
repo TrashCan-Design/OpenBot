@@ -150,6 +150,7 @@ export interface Message extends Pick<import("../../shared/wire").WireMessage, "
   requestMessageId?: string;
   turnId?: string;
   turnTerminal?: boolean;
+  turnSucceeded?: boolean;
   turnCompletedAt?: number;
   optimisticThreadOrderAt?: number;
   hasImage?: boolean;
@@ -712,6 +713,7 @@ export type Action =
   | { type: "select"; id: string }
   | {
       type: "send";
+      voiceReply?: boolean;
       botId: string;
       text: string;
       sendId?: string;

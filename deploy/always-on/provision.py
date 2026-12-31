@@ -13,10 +13,13 @@ import tempfile
 import time
 from pathlib import Path
 
-from host import PROXY, SERVICES, enroll_worker, inventory, probe, run, serve_state, trustworthy, unit
+from host import (PROXY, SERVICES, enroll_worker, host_status, identity, inventory, probe, run,
+                  serve_state, trustworthy, unit)
+from prerequisites import APT, APT_ARGS, BINARIES, install, install_binary, plan_binary, plan_package, version_of
 from release import Stop, check, flush_directory, latest, stage, tree_hash, validate_pin, withdraw
 from resources import ROOT, apply_swap, plan_swap, swap_inventory
 
+IDLE_SOURCE = None
 MAINTENANCE = "[Service]\nRestart=no\n"
 SWITCH = ("check-switch", "upgrade", "rollback", "abort-switch")
 RELEASES = Path("/opt/openbotdeploy")
@@ -96,23 +99,8 @@ def install_zram_generator(info, command=run, current_swap=swap_inventory):
           "No eligible missing zram generator")
     plan_swap(dict(state, zram_generator=True), info["disk_free"])
     check(trustworthy(Path("/usr/bin/apt-get")), "Use the trusted Ubuntu package manager")
-    def version_of(plan):
-        installs = re.findall(r"^Inst (\S+) \(([^ )]{1,128})(?: |\))", plan, re.MULTILINE)
-        configure = re.findall(r"^Conf (\S+)\s", plan, re.MULTILINE)
-        check(len(re.findall(r"^Inst\s", plan, re.MULTILINE)) == 1 and
-              len(installs) == 1 and installs[0][0] == ZRAM_PACKAGE and
-              re.fullmatch(r"[0-9][A-Za-z0-9.+:~_-]{0,127}", installs[0][1]) and
-              all(name == ZRAM_PACKAGE for name in configure) and
-              not re.search(r"^(?:Remv|Purg)\s", plan, re.MULTILINE),
-              "Review the package plan privately before installation")
-        return installs[0][1]
-    args = ("--no-install-recommends", "--no-upgrade", "--no-remove", "install")
-    apt = "/usr/bin/apt-get"
-    planned = command(apt, "--simulate", *args, ZRAM_PACKAGE)
-    version = version_of(planned)
-    check(version_of(command(apt, "--simulate", *args, f"{ZRAM_PACKAGE}={version}")) == version,
-          "Package version changed before installation")
-    command(apt, "--yes", *args, f"{ZRAM_PACKAGE}={version}")
+    version = version_of(command(APT, "--simulate", *APT_ARGS, ZRAM_PACKAGE), ZRAM_PACKAGE)
+    install(ZRAM_PACKAGE, version, command)
     check(current_swap(command)["zram_generator"], "Package installation needs private review")
 
 
@@ -436,7 +424,7 @@ def property_of(name, key):
 
 def check_idle(role, account, offline):
     # Service-owned SQLite and JSON data must never be parsed as root.
-    source = Path(__file__).with_name("idle.py").read_text()
+    source = IDLE_SOURCE or Path(__file__).with_name("idle.py").read_text()
     try:
         result = run("runuser", "-u", account.pw_name, "--", "/usr/bin/python3", "-ISB", "-c", source,
                      role, "offline" if offline else "online")
@@ -457,11 +445,12 @@ def no_processes(uid):
     return True
 
 
-def peer_proof(target, pin):
-    check(not sys.stdin.isatty(), "Supply a fresh private peer receipt on stdin")
-    payload = sys.stdin.buffer.read(16385)
-    check(len(payload) <= 16384, "Unexpected peer receipt size")
-    proof = json.loads(payload)
+def peer_proof(target, pin, proof=None):
+    if proof is None:
+        check(not sys.stdin.isatty(), "Supply a fresh private peer receipt on stdin")
+        payload = sys.stdin.buffer.read(16385)
+        check(len(payload) <= 16384, "Unexpected peer receipt size")
+        proof = json.loads(payload)
     peer = proof["target"]
     expected = "switch-ready" if target["role"] == "second" else "service-verified"
     check(proof["status"] == expected and proof["pin"] == pin and
@@ -582,7 +571,7 @@ def switch(options, info, receipt, pin, plan):
                    version_key(pin) < version_key(active)), "Only the retained previous release can be rolled back")
             check(not pending or (receipt["phase"] == "switching" and pending["action"] == action and
                                   pending["destination"] == pin), "Resume the pending change or explicitly abort it")
-        peer = peer_proof(target, pin)
+        peer = peer_proof(target, pin, getattr(options, "proof", None))
         if pending or last:
             check(peer == (pending or last)["peer"], "Peer machine changed during maintenance")
     state = property_of(name, "ActiveState")
@@ -667,10 +656,17 @@ def provision(options, pin, expected=None):
         check(not ROOT.exists() or not any(ROOT.iterdir()), "Unclaimed installer state needs review")
         check(not RELEASES.exists() or not any(RELEASES.iterdir()), "Unclaimed release directory needs review")
     receipt = validate_receipt(existing, info["target"], pin, options.action)
+    if hasattr(options, "rollback_source"):
+        check(receipt.get("previous") == pin["version"] and
+              receipt["releases"][receipt["active"]]["pin"] == options.rollback_source and
+              receipt.get("environment") == options.environment and
+              version_key(pin) < version_key(options.rollback_source), "Check the saved release and workspace")
     service_preflight(options.role, receipt)
     if options.action == "inspect":
         return {"inventory": info, "swap_plan": plan, "active": receipt["active"], "phase": receipt.get("phase"),
                 "pending": pending_status(info, receipt), "change": receipt.get("change"),
+                "previous": receipt["releases"].get(receipt.get("previous"), {}).get("pin"),
+                "environmentId": receipt.get("environment"),
                 "missing": [ZRAM_PACKAGE] if missing_zram else []}
     if options.action in SWITCH:
         return switch(options, info, receipt, pin, plan)
@@ -681,7 +677,12 @@ def provision(options, pin, expected=None):
         directory(RELEASES, 0o755)
         if existing is None:
             save(receipt)
-        fingerprint = stage(pin, options.role, RELEASES)
+        if hasattr(options, "pilot"):
+            check(not receipt["releases"] or all(item["pin"] == pin for item in receipt["releases"].values()),
+                  "Test builds require dedicated hosts")
+            fingerprint = stage(pin, options.role, RELEASES, pilot=options.pilot)
+        else:
+            fingerprint = stage(pin, options.role, RELEASES)
         receipt["releases"][pin["version"]] = {"pin": pin, "tree": fingerprint}
         save(receipt)
         return {"status": "staged", "pin": pin, "role": options.role, "target": info["target"]}
@@ -693,18 +694,59 @@ def provision(options, pin, expected=None):
     return result
 
 
-def desktop(request):
+def prerequisite(request):
+    role, name = request["role"], request["name"]
+    with installer_lock():
+        check(not any(p.exists() or p.is_symlink() for p in (ROOT, RELEASES, ZRAM_ATTEMPT)),
+              "Requires a new host with no pending package installation")
+        state = probe(role)
+        check(state == request["probe"] and name in state["missing"], "Host changed after inspection")
+        if name != "tailscale":
+            target = request["target"]
+            _, status = host_status(role, probe_only=True)
+            current = identity(status, role, target["peer_ip"], target.get("primary"))
+            current["host"] = state["host"]
+            check(enroll_worker(current, target.get("worker")) == target, "Peer identity changed after inspection")
+        service_preflight(role, {"active": None, "phase": None})
+        plan = (plan_binary if name in BINARIES else plan_package)(role, name)
+        if request["action"] == "plan-package":
+            return {"probe": state, "plan": plan}
+        check(request.get("approved") is True and request["plan"] == plan,
+              "Approve the exact prerequisite in the native setup dialog")
+        write_once(ZRAM_ATTEMPT, json.dumps({"probe": state, "plan": plan}), mode=0o600)
+        flush_directory(ZRAM_ATTEMPT.parent)
+        if "sha256" in plan:
+            install_binary(plan)
+        else:
+            install(plan["package"], plan["version"])
+        current = probe(role)
+        check(current["host"] == state["host"] and name not in current["missing"],
+              "Inspect prerequisite installation privately")
+        ZRAM_ATTEMPT.unlink()
+        flush_directory(ZRAM_ATTEMPT.parent)
+        return {"probe": current, "plan": plan}
+
+
+def desktop(request, pilot_digest=None):
     action, role = request["action"], request["role"]
     check(role in SERVICES, "Select a server")
+    if pilot_digest is not None:
+        check(action == "stage" and re.fullmatch("[a-f0-9]{64}", pilot_digest) and
+              request["pin"]["manifest"] == pilot_digest, "Unexpected test installer operation")
     if action == "probe":
         return probe(role)
     if action == "resolve":
         return latest()
-    check(action in ("inspect", "install-zram", "stage", "activate", "verify", "pair", "acknowledge"), "Invalid operation")
+    if action in ("plan-package", "install-package"):
+        return prerequisite(request)
+    check(action in ("inspect", "install-zram", "stage", "activate", "verify", "pair", "acknowledge",
+                     "review-rollback", "apply-rollback"), "Invalid operation")
     pin, target = request["pin"], request["target"]
     validate_pin(pin)
     options = argparse.Namespace(action=action, role=role, peer_ip=target["peer_ip"],
                                  primary_device_id=target.get("primary"), primary_worker_key=target.get("worker"))
+    if pilot_digest is not None:
+        options.pilot = (pilot_digest, sys.stdin.buffer)
     if action == "inspect":
         return provision(options, pin)
     if action == "install-zram":
@@ -729,6 +771,18 @@ def desktop(request):
                     "package": ZRAM_PACKAGE}
     check(role != "main" or options.primary_worker_key, "Windows worker key required")
     with installer_lock():
+        if action in ("review-rollback", "apply-rollback"):
+            options.rollback_source = request["source"]
+            options.environment = request.get("environmentId")
+            options.action = "check-switch" if action == "review-rollback" else "rollback"
+            if action == "apply-rollback":
+                check(request.get("approved") is True and request.get("recovery") in ("retain", "backup-verified")
+                      and type(request.get("proof")) is dict, "Explicit rollback approval and peer evidence required")
+                options.from_commit = request["source"]["commit"]
+                options.confirm_idle = options.confirm_compatible = True
+                options.confirm_restart = request.get("confirmRestart") is True
+                options.proof = request["proof"]
+                options.recovery = request["recovery"]
         receipt = provision(options, pin, target)
         if action in ("pair", "acknowledge"):
             check(role == "main" and receipt["environmentId"] == request["environmentId"],

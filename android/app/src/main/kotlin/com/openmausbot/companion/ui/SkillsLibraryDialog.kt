@@ -18,6 +18,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import com.openmausbot.companion.core.LibraryReview
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -40,6 +43,10 @@ internal fun SkillsLibraryDialog(session: Session, connectionId: String, dismiss
     }
     var skills by remember(connectionId) { mutableStateOf<List<LibrarySkill>?>(null) }
     var selected by remember(connectionId) { mutableStateOf<LibrarySkill?>(null) }
+    val scope = rememberCoroutineScope()
+    var review by remember(connectionId, selected) { mutableStateOf<LibraryReview?>(null) }
+    var confirming by remember(connectionId, selected) { mutableStateOf(false) }
+    var saving by remember(connectionId) { mutableStateOf(false) }
     var text by remember(connectionId) { mutableStateOf<String?>(null) }
     var query by remember(connectionId) { mutableStateOf("") }
     var loading by remember(connectionId) { mutableStateOf(true) }
@@ -77,9 +84,10 @@ internal fun SkillsLibraryDialog(session: Session, connectionId: String, dismiss
                 error = null
                 loading = true
                 try {
-                    val content = session.withShareClient(connectionId) { it.librarySkillText(skill.name) }
+                    val content = session.withShareClient(connectionId) { it.librarySkillDetails(skill.name) }
                     if (session.connection.value?.id == connectionId && session.status.value == Session.Status.Live && selected?.name == skill.name) {
-                        text = content
+                        text = content.text
+                        review = content.review?.takeIf { it.skill == skill }
                     } else dismiss()
                 } catch (failure: APIError) {
                     if ((failure as? APIError.Status)?.code in listOf(401, 403)) dismiss()
@@ -125,7 +133,7 @@ internal fun SkillsLibraryDialog(session: Session, connectionId: String, dismiss
                         if (visible.size > 40) Text(stringResource(R.string.mobile_skills_library_more, 40, visible.size))
                     }
                 } else {
-                    TextButton(onClick = { selected = null; text = null; error = null; loading = false }) {
+                    TextButton(enabled = !saving, onClick = { selected = null; text = null; error = null; loading = false }) {
                         Text(stringResource(R.string.mobile_skills_library_back))
                     }
                     Text(skill.name, style = MaterialTheme.typography.titleMedium)
@@ -143,6 +151,41 @@ internal fun SkillsLibraryDialog(session: Session, connectionId: String, dismiss
                     if (loading) CircularProgressIndicator()
                     error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
                     text?.let { SelectionContainer { Text(it) } }
+                    review?.let { current ->
+                        if (confirming) {
+                            Text(stringResource(R.string.mobile_skill_effect, skill.name, skill.assignedBots.size))
+                            TextButton(enabled = !saving, onClick = { confirming = false }) {
+                                Text(stringResource(R.string.mobile_cancel_77dfd213))
+                            }
+                        }
+                        val label = when {
+                            confirming -> R.string.mobile_skill_confirm
+                            skill.enabled -> R.string.mobile_skill_disable
+                            else -> R.string.mobile_skill_enable
+                        }
+                        TextButton(enabled = !saving, onClick = {
+                            if (!confirming) confirming = true
+                            else if (!saving) {
+                                saving = true
+                                scope.launch {
+                                    try {
+                                        session.withShareClient(connectionId) { it.confirmLibraryReview(current) }
+                                        val updated = skill.copy(enabled = !skill.enabled)
+                                        skills = skills?.map { if (it.name == skill.name) updated else it }
+                                        selected = updated
+                                    } catch (failure: CancellationException) {
+                                        throw failure
+                                    } catch (failure: Exception) {
+                                        if ((failure as? APIError.Status)?.code in listOf(401, 403)) dismiss()
+                                        else error = R.string.mobile_skill_check
+                                    } finally {
+                                        review = null
+                                        saving = false
+                                    }
+                                }
+                            }
+                        }) { Text(stringResource(label)) }
+                    }
                 }
             }
         },

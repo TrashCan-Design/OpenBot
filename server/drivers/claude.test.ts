@@ -3904,9 +3904,10 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     const dump = join(scratch, "laptop-chat.json");
     process.env.FAKE_CLAUDE_DUMP = dump;
     const opts = { model: "claude-sonnet-5" };
-    await expect(instance.isolatedChat!({ system: "private instructions", text: "private message" }, opts)).resolves.toBe("fake generated text");
+    await expect(instance.isolatedChat!({ system: "private instructions", text: "private message", effort: "high" }, opts)).resolves.toBe("fake generated text");
     const { argv, prompt } = JSON.parse(readFileSync(dump, "utf8"));
     expect(prompt).toBe("private instructions\n\nprivate message");
+    expect(argv.slice(argv.indexOf("--effort"), argv.indexOf("--effort") + 2)).toEqual(["--effort", "high"]);
     expect(argv.join(" ")).not.toContain("private");
     expect(argv).toEqual(expect.arrayContaining(["--strict-mcp-config", "--setting-sources", "--no-session-persistence", "--tools", opts.model]));
     await expect(instance.isolatedChat!({ text: "new", transcript: [{ role: "user", text: "old" }] }, opts)).rejects.toThrow("turn text");

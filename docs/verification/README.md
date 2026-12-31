@@ -117,6 +117,9 @@ creating, switching between and recovering named local environments by hand on
 a packaged desktop install; the control surface cannot drive it, so it is not
 in the map above.
 
+The [local speech recipe](local-voice.md) covers Windows setup, Android assets,
+mic capture, spoken replies and separation from OpenAI Live.
+
 The [talk shortcut recipe](talk-shortcut.md) checks hold-to-talk from any app, the
 reply box and the Quick asks chat by hand on a packaged side-by-side build; the
 control surface cannot drive a global shortcut or the microphone, so it is not
@@ -322,7 +325,13 @@ desktop routing, cancellation, and computer authority cleanup.
 
 ## Evidence
 
+The [Windows packaging guide](windows-cross-package.md) covers the unsigned installer and the three-machine pilot with bundled Linux packages.
+
+[Laptop model and Data permissions](laptop-capabilities.md) covers signed model calls, grants and revocation.
+
 The [owner feature checks](owner-features-2026-12-30.md) cover scheduled message edits, execution history, VPS action receipts and public branch checks.
+
+The [31 December release audit](release-0.1.161-audit.md) records test coverage, fixes, timing and token measurements for 0.1.161.
 
 The [30 December always-on checks](always-on-2026-12-30.md) cover paired folder permissions, interrupted file changes, execution holds, installation defaults and the isolated chat fixture.
 

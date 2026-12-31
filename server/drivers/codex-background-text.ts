@@ -1,8 +1,8 @@
 // A fresh `codex exec` process with no session saved. Isolation is all argv: `--ignore-user-config` (no MCP
 // servers, plugins, notify or profiles; still signed in from CODEX_HOME), tools off, a read-only
-// sandbox, an empty temp folder, `--ephemeral`, the prompt on stdin. Any item besides text or
+// sandbox, a private temp folder, `--ephemeral`, the prompt on stdin. Any item besides text or
 // reasoning ends the call.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -10,6 +10,8 @@ import { UnverifiedStopError, type ModelCatalog, type SendTurnInput, type SmallM
 import type { killCliTree, spawnCli } from "../procs.ts";
 import { refusesModel } from "../quick-model-fallback.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./codex-catalog.ts";
+import { WORKER_IMAGE_BYTES, type WorkerImage } from "../../shared/execution-worker.ts";
+import { chatImage } from "./chat-images.ts";
 import { codexToolSurfaceArgs } from "./codex-tool-surface.ts";
 
 export const CODEX_BACKGROUND_TIMEOUT_MS = 120_000;
@@ -65,6 +67,7 @@ const BACKGROUND_FEATURES_OFF = [
 
 export interface CodexBackgroundArgsInput {
   chat?: Pick<SendTurnInput, "effort">;
+  imagePaths?: string[];
   /** A bare id, as `-m` takes it; a provider rides separately. */
   model: string;
   modelProvider?: string | null;
@@ -80,6 +83,7 @@ export function codexBackgroundArgs(input: CodexBackgroundArgsInput): string[] {
     "--ephemeral",
     "--skip-git-repo-check",
     "--ignore-user-config",
+    ...(input.imagePaths ?? []).flatMap(path => ["--image", path]),
     "--sandbox", "read-only",
     "--cd", input.cwd,
     "--model", input.model,
@@ -97,7 +101,7 @@ export function codexBackgroundArgs(input: CodexBackgroundArgsInput): string[] {
 const QUIET_ITEMS = new Set(["agent_message", "reasoning", "todo_list", "error"]);
 
 export interface CodexOneShotInput {
-  chat?: CodexBackgroundArgsInput["chat"];
+  chat?: CodexBackgroundArgsInput["chat"] & { images?: WorkerImage[] };
   spawn: typeof spawnCli;
   kill: typeof killCliTree;
   cli: string;
@@ -116,8 +120,19 @@ export async function runCodexOneShot(input: CodexOneShotInput): Promise<string>
   if (signal?.aborted) throw new Error("Codex background call aborted");
   const cwd = mkdtempSync(join(tmpdir(), "omb-codex-background-"));
   try {
+    let remaining = WORKER_IMAGE_BYTES;
+    const imagePaths = input.chat?.images?.map((image, index) => {
+      if (index >= 4 || image.data.length > Math.ceil(remaining / 3) * 4) throw new Error("Laptop image budget exceeded");
+      chatImage(image);
+      const bytes = Buffer.from(image.data, "base64");
+      remaining -= bytes.length;
+      if (remaining < 0) throw new Error("Laptop image budget exceeded");
+      const path = join(cwd, "attachment-" + index + "." + image.mimeType.slice(6));
+      writeFileSync(path, bytes, { mode: 0o600, flag: "wx" });
+      return path;
+    });
     return await new Promise<string>((resolve, reject) => {
-      const argv = codexBackgroundArgs({ model: input.model, modelProvider: input.modelProvider, providerArgs: input.providerArgs, cwd, chat: input.chat });
+      const argv = codexBackgroundArgs({ model: input.model, modelProvider: input.modelProvider, providerArgs: input.providerArgs, cwd, chat: input.chat, imagePaths });
       const child = input.spawn(input.cli, argv, { cwd, env: input.env, stdio: ["pipe", "pipe", "pipe"], botWork: true });
       const describe = input.describeError ?? ((message: string) => message.slice(0, 400));
       let settled = false;

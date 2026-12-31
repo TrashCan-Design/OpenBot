@@ -43,7 +43,7 @@ import type {
 import { newEventId, newId } from "../contracts.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, readCodexModelCatalog, STATIC_CODEX_MODELS } from "./codex-catalog.ts";
 import { codexLocalProviderArgs } from "./local-inject.ts";
-import { codexBackgroundRoute, runCodexBackgroundRoute, runCodexOneShot } from "./codex-background-text.ts";
+import { type CodexOneShotInput, codexBackgroundRoute, runCodexBackgroundRoute, runCodexOneShot } from "./codex-background-text.ts";
 import { augmentedPath } from "../env-path.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS } from "./retry.ts";
 import { appendNative } from "./native.ts";
@@ -1661,7 +1661,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
 
   /** The background one-shot: `codex exec` with no tools or session, in an empty folder. Never
    * generateText, or titles and compaction would each start a Codex process. */
-  const oneShot = async (prompt: string, options: TextGenerationOptions, exact?: string, chat?: Pick<SendTurnInput, "effort">): Promise<string> => {
+  const workerImages = (model: string) => decodeCodexSelection(model).modelProvider === OFFICIAL_CODEX_PROVIDER &&
+    models.options.some(option => option.id === model && !("custom" in option && option.custom));
+  const oneShot = async (prompt: string, options: TextGenerationOptions, exact?: string, chat?: CodexOneShotInput["chat"]): Promise<string> => {
     if (startupModelRefresh) await startupModelRefresh;
     if (disposed) throw new Error("This provider was removed.");
     if (planUnavailable) throw new Error(planUnavailable);
@@ -1711,11 +1713,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     generateMemoryText: (prompt, options = {}) => oneShot(prompt, options),
     ...(!config.managed ? {
       workerText: (prompt: string, options: TextGenerationOptions & { model: string }) => oneShot(prompt, options, options.model),
-      isolatedChat: async ({ text, system, effort, transcript }, options) => {
+      workerImages,
+      isolatedChat: async ({ text, system, effort, transcript, images }, options) => {
+        if (images?.length && !workerImages(options.model)) throw new Error("This model cannot receive laptop images");
         if (transcript?.length) throw new Error("Codex needs the conversation in the turn text");
-        return oneShot(system ? system + "\n\n" + text : text, options, options.model, { effort });
+        return oneShot(system ? system + "\n\n" + text : text, options, options.model, { effort, images });
       },
-    } satisfies Pick<ProviderInstance, "workerText" | "isolatedChat"> : {}),
+    } satisfies Pick<ProviderInstance, "workerText" | "isolatedChat" | "workerImages"> : {}),
     ...(plan ? { authenticationMethod: "browser-pkce" as const } : {}),
     startAuthentication: async () => {
       if (planUnavailable) throw new Error(planUnavailable);

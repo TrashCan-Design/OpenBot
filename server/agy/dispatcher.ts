@@ -9,7 +9,8 @@ export type { AgyScope, EffectProof } from "./assignments.ts";
 export interface AgyAuthority {
   store: ChatStore;
   authorized(scope: Readonly<AgyScope>, phase: "execute" | "deliver"): boolean;
-  verifyEffect?(scope: Readonly<AgyScope>, jobId: string): Promise<EffectProof | "uncertain">;
+  performEffect?(scope: Readonly<AgyScope>, jobId: string, signal: AbortSignal, prepare: () => void): Promise<void>;
+  verifyEffect?(scope: Readonly<AgyScope>, jobId: string, prepared: boolean): Promise<EffectProof | "uncertain">;
 }
 const uncertain: AgyOutcome = { status: "uncertain", code: "reconciliation_required" };
 const denied: AgyOutcome = { status: "failed", code: "admission_denied" };
@@ -37,6 +38,9 @@ function snapshot(task: AgyTask, scope: AgyScope): AgyTask {
     const policy = parseExecutionPolicy(handoff.policy);
     check(policy && handoff.current());
     handoff = { ...handoff, policy, current: handoff.current.bind(handoff) };
+  }
+  if (scope.effect?.profile) {
+    check(scope.effect.revision && handoff && handoff.assignmentId === handoff.rootId && !task.outputs?.length);
   }
   if (scope.questionDigest) {
     check(!scope.effect && !task.outputs?.length);
@@ -93,19 +97,36 @@ export class AgyDispatcher {
   private async verify(job: Assignment) {
     if (!job.scope.effect || !job.launched || job.proof) return;
     check(this.authorized(job.scope, "deliver"));
-    const proof = await this.authority.verifyEffect?.(job.scope, job.ref.id);
+    const proof = job.scope.effect.profile && !job.actionStarted ? { state: "absent", receiptId: "not-dispatched" }
+      : await this.authority.verifyEffect?.(job.scope, job.ref.id, this.jobs.prepared(job.ref.id));
+    check(this.authorized(job.scope, "deliver"));
     job.proof = proofSchema.parse(proof);
     this.jobs.proof(job.ref.id, job.proof);
   }
 
-  private async deliver(result: AgyDelivery, guard: () => void) {
+  private async deliver(result: AgyDelivery, guard: () => void, launch?: () => AbortSignal) {
     const { id } = result.ref;
     guard();
     this.jobs.accept(result);
     const job = this.jobs.load(id)!;
+    if (job.scope.effect?.profile && launch && !job.actionStarted && !job.proof && !job.stopping &&
+        !result.partial && result.text.trim() === "READY" && !result.outputs.length) {
+      const signal = launch();
+      check(this.authority.performEffect && this.authorized(job.scope, "execute"));
+      signal.throwIfAborted();
+      this.jobs.claimAction(id, result.resultDigest);
+      job.actionStarted = true;
+      await this.authority.performEffect(job.scope, id, signal, () => {
+        signal.throwIfAborted();
+        check(this.authorized(job.scope, "execute"));
+        this.jobs.prepareAction(id);
+      }).catch(() => undefined);
+    }
     await this.verify(job);
     guard();
-    const message = await importReply(this.authority.store, job.scope, result, guard, job.proof?.state === "absent", job.messageId);
+    const delivered = job.scope.effect?.profile && job.proof?.state === "confirmed"
+      ? { ...result, text: [job.scope.effect.kind, job.scope.effect.profile, job.proof.receiptId].join(" · ") } : result;
+    const message = await importReply(this.authority.store, job.scope, delivered, guard, job.proof?.state === "absent", job.messageId);
     this.jobs.delivered(result, message);
     return "confirmed" as const;
   }
@@ -150,6 +171,7 @@ export class AgyDispatcher {
       scope = scopeSchema.parse(grant);
       task = snapshot(task, scope);
       check(!scope.effect || this.authority.verifyEffect);
+      check(!scope.effect?.profile || this.authority.performEffect);
       check(this.authorized(scope, "execute") && !signal?.aborted);
       const duplicate = this.jobs.has(task.id, scope);
       if (this.flights.has(task.id) || (duplicate && !this.jobs.resume(task.id, scope))) {
@@ -180,7 +202,7 @@ export class AgyDispatcher {
         uploading: ref => this.jobs.upload(ref),
         launching: (ref, revision) => this.jobs.launch(ref, revision),
         observed: (ref, revision) => this.jobs.observe(ref, revision),
-        deliver: result => this.deliver(result, () => check(canDeliver())),
+        deliver: (result, launch) => this.deliver(result, () => check(canDeliver()), launch),
         beforeRelease: async outcome => reserved ? this.settle(task.id, outcome, false) : outcome,
       };
       try {
@@ -194,7 +216,7 @@ export class AgyDispatcher {
   async recoverHandoff(id: string, grant: AgyScope, signal: AbortSignal): Promise<AgyOutcome> {
     try {
       const scope = scopeSchema.parse(grant);
-      check(!signal.aborted && !scope.effect && !scope.questionDigest && this.authorized(scope, "deliver"));
+      check(!signal.aborted && (!scope.effect || scope.effect.profile) && !scope.questionDigest && this.authorized(scope, "deliver"));
       const receipt = this.jobs.handoffReceipt(id, scope);
       if (!receipt.pending) {
         check(receipt.status === "completed" && typeof receipt.messageId === "string" &&

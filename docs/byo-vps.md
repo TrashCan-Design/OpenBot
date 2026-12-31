@@ -147,6 +147,71 @@ managed container; the switch is deliberately off by default.
 Each turn checks the container when it starts, because the computer tools connect into the running container
 the moment the engine launches them. Turns that start together share one check instead of queueing one each.
 
+## Power on a stopped shared VPS
+
+**Start VPS automatically** normally manages a desktop on a reachable server.
+To let a turn power on a stopped machine, an administrator must separately
+install a local provider hook. This opt-in applies only to the shared desktop
+on the configured default SSH alias. Starting a machine may incur hosting
+charges. Grant the hook only status and start access to that one machine.
+OpenBot requests neither provisioning nor reboot through this interface.
+
+Install the hook on each authorized executor. Main uses
+`/etc/openbot/vps-power` on Linux. Windows uses
+`%ProgramFiles%\OpenBot Power`. Use a root-owned directory with no group or
+other write permission on Linux. On Windows, restrict writes to Administrators
+and SYSTEM and run OpenBot without elevation. Grant the OpenBot account read
+and execute access. Keep provider credentials in a separate broker or secure
+store under the operator's control. OpenBot supplies no cloud credentials.
+
+Place the reviewed executable named `provider` on Linux or `provider.exe`
+on Windows in that directory. Add a file named `power.json` beside it.
+Replace every sample value with the actual identity, container, selected
+bot IDs and SHA-256 of the executable on that executor.
+
+```json
+{
+  "alias": "work-vps",
+  "instance": "provider-instance-id",
+  "container": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "bots": ["2d21abe3-270a-4e9f-bf98-e9792b26460b"],
+  "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}
+```
+
+Use the full Docker ID of the existing managed desktop. Verify the alias and SSH
+host key independently on each executor. After deliberately replacing a desktop
+or updating the hook, verify and update the corresponding pin. Removing the
+grant revokes future power requests. Keep the bot's automatic startup option
+enabled and approve laptop desktop access separately. A turn outside Full
+access also asks before dispatch. The same control queue and recovery checks
+apply to human takeover.
+
+The hook must target exactly one fixed instance. OpenBot runs it directly with
+two arguments, either `status OPERATION_UUID` or `start OPERATION_UUID`. There
+is no model input, shell command or stdin payload. Each successful call must
+exit zero within 15 seconds and return one JSON object under 4 KiB on stdout.
+Echo the actual operation ID and the provider's independently observed
+instance ID. The allowed states are `stopped`, `starting` and `running`.
+
+```json
+{"instance":"provider-instance-id","operation":"b249ae06-55f7-43b6-8f13-4713a6129b49","state":"starting"}
+```
+
+Implement `status` as a read-only operation. Make `start` idempotent for
+the supplied operation ID and conditional on the instance still being stopped.
+Avoid retries, detached processes and output containing secrets. OpenBot
+requires a positive stopped status before sending a single start request.
+A failed SSH connection alone never authorizes a power action. The two-minute
+readiness window covers provider checks, Docker over the original SSH alias
+and the original hardened desktop. If the managed desktop is still stopped,
+OpenBot can start that same container once. It checks readiness again.
+
+If startup is uncertain after dispatch, OpenBot retains the operation and
+holds the desktop across restarts. Inspect the provider request and verify the
+actual host and container before using desktop recovery. Never resend the
+request to test whether it worked.
+
 ## Several turns on Shared VPS Desktop
 
 Threads can work concurrently. Desktop control is exclusive. A person can
@@ -178,3 +243,25 @@ Work up the same path the app takes, cheapest signal first:
 4. **Read the status states.** The panel surfaces exactly what the server found, in check order: alias not
    configured → daemon unreachable → image missing → container missing / stopped → container unmanaged or
    unsafe (ports, mounts, hardening) → desktop not ready. Each message names the step to fix.
+
+### Provider-neutral HTTPS startup
+
+For a provider with a status GET and a start POST or PUT, set `"transport": "https"` in the same `power.json` grant. Pin the SHA-256 of `provider.json` instead of the executable. Store a short-lived, narrowly scoped bearer token in `provider.token` beside it. Use root ownership and 0640 with a dedicated reader group on Linux. On Windows restrict read access to the OpenBot account, SYSTEM and administrators. Never copy the token into a profile, log or conversation.
+
+An example for a provider whose server ID is `42` follows. Use `"instance": "42"` in the grant.
+
+```json
+{
+  "status": "https://compute.example/v2/servers/42",
+  "start": "https://compute.example/v2/servers/42/actions",
+  "method": "POST",
+  "body": { "action": "power_on" },
+  "idField": "server.id",
+  "stateField": "server.status",
+  "stopped": ["off"],
+  "starting": ["booting"],
+  "running": ["on"]
+}
+```
+
+Both URLs must use the same HTTPS origin and include the exact instance ID as a path segment. Fields support dotted keys and numeric array indices. For an API key header, set `"header": "X-API-Key"`. The adapter rechecks the machine identity and stopped state immediately before the start request and supplies the operation UUID as the Idempotency-Key. The provider's running state still requires independent SSH and desktop verification. A changed grant, unexpected identity, unknown state or redirect stops the operation. Providers using signed requests, regional endpoints on different origins or custom authentication can use the executable contract above.

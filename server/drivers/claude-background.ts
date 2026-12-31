@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { UnverifiedStopError, type TextGenerationOptions } from "../contracts.ts";
+import { UnverifiedStopError, type SendTurnInput, type TextGenerationOptions } from "../contracts.ts";
 import { WORKER_IMAGE_BYTES, type WorkerImage } from "../../shared/execution-worker.ts";
 import { killCliTree, spawnCli } from "../procs.ts";
 import { chatImage } from "./chat-images.ts";
@@ -57,7 +57,7 @@ export function spawnBackgroundCall(cli: string, args: string[], env: NodeJS.Pro
 
 export function runBackgroundCall(cli: string, env: NodeJS.ProcessEnv, prompt: string,
   { model, signal, onUsage, timeoutMs }: TextGenerationOptions & { model: string },
-  isolated: boolean, supports: (flag: BackgroundFlag) => boolean, images?: WorkerImage[]): Promise<string> {
+  isolated: boolean, supports: (flag: BackgroundFlag) => boolean, images?: WorkerImage[], effort?: SendTurnInput["effort"]): Promise<string> {
   const imageInput = images?.length ? (() => {
     if (images.length > 4 || images.reduce((total, item) => total + item.data.length * 3 / 4, 0) > WORKER_IMAGE_BYTES + 8) {
       throw new Error("Laptop image budget exceeded");
@@ -69,6 +69,7 @@ export function runBackgroundCall(cli: string, env: NodeJS.ProcessEnv, prompt: s
     ] } }) + "\n";
   })() : undefined;
   const args = backgroundCallArgs({ model, outputFormat: imageInput ? "stream-json" : onUsage ? "json" : "text", supports, isolated });
+  if (effort) args.push("--effort", effort);
   if (imageInput) args.push("--input-format", "stream-json", "--verbose");
   return new Promise((resolve, reject) => {
     const { child, removeCwd } = spawnBackgroundCall(cli, args, env, !!imageInput);

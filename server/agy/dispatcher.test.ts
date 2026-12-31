@@ -89,10 +89,11 @@ function wire(download = file) {
   const state = {
     result: answer, status: "completed", revision: 3, ack: true, acknowledged: false, expired: false,
     reconciled: false, loseReconciliation: false,
+    usage: undefined as undefined | { input_tokens: number; output_tokens: number },
     created: () => {}, launched: () => {}, queried: () => {}, delivered: () => {},
   };
   const receipt = (status: string, revision: number, extra = {}) => ({
-    version: 1, job_id: ref.id, generation: ref.generation, digest: ref.digest, status, revision, acknowledged: false, ...extra,
+    version: 1, job_id: ref.id, generation: ref.generation, digest: ref.digest, status, revision, acknowledged: false, usage: state.usage, ...extra,
   });
   const current = () => {
     if (state.status === "staged") return receipt("staged", 1, { challenge: "c".repeat(64) });
@@ -232,6 +233,7 @@ it("journals before create and launch, imports the exact chat message and files 
 it("recovers a lost ack after restart with the service disabled and without repeating the launch or reply", async () => {
   const { state, actions } = wire();
   state.ack = false;
+  state.usage = { input_tokens: 105, output_tokens: 19 };
   state.result = { ...answer, outputs: [output] };
   const result = await dispatcher.run({ ...task, outputs: [output], remainingMs: 2000 }, scope);
   expect(result.acknowledged).toBe(false);
@@ -241,10 +243,13 @@ it("recovers a lost ack after restart with the service disabled and without repe
   expect(JSON.stringify(row("SELECT * FROM agy_assignments"))).not.toContain(answer.text);
   admission.update(2, { ...DEFAULT_EXECUTION_POLICY });
   await restart();
+  state.usage = undefined;
   state.ack = true;
   const [a, b] = await Promise.all([dispatcher.recover(task.id), dispatcher.recover(task.id)]);
   expect(a.acknowledged).toBe(true);
   expect(a).toEqual(b);
+  expect(dispatcher.status(task.id, scope.ownerId)?.usage).toEqual({ input_tokens: 105, output_tokens: 19 });
+  expect(dispatcher.status(task.id, "other")).toBeUndefined();
   expect(actions).toEqual(["create", "launch", "ack", "query", "ack"]);
   expect(store.messagesFor(scope.threadId)).toHaveLength(2);
   expect((await dispatcher.run(task, scope)).code).toBe("duplicate_attempt");
@@ -913,4 +918,50 @@ it("rechecks an accepted staging upload on the original permit without replaying
   state.launched = () => { state.status = "completed"; };
   expect((await dispatcher.run(task, scope)).status).toBe("completed");
   expect(actions).toEqual(["create", "query", "launch", "ack"]);
+});
+
+it.each(["READY", "unavailable"])("keeps a reviewed action single-use across recovery after %s", async text => {
+  const { state } = wire();
+  const step = routineStep();
+  step.grant.handoff.assignmentId = step.task.handoff.rootId;
+  step.task.handoff.assignmentId = step.task.handoff.rootId;
+  const grant = { ...step.grant, effect: { ...effect, profile: "example", revision: "a".repeat(64) } };
+  state.result = { text, outputs: [] };
+  const perform = authority.performEffect = vi.fn(async (_scope, _id, _signal, prepare) => {
+    expect(row("SELECT action_started FROM agy_assignments").action_started).toBe(1);
+    prepare();
+    expect(prepare).toThrow();
+    throw new Error("lost acknowledgment");
+  });
+  authority.verifyEffect = async () => "uncertain";
+  const first = await dispatcher.run(step.task, grant);
+  if (text !== "READY") {
+    expect(first.status).toBe("partial");
+    expect(perform).not.toHaveBeenCalled();
+    return;
+  }
+  expect(first.status).toBe("uncertain");
+  expect(perform).toHaveBeenCalledTimes(1);
+  await restart();
+  authority.verifyEffect = async (_scope, _id, prepared) => {
+    expect(prepared).toBe(true);
+    return { state: "confirmed", receiptId: "sent-1" };
+  };
+  expect((await dispatcher.recover(task.id)).status).toBe("completed");
+  expect(perform).toHaveBeenCalledTimes(1);
+  expect(store.messagesFor(scope.threadId).at(-1)?.text).toContain("sent-1");
+});
+
+it.each(["report.tsv", "fix.patch", "notes.py"])("delivers checked %s as inert text", async path => {
+  const { state } = wire(file);
+  const step = routineStep();
+  step.grant.handoff.assignmentId = step.task.handoff.rootId;
+  step.task.handoff.assignmentId = step.task.handoff.rootId;
+  const outputs = [{ id: "artifact_1", path }];
+  const grant = { ...step.grant, artifactDigest: digest(outputs) };
+  state.result = { ...answer, outputs: [{ ...output, ...outputs[0]! }] };
+  expect((await dispatcher.run({ ...step.task, outputs }, grant)).status).toBe("completed");
+  expect(store.messagesFor(scope.threadId).at(-1)?.attachments?.[0]).toMatchObject({
+    name: path.endsWith(".tsv") ? path : path + ".txt",
+  });
 });

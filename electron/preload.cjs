@@ -4,6 +4,45 @@ const { contextBridge, ipcRenderer, webFrame, webUtils } = require("electron");
 // Sandboxed preloads get Electron's restricted `require`, which cannot load sibling CommonJS files.
 const desktopRemoteClient = process.argv.includes("--openbot-remote-client") || process.argv.includes("--openmausbot-remote-client");
 
+let voiceSession;
+if (process.platform === "win32" && typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => { if (document.hidden) voiceSession = undefined; });
+}
+
+async function runLocalSpeech(request) {
+  const { id, mode, voiceId } = request ?? {};
+  if (mode === "cancel" || mode === "finish") {
+    if (voiceSession?.id === voiceId) voiceSession = undefined;
+    return ipcRenderer.invoke("local-speech:run", request);
+  }
+  if (document.hidden) return false;
+  if (mode === "listen") {
+    // A single user gesture permits a new capture only after that session's own playback completes.
+    if (navigator.userActivation?.isActive && (!voiceId || voiceId === id)) {
+      voiceSession = voiceId ? { id, next: "listen", until: Date.now() + 5000 } : undefined;
+    } else if (!voiceId || voiceSession?.id !== voiceId || voiceSession.next !== "listen" || Date.now() > voiceSession.until) {
+      return false;
+    }
+  }
+  if (!voiceId) return ipcRenderer.invoke("local-speech:run", request);
+  const session = voiceSession;
+  if (!session || session.id !== voiceId || session.next !== mode || Date.now() > session.until) return false;
+  session.next = null;
+  let ok = false;
+  try {
+    ok = await ipcRenderer.invoke("local-speech:run", request);
+    return ok;
+  } finally {
+    if (session === voiceSession) {
+      if (!ok || document.hidden) voiceSession = undefined;
+      else {
+        session.next = mode === "listen" ? "read" : "listen";
+        session.until = Date.now() + (mode === "listen" ? 180_000 : 5000);
+      }
+    }
+  }
+}
+
 let pendingPackageInstallUrl = null;
 const packageInstallListeners = new Set();
 ipcRenderer.on("package:install", (_event, url) => {
@@ -68,7 +107,7 @@ if (typeof window !== "undefined") {
 }
 const REMOTE_SAFE = new Set(["platform", "app", "getCapabilities", "onCapabilitiesChanged", "applySkin", "setUnreadCount", "permStatus", "workspaces", "rail", "cloudAdd", "cloudPlan", "cloudSendPage", "desktopNotices", "desktopAnalytics", "desktopLanguage", "updatesConsent", "windowControls", "onOpenAppSettings", "windowFrame"]);
 /** My Cloud's own page once it is the person's home (main checks the sender again): it is this app's page then. */
-const HOME_PAGE = ["home", "onChatLink", "onPackageInstall", "exportDiagnostics", "openLogsFolder", "openAtLogin", "callActive"];
+const HOME_PAGE = ["localSpeech", "home", "onChatLink", "onPackageInstall", "exportDiagnostics", "openLogsFolder", "openAtLogin", "callActive"];
 function updaterOffered() {
   try { return ipcRenderer.sendSync("update:offered") === true; } catch { return false; }
 }
@@ -267,6 +306,14 @@ const bridge = {
     input: (serial, payload) =>
       ipcRenderer.invoke("android-device:input", serial, payload).then(() => undefined),
   },
+  ...(process.platform === "win32" ? { localSpeech: {
+    run: runLocalSpeech,
+    subscribe: callback => {
+      const handler = (_event, line) => callback(line);
+      ipcRenderer.on("local-speech:update", handler);
+      return () => ipcRenderer.removeListener("local-speech:update", handler);
+    },
+  } } : {}),
   speechStart: (options) => ipcRenderer.invoke("speech:start", options),
   speechStop: () => ipcRenderer.invoke("speech:stop"),
   speechFinish: () => ipcRenderer.invoke("speech:finish"),

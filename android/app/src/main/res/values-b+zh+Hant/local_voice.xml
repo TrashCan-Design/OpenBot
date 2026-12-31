@@ -1,0 +1,12 @@
+<resources>
+    <string name="local_microphone">麥克風</string>
+    <string name="local_dictate">聽寫 · 本機</string>
+    <string name="local_voice">語音模式 · 本機</string>
+    <string name="online_voice">OpenAI 即時語音 · 線上</string>
+    <string name="local_failed">本機語音失敗 · 關閉</string>
+    <string name="local_playing">正在朗讀回覆 · 停止</string>
+    <string name="local_waiting">正在等待語音回覆 · 取消</string>
+    <string name="local_review">語音模式 · 確認並傳送後收聽回覆 · 取消</string>
+    <string name="local_starting">正在準備麥克風…請等到開始聆聽再說話。</string>
+    <string name="local_automatic">語音模式 · 停頓 3 秒後傳送 · 停止</string>
+</resources>

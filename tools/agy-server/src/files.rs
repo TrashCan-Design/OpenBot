@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs::{self, File},
-    io::{self, Write},
+    io::{self, Read, Write},
     os::{
         fd::AsRawFd,
         unix::fs::{MetadataExt, OpenOptionsExt},
@@ -182,20 +182,36 @@ fn inspect(root: &Path, output: &Output) -> io::Result<Part> {
         sha256: format!("{:x}", hash.finalize()),
     })
 }
-pub fn checked_inputs(work: &Path, task: &Create) -> io::Result<()> {
+pub fn checked_inputs(work: &Path, task: &Create) -> io::Result<Vec<serde_json::Value>> {
+    let mut budget = 64 * 1024;
+    let mut inputs = Vec::new();
     for p in &task.inputs {
-        let item = inspect(
-            &work.join("inputs"),
-            &Output {
-                id: p.id.clone(),
-                path: p.path.clone(),
-            },
-        )?;
-        if item.sha256 != p.sha256 || item.size != p.size {
+        let mut file = safe_file(&work.join("inputs"), &p.path)?;
+        let mut entry = serde_json::json!({"path":format!("/work/inputs/{}",p.path)});
+        let mut hash = Sha256::new();
+        let question = p.id == "question" && p.path == "question.txt" && p.size <= 8 * 1024;
+        let size = if question || p.size <= budget {
+            let mut bytes = Vec::new();
+            let size = file.take(p.size + 1).read_to_end(&mut bytes)? as u64;
+            hash.update(&bytes);
+            if let Ok(text) = String::from_utf8(bytes)
+                && !text.contains('\0')
+            {
+                if !question {
+                    budget -= p.size;
+                }
+                entry["text"] = text.into();
+            }
+            size
+        } else {
+            io::copy(&mut file, &mut hash)?
+        };
+        if size != p.size || format!("{:x}", hash.finalize()) != p.sha256 {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        inputs.push(entry);
     }
-    Ok(())
+    Ok(inputs)
 }
 pub fn outputs(work: &Path, requested: &[Output]) -> io::Result<Vec<Part>> {
     let mut total = 0;
