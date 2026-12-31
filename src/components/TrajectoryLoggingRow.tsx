@@ -92,7 +92,7 @@ export function TrajectoryLoggingRow() {
         {(error || statusError) && <div role="alert" className="text-danger">{error || t("settings.trajectoryLogging.error")}</div>}
       </>}>
       <div className="flex items-center gap-3">
-        <button type="button" className="rounded-md border border-line px-3 py-1.5 text-[13px] text-ink hover:bg-hover disabled:opacity-50"
+        <button type="button" className="rounded-md border border-hairline px-3 py-1.5 text-[13px] text-ink hover:bg-hover disabled:opacity-50"
           disabled={!stats?.turns || downloading || statusError} onClick={save}>{t("attach.download")}</button>
         <Switch checked={on} disabled={saving} aria-label={t("settings.trajectoryLogging.title")} onClick={toggle} />
       </div>
