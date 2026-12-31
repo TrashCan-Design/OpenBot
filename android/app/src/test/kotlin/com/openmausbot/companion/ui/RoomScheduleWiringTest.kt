@@ -41,6 +41,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -64,7 +65,8 @@ import org.robolectric.shadows.ShadowDialog
 class RoomScheduleWiringTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>(
-        effectContext = object : MotionDurationScale { override val scaleFactor = 0f },
+        // Compose UI 1.9.4's unconfined test dispatcher can resume scrollToItem on OkHttp's callback thread.
+        effectContext = StandardTestDispatcher() + object : MotionDurationScale { override val scaleFactor = 0f },
     )
     private val server = MockWebServer()
     private lateinit var scene: WiringScene
