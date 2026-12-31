@@ -242,3 +242,30 @@ test("either remote-client marker reports remote mode and disables local backup 
   assert.equal(bridge.remoteClient.active, false);
   assert.equal(channels.has("company-backups:collect-client-state"), true);
 });
+
+test("Windows requires a gesture, then allows one rearm after each matching successful playback", async () => {
+  const activation = { isActive: false };
+  let speech, visibility;
+  const doc = { hidden: false, addEventListener: (_, handler) => { visibility = handler; } };
+  vm.runInNewContext(preloadSource, {
+    process: { platform: "win32", argv: ["--openbot-local-origin=" + localFixtureOrigin] },
+    navigator: { userActivation: activation }, document: doc, location: { origin: localFixtureOrigin },
+    require: () => ({ contextBridge: { exposeInMainWorld: (_, api) => { speech = api.localSpeech; } },
+      ipcRenderer: { on() {}, sendSync: () => false, invoke: async () => true } }),
+  });
+  const listen = { id: "one", mode: "listen", voiceId: "one" };
+  const read = { ...listen, id: "reply", mode: "read", text: "Answer" };
+  assert.equal(await speech.run(listen), false);
+  activation.isActive = true;
+  assert.equal(await speech.run(listen), true);
+  activation.isActive = false;
+  assert.equal(await speech.run(listen), false);
+  assert.equal(await speech.run({ ...read, voiceId: "other" }), false);
+  assert.equal(await speech.run(read), true);
+  assert.equal(await speech.run({ ...listen, id: "two" }), true);
+  assert.equal(await speech.run(read), true);
+  doc.hidden = true;
+  visibility();
+  doc.hidden = false;
+  assert.equal(await speech.run(listen), false);
+});

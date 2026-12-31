@@ -1,27 +1,24 @@
+import { permissionTimeout } from "../execution/approval-deadline.ts";
 import { fingerprint, replayDelivered, type DeliveredUserMessage } from "./openai-chat-replay.ts";
 import type {
-  DriverCreateInput,
-  ModelCatalog,
-  ProviderInstance,
-  RuntimeEvent,
-  RuntimeEventListener,
-  SendTurnInput,
-  TextGenerationOptions,
+  DriverCreateInput, ModelCatalog, ProviderInstance, RuntimeEvent, RuntimeEventListener,
+  SendTurnInput, TextGenerationOptions,
 } from "../contracts.ts";
 import { newEventId, newId } from "../contracts.ts";
 import { ASK_USER_TOOL, ASK_USER_TOOL_DEFINITION, askQuestionSummary, parseAskQuestions, questionChoices } from "../../shared/ask-question.ts";
 import { allowsTool, parseToolScope } from "../../shared/tool-scope.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { toolDetailPreview } from "../tool-summary.ts";
-import { ChatToolSessionError, mountChatTools, trimmedToolsNotice, type ChatToolDefinition, type ChatToolSession, type ChatToolResult } from "./chat-mcp-tools.ts";
-import { assertImageTransport, chatImageBudget, chatToolImages, chatUserContent, type ChatContentPart } from "./chat-images.ts";
+import { ChatToolSessionError, UnverifiedChatStopError, mountChatTools, trimmedToolsNotice, type ChatToolDefinition, type ChatToolSession, type ChatToolResult } from "./chat-mcp-tools.ts";
+import { assertImageTransport, chatImageBudget, chatToolImages, chatUserContent, workerChatContent, type ChatContentPart } from "./chat-images.ts";
 import { promptHalves, volatileContextNote, withContextNote } from "./prompt-split.ts";
 import { createChatToolApproval, refusal } from "./chat-tool-approval.ts";
-import { ChatProtocolError, ChatReasoningDetails, ChatToolCalls, httpErrorDetail, object, providerError, type ChatToolCall, type CompletionJson } from "./openai-chat-protocol.ts";
+import { ChatProtocolError, StreamTruncatedError, ChatReasoningDetails, ChatToolCalls, completionUsage, httpErrorDetail, object, providerError, requireFinishedText, type ChatToolCall, type CompletionJson } from "./openai-chat-protocol.ts";
 import { announcesAction, WorkingObservations, unperformedToolResult } from "./openai-chat-turn.ts";
 import { appendNative } from "./native.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS } from "./retry.ts";
-import { plainFailureMessage } from "./engine-errors.ts"; import { toolFailureMessage } from "./tool-failure.ts";
+import { plainFailureMessage } from "./engine-errors.ts";
+import { toolFailureMessage } from "./tool-failure.ts";
 import { refusesRequestSize, RequestTooLargeError, sizeChange, smallerResend } from "./chat-size-limit.ts";
 import { requestTooLargeMessage } from "../../shared/request-too-large.ts";
 import { toolSchemaProfileFor } from "../tool-schema-profile.ts";
@@ -29,7 +26,7 @@ import { classifyContinuable, writeTurnHandoff } from "../turn-continuation.ts";
 import { KEY_REJECTED_REASON, keyRejected, noteKeyAccepted, noteKeyRejected, rejectsKey } from "../key-rejections.ts";
 import { Agent, fetch as fetchWithoutLimits } from "undici";
 
-export { announcesAction };
+export { announcesAction, StreamTruncatedError };
 
 export interface OpenAIChatMessage {
   role: "system" | "user" | "assistant" | "tool";
@@ -115,8 +112,6 @@ function usageFrom(usage: CompletionJson["usage"]): Usage | null {
   return { input, output: usage.completion_tokens ?? 0, ...(known ? { cachedInput: cached } : {}) };
 }
 
-const completionUsage = (json: CompletionJson) => json.usage ?? json.x_groq?.usage;
-
 const asError = (value: unknown): Error =>
   value instanceof Error ? value : new Error(String(value));
 
@@ -172,13 +167,6 @@ class RejectedToolCallError extends ChatProtocolError {
   }
 }
 
-export class StreamTruncatedError extends ChatProtocolError {
-  constructor(message = "Stream ended before completion") {
-    super(message);
-    this.name = "StreamTruncatedError";
-  }
-}
-
 const toolCallRefusal = (error: unknown) => {
   const body = object(error);
   return body?.code === "tool_use_failed" ? body : undefined;
@@ -189,10 +177,14 @@ function refusedToolCall(status: number, body: string) {
   try { return toolCallRefusal(object(JSON.parse(body))?.error); } catch { return undefined; }
 }
 
-function completionError(json: CompletionJson, label: string): ChatProtocolError | null {
+function completionError(json: CompletionJson, label: string): Error | null {
   const message = providerError(json);
   if (!message) return null;
   const text = `provider returned a ${label}: ${message.slice(0, 200)}`;
+  const code = object(json.error)?.code;
+  if ((code === 429 || code === "rate_limit_exceeded") && classifyError({ text: `HTTP 429: ${message}` }).transient) {
+    return new Error(`HTTP 429: ${text}`);
+  }
   const refusal = toolCallRefusal(json.error);
   return refusal ? new RejectedToolCallError(text, refusal) : new ChatProtocolError(text);
 }
@@ -208,6 +200,12 @@ function refusedToolCallFailure(error: RejectedToolCallError, earlierSteps: bool
 }
 
 export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>): ProviderInstance {
+  return createRuntime(options);
+}
+
+function createRuntime<Config>(options: RuntimeOptions<Config>, workerComputer?: import("./mcp-lazy-catalog.ts").ChatTransport,
+  workerData?: import("./mcp-lazy-catalog.ts").ChatTransport): ProviderInstance {
+  const worker = workerComputer ?? workerData;
   const { input } = options;
   const listeners = new Set<RuntimeEventListener>();
   const active = new Map<string, {
@@ -290,7 +288,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       const send = options.timeoutMs > FETCH_LIMIT_MS ? fetchPastLimit : fetch;
       const response = await send(`${options.apiUrl}/chat/completions`, {
         method: "POST",
-        ...(isolated || messages.some(message => Array.isArray(message.content) && message.content.some(part => part.type === "image_url")) ? { redirect: "error" as const } : {}),
+        ...(isolated || worker || messages.some(message => Array.isArray(message.content) && message.content.some(part => part.type === "image_url")) ? { redirect: "error" as const } : {}),
         headers: { authorization: `Bearer ${options.apiKey}`, "content-type": "application/json" },
         body: payload,
         signal: activeSignal,
@@ -350,13 +348,15 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         const reasoning = message.reasoning_content ?? message.reasoning;
         const finishReason = json.choices?.[0]?.finish_reason ?? null;
         activeSignal.throwIfAborted();
+        const toolCalls = calls.finish(finishReason, false);
+        if (!stream && !toolCalls.length) requireFinishedText(finishReason);
         return {
           text: options.contentText ? options.contentText(message?.content) : typeof message?.content === "string" ? message.content : "",
           reasoning: options.reasoning && typeof reasoning === "string"
             ? reasoning
             : "",
           usage: usageFrom(tokenUsage),
-          toolCalls: calls.finish(finishReason, false),
+          toolCalls,
           finishReason,
           protocolReasoning: typeof reasoning === "string" ? reasoning : "",
           protocolReasoningDetails: details.blocks,
@@ -457,7 +457,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     }
   };
 
-  const seesImages = (turn: SendTurnInput) =>
+  const seesImages = (turn: Pick<SendTurnInput, "model">) =>
     options.imageInput !== false && (options.imageInput?.(turn.model || options.models().default) ?? true);
   const messagesFor = (turn: SendTurnInput, model: string): OpenAIChatMessage[] => {
     const halves = promptHalves(turn);
@@ -495,10 +495,13 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
   const sendTurn = async (turn: SendTurnInput) => {
     if (!options.apiKey) throw new Error(options.missingKeyError);
     if (active.has(turn.threadId)) throw new Error("a turn is already running on this thread");
-    if (options.computerUse && (turn.images?.length || turn.integrations?.localComputer || turn.integrations?.browser)) assertImageTransport(options.apiUrl);
+    if (worker || (options.computerUse && (turn.images?.length || turn.integrations?.localComputer || turn.integrations?.browser))) assertImageTransport(options.apiUrl);
 
     const turnId = newId();
     const abort = new AbortController();
+    const checkPlacement = () => {
+      if (turn.executionAllowed?.() === false) throw new ChatToolSessionError("Execution stopped because the assigned computer changed");
+    };
     const model = turn.model || options.models().default;
     const contextWindow = options.models().options.find(entry => entry.id === model)?.contextWindow;
     const messages = messagesFor(turn, model);
@@ -526,7 +529,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     };
     const preview = (value: unknown) => toolDetailPreview(JSON.parse(JSON.stringify(value, (_key, part) =>
       typeof part === "string" ? safeText(part) : part)));
-    const native = (dir: "out" | "in", msg: unknown) => appendNative(turn.threadId, {
+    const native = (dir: "out" | "in", msg: unknown) => !worker && appendNative(turn.threadId, {
       dir, source: options.nativeLog.source,
       msg: JSON.parse(JSON.stringify(msg, (_key, part) => typeof part === "string" ? safeText(part) : part)),
     });
@@ -536,6 +539,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     sessionGrants.set(grantsKey, granted);
     if (sessionGrants.size > MAX_DELIVERED_THREADS) sessionGrants.delete(sessionGrants.keys().next().value!);
     const approval = createChatToolApproval({
+      timeoutMs: permissionTimeout(turn.threadId),
       signal: abort.signal,
       granted: turn.guestConfined ? undefined : granted,
       open: (ask) => emit({
@@ -573,6 +577,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       let cacheKnown = true;
       let ok = false;
       let stopReason: string | null = null;
+      let stopUnverified = false;
       let failure: string | undefined;
       let toolFailed = false, unperformed: string | undefined;
       let correctiveRounds = 0;
@@ -585,8 +590,9 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         const parsed = parseToolScope(turn.toolScope);
         if (!parsed.ok) throw new Error(parsed.error);
         const scope = parsed.scope;
+        checkPlacement();
         tools = await mountChatTools(options.tools === false ? undefined : turn.integrations, abort.signal, options.computerUse, scope, turn.mcpCallTimeoutMs,
-          toolSchemaProfileFor({ url: options.apiUrl, model }), turn.browserLookup, turn.optimization, contextWindow);
+          toolSchemaProfileFor({ url: options.apiUrl, model }), turn.browserLookup, turn.optimization, contextWindow, workerComputer, workerData);
         for (const { server, reason } of tools.skipped) {
           emit({ ...base(turn.threadId, turnId), type: "runtime.notice", message: `MCP server "${server}" was skipped for this turn: ${safeText(reason)}` });
         }
@@ -628,6 +634,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
               const visible = safeText(hold ? combined.slice(0, -hold) : combined);
               if (visible) emit({ ...base(turn.threadId, turnId), type: "content.delta", streamKind, delta: visible });
             };
+            checkPlacement();
             try {
               completion = await complete(messages, model, true, abort.signal, (text, streamKind) => {
                 streamed = true;
@@ -714,9 +721,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
           abort.signal.throwIfAborted();
           if (!completion.toolCalls.length) {
             if (!reply.trim()) throw new ChatProtocolError("provider returned an empty response");
-            if (completion.finishReason && completion.finishReason !== "stop") {
-              throw new ChatProtocolError(`provider did not finish the response (${completion.finishReason})`);
-            }
+            requireFinishedText(completion.finishReason);
             if (unperformed) { toolFailed = true; failedCalls.push(unperformed); }
             if (toolFailed) {
               // A person's "no" is never answered with another attempt; a failure may first get the configured corrective rounds.
@@ -800,14 +805,17 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
                 // This runtime has no provider reviewer, so Full access is honoured here.
                 const full = (turn.approvalModeNow?.() ?? turn.approvalMode) === "full";
                 const floored = approval.floored({ full, threadId: turn.threadId, botId: turn.botId, shown, summary: shownPreview });
-                const allowed = !floored && (full || !shown.ask
-                  || await approval.ask(shown.permissionTool ?? shown.title, shownPreview ?? "This tool has no arguments.", shown.grant));
+                const ask = () => approval.ask(shown.permissionTool ?? shown.title, shownPreview ?? "This tool has no arguments.", shown.grant);
+                const allowed = !floored && (full || !shown.ask || (turn.waitForToolApproval
+                  ? await turn.waitForToolApproval(ask, abort.signal).catch(error => { throw new ChatToolSessionError(asError(error).message); })
+                  : await ask()));
                 abort.signal.throwIfAborted();
                 emit({ ...base(turn.threadId, turnId), type: "item.started", itemType: "tool", itemId: call.id,
                   title: shown.title, ...(shownPreview ? { input: shownPreview } : {}),
                 });
                 started = true;
                 if (allowed) {
+                  checkPlacement();
                   result = await tools.execute(call.function.name, args as Record<string, unknown>, abort.signal);
                   if (result.images?.length && !seesImages(turn)) {
                     const { images: _dropped, ...rest } = result;
@@ -851,29 +859,29 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         }
         if (!ok) throw new ChatProtocolError(stoppedAfter(`${MAX_CHAT_ROUNDS} steps`));
       } catch (value) {
+        stopUnverified = value instanceof UnverifiedChatStopError;
         stopReason = abort.signal.aborted ? "interrupted" : stopReason ?? "error";
         failure = safeText(asError(value).message).slice(0, 2_000);
       } finally {
         turnEntry.ending = true;
         approval.close();
-        let cleanupFailed = false;
         try { await tools?.close(); }
-        catch {
+        catch { stopUnverified = true; }
+        if (stopUnverified) {
           ok = false;
           stopReason = "error";
-          cleanupFailed = true;
           failure = "Tool processes could not be stopped; their execution state is uncertain.";
         }
         if (abort.signal.aborted) { ok = false; stopReason = "interrupted"; }
         if (!ok && (unread.length || turnEntry.asides.length)) emit({ ...base(turn.threadId, turnId), type: "runtime.notice", message: "This turn ended before the model read a message sent while it ran. Send that message again." });
-        if (failure && (!abort.signal.aborted || cleanupFailed)) {
+        if (failure && (!abort.signal.aborted || stopUnverified)) {
           // "upstream" (an OpenAI-compatible URL) names no provider, and the Cloud trial credit reads its raw line.
           const message = options.httpErrorLabel === "upstream" ? failure : plainFailureMessage(options.httpErrorLabel, failure);
           emit({ ...base(turn.threadId, turnId), type: "runtime.error", message, terminal: !abort.signal.aborted });
         }
         if (!ok && !abort.signal.aborted) {
           const continuable = classifyContinuable(stopReason, failure);
-          if (continuable) {
+          if (continuable && !worker) {
             const handoffPath = writeTurnHandoff({
               threadId: turn.threadId,
               turnId,
@@ -889,6 +897,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         }
         active.delete(turn.threadId);
         emit({ ...base(turn.threadId, turnId), type: "turn.completed", ok, stopReason, cost: null,
+          ...(stopUnverified ? { stopUnverified: true } : {}),
           ...(hasUsage && (options.includeUsageInCompleted || seenCalls.size) ? { usage } : {}),
           ...(denials.length ? { denials } : {}),
         });
@@ -949,6 +958,21 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
+    },
+    ...(options.tools !== false && !worker ? {
+      ...(options.computerUse ? { workerDesktop: (computer: import("./mcp-lazy-catalog.ts").ChatTransport) => createRuntime(options, computer) } : {}),
+      workerData: data => createRuntime(options, undefined, data),
+    } : {}),
+    workerImages: model => !!options.computerUse && seesImages({ model }),
+    isolatedChat: async ({ text, transcript, system, images }, { signal, onUsage, model }) => {
+      const messages: OpenAIChatMessage[] = [
+        ...(system ? [{ role: "system" as const, content: system }] : []),
+        ...(transcript ?? []).map(row => ({ role: row.role, content: row.text })),
+        { role: "user", content: workerChatContent(text, images, options.apiUrl, !!options.computerUse && seesImages({ model })) },
+      ];
+      const reply = await complete(messages, model, false, signal, undefined, [], onUsage, true);
+      if (reply.toolCalls.length) throw new ChatProtocolError("provider returned tool calls to a text-only chat");
+      return redactSecretsInText(options.apiKey ? reply.text.split(options.apiKey).join("[redacted]") : reply.text);
     },
     isolatedText: async (prompt, { signal, onUsage, model }) => {
       const { text, toolCalls } = await complete([{ role: "user", content: prompt }], model, false, signal, undefined, [], onUsage, true);

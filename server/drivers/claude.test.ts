@@ -478,6 +478,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
 
   afterEach(async () => {
     delete process.env.FAKE_CLAUDE_MODE;
+    delete process.env.FAKE_CLAUDE_EXIT_STDERR;
     delete process.env.FAKE_CLAUDE_AUTO_UNAVAILABLE_MODELS;
     delete process.env.FAKE_CLAUDE_DUMP;
     delete process.env.FAKE_CLAUDE_PROMPTS;
@@ -3228,6 +3229,17 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(error.message).toContain("simulated crash");
   });
 
+  it("redacts a credential in stderr before reporting an early exit", async () => {
+    process.env.FAKE_CLAUDE_EXIT_STDERR = "Error: --token=abcdefghijklmnop\n";
+    await create("exit-early");
+    await instance.adapter.sendTurn({ threadId: "t-secret-crash", text: "go" });
+    const done = await recorder.until((e) => e.type === "turn.completed");
+    expect(done).toMatchObject({ ok: false, stopReason: "exit_before_result" });
+    const errors = recorder.events.filter((e) => e.type === "runtime.error").map((e) => e.message);
+    expect(errors.join(" ")).not.toContain("abcdefghijklmnop");
+    expect(errors.join(" ")).toContain("redacted");
+  });
+
   it("auto-retries transient exits, then completes with exactly one final message", async () => {
     process.env.FAKE_CLAUDE_TRANSIENTS = "2";
     process.env.FAKE_CLAUDE_STATE = join(scratch, "launches");
@@ -3885,10 +3897,53 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(argv[argv.indexOf("--model") + 1]).toBe("claude-sonnet-5");
     expect(argv).toEqual(expect.arrayContaining(["--strict-mcp-config", "--setting-sources", "--no-session-persistence"]));
   });
+  it("keeps an isolated laptop chat out of argv, user settings and sessions", async () => {
+    await create(undefined, { FAKE_CLAUDE_VERSION: "2.1.296" });
+    expect(instance.isolatedChat).toBeUndefined();
+    await instance.snapshot();
+    const dump = join(scratch, "laptop-chat.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    const opts = { model: "claude-sonnet-5" };
+    await expect(instance.isolatedChat!({ system: "private instructions", text: "private message", effort: "high" }, opts)).resolves.toBe("fake generated text");
+    const { argv, prompt } = JSON.parse(readFileSync(dump, "utf8"));
+    expect(prompt).toBe("private instructions\n\nprivate message");
+    expect(argv.slice(argv.indexOf("--effort"), argv.indexOf("--effort") + 2)).toEqual(["--effort", "high"]);
+    expect(argv.join(" ")).not.toContain("private");
+    expect(argv).toEqual(expect.arrayContaining(["--strict-mcp-config", "--setting-sources", "--no-session-persistence", "--tools", opts.model]));
+    await expect(instance.isolatedChat!({ text: "new", transcript: [{ role: "user", text: "old" }] }, opts)).rejects.toThrow("turn text");
+  });
+  it("sends an approved laptop image as an isolated tool-free stdin block", async () => {
+    await create(undefined, { FAKE_CLAUDE_VERSION: "2.1.296", FAKE_CLAUDE_TOOL_CALLS: "[]" });
+    await instance.snapshot();
+    expect(instance.workerImages?.("claude-sonnet-5")).toBe(true);
+    const bytes = Buffer.alloc(33);
+    Buffer.from("89504e470d0a1a0a", "hex").copy(bytes);
+    bytes.write("IHDR", 12, "ascii");
+    const data = bytes.toString("base64");
+    const dump = join(scratch, "laptop-image.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    const onUsage = vi.fn();
+    await expect(instance.isolatedChat!({ system: "private instructions", text: "describe",
+      images: [{ mimeType: "image/png", data }] }, { model: "claude-sonnet-5", onUsage })).resolves.toBe("hello from fake claude");
+    const seen = JSON.parse(readFileSync(dump, "utf8"));
+    expect(seen.argv).toEqual(expect.arrayContaining(["--input-format", "stream-json", "--output-format", "--verbose",
+      "--strict-mcp-config", "--no-session-persistence", "--tools", ""]));
+    expect(seen.argv.join(" ")).not.toContain(data);
+    expect(seen.prompt.message.content).toEqual([
+      { type: "image", source: { type: "base64", media_type: "image/png", data } },
+      { type: "text", text: "private instructions\n\ndescribe" },
+    ]);
+    expect(seen.mcpConfig).toBeNull();
+    expect(existsSync(seen.cwd)).toBe(false);
+    expect(onUsage).toHaveBeenCalledWith(expect.objectContaining({ model: "claude-sonnet-5", input: 10, output: 5 }));
+    await expect(instance.isolatedChat!({ text: "invalid", images: [{ mimeType: "image/png", data: "AAAA" }] },
+      { model: "claude-sonnet-5" })).rejects.toThrow(/Image bytes/);
+  });
   it.each([["1.0.122", "0"], ["2.1.296", "1"]])("hides side questions on %s with user config flag %s", async (version, inherit) => {
     await create(undefined, { FAKE_CLAUDE_VERSION: version, OMB_CLAUDE_INHERIT_USER_CONFIG: inherit });
     await instance.snapshot();
     expect(instance.isolatedText).toBeUndefined();
+    expect(instance.isolatedChat).toBeUndefined();
   });
   it("runs helper calls tool-free and isolated, in an empty folder it then removes", async () => {
     await create(undefined, { FAKE_CLAUDE_VERSION: "2.1.296" });

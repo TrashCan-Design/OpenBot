@@ -2,7 +2,7 @@ name: Package Windows
 
 on:
   push:
-    branches: [codex/windows-installer, release/0.1.143, release/0.1.144, release/0.1.145, release/0.1.146, release/0.1.147, release/0.1.148, release/0.1.148.1, release/0.1.149, release/0.1.150, release/0.1.151, release/0.1.152, release/0.1.153, release/0.1.154, release/0.1.155, release/0.1.156, release/0.1.157, release/0.1.158, release/0.1.159, release/0.1.160]
+    branches: [codex/windows-installer, release/0.1.143, release/0.1.144, release/0.1.145, release/0.1.146, release/0.1.147, release/0.1.148, release/0.1.148.1, release/0.1.149, release/0.1.150, release/0.1.151, release/0.1.152, release/0.1.153, release/0.1.154, release/0.1.155, release/0.1.156, release/0.1.157, release/0.1.158, release/0.1.159, release/0.1.160, release/0.1.161]
   workflow_dispatch:
     inputs:
       ref:
@@ -214,7 +214,7 @@ jobs:
           cp "$RELEASE_APK" "release-android/OpenBot-${VERSION}-$(basename "$RELEASE_APK")"
           cd release-android
           sha256sum *.apk > SHA256SUMS-android.txt
-          echo "${{ github.sha }}" > SOURCE_COMMIT.txt
+          git rev-parse HEAD > SOURCE_COMMIT.txt
           ls -la
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -264,3 +264,34 @@ jobs:
         run: |
           VERSION=$(node -p "require('./package.json').version")
           gh release upload "v$VERSION" release-android/*.apk release-android/SHA256SUMS-android.txt --repo "${{ github.repository }}" --clobber
+
+  headless:
+    if: github.repository == 'TrashCan-Design/OpenBot' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (!inputs.ref || inputs.ref == github.sha)))
+    uses: ./.github/workflows/headless-linux.yml
+    permissions:
+      contents: read
+
+  publish-headless:
+    name: Attach verified headless Linux packages
+    needs: [publish, headless]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/windows-installer' && github.repository == 'TrashCan-Design/OpenBot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: headless-linux-x86_64
+          path: ${{ runner.temp }}/headless
+      - name: Verify tag and asset digests before publishing the readiness manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/headless-linux-publish.mjs "${RUNNER_TEMP}/headless"

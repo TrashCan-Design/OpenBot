@@ -50,7 +50,7 @@ export const VITEST_SUBSETS = {
       "server/server-lines.test.ts", "server/automation-reports.test.ts", "server/incidents.test.ts",
       "server/routine-run-card.test.ts", "server/host/chief-notices-retry.test.ts", "server/connector-card-text.test.ts", "server/host/secret-cards.test.ts",
       "server/notify.test.ts", "server/room-lines.test.ts", "server/post-to-room.test.ts",
-      "server/teammate-lines.test.ts"],
+      "server/teammate-lines.test.ts", "server/vps-power.test.ts"],
     shards: 2,
     nodeTests: true,
   },
@@ -71,6 +71,7 @@ export const SRC_OUTSIDE_RENDERER = [
   "src/components/app/app-frame-host.ts",
   "src/lib/citations.ts",
   "src/lib/composer-attachments.ts",
+  "src/lib/upload-deadline.ts",
 ];
 
 export const DOCS = /^(?:[^/]+\.md|docs\/.+\.md|\.github\/FUNDING\.yml)$/;
@@ -250,29 +251,6 @@ export function ciOutputs({ checks }, oses) {
   };
 }
 
-/** The outputs for a static job that does the Linux work itself (on a Boat VM, `OMB_CI_LINUX_IN_STATIC`): the Linux
- * vitest entries, behavior evals and the Linux packaged server smoke become `linux_lanes`
- * (scripts/ci-linux-lanes.mjs), and the jobs left with nothing to run drop out of the selection. */
-export function moveLinuxIntoStatic(outputs) {
-  const vitest = outputs.jobs.includes("vitest") ? outputs.vitest_matrix.include : [];
-  const others = vitest.filter((entry) => entry.os !== "ubuntu-latest");
-  const packagedOs = outputs.packaged_server_os.filter((os) => os !== "ubuntu-latest");
-  const packaged = outputs.jobs.includes("packaged-server");
-  return {
-    ...outputs,
-    jobs: outputs.jobs.filter((job) => job !== "behavior-evals" && !(job === "vitest" && others.length === 0)
-      && !(job === "packaged-server" && packagedOs.length === 0)),
-    // A job that drops out keeps its old matrix: GitHub refuses an empty one, even for a skipped job.
-    vitest_matrix: others.length > 0 ? { include: others } : outputs.vitest_matrix,
-    packaged_server_os: packaged && packagedOs.length > 0 ? packagedOs : outputs.packaged_server_os,
-    linux_lanes: {
-      vitest: vitest.filter((entry) => entry.os === "ubuntu-latest"),
-      evals: outputs.jobs.includes("behavior-evals"),
-      packaged_server: packaged && outputs.packaged_server_os.includes("ubuntu-latest"),
-    },
-  };
-}
-
 const SHA = /^[a-f\d]{40}(?:[a-f\d]{24})?$/i;
 
 const git = (args) => execFileSync("git", args, { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "pipe"] });
@@ -386,13 +364,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       console.warn(`CI scope: using main's checks because the push diff or its CI is unavailable: ${error.message}`);
     }
   }
-  const linuxInStatic = process.env.OMB_CI_LINUX_IN_STATIC === "true";
-  const outputs = linuxInStatic ? moveLinuxIntoStatic(ciOutputs(scope, vitestOs)) : ciOutputs(scope, vitestOs);
+  const outputs = ciOutputs(scope, vitestOs);
   console.log(`CI scope: ${scope.areas.join(", ")} -> ${outputs.jobs.join(", ") || "static checks only"}`);
-  if (linuxInStatic) {
-    const { vitest, evals, packaged_server: packaged } = outputs.linux_lanes;
-    console.log(`CI scope: this job runs ${vitest.length} Linux vitest lane(s)${evals ? ", behavior evals" : ""}${packaged ? ", the packaged server smoke" : ""}`);
-  }
   appendFileSync(
     process.env.GITHUB_OUTPUT,
     Object.entries(outputs).map(([key, value]) => `${key}=${typeof value === "boolean" ? value : JSON.stringify(value)}\n`).join(""),

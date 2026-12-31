@@ -73,6 +73,7 @@ fun CompanionRoot(
 
     val status by session.status.collectAsState()
     val connection by session.connection.collectAsState()
+    val selectedConnectionId = connection?.id
     val connections by session.connections.collectAsState()
     val pairingRequested by session.pairingRequested.collectAsState()
     val invite by session.pairingInvite.collectAsState()
@@ -286,10 +287,10 @@ fun CompanionRoot(
 
                         OnboardingRoute.REVOKED -> UnpairedScreen(
                             onPairAgain = {
-                                session.pairAgain()
+                                session.pairAgain(selectedConnectionId)
                                 startPairing()
                             },
-                            onChooseAnother = connections.firstOrNull { it.id != connection?.id }
+                            onChooseAnother = connections.firstOrNull { it.id != selectedConnectionId }
                                 ?.let { other -> { session.switchComputer(other.id) } },
                         )
                     }
@@ -375,6 +376,7 @@ private fun PairedScreen(
                 Destination.Roster -> RosterScreen(navigator)
                 Destination.Settings -> SettingsScreen(
                     onBack = navigator::pop,
+                    onExecutionThread = { navigator.push(Destination.Thread(it)) },
                     onOpenRoutines = { navigator.push(Destination.Routines) },
                     onOpenConnectedApps = { navigator.push(Destination.ConnectedApps) },
                 )

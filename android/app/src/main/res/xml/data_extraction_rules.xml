@@ -22,6 +22,7 @@
         <exclude
             domain="sharedpref"
             path="openmaus.onboarding.xml" />
+        <exclude domain="sharedpref" path="openmaus.shared-file-edits.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude
@@ -33,5 +34,6 @@
         <exclude
             domain="sharedpref"
             path="openmaus.onboarding.xml" />
+        <exclude domain="sharedpref" path="openmaus.shared-file-edits.xml" />
     </device-transfer>
 </data-extraction-rules>

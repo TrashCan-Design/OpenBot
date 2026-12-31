@@ -157,6 +157,60 @@ describe("CodexDriver turns (fake app-server)", () => {
     scratch = mkdtempSync(join(tmpdir(), "omb-codex-test-"));
   });
 
+  it("rechecks the assigned computer before starting Codex and before submitting a prompt", async () => {
+    await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex") } });
+    const check = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true).mockReturnValue(false);
+    for (const threadId of ["before-launch", "before-prompt"]) {
+      await instance.adapter.sendTurn({ threadId, text: "Do not submit", executionAllowed: check });
+      await recorder.until(event => event.type === "turn.completed" && event.threadId === threadId);
+      expect(recorder.events).toContainEqual(expect.objectContaining({ threadId, type: "turn.completed", ok: false }));
+    }
+    expect(check).toHaveBeenCalledTimes(3);
+    expect(recorder.events.some(event => event.type === "item.completed")).toBe(false);
+  });
+
+  it("ends a turn without quoting an invalid launch value", async () => {
+    await create();
+    const secret = "private-launch-token";
+    const failure = Object.assign(new TypeError(`The value ${secret} cannot be passed to a process`), { code: "ERR_INVALID_ARG_VALUE" });
+    const spawn = vi.spyOn(procs, "spawnCli").mockImplementationOnce(() => { throw failure; });
+    try {
+      await instance.adapter.sendTurn({ threadId: "invalid-launch-value", text: "Fixture" });
+      const done = await recorder.until(event => event.type === "turn.completed" && event.threadId === "invalid-launch-value");
+      expect(done).toMatchObject({ ok: false, stopReason: "launch_error" });
+      expect(recorder.events.find(event => event.type === "runtime.error")?.message).toContain("Codex could not start");
+      expect(JSON.stringify(recorder.events)).not.toContain(secret);
+    } finally { spawn.mockRestore(); }
+  });
+
+  it("ends a failed retry without quoting an invalid launch value", async () => {
+    process.env.FAKE_CODEX_TRANSIENTS = "1";
+    process.env.FAKE_CODEX_STATE = join(scratch, "retry-invalid-launch");
+    process.env.FAKE_CODEX_RETRY_SCALE = "0.001";
+    await create();
+    const secret = "private-retry-token";
+    const failure = Object.assign(new TypeError(`The value ${secret} cannot be passed to a process`), { code: "ERR_INVALID_ARG_VALUE" });
+    const realSpawn = procs.spawnCli;
+    let launches = 0;
+    const spawn = vi.spyOn(procs, "spawnCli").mockImplementation((...args: Parameters<typeof procs.spawnCli>) => {
+      if (++launches === 2) throw failure;
+      return realSpawn(...args);
+    });
+    try {
+      await instance.adapter.sendTurn({ threadId: "retry-invalid-launch", text: "Fixture" });
+      const done = await recorder.until(event => event.type === "turn.completed" && event.threadId === "retry-invalid-launch", 15_000);
+      expect(done).toMatchObject({ ok: false, stopReason: "launch_error" });
+      expect(recorder.events.some(event => event.type === "turn.retrying")).toBe(true);
+      expect(recorder.events.filter(event => event.type === "turn.completed" && event.threadId === "retry-invalid-launch")).toHaveLength(1);
+      expect(JSON.stringify(recorder.events)).not.toContain(secret);
+    } finally {
+      spawn.mockRestore();
+      delete process.env.FAKE_CODEX_TRANSIENTS;
+      delete process.env.FAKE_CODEX_STATE;
+      delete process.env.FAKE_CODEX_RETRY_SCALE;
+    }
+  }, 20_000);
+
   it("says once when its team tools did not start", async () => {
     await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_FAILED: "agents" } });
     await instance.adapter.sendTurn({ threadId: "team-tools", text: "Fixture" });

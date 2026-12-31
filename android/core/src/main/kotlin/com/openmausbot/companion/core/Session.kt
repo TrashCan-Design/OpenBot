@@ -561,21 +561,14 @@ class Session(
         return "$base Start pairing again on your computer and rescan the new QR code."
     }
 
-    fun signOut() {
-        attachmentSendIds.clear()
-        streamJob?.cancel()
-        streamJob = null
-        scope.launch {
-            gate.withLock { unpairLocked() }
-            connect()
-        }
+    fun signOut(expectedId: String? = _connection.value?.id) = changeConnections {
+        if (registry.activeConnectionId == expectedId) unpairLocked()
     }
 
     /** Suspending unpair for tests / callers that need completion. */
-    suspend fun signOutAndAwait() {
-        streamJob?.cancel()
-        streamJob = null
-        gate.withLock { unpairLocked() }
+    suspend fun signOutAndAwait(expectedId: String? = _connection.value?.id) {
+        awaitRestored()
+        gate.withLock { if (registry.activeConnectionId == expectedId) unpairLocked() }
         connect()
     }
 
@@ -589,21 +582,14 @@ class Session(
      * empty form, so it is lifted out and put back inside the same [gate]
      * section: no attempt can release or burn an invite in between.
      */
-    fun pairAgain() {
-        attachmentSendIds.clear()
-        streamJob?.cancel()
-        streamJob = null
-        scope.launch {
-            gate.withLock { pairAgainLocked() }
-            connect()
-        }
+    fun pairAgain(expectedId: String? = _connection.value?.id) = changeConnections {
+        if (registry.activeConnectionId == expectedId) pairAgainLocked()
     }
 
     /** Suspending [pairAgain] for tests / callers that need completion. */
-    suspend fun pairAgainAndAwait() {
-        streamJob?.cancel()
-        streamJob = null
-        gate.withLock { pairAgainLocked() }
+    suspend fun pairAgainAndAwait(expectedId: String? = _connection.value?.id) {
+        awaitRestored()
+        gate.withLock { if (registry.activeConnectionId == expectedId) pairAgainLocked() }
         connect()
     }
 
@@ -620,23 +606,23 @@ class Session(
 
     /** Remove only the selected computer. Other saved computers remain usable. */
     private suspend fun unpairLocked() {
+        check(registryLoaded) { STORAGE_UNAVAILABLE_MESSAGE }
         val id = _connection.value?.id ?: registry.activeConnectionId
+        saveRegistryLocked(id?.let(registry::remove) ?: ConnectionRegistry())
         stopActiveRuntimeLocked()
+        attachmentSendIds.clear()
+        _connection.value = null
+        _status.value = Status.Unpaired
+        _restoreState.value = RestoreState.Unpaired
+        restoreSelectedConnectionLocked()
+        emptyInviteQueue()
         if (id != null) tokenStore.remove(id)
-        registry = id?.let(registry::remove) ?: ConnectionRegistry()
-        _connections.value = registry.connections
-        connectionStore.saveRegistry(registry)
         if (registry.connections.isEmpty()) {
             // The pairing that earned the education step is gone, so its marker
             // goes too. Removing one of several computers must not consume the
             // first-pair marker for the others.
             onboardingStore.setNotificationOnboardingPending(false)
         }
-        _connection.value = null
-        _status.value = Status.Unpaired
-        _restoreState.value = RestoreState.Unpaired
-        restoreSelectedConnectionLocked()
-        emptyInviteQueue()
         // Two branches, matching iOS signOut:
         // - Had a computer (id != null): forgetConnection — leave pairingRequested
         //   alone. Pair again does pairAgain() then beginPairing(); a late clear
@@ -647,62 +633,66 @@ class Session(
         }
     }
 
-    /** Switches active runtime only after the chosen computer's token is readable. */
-    fun switchComputer(id: String) {
+    private fun changeConnections(change: suspend () -> Unit) {
         scope.launch {
             awaitRestored()
-            gate.withLock {
-                val saved = registry.connection(id) ?: return@withLock
-                if (_connection.value?.id == id) {
-                    restartStreamLocked()
-                    return@withLock
-                }
-                when (val stored = tokenStore.read(id)) {
-                    is TokenStore.ReadResult.Found -> {
-                        stopActiveRuntimeLocked()
-                        registry = registry.select(id) ?: registry
-                        _connections.value = registry.connections
-                        connectionStore.saveRegistry(registry)
-                        configureActiveConnectionLocked(saved, stored.token)
-                    }
-                    is TokenStore.ReadResult.Unavailable -> {
-                        _actionError.value = if (stored.locked) {
-                            "Unlock this phone, then try switching computers again."
-                        } else {
-                            stored.message
-                        }
-                    }
-                    TokenStore.ReadResult.Missing -> {
-                        _actionError.value =
-                            "This saved connection is no longer available on this phone. Remove it and pair again."
-                    }
-                }
+            try {
+                gate.withLock { change() }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                _actionError.value = CONNECTION_CHANGE_FAILED
             }
             connect()
         }
     }
 
-    fun forgetConnection(id: String) {
-        scope.launch {
-            awaitRestored()
-            gate.withLock {
-                if (registry.connection(id) == null) return@withLock
-                val wasActive = registry.activeConnectionId == id
-                if (wasActive) stopActiveRuntimeLocked()
-                tokenStore.remove(id)
-                registry = registry.remove(id)
-                _connections.value = registry.connections
-                connectionStore.saveRegistry(registry)
-                if (registry.connections.isEmpty()) onboardingStore.setNotificationOnboardingPending(false)
-                if (wasActive) {
-                    _connection.value = null
-                    _status.value = Status.Unpaired
-                    _restoreState.value = RestoreState.Unpaired
-                    restoreSelectedConnectionLocked()
+    private suspend fun saveRegistryLocked(next: ConnectionRegistry) {
+        connectionStore.saveRegistry(next)
+        registry = next
+        _connections.value = next.connections
+    }
+
+    /** Switches active runtime only after the chosen computer's token is readable. */
+    fun switchComputer(id: String) = changeConnections {
+        val saved = registry.connection(id) ?: return@changeConnections
+        if (_connection.value?.id == id) {
+            restartStreamLocked()
+            return@changeConnections
+        }
+        when (val stored = tokenStore.read(id)) {
+            is TokenStore.ReadResult.Found -> {
+                saveRegistryLocked(registry.select(id) ?: return@changeConnections)
+                stopActiveRuntimeLocked()
+                configureActiveConnectionLocked(saved, stored.token)
+            }
+            is TokenStore.ReadResult.Unavailable -> {
+                _actionError.value = if (stored.locked) {
+                    "Unlock this phone, then try switching computers again."
+                } else {
+                    stored.message
                 }
             }
-            connect()
+            TokenStore.ReadResult.Missing -> {
+                _actionError.value =
+                    "This saved connection is no longer available on this phone. Remove it and pair again."
+            }
         }
+    }
+
+    fun forgetConnection(id: String) = changeConnections {
+        if (registry.connection(id) == null) return@changeConnections
+        val wasActive = registry.activeConnectionId == id
+        saveRegistryLocked(registry.remove(id))
+        if (wasActive) {
+            stopActiveRuntimeLocked()
+            _connection.value = null
+            _status.value = Status.Unpaired
+            _restoreState.value = RestoreState.Unpaired
+            restoreSelectedConnectionLocked()
+        }
+        tokenStore.remove(id)
+        if (registry.connections.isEmpty()) onboardingStore.setNotificationOnboardingPending(false)
     }
 
     private fun stopActiveRuntimeLocked() {
@@ -720,6 +710,7 @@ class Session(
         token = null
         rotation = CandidateRotation(emptyList())
         _state.value = CompanionState()
+        _steeringInstanceIds.value = emptySet()
         notificationSink.setBadge(0)
     }
 
@@ -843,9 +834,7 @@ class Session(
                     return
                 }
                 TokenStore.ReadResult.Missing -> {
-                    registry = registry.remove(saved.id)
-                    _connections.value = registry.connections
-                    connectionStore.saveRegistry(registry)
+                    saveRegistryLocked(registry.remove(saved.id))
                 }
                 is TokenStore.ReadResult.Found -> {
                     configureActiveConnectionLocked(saved, stored.token)
@@ -871,10 +860,9 @@ class Session(
 
     /** Update only the active record; never overwrite the other saved computers. */
     private suspend fun persistActiveConnectionLocked(updated: Connection) {
-        registry = registry.upsert(updated, makeActive = false)
-        _connections.value = registry.connections
+        check(updated.id == registry.activeConnectionId)
+        saveRegistryLocked(registry.upsert(updated, makeActive = false))
         _connection.value = updated
-        connectionStore.saveRegistry(registry)
     }
 
     /**
@@ -974,6 +962,12 @@ class Session(
         streamJob = null
         endpointRefreshJob?.cancel()
         endpointRefreshJob = null
+        _status.update { status ->
+            when (status) {
+                Status.Live, Status.Connecting -> Status.Offline("Disconnected.")
+                else -> status
+            }
+        }
     }
 
     /** [generation] is the one this stream was launched under; what it starts in the background checks it before writing. */
@@ -1023,12 +1017,12 @@ class Session(
                             reconnectDelaySeconds = 0
                             framesAfterHello += batch.size
                             _state.update { state -> batch.fold(state) { next, frame -> next.apply(frame).advance(frame.seq) } }
+                            notificationSink.setBadge(_state.value.unreadCount)
                             batch.forEach { frame ->
                                 (frame.frame as? Frame.Notify)?.let {
                                     notificationSink.deliver(it.notification, frame.seq, activeClient.connection.id)
                                 }
                             }
-                            notificationSink.setBadge(_state.value.unreadCount)
                         }
                     }
                 // A live stream may close normally and should reopen on the working route.
@@ -1066,7 +1060,7 @@ class Session(
         // An older harness omits the flag and every engine reads as
         // non-steering, which is the conservative wording.
         scope.launch {
-            _steeringInstanceIds.value = try {
+            val steering = try {
                 instancesFn(activeClient)
                     .filter { it.capabilities?.queueing == true }
                     .map { it.instanceId }
@@ -1075,6 +1069,9 @@ class Session(
                 throw error
             } catch (_: Exception) {
                 emptySet()
+            }
+            gate.withLock {
+                if (generation == streamGeneration && client === activeClient) _steeringInstanceIds.value = steering
             }
         }
         // The fleet snapshot does not carry the Live call. A phone that
@@ -1261,45 +1258,40 @@ class Session(
         return if (winner == null) routes else listOf(winner) + routes.filterNot { it.url == winner.url }
     }
 
-    /** Replace the stored address by hand, keeping the pairing and its token. */
-    fun updateAddress(text: String): Boolean {
-        val parsed = Connection.parse(text) ?: return false
-        val current = _connection.value ?: return false
-        val endpoint = parsed.activeEndpoint
-            ?: CompanionEndpoint.direct(parsed.host, parsed.port, priority = 0)
-            ?: return false
-        val updated = current.resettingRoutePolicy(endpoint)
-        scope.launch {
-            gate.withLock {
-                persistActiveConnectionLocked(updated)
-                rotation = CandidateRotation(liveRoutes(updated, endpoint))
-                val activeToken = token
-                if (activeToken != null) {
-                    client = clientFactory(updated, activeToken)
-                }
-                restartStreamLocked()
-            }
-        }
+    private fun manualEndpoint(text: String): CompanionEndpoint? {
+        val parsed = Connection.parse(text) ?: return null
+        return parsed.activeEndpoint ?: CompanionEndpoint.direct(parsed.host, parsed.port, priority = 0)
+    }
+
+    /** Replace the address only for the pairing whose editor initiated the save. */
+    fun updateAddress(text: String, expectedId: String? = _connection.value?.id): Boolean {
+        val endpoint = manualEndpoint(text) ?: return false
+        if (expectedId == null || _connection.value?.id != expectedId) return false
+        scope.launch { saveAddress(endpoint, expectedId) }
         return true
     }
 
-    suspend fun updateAddressAndAwait(text: String): Boolean {
-        val parsed = Connection.parse(text) ?: return false
-        val current = _connection.value ?: return false
-        val endpoint = parsed.activeEndpoint
-            ?: CompanionEndpoint.direct(parsed.host, parsed.port, priority = 0)
-            ?: return false
+    suspend fun updateAddressAndAwait(text: String, expectedId: String? = _connection.value?.id): Boolean {
+        val endpoint = manualEndpoint(text) ?: return false
+        return saveAddress(endpoint, expectedId ?: return false)
+    }
+
+    private suspend fun saveAddress(endpoint: CompanionEndpoint, expectedId: String): Boolean = gate.withLock {
+        val current = _connection.value ?: return@withLock false
+        if (current.id != expectedId || registry.activeConnectionId != expectedId) return@withLock false
         val updated = current.resettingRoutePolicy(endpoint)
-        gate.withLock {
+        try {
             persistActiveConnectionLocked(updated)
-            rotation = CandidateRotation(liveRoutes(updated, endpoint))
-            val activeToken = token
-            if (activeToken != null) {
-                client = clientFactory(updated, activeToken)
-            }
-            restartStreamLocked()
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            _actionError.value = CONNECTION_CHANGE_FAILED
+            return@withLock false
         }
-        return true
+        rotation = CandidateRotation(liveRoutes(updated, endpoint))
+        token?.let { client = clientFactory(updated, it) }
+        restartStreamLocked()
+        true
     }
 
     // MARK: - Actions
@@ -1311,10 +1303,11 @@ class Session(
      * words simply vanish from the phone until the turn settles. [text] is
      * what the person typed; the harness echoes back only an id.
      */
-    private fun record(receipt: SendReceipt, text: String, fallbackThreadId: String) {
+    private fun record(receipt: SendReceipt, text: String, message: String, fallbackThreadId: String) {
         val queued = receipt as? SendReceipt.Queued ?: return
         val threadId = queued.threadId.ifEmpty { fallbackThreadId }
-        _state.update { it.rememberQueued(QueuedSend(queued.queueId, text), threadId) }
+        val send = QueuedSend(queued.queueId, text.trim().ifEmpty { message }, editableText = message)
+        _state.update { it.rememberQueued(send, threadId) }
     }
 
     /**
@@ -1384,7 +1377,13 @@ class Session(
      * delay can move the message elsewhere. Callers only clear their draft when
      * this returns true.
      */
-    suspend fun send(text: String, attachments: List<PendingMessageAttachment>, to: Chat): Boolean {
+    suspend fun send(
+        text: String, attachments: List<PendingMessageAttachment>, to: Chat,
+        spokenReceipt: ((String) -> Unit)? = null,
+    ): Boolean {
+        if (to is Chat.RoomChat && (to.room.threadClosed ||
+                (_state.value.chat(to.target) as? Chat.RoomChat)?.room?.threadClosed == true)
+        ) return false
         val activeClient = client ?: run {
             _actionError.value = "This computer is offline."
             return false
@@ -1444,10 +1443,11 @@ class Session(
                 attachments = uploaded,
             )
             if (!current()) return false
-            val receipt = activeClient.send(message, destination, sendId)
+            val receipt = activeClient.send(message, destination, sendId, voiceReply = spokenReceipt != null)
             gate.withLock {
                 if (!current()) return false
-                record(receipt, text.trim().ifEmpty { message }, to.threadId)
+                record(receipt, text, message, to.threadId)
+                if (to is Chat.BotChat && (receipt !is SendReceipt.Sent || !receipt.steered)) spokenReceipt?.invoke(sendId)
                 attachmentSendIds.remove(key)
                 _actionError.value = null
                 true
@@ -1569,6 +1569,21 @@ class Session(
             if (retry != null && retry !== first && _connection.value?.id == connectionId) {
                 return action(retry)
             }
+            throw error
+        }
+    }
+
+    /** Owner mutations use one attempt because an uncertain response cannot authorize replay. */
+    suspend fun <T> withOwnerActionClient(connectionId: String, action: suspend (CompanionClient) -> T): T {
+        val selected = _connection.value
+        if (selected?.id != connectionId || selected.pairedWithServer != true ||
+            "admin" !in selected.serverScopes.orEmpty() || _status.value != Status.Live
+        ) throw APIError.Status(403)
+        val current = client ?: throw APIError.Status(403)
+        try {
+            return action(current)
+        } catch (error: APIError) {
+            if (error.isUnauthorized && _connection.value?.id == connectionId) _status.value = Status.Unauthorized
             throw error
         }
     }
@@ -2190,6 +2205,54 @@ class Session(
         }
     }
 
+    fun conversationAccess(connectionId: String, chat: Chat): ConversationAccess? {
+        val activeClient = client ?: return null
+        val target = chat.target
+        val model = (chat as? Chat.BotChat)?.bot?.modelSelection
+        fun current(): Boolean {
+            val snapshot = _state.value.chat(target) ?: return false
+            return _status.value == Status.Live && client === activeClient && _connection.value?.id == connectionId &&
+                ConversationAccess.valid(snapshot) && (snapshot as? Chat.BotChat)?.bot?.modelSelection == model
+        }
+        if (!activeClient.connection.pairedWithServer || !current()) return null
+        return ConversationAccess(activeClient, scope, target, model, currentQuote = { message ->
+            val snapshot = _state.value
+            snapshot.pendingEdits[target.threadId]?.placeholderId != message.id &&
+                snapshot.visibleTranscript(target.threadId).any { it == message }
+        }, current = ::current)
+    }
+
+    suspend fun queueMoves(connectionId: String, target: ChatTarget.Bot, queue: List<QueuedSend>): QueueMoves? {
+        val activeClient = client ?: return null
+        return QueueMoves.open(activeClient, target, queue) {
+            val snapshot = _state.value
+            _status.value == Status.Live && client === activeClient && _connection.value?.id == connectionId &&
+                snapshot.chat(target) != null && snapshot.pendingQueued[target.threadId] == queue
+        }
+    }
+
+    suspend fun agyChat(connectionId: String, target: ChatTarget.Bot): AgyChat? {
+        val activeClient = client ?: return null
+        return AgyChat.open(activeClient, target) { requestId ->
+            val snapshot = _state.value
+            val bot = snapshot.botForThread(target.threadId)
+            _status.value == Status.Live && client === activeClient && _connection.value?.id == connectionId &&
+                bot != null && bot.id == target.botId && bot.allowsAgyChat &&
+                (requestId == null || (snapshot.pendingEdits[target.threadId]?.placeholderId != requestId &&
+                    snapshot.visibleTranscript(target.threadId).any { it.id == requestId && it.canAskAgy }))
+        }
+    }
+
+    suspend fun roomSchedules(connectionId: String, audience: RoomAudience): RoomSchedules? {
+        val activeClient = client ?: return null
+        return RoomSchedules.open(activeClient, audience) {
+            val snapshot = _state.value
+            val room = snapshot.chat(audience.target) as? Chat.RoomChat
+            _status.value == Status.Live && client === activeClient && _connection.value?.id == connectionId &&
+                room != null && RoomAudience.from(room.room, snapshot.bots) == audience
+        }
+    }
+
     suspend fun createTask(forRoom: Room, title: String?): Room? = mutateTask(null) { client ->
         client.createRoomTask(forRoom.id, title).also { updated ->
             _state.update { it.apply(Frame.Room(updated)) }
@@ -2203,6 +2266,18 @@ class Session(
                 _state.update { it.apply(Frame.Room(updated)) }
             }
         }
+    }
+
+    suspend fun setRoomTaskClosed(connectionId: String, target: ChatTarget.Room, closed: Boolean) {
+        val activeClient = client ?: throw APIError.Status(403)
+        fun current() = _status.value == Status.Live && _connection.value?.id == connectionId && client === activeClient
+        val room = _state.value.chat(target) as? Chat.RoomChat
+        if (!current() || room == null || !room.supportsTasks || room.room.threadClosed == closed ||
+            room.room.tasks.orEmpty().none { it.threadId == target.threadId }
+        ) throw APIError.Status(409)
+        activeClient.setRoomTaskClosed(target, closed)
+        currentCoroutineContext().ensureActive()
+        if (current()) refresh()
     }
 
     suspend fun renameTask(task: BotTask, forRoom: Room, title: String): Boolean = mutateTask(false) { client ->
@@ -2416,13 +2491,24 @@ class Session(
         }
     }
 
+    suspend fun executionControl(connectionId: String): ExecutionControl? {
+        val activeClient = client ?: return null
+        val current = { client === activeClient && _connection.value?.id == connectionId }
+        val status = activeClient.executionIfAvailable(current) ?: return null
+        return ExecutionControl(activeClient, status, current)
+    }
+
     suspend fun loadRoutineRunAvailability(): RoutineRunAvailability? {
         val activeClient = client ?: return null
         return try {
             coroutineScope {
                 val config = async { activeClient.config() }
                 val instances = async { activeClient.instances() }
-                RoutineRunAvailability(config.await(), instances.await())
+                val available = config.await()
+                val current = { client === activeClient }
+                val execution = activeClient.executionIfAvailable(current, available)
+                RoutineRunAvailability(available, instances.await())
+                    .copy(executionPolicy = execution?.policy).takeIf { current() }
             }
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
@@ -2431,13 +2517,16 @@ class Session(
         }
     }
 
-    suspend fun saveRoutine(input: RoutineInput, id: String?): Routine? {
+    suspend fun saveRoutine(input: RoutineInput, id: String?, connectionId: String? = connection.value?.id): Routine? {
         val activeClient = client ?: return null
+        fun current() = client === activeClient && _connection.value?.id == connectionId
+        if (connectionId == null || !current()) return null
         return try {
-            if (id == null) activeClient.createRoutine(input) else activeClient.updateRoutine(id, input)
+            val saved = if (id == null) activeClient.createRoutine(input) else activeClient.updateRoutine(id, input)
+            saved.takeIf { current() }
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
-            _actionError.value = error.message
+            if (current()) _actionError.value = error.message
             null
         }
     }
@@ -2558,6 +2647,7 @@ class Session(
     }
 
     companion object {
+        private const val CONNECTION_CHANGE_FAILED = "This phone couldn't update its saved connections. Try again."
         const val STORAGE_UNAVAILABLE_MESSAGE =
             "This phone couldn't read its saved connection just now."
         const val SPENT_QR_MESSAGE =

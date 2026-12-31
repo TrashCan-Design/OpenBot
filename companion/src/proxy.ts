@@ -27,9 +27,10 @@ export interface ProxyOptions {
   harnessPort: number;
   /** null: bootstrap is not ready yet; undefined: a plain Node harness. */
   mutationToken?: () => string | null;
+  /** Null means unpaired. Undefined means the saved phone list is temporarily unavailable. */
   authenticate: (
     token: string | undefined,
-  ) => { id?: string; cloudDesktopAccess: boolean; browserControlAccess: boolean } | null;
+  ) => { id?: string; cloudDesktopAccess: boolean; browserControlAccess: boolean } | null | undefined;
   /** Pairing is handled here and never forwarded: the harness has no such route. */
   redeem: (
     code: string,
@@ -75,6 +76,7 @@ export function proxyHeadersTimeoutMs(url: string, override?: number, method = "
 }
 
 const WHOLE_JSON_BODY_BYTES = 32 * 1024 * 1024;
+const registryUnavailable = { error: "The saved phone list is temporarily unavailable." };
 
 /** Bounded: an unbounded read on an unauthenticated route is a
  * memory-exhaustion vector. */
@@ -368,11 +370,13 @@ export function createProxyHandler(options: ProxyOptions) {
 
     const token = bearerToken(req.headers.authorization);
     const device = options.authenticate(token);
+    if (device === undefined) return sendJson(res, 503, registryUnavailable);
     const browserRequest = isBrowserControlAccess(method, path);
     const desktopRequest = isCloudDesktopAccess(method, path);
     const browserRefusal = () => {
       if (!browserRequest && !desktopRequest) return null;
       const current = options.authenticate(token);
+      if (current === undefined) return { status: 503, ...registryUnavailable };
       if (!current || current.id !== device?.id) {
         return { status: 401, error: "pair this device from Remote access settings on the host computer" };
       }
@@ -431,7 +435,10 @@ export function createProxyHandler(options: ProxyOptions) {
             body.pairRequestId,
             body.replacesToken,
           );
-          if ("error" in result) return sendJson(res, 401, { error: result.error, ...(result.code ? { code: result.code } : {}) });
+          if ("error" in result) {
+            const status = result.code === "pairing_unavailable" ? 503 : 401;
+            return sendJson(res, status, { error: result.error, ...(result.code ? { code: result.code } : {}) });
+          }
           const hosts = options.hosts?.() ?? [];
           const endpoints = options.endpoints?.() ?? [];
           const response: typeof result & {
@@ -539,6 +546,7 @@ export function createProxyHandler(options: ProxyOptions) {
           const currentDevice = tracksDeviceConnection ? options.authenticate(token) : device;
           if (tracksDeviceConnection && currentDevice?.id !== device?.id) {
             harness.destroy();
+            if (currentDevice === undefined) return sendJson(res, 503, registryUnavailable);
             return sendJson(res, 401, {
               error: "pair this device from Remote access settings on the host computer",
             });
@@ -757,6 +765,10 @@ export function createProxyHandler(options: ProxyOptions) {
     }
     const token = bearerToken(req.headers.authorization);
     const device = options.authenticate(token);
+    if (device === undefined) {
+      socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
     viewers.handleUpgrade(req, socket, head, device);
   };
   handle.closeViewers = (): Promise<void> => viewers.closeAll();

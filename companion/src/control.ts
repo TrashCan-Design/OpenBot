@@ -152,6 +152,7 @@ export function companionState(options: Omit<ControlOptions, "controlToken">) {
   const tailscale = tailscaleAddress(addresses);
   const lead = interfaces.find((entry) => entry.address !== tailscale) ?? null;
   const name = tailnetName();
+  const devicesUnreadable = options.devices.devicesUnreadable();
   const pairing = options.devices.pairing();
   // Asked only while pairing is open: on Windows the answer is a PowerShell process.
   const publicNetwork = pairing && lead && (options.publicNetworks ?? publicNetworks)().has(lead.name)
@@ -177,9 +178,9 @@ export function companionState(options: Omit<ControlOptions, "controlToken">) {
     ),
     ...(secretPublicKey ? { secretPublicKey } : {}),
     pairing: pairing ? { code: pairing.code, token: pairing.token, expiresAt: pairing.expiresAt } : null,
-    devices: options.devices.list(),
+    devices: devicesUnreadable ? [] : options.devices.list(),
     // An empty list from an unreadable file must not read as "nothing paired".
-    ...(options.devices.devicesUnreadable() ? { devicesUnreadable: true } : {}),
+    ...(devicesUnreadable ? { devicesUnreadable: true } : {}),
     connectedDeviceIds: options.connectedDeviceIds?.() ?? [],
     discovery: options.discovery(),
   };
@@ -231,7 +232,12 @@ export function createControlServer(options: ControlOptions): Server {
       return;
     }
     if (method === "POST" && path === "/pairing") {
-      const window = options.devices.openPairing();
+      let window;
+      try {
+        window = options.devices.openPairing();
+      } catch {
+        return json(res, 503, { error: "Restore the saved phone list before pairing." });
+      }
       // Credentials at the top level too, for native clients that do not poll.
       return json(res, 201, {
         ...companionState(options),
@@ -366,6 +372,7 @@ async function api(path, method) {
     document.querySelector("main").innerHTML = "<h1>OpenBot Companion</h1><p class=sub>Open this page from the link the companion printed when it started.</p>";
     throw new Error("control token required");
   }
+  if (!res.ok && method) return api("/state");
   return res.json();
 }
 
@@ -392,7 +399,7 @@ function render(s) {
       ? "<p class=dim>Your phone can also find this computer as \\u201c" + esc(s.discovery.name) + "\\u201d.</p>"
       : "");
 
-  el("pair").innerHTML = s.pairing
+  el("pair").innerHTML = s.devicesUnreadable ? "" : s.pairing
     ? "<h2>Pair a phone</h2><div class=code>" + esc(s.pairing.code) + "</div>" +
       "<p class=dim>Expires in <span id=left></span>s. Enter it on your phone.</p>" +
       "<button id=cancel>Cancel</button>"
@@ -400,7 +407,9 @@ function render(s) {
 
   el("devices").innerHTML =
     "<h2>Paired devices</h2>" +
-    (s.devices.length
+    (s.devicesUnreadable
+      ? "<p role=alert>The saved phone list could not be read. Restore access to devices.json before pairing another phone.</p>"
+      : s.devices.length
       ? "<ul>" + s.devices.map((d) =>
           "<li><div class='grow'><div class=name>" + esc(d.name) + "</div>" +
           "<div class=dim>Last seen " + ago(d.lastSeenAt) + "</div>" +

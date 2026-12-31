@@ -23,6 +23,7 @@ import {
   prependComposerDraft,
   recoverFailedComposerSend,
   replaceDraftAttachment,
+  restoredSend,
   restoredSendId,
   restoredRequestText,
   setDraft,
@@ -81,16 +82,19 @@ describe("channel draft delivery mode", () => {
     Object.defineProperty(globalThis, "localStorage", { configurable: true, value: store });
     const draftId = "bot:data-retry:task";
     const requestText = 'Fix this\n<attached-file path="/tmp/orders.csv" name="orders.csv" />';
-    const sent = { draftId, revision: draftRevision(draftId), sendId: "data-retry-send", threadId: "task", text: "Fix this", requestText, attachments: [] };
+    const dataContext = { cardId: "orders", draftSql: "SELECT 1" };
+    const sent = { draftId, revision: draftRevision(draftId), sendId: "data-retry-send", threadId: "task", text: "Fix this", requestText, dataContext, attachments: [] };
     expect(recoverFailedComposerSend(sent)).toBe("restored");
     expect(restoredSendId(draftId)).toBe(sent.sendId);
     expect(restoredRequestText(draftId)).toBe(requestText);
+    expect(restoredSend(draftId)?.dataContext).toEqual(dataContext);
     const changedView = 'Fix this\n<attached-file path="/tmp/people.csv" name="people.csv" />';
     expect(restoredRequestText(draftId) ?? changedView).toBe(requestText);
     const persisted = JSON.parse(store.getItem("omb-draft-send-ids")!)[draftId];
     expect(persisted).toEqual({ sendId: sent.sendId, requestText });
     store.setItem("omb-draft-send-ids", JSON.stringify({ "bot:restarted:task": persisted, "bot:legacy:task": "legacy-id" }));
     expect(restoredRequestText("bot:restarted:task")).toBe(requestText);
+    expect(restoredSend("bot:restarted:task")?.dataContext).toBeUndefined();
     expect(restoredSendId("bot:legacy:task")).toBe("legacy-id");
     expect(restoredRequestText("bot:legacy:task")).toBeUndefined();
     markDraftEdited(draftId);

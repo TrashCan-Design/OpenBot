@@ -8,7 +8,7 @@ import { asksAPerson } from "./auto-approve.ts";
 const BUILTIN_SERVERS: ReadonlySet<string> = new Set(["composio", "own_apps", "agents", "browser", "data", "device", "email", "dweb"]);
 /** Tools that drive a computer or a phone: each use is asked, never remembered. */
 const CONTROLS_A_DEVICE: ReadonlySet<string> = new Set(["computer", "phone", "openbot_phone", "openmausbot_phone"]);
-const CONTROL_TOOLS: ReadonlySet<string> = new Set(["agents:shared_computer"]);
+const SINGLE_USE_TOOLS: ReadonlySet<string> = new Set(["agents:shared_computer", "agents:delegate_agy"]);
 
 /** What a grant on `server` is tied to: the server as configured, a built-in bridge by its name, or nothing for a server
  * neither configured nor built in. */
@@ -38,7 +38,7 @@ export function providerToolAllowKey(
 ): string | null {
   const parsed = providerMcpTool(name);
   if (!parsed || !providerInstanceId || serverConfig === undefined || asksAPerson(name) || isOutboundTool(name)) return null;
-  if (CONTROLS_A_DEVICE.has(parsed.server) || CONTROL_TOOLS.has(`${parsed.server}:${parsed.tool}`)) return null;
+  if (CONTROLS_A_DEVICE.has(parsed.server) || SINGLE_USE_TOOLS.has(`${parsed.server}:${parsed.tool}`)) return null;
   const fingerprint = createHash("sha256").update(JSON.stringify(serverConfig)).digest("hex").slice(0, 16);
   return `provider-tool:${providerInstanceId}:${parsed.server}:${parsed.tool}:${fingerprint}`;
 }

@@ -1,5 +1,6 @@
 // The job runtime's public types: one record for every hand-off between bots, one lifecycle, one wake lane.
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
+import type { AgyHandoff, HandoffBudget } from "../execution/handoff.ts";
 
 /** Where the work ultimately started. Immutable down the whole tree. */
 export type OriginKind = "person" | "routine" | "outside";
@@ -80,6 +81,8 @@ export type LevelSource = "own" | "chief" | "engine_cap";
 export interface Assignment {
   id: string;
   rootId: string;
+  execution?: HandoffBudget;
+  agy?: AgyHandoff & { requestedOn: number };
   parentId?: string;
   /** Edges from the root: a root is 0. */
   depth: number;
@@ -298,6 +301,7 @@ export interface TurnRunner {
   /** Run one turn of the assignee. Resolves when the engine settles. The
    * signal aborts the turn (a cancel or a stop). */
   run(a: Assignment, input: RunInput, signal: AbortSignal): Promise<RunResult>;
+  recoverAgy?(a: Assignment, signal: AbortSignal): Promise<RunResult>;
   /** The assignment is parked on the person; show what it needs. `restored`
    * is the restart's re-park: show it again only if it never got shown. */
   park(a: Assignment, question: string, restored?: boolean): void;

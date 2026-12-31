@@ -248,6 +248,11 @@ test("desktop data-directory configuration prefers a nonempty primary value and 
   const source = mainSource.slice(start, mainSource.indexOf("async function stopUtilityServer", start));
   const fixtureHome = path.join("/fixture-home");
   const legacyDir = path.join(fixtureHome, ".openmausbot");
+  const pilotRoot = path.join(fixtureHome, "OpenBot Pilot");
+  assert.equal(vm.runInNewContext(`${source}; desktopDataDir()`, {
+    pilotBuild: true, path, process: { env: { OPENBOT_DATA_DIR: "/primary", OMB_DATA_DIR: "/legacy" } },
+    app: { getPath(name) { assert.equal(name, "userData"); return pilotRoot; } },
+  }), path.join(pilotRoot, "workspace"));
   for (const [env, expected] of [
     [{ OPENBOT_DATA_DIR: "/primary", OMB_DATA_DIR: "/legacy" }, "/primary"],
     [{ OPENBOT_DATA_DIR: "/primary" }, "/primary"],
@@ -257,7 +262,7 @@ test("desktop data-directory configuration prefers a nonempty primary value and 
     [{}, legacyDir],
   ]) {
     assert.equal(vm.runInNewContext(`${source}; desktopDataDir()`, {
-      process: { env }, app: { getPath: () => fixtureHome },
+      pilotBuild: false, process: { env }, app: { getPath: () => fixtureHome },
       openBotDataDir: (home, configured) => openBotDataDir(home, configured, candidate => candidate === legacyDir),
     }), expected);
   }

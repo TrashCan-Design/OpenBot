@@ -7,10 +7,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { build } from "esbuild";
-import { probeCuaVersion, windowsRunnerFacts } from "./cua-binary-version.mjs";
+import { probeCuaVersion as probe, windowsRunnerFacts } from "./cua-binary-version.mjs";
 import { createBackgroundExecutable } from "./cua-windows-background.mjs";
 
-if (process.platform !== "win32" || process.arch !== "x64") throw new Error("prepare-cua-win requires Windows x64");
+const cross = process.platform === "linux" && process.argv.includes("--cross-windows");
+if ((process.platform !== "win32" && !cross) || process.arch !== "x64") throw new Error("prepare-cua-win requires Windows x64 or Linux x64 with --cross-windows");
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const run = promisify(execFile);
@@ -36,16 +37,30 @@ if (expectedVersion !== release.version) {
 /** What the executable says, or why it says nothing (`why`), in the words of the failure itself. */
 const reported = ({ version, why }) => (version ? `it reports ${version}` : why);
 
+function probeCuaVersion(binary, options = {}) {
+  if (!cross) return probe(binary, options);
+  return probe(binary, { ...options, timeoutMs: 60000, run: async (file, { timeoutMs }) => {
+    const start = Date.now();
+    try {
+      const output = await run("wine", [file, "--version"], { timeout: timeoutMs });
+      return { ...output, elapsedMs: Date.now() - start };
+    } catch (error) {
+      return { error, stdout: error.stdout, stderr: error.stderr, elapsedMs: Date.now() - start };
+    }
+  } });
+}
+
 async function officialBinary() {
   const cache = join(root, "node_modules", ".cache", "openbot", `cua-driver-${release.version}-win`);
   const cachedBinary = join(cache, "cua-driver.exe");
-  if (existsSync(cachedBinary) && (await probeCuaVersion(cachedBinary, { attempts: 1 })).version === expectedVersion) return cachedBinary;
+  if (!cross && existsSync(cachedBinary) && (await probeCuaVersion(cachedBinary, { attempts: 1 })).version === expectedVersion) return cachedBinary;
 
   await rm(cache, { recursive: true, force: true });
   await mkdir(cache, { recursive: true });
   const url = `https://github.com/trycua/cua/releases/download/cua-driver-rs-v${release.version}/${release.file}`;
   console.log(`Downloading CUA Driver ${release.version} from the official release…`);
-  const response = await fetch(url, {
+  const local = cross && process.env.OMB_CUA_WIN_ARCHIVE;
+  const response = local ? new Response(await readFile(local)) : await fetch(url, {
     headers: { "user-agent": "OpenBot-packager" },
     signal: AbortSignal.timeout(120_000),
   });
@@ -62,7 +77,8 @@ async function officialBinary() {
   // PATH cannot read zip, hence the full path.
   const tar = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
   try {
-    await run(tar, ["-xf", archive, "-C", cache], { timeout: 120_000, windowsHide: true });
+    if (cross) await run("unzip", ["-q", archive, "-d", cache], { timeout: 120_000 });
+    else await run(tar, ["-xf", archive, "-C", cache], { timeout: 120_000, windowsHide: true });
   } catch (error) {
     console.error(windowsRunnerFacts(cache));
     throw new Error(`extracting ${release.file} with ${tar} failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -80,7 +96,9 @@ async function officialBinary() {
 }
 
 let binary;
-if (process.env.CUA_DRIVER_PATH) {
+if (cross) {
+  binary = await officialBinary();
+} else if (process.env.CUA_DRIVER_PATH) {
   const supplied = await probeCuaVersion(process.env.CUA_DRIVER_PATH);
   if (supplied.version !== expectedVersion) {
     throw new Error(`CUA_DRIVER_PATH must point to cua-driver ${expectedVersion}; ${reported(supplied)}`);
@@ -116,7 +134,7 @@ await copyFile(binary, join(stage, "cua-driver.exe"));
 await writeFile(join(stage, "cua-driver-background.exe"), createBackgroundExecutable(await readFile(binary)));
 
 const nativeDir = join(stage, "cua-sdk", "native");
-const winNativePackage = join(dependencyRoot, "@trycua", "cua-driver-win32-x64-msvc");
+const winNativePackage = cross ? dirname(binary) : join(dependencyRoot, "@trycua", "cua-driver-win32-x64-msvc");
 if (!existsSync(winNativePackage)) {
   throw new Error(
     `required CUA win32-x64 native package is missing`,

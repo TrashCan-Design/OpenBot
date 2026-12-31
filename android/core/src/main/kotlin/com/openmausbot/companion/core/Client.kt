@@ -47,6 +47,7 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okio.BufferedSink
 
 internal data class ConnectionEndpoint(val baseUrl: HttpUrl, val dns: Dns)
 
@@ -434,6 +435,268 @@ class CompanionClient(
 
     suspend fun config(): ConfigStatus = send(makeRequest("GET", "/api/config"))
 
+    suspend fun usage(grouping: UsageGrouping): UsageReport {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        return send<UsageReport>(makeRequest("GET", "/api/usage", listOf("groupBy" to grouping.wire))).checked(grouping)
+    }
+
+    suspend fun librarySkills(): List<LibrarySkill> {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        return send<LibrarySkillList>(makeRequest("GET", "/api/skills-library")).checked()
+    }
+
+    suspend fun librarySkillText(name: String): String = librarySkillDetails(name).text
+
+    suspend fun librarySkillDetails(name: String): LibrarySkillText {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        return send<LibrarySkillText>(makeRequest("GET", "/api/skills-library/${checkedLibrarySkillName(name)}")).also {
+            it.checked()
+            if (it.review != null && it.review.skill.name != name) throw APIError.Transport("Skill changed.")
+        }
+    }
+
+    suspend fun confirmLibraryReview(review: LibraryReview) {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        require(review.valid)
+        val name = checkedLibrarySkillName(review.skill.name)
+        val enabled = !review.skill.enabled
+        val body = buildJsonObject {
+            put("review", buildJsonObject {
+                put("revision", review.revision)
+                put("enabled", enabled)
+                put("confirmed", true)
+            })
+        }
+        val saved = send<SavedLibraryReview>(
+            makeRequest("PATCH", "/api/skills-library/$name", body = body), singleAttemptClient,
+        )
+        if (saved.name != name || saved.enabled != enabled) throw APIError.Transport("Check the current skill state.")
+    }
+
+    suspend fun botLibraryAssignments(botId: String): List<String> {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        return send<BotSkillAssignments>(makeRequest("GET", "/api/bots/${safeRouteId(botId)}/skills")).checked()
+    }
+
+    suspend fun assignBotLibrarySkills(botId: String, names: List<String>): List<String> {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        checkedAssignments(names)
+        val body = buildJsonObject { put("skills", JsonArray(names.map(::JsonPrimitive))) }
+        return send<SavedBotSkillAssignments>(
+            makeRequest("PUT", "/api/bots/${safeRouteId(botId)}/skills-library", body = body),
+            singleAttemptClient,
+        ).checked(names)
+    }
+
+    suspend fun organizationLibrary(): OrganizationCatalog {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        return send<OrganizationCatalog>(makeRequest("GET", "/api/org-library")).checked()
+    }
+
+    suspend fun organizationPackage(id: String): OrganizationPreview {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        return send<OrganizationPreview>(makeRequest("GET", "/api/org-library/packages/${checkedPackageId(id)}")).checked(id)
+    }
+
+    suspend fun savedDataCharts(botId: String): List<SavedDataChart> {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        return send<SavedDataResponse>(makeRequest("GET", "/api/bots/${safeRouteId(botId)}/data")).charts(botId)
+    }
+
+    suspend fun savedDataChartImage(botId: String, chartId: String): ByteArray {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        val raw = perform(makeRequest("GET", "/api/bots/${safeRouteId(botId)}/data/cards/${checkedChartId(chartId)}/image",
+            query = listOf("width" to "720")))
+        check(raw)
+        if (raw.headers["Content-Type"]?.substringBefore(';')?.trim() != "image/png" ||
+            raw.data.size !in 8..(6 * 1024 * 1024) ||
+            !raw.data.take(8).toByteArray().contentEquals(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10))
+        ) throw APIError.Transport("Unable to verify the saved Data chart image.")
+        return raw.data
+    }
+
+    suspend fun sharedTextFolders(): List<SharedTextComputer> {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        return send<SharedTextChoices>(makeRequest("GET", "/api/shared-computers")).checked()
+    }
+
+    suspend fun searchSharedText(computerId: String, folderId: String, pattern: String): SharedTextSearchResult {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        return send<SharedTextSearchResult>(makeRequest("POST", "/api/owner/shared-files/search", body = buildJsonObject {
+            put("computerId", checkedSharedId(computerId))
+            put("folderId", checkedSharedId(folderId))
+            put("pattern", checkedSharedPattern(pattern))
+            put("maxMatches", 50)
+        }), singleAttemptClient).checked()
+    }
+
+    suspend fun inspectSharedFile(target: SharedFileTarget): SharedFileInspection {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        val safe = target.checked()
+        return send<SharedFileInspection>(makeRequest("POST", "/api/owner/shared-files/edit", body = buildJsonObject {
+            put("action", "inspect")
+            put("target", buildJsonObject {
+                put("computerId", safe.computerId)
+                put("folderId", safe.folderId)
+                put("path", safe.path)
+            })
+        }), singleAttemptClient).checked()
+    }
+
+    suspend fun commitSharedFileEdit(
+        operationId: String,
+        target: SharedFileTarget,
+        inspection: SharedFileInspection,
+        oldText: String,
+        newText: String,
+    ): SharedFileEditReceipt {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        val safe = target.checked()
+        checkedExactEdit(oldText, newText, inspection.checked())
+        return send<SharedFileEditReceipt>(makeRequest("POST", "/api/owner/shared-files/edit", body = buildJsonObject {
+            put("action", "commit")
+            put("operationId", checkedEditId(operationId))
+            put("target", buildJsonObject {
+                put("computerId", safe.computerId)
+                put("folderId", safe.folderId)
+                put("path", safe.path)
+            })
+            put("baseSha256", checkedEditHash(inspection.sha256))
+            put("oldText", oldText)
+            put("newText", newText)
+            put("confirmed", true)
+        }), singleAttemptClient).checked(operationId)
+    }
+
+    suspend fun sharedFileEditStatus(operationId: String): SharedFileEditReceipt {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        val raw = perform(makeRequest("POST", "/api/owner/shared-files/edit", body = buildJsonObject {
+            put("action", "status")
+            put("operationId", checkedEditId(operationId))
+        }), singleAttemptClient)
+        return decode<SharedFileEditReceipt>(raw).checked(operationId, allowReviewed = raw.code == 200)
+    }
+
+    private val singleAttemptClient by lazy {
+        actionClient.newBuilder().retryOnConnectionFailure(false).addInterceptor { chain ->
+            val request = chain.request()
+            val body = request.body ?: return@addInterceptor chain.proceed(request)
+            // OkHttp 4.12 retries a 503 with Retry-After: 0 even when connection retries are disabled.
+            val once = object : RequestBody() {
+                override fun isOneShot() = true
+                override fun contentType() = body.contentType()
+                override fun contentLength() = body.contentLength()
+                override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+            }
+            chain.proceed(request.newBuilder().method(request.method, once).build())
+        }.build()
+    }
+
+    internal suspend fun agy(body: JsonObject): AgyResponse =
+        send(makeRequest("POST", "/api/agy", body = body), singleAttemptClient)
+
+    internal suspend fun agyJob(id: String, action: AgyAction? = null): AgyResponse {
+        require(agyKey.matches(id))
+        val path = "/api/agy/$id"
+        val request = if (action == null) makeRequest("GET", path)
+            else makeRequest("POST", "$path/${action.path}", body = buildJsonObject {})
+        return send(request, singleAttemptClient)
+    }
+
+    internal suspend fun conversationDocument(target: ChatTarget, body: JsonObject?, device: Boolean): DocumentResponse {
+        val path = when (target) {
+            is ChatTarget.Room -> "/api/groups/${segment(target.roomId)}/plan"
+            is ChatTarget.Bot -> "/api/bots/${segment(target.botId)}/tasks/${segment(target.threadId)}/private-notes"
+        }
+        val suffix = if (!device) "" else if (body == null) "/device" else "/import"
+        val method = if (body == null || device) "POST" else "PUT"
+        return send(makeRequest(method, path + suffix, body = body), singleAttemptClient)
+    }
+
+    private fun sidePath(target: ChatTarget.Bot) =
+        "/api/bots/${segment(target.botId)}/tasks/${segment(target.threadId)}/side-question"
+
+    private val sideClient by lazy {
+        singleAttemptClient.newBuilder()
+            .callTimeout(125, TimeUnit.SECONDS)
+            .readTimeout(125, TimeUnit.SECONDS)
+            .build()
+    }
+
+    internal suspend fun queuePairs(target: ChatTarget.Bot): QueuePairs = send(
+        makeRequest("GET", "/api/bots/${safeRouteId(target.botId)}/queue/reorder",
+            query = listOf("threadId" to target.threadId)),
+    )
+
+    internal suspend fun moveQueued(target: ChatTarget.Bot, expected: List<String>, index: Int): QueueMoveReceipt =
+        send(makeRequest("PATCH", "/api/bots/${safeRouteId(target.botId)}/queue/reorder", body = buildJsonObject {
+            put("threadId", target.threadId)
+            put("expected", JsonArray(expected.map { JsonPrimitive(it) }))
+            put("index", index)
+        }))
+
+    internal suspend fun sideService(target: ChatTarget.Bot): SideService =
+        send(makeRequest("GET", sidePath(target)))
+
+    internal suspend fun sideRequest(target: ChatTarget.Bot, body: JsonObject): SideResponse =
+        send(makeRequest("POST", sidePath(target), body = body), sideClient)
+
+    internal suspend fun deleteSide(target: ChatTarget.Bot, id: String) =
+        sendUnit(makeRequest("DELETE", sidePath(target), listOf("sideId" to id)))
+
+    internal suspend fun executionStatus(): ExecutionStatus =
+        send<ExecutionStatus>(makeRequest("GET", "/api/execution", query = listOf("links" to "1"))).checked()
+
+    internal suspend fun executionHistory(before: Long? = null): ExecutionHistoryPage {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        val query = listOf("links" to "1") + before?.let { listOf("before" to it.toString()) }.orEmpty()
+        return send<ExecutionHistoryPage>(makeRequest("GET", "/api/execution/history", query)).checked(before)
+    }
+
+    internal suspend fun checkExecutionEffect(body: JsonObject): EffectResponse {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        return send(makeRequest("POST", "/api/execution/history", body = body), singleAttemptClient)
+    }
+
+    internal suspend fun checkExecutionBranch(body: JsonObject): ExecutionBranchResponse {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        return send(makeRequest("POST", "/api/execution/history", body = body), singleAttemptClient)
+    }
+
+    private fun ownerDeviceRequest(body: JsonObject): Request {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        return makeRequest("POST", "/api/owner-devices", body = body)
+    }
+
+    internal suspend fun ownerDeviceStatus(body: JsonObject = jsonBody("action" to "status")): OwnerDeviceStatus =
+        send<OwnerDeviceStatus>(ownerDeviceRequest(body)).checked(connection.serverEnvironmentId)
+
+    internal suspend fun ownerDeviceChallenge(body: JsonObject): OwnerDeviceChallenge =
+        send<OwnerDeviceChallenge>(ownerDeviceRequest(body)).checked()
+
+    internal suspend fun ownerDevicePreview(body: JsonObject): OwnerDevicePreview =
+        send<OwnerDevicePreview>(ownerDeviceRequest(body)).checked()
+
+    internal suspend fun updateExecution(revision: Long, policy: ExecutionPolicy): ExecutionStatus {
+        require(revision > 0 && policy.valid)
+        val body = buildJsonObject {
+            put("revision", revision)
+            put("policy", CompanionJson.encodeToJsonElement(policy))
+        }
+        return send<ExecutionStatus>(makeRequest("PUT", "/api/execution", body = body)).checked()
+    }
+
+    internal suspend fun reconcileExecution(id: String, confirmedStopped: Boolean, skip: Boolean = false, remainingWork: String? = null): ExecutionStatus {
+        require(ExecutionStatus.stepId.matches(id) && confirmedStopped)
+        val body = buildJsonObject {
+            put("id", id)
+            put("confirmedStopped", confirmedStopped)
+            if (skip) put("skipInterruptedStep", true)
+            remainingWork?.let { put("remainingWork", it) }
+        }
+        return send<ExecutionStatus>(makeRequest("POST", "/api/execution/reconcile", body = body), singleAttemptClient).checked()
+    }
+
     /**
      * The engine is a setting, not a secret, so it rides the ordinary config
      * write — the same one `VoiceSettings.tsx` sends from its Voice engine
@@ -734,7 +997,7 @@ class CompanionClient(
     }
 
     /** Retry-safe send: [threadId] is fixed at destination selection, never inferred on retry. */
-    suspend fun send(text: String, to: MessageDestination, sendId: String): SendReceipt {
+    suspend fun send(text: String, to: MessageDestination, sendId: String, voiceReply: Boolean = false): SendReceipt {
         val route = when (to) {
             is MessageDestination.Bot -> "/api/bots/${safeRouteId(to.id)}/messages"
             is MessageDestination.Room -> "/api/groups/${safeRouteId(to.id)}/messages"
@@ -747,6 +1010,7 @@ class CompanionClient(
                 put("text", text)
                 put("threadId", to.threadId)
                 put("sendId", sendId)
+                if (voiceReply && to is MessageDestination.Bot) put("voiceReply", true)
             },
         ))
     }
@@ -902,6 +1166,18 @@ class CompanionClient(
         makeRequest("DELETE", "/api/bots/${segment(botId)}/tasks/${segment(threadId)}"),
     ).bot
 
+    private fun roomScheduleRequest(target: ChatTarget.Room, body: JsonObject): Request {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        val path = "/api/groups/${segment(target.roomId)}/tasks/${segment(target.threadId)}/schedules"
+        return makeRequest("POST", path, body = body)
+    }
+
+    internal suspend fun roomScheduleStatus(target: ChatTarget.Room): Boolean =
+        send<RoomScheduleStatus>(roomScheduleRequest(target, jsonBody("action" to "status"))).review
+
+    internal suspend fun roomScheduleList(target: ChatTarget.Room, body: JsonObject): RoomScheduleResponse =
+        send<RoomScheduleResponse>(roomScheduleRequest(target, body), singleAttemptClient).checked()
+
     suspend fun createRoomTask(groupId: String, title: String? = null): Room {
         val body = buildJsonObject {
             title?.takeIf(String::isNotEmpty)?.let { put("title", it) }
@@ -914,6 +1190,15 @@ class CompanionClient(
     suspend fun switchRoomTask(groupId: String, threadId: String): Room = send<RoomResponse>(
         makeRequest("POST", "/api/groups/${segment(groupId)}/tasks/${segment(threadId)}"),
     ).group
+
+    internal suspend fun setRoomTaskClosed(target: ChatTarget.Room, closed: Boolean) {
+        if (!connection.pairedWithServer || "admin" !in connection.serverScopes.orEmpty()) throw APIError.Status(403)
+        val result = send<RoomTaskResponse>(makeRequest(
+            "PATCH", "/api/groups/${safeRouteId(target.roomId)}/tasks/${safeRouteId(target.threadId)}",
+            body = buildJsonObject { put("closed", closed) },
+        )).task
+        if (result.threadId != target.threadId || (result.closedAt != null) != closed) throw APIError.Status(409)
+    }
 
     suspend fun renameRoomTask(groupId: String, threadId: String, title: String) {
         sendUnit(makeRequest(
@@ -1123,8 +1408,9 @@ class CompanionClient(
     private suspend inline fun <reified T> send(
         request: Request,
         requestClient: OkHttpClient = actionClient,
-    ): T {
-        val raw = perform(request, requestClient)
+    ): T = decode(perform(request, requestClient))
+
+    private inline fun <reified T> decode(raw: RawResponse): T {
         check(raw)
         return try {
             CompanionJson.decodeFromString(raw.data.toString(Charsets.UTF_8))
@@ -1218,10 +1504,10 @@ class CompanionClient(
 
     private fun check(response: RawResponse) {
         if (response.code in 200..299) return
-        val message = runCatching {
-            CompanionJson.decodeFromString<APIErrorBody>(response.data.toString(Charsets.UTF_8)).error
+        val body = runCatching {
+            CompanionJson.decodeFromString<APIErrorBody>(response.data.toString(Charsets.UTF_8))
         }.getOrNull()
-        throw APIError.Status(response.code, message)
+        throw APIError.Status(response.code, body?.error, (body?.code as? JsonPrimitive)?.content)
     }
 
     private data class RawResponse(val code: Int, val headers: Headers, val data: ByteArray)
@@ -1396,6 +1682,10 @@ class CompanionClient(
             put("durationMinutes", input.durationMinutes)
             if (input.timeoutMinutes != null) put("timeoutMinutes", input.timeoutMinutes)
             else if (input.clearTimeout) put("timeoutMinutes", JsonNull)
+            if (input.execution != null) {
+                require(input.execution.valid && !input.clearExecution)
+                put("execution", CompanionJson.encodeToJsonElement(input.execution))
+            } else if (input.clearExecution) put("execution", JsonNull)
         }
 
         suspend fun pairWithServer(

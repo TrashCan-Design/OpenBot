@@ -5,6 +5,7 @@
 import { execFile } from "node:child_process";
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync } from "node:fs";
 import { join } from "node:path";
+import { fileIdentity } from "../../file-identity.ts";
 
 import { redactSecretsInText } from "../../redact.ts";
 
@@ -92,6 +93,7 @@ export function parseOpenCodeLogLine(line: string, sessionId: string): LogSignal
 }
 
 export class LogTail {
+  private identity: string | null = null;
   private offset: number | null = null;
   private partial = "";
   private readonly path: string;
@@ -110,7 +112,11 @@ export class LogTail {
       return [];
     }
     try {
-      const size = fstatSync(fd).size;
+      const stat = fstatSync(fd, { bigint: true });
+      const size = Number(stat.size);
+      const identity = fileIdentity(stat);
+      if (this.identity !== null && this.identity !== identity) { this.offset = 0; this.partial = ""; }
+      this.identity = identity;
       if (this.offset === null) {
         this.offset = size;
         return [];

@@ -1,6 +1,7 @@
 // Per-bot workspaces (~/.openmausbot/workspaces/<botId>/) that double as file-based memory.
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { alwaysCore, isExpired, isMemoryDate, parseMemoryEntries, untilMark, withoutExpired, withoutSuperseded, type MemoryEntryLine } from "./memory-entries.ts";
@@ -189,12 +190,17 @@ export function readMemoryFile(botId: string) {
   return { text: raw, truncated: memoryOverBudget(raw) };
 }
 
-export function writeMemoryFile(botId: string, text: string): void {
+export function writeMemoryFile(botId: string, text: string): string {
   ensureWorkspace(botId);
   // Atomic: the bot's own file tools and the next prompt read this file from other processes.
   // Redacted where every server-side write funnels: memory re-enters every prompt and travels in backups.
-  writeFileAtomic(join(workspaceDir(botId), "MEMORY.md"), redactSecretsInText(text), { mode: 0o600 });
+  const path = join(workspaceDir(botId), "MEMORY.md");
+  const expected = redactSecretsInText(text);
+  writeFileAtomic(path, expected, { mode: 0o600 });
+  const saved = readMemoryText(path);
+  if (saved !== expected) throw new Error("Could not confirm the saved memory. Read it again before retrying.");
   indexWrittenMemoryFile(botId, "MEMORY.md");
+  return createHash("sha256").update(saved).digest("hex");
 }
 
 function indexWrittenMemoryFile(botId: string, relativePath: string): void {
@@ -269,7 +275,7 @@ export interface MemoryUpdateOptions {
 }
 
 export type MemoryUpdateResult =
-  | { ok: true; truncated: boolean; entry?: string; moved: string[] }
+  | { ok: true; revision?: string; truncated: boolean; entry?: string; moved: string[] }
   | { ok: false; error: string; code: "invalid" | "conflict" };
 
 export function memoryDate(now: Date = new Date()): string {
@@ -390,9 +396,9 @@ export function updateMemory(botId: string, update: MemoryUpdate, opts: MemoryUp
   }
   const room = makeRoom(next, today, entry);
   // Archive first, with no await before MEMORY.md: a line never leaves MEMORY.md before it is in the archive.
-  if (room.moved.length) appendMemoryArchive(botId, room.moved.map((moved) => moved.replace(/^.*/, `$&${SEP}moved ${today}`)));
-  writeMemoryFile(botId, room.text);
-  return { ok: true, truncated: memoryOverBudget(room.text), entry, moved: room.moved };
+  if (room.moved.length) appendMemoryArchive(botId, room.moved.map((moved) => moved.replace(/^.*/, `$&${SEP}moved ${today}`)), { skipRepeatedMove: true });
+  const revision = writeMemoryFile(botId, room.text);
+  return { ok: true, revision, truncated: memoryOverBudget(room.text), entry, moved: room.moved };
 }
 
 function makeRoom(text: string, today: string, keep: string | undefined): { text: string; moved: string[] } {
@@ -421,12 +427,16 @@ function makeRoom(text: string, today: string, keep: string | undefined): { text
 }
 
 /** An unreadable archive fails the write instead of being replaced. */
-export function appendMemoryArchive(botId: string, lines: readonly string[]): void {
+export function appendMemoryArchive(botId: string, lines: readonly string[], options?: { skipRepeatedMove: boolean }): void {
   let head = "";
   try {
     head = readMemoryText(join(workspaceDir(botId), "memory", ARCHIVE_TOPIC));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (options?.skipRepeatedMove) {
+    const block = redactSecretsInText(lines.join("\n") + "\n");
+    if (head === block || head.endsWith("\n" + block)) return;
   }
   writeMemoryTopic(botId, ARCHIVE_TOPIC, `${head}${head && !head.endsWith("\n") ? "\n" : ""}${lines.join("\n")}\n`);
 }
@@ -600,4 +610,15 @@ function topicIndexBlock(botId: string, fileTools: boolean): string {
     ? "when a request touches one of these topics, read that file with your file tools before you answer"
     : "when a request touches one of these topics, look it up with session_search before you answer";
   return `\n\nYour topic notes (not loaded; ${how}):\n${index}`;
+}
+
+export function starterNotes(botId: string): Array<{ path: string; text: string }> {
+  const notes: Array<{ path: string; text: string }> = [];
+  const index = readMemoryFile(botId).text;
+  if (index.trim()) notes.push({ path: "MEMORY.md", text: index });
+  for (const topic of listMemoryTopics(botId).sort((a, b) => a.name.localeCompare(b.name))) {
+    const text = readMemoryTopic(botId, topic.name);
+    if (text?.trim()) notes.push({ path: `memory/${topic.name}`, text });
+  }
+  return notes;
 }

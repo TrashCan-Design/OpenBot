@@ -116,9 +116,10 @@ if (process.argv[2] === "exec") {
     appendFileSync(process.env.FAKE_CODEX_TEXT_LOG, `${JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), prompt, env })}\n`);
   }
   const event = (value: unknown) => process.stdout.write(`${JSON.stringify(value)}\n`);
+  const waitForTermination = () => new Promise<never>(() => setInterval(() => {}, 1 << 30));
   if (textMode === "hang") {
     // An unsettled top-level await is fatal in Node; a repeating timer keeps the loop alive.
-    await new Promise(() => setInterval(() => {}, 1 << 30));
+    await waitForTermination();
   }
   if (textMode === "exit") {
     process.stderr.write("Error: stream disconnected before completion\n");
@@ -140,6 +141,7 @@ if (process.argv[2] === "exec") {
   }
   if (textMode === "tool") {
     event({ type: "item.started", item: { id: "item_0", type: "command_execution", command: "ls", aggregated_output: "", status: "in_progress" } });
+    await waitForTermination();
   }
   if (textMode === "noisy") {
     process.stdout.write("Reading prompt from stdin...\n");
@@ -404,6 +406,7 @@ const playRoomPlanTurn = (msg: any, planPath: string) => {
 };
 
 let buf = "";
+process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
   buf += chunk;
   let nl;

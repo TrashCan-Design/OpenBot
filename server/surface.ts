@@ -148,17 +148,23 @@ const RESTATE_SENTENCE =
   " Before your first action on a screen or page in a task, say in one short sentence where you are working, using that same name.";
 
 const PLACE_CONTROL = "the Screen panel";
-/** surfacePrompt swaps exactly this phrase when select_computer is mounted. */
 const ASK_TO_SWITCH = `explain the mismatch and ask the user to change where this conversation works in ${PLACE_CONTROL}`;
 const REPORT_BACK = "tell the bot that gave you this job which place you need and end your turn, because no person watches this conversation";
 
-const SURFACE_AUTHORITY =
-  ` For browser and computer tasks, use OpenBot's mounted browser/computer tools first: inspect the target, perform the action, and verify its result before claiming success. Discover deferred tools by their server/name when needed. Do not substitute the provider's own desktop, a shell-launched browser, or another automation path for the selected OpenBot surface. Ordinary code and file tasks may still use their normal tools. Announcing an action is not performing it. A request naming another place does not move these tools: this computer is the user's host, Local VM is an isolated desktop, the cloud computer is remote, and the built-in browser is a separate browser. If the requested place differs from the mounted one, ${ASK_TO_SWITCH}; never act on a different computer or describe a host window as a VM.`;
+function surfaceAuthority(browser: boolean, cloudHome: boolean, switchAdvice: string): string {
+  const tools = browser
+    ? "For browser and computer tasks, use OpenBot's mounted browser/computer tools first"
+    : "For screen tasks, use OpenBot's mounted computer tools first";
+  const places = cloudHome
+    ? `the cloud computer is remote${browser ? ", the built-in browser is a separate browser," : ""} and the user's own computer cannot be reached from here`
+    : browser
+      ? "this computer is the user's host, Local VM is an isolated desktop, the cloud computer is remote, and the built-in browser is a separate browser"
+      : "this computer is the user's host, Local VM is an isolated desktop, and the cloud computer is remote";
+  return ` ${tools}: inspect the target, perform the action, and verify its result before claiming success. Discover deferred tools by their server/name when needed. Do not substitute the provider's own desktop${browser ? ", a shell-launched browser," : ""} or another automation path for the selected OpenBot surface. Ordinary code and file tasks may still use their normal tools. Announcing an action is not performing it. A request naming another place does not move these tools: ${places}. If the requested place differs from the mounted one, ${switchAdvice}; never act on a different computer or describe a host window as a VM.`;
+}
 
 /** A Cloud home has neither this computer nor a Local VM; each pair rewrites one phrase of the wording above. */
 const CLOUD_HOME_WORDING: ReadonlyArray<readonly [string, string]> = [
-  ["this computer is the user's host, Local VM is an isolated desktop, the cloud computer is remote, and the built-in browser is a separate browser",
-    "the cloud computer is remote, the built-in browser is a separate browser, and the user's own computer cannot be reached from here"],
   [" or describe a host window as a VM", ""],
   ["select an available Local VM without asking", "select an available cloud computer without asking"],
   [" Never silently replace an explicitly requested VM with the host desktop.", ""],
@@ -186,9 +192,9 @@ export function surfacePrompt(
     text =
       " Everything you do on screen happens in the built-in browser tab; there is no desktop, file or shell computer this turn. If you need the user to sign in, tell them it is in the Browser tab of the Screen panel.";
   }
-  if (text) text += (opts.sharedBrowser ? "" : RESTATE_SENTENCE) + (opts.canSelect
-    ? SURFACE_AUTHORITY.replace(ASK_TO_SWITCH, "inspect connected choices with select_computer and select the requested available place; on a pending result end this turn so OpenBot can reconnect the correct tools and continue the original request")
-    : reportBack ? SURFACE_AUTHORITY.replace(ASK_TO_SWITCH, REPORT_BACK) : SURFACE_AUTHORITY);
+  if (text) text += (opts.sharedBrowser ? "" : RESTATE_SENTENCE) + surfaceAuthority(mounted.browser, Boolean(opts.cloudHome), opts.canSelect
+    ? "inspect connected choices with select_computer and select the requested available place; on a pending result end this turn so OpenBot can reconnect the correct tools and continue the original request"
+    : reportBack ? REPORT_BACK : ASK_TO_SWITCH);
   else if (!opts.note && !opts.canSelect) {
     text = ` No computer or built-in browser tools are mounted this turn. You cannot open apps, click, or inspect a screen through OpenBot. If asked for screen work, ${reportBack ? REPORT_BACK : "explain this and ask the user to choose where this conversation works in the Screen panel"}; do not claim to have opened or checked it.`;
   }
@@ -200,7 +206,8 @@ export function surfacePrompt(
   if (opts.canSelect && !computer && !mounted.browser) text += " No computer or browser tools are mounted yet; select_computer is the way to connect them before screen work, not a reason to claim you already performed it.";
   if (opts.sharedBrowser) text += " Prefer connected apps for account queries. Explicit requests to open a site take priority." + opts.sharedBrowser;
   else if (computer || mounted.browser) text += CONNECTED_APP_FIRST;
-  if (!opts.sharedBrowser && (computer || mounted.browser)) text += " For online research, use the selected OpenBot browser when a search service is unavailable. A failed tool proves only that this attempt failed, not that every browser is unavailable. Inspect the current page after navigation; report a sign-in page, redirect or error as such. A completed model turn is not proof that the user's task succeeded.";
+  if (!opts.sharedBrowser && mounted.browser) text += " For online research, use the selected OpenBot browser when a search service is unavailable.";
+  if (!opts.sharedBrowser && (computer || mounted.browser)) text += " A failed tool proves only that this attempt failed, not that every browser is unavailable. Inspect the current page after navigation; report a sign-in page, redirect or error as such. A completed model turn is not proof that the user's task succeeded.";
   if (opts.cloudHome) for (const [desktop, cloudHome] of CLOUD_HOME_WORDING) text = text.replace(desktop, cloudHome);
   return text + (opts.note ?? "");
 }

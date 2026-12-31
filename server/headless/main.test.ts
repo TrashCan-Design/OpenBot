@@ -17,6 +17,21 @@ function capture() {
 }
 
 describe("the headless command line", () => {
+  it.each([true, false])("reports a signed-out engine with another ready engine present: %s", async (ready) => {
+    const { io, out } = capture();
+    const instances = [{ instanceId: "codex", snapshot: { state: "available", authenticated: false } }];
+    if (ready) instances.push({ instanceId: "second", snapshot: { state: "available", authenticated: true } });
+    const callTool = async (name: string) => name === "get_system_health" ? { app: "openbot" } : { instances };
+    const code = await runHeadless(["doctor", "--json"], {
+      io, env: { OPENBOT_URL: "http://127.0.0.1:19999" }, callTool: callTool as any,
+      request: (async () => ({ capabilities: { jobs: true } })) as any,
+    });
+    const report = JSON.parse(out[0]!);
+    expect(code).toBe(ready ? 0 : 1);
+    expect(report.availableEngines).toEqual(ready ? ["second"] : []);
+    expect(ready ? report.warnings : report.problems).toContain("Sign in to codex as the user running the OpenBot server.");
+  });
+
   it("checks the primary descriptor and only falls back when that endpoint is absent", async () => {
     for (const status of [200, 404, 403]) {
       const { io, out } = capture();

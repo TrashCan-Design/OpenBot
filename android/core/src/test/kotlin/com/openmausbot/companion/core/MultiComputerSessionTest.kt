@@ -34,8 +34,145 @@ class MultiComputerSessionTest {
     private val pro = Connection(id = "pro", name = "MacBook Pro", host = "pro.local", port = 8810)
 
     @Test
+    fun staleAddressSavesCannotReuseAnotherComputersToken() = runTest {
+        val registry = RegistryStore(ConnectionRegistry(listOf(air, pro), air.id))
+        val tokens = Tokens(mapOf(air.id to "air-token", pro.id to "pro-token"))
+        val reading = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val clients = mutableListOf<Pair<String, String?>>()
+        val session = Session(
+            scope = backgroundScope,
+            connectionStore = registry,
+            tokenStore = object : TokenStore by tokens {
+                override suspend fun read(connectionId: String): TokenStore.ReadResult {
+                    if (connectionId == pro.id) {
+                        reading.complete(Unit)
+                        release.await()
+                    }
+                    return tokens.read(connectionId)
+                }
+            },
+            onboardingStore = InMemoryOnboardingStore(),
+            deviceNameProvider = { "Pixel" },
+            clientFactory = { connection, token ->
+                clients += connection.host to token
+                CompanionClient(connection, token)
+            },
+            eventsFn = { _, _, _ -> flow { awaitCancellation() } },
+        )
+        session.awaitRestored()
+        session.switchComputer(pro.id)
+        reading.await()
+        assertTrue(session.updateAddress("192.168.1.10", air.id))
+        val edit = async { session.updateAddressAndAwait("192.168.1.11", air.id) }
+        session.signOut(air.id)
+        session.pairAgain(air.id)
+        runCurrent()
+        release.complete(Unit)
+        runCurrent()
+        assertFalse(edit.await())
+        assertFalse(session.updateAddress("192.168.1.12", air.id))
+        assertEquals(pro, session.connection.value)
+        assertEquals(ConnectionRegistry(listOf(air, pro), pro.id), registry.registry)
+        assertEquals(setOf(air.id, pro.id), tokens.tokens.keys)
+        assertFalse(session.pairingRequested.value)
+        assertEquals(listOf<Pair<String, String?>>(air.host to "air-token", pro.host to "pro-token"), clients)
+    }
+
+    @Test
+    fun aFailedRegistryWriteKeepsTheSelectionTokensAndLiveRuntime() = runTest {
+        val active = air.promoting(air.orderedEndpoints.first())
+        val original = ConnectionRegistry(listOf(active, pro), active.id)
+        val saved = RegistryStore(original)
+        val credentials = mapOf(air.id to "air-token", pro.id to "pro-token")
+        val tokens = Tokens(credentials)
+        var streams = 0
+        val session = Session(
+            scope = backgroundScope,
+            connectionStore = object : ConnectionStore by saved {
+                override suspend fun saveRegistry(registry: ConnectionRegistry) {
+                    throw java.io.IOException("no space")
+                }
+            },
+            tokenStore = tokens,
+            onboardingStore = InMemoryOnboardingStore(),
+            deviceNameProvider = { "Pixel" },
+            eventsFn = { _, _, _ -> flow {
+                streams++
+                emit(StreamFrame(Frame.Hello(cursor = "s:1", resumed = true), seq = 1))
+                awaitCancellation()
+            } },
+            metadataFn = { throw APIError.Status(404) },
+        )
+        session.awaitRestored()
+        session.connect()
+        runCurrent()
+        val actions = listOf<() -> Unit>(
+            { session.switchComputer(pro.id) },
+            { session.forgetConnection(pro.id) },
+            { session.forgetConnection(air.id) },
+            { session.signOut() },
+            { session.updateAddress("192.168.1.10", air.id) },
+        )
+        actions.forEach { change ->
+            session.actionError = null
+            change()
+            runCurrent()
+            assertNotNull(session.actionError)
+            assertEquals(active, session.connection.value)
+            assertEquals(original.connections, session.connections.value)
+            assertEquals(original, saved.registry)
+            assertEquals(credentials, tokens.tokens)
+            assertEquals(Session.Status.Live, session.status.value)
+            assertEquals(1, streams)
+        }
+        assertFalse(session.updateAddressAndAwait("192.168.1.10"))
+        assertEquals(active, session.connection.value)
+    }
+
+    @Test
+    fun steeringCapabilitiesAreClearedAndLateResponsesStayWithTheirComputer() = runTest {
+        val delayed = CompletableDeferred<Unit>()
+        var reads = 0
+        val session = Session(
+            scope = backgroundScope,
+            connectionStore = RegistryStore(ConnectionRegistry(listOf(air, pro), air.id)),
+            tokenStore = Tokens(mapOf(air.id to "air-token", pro.id to "pro-token")),
+            onboardingStore = InMemoryOnboardingStore(),
+            deviceNameProvider = { "Pixel" },
+            eventsFn = { active, _, _ -> flow {
+                emit(StreamFrame(Frame.Hello(cursor = "s:1", resumed = active.connection.id == pro.id), seq = 1))
+                awaitCancellation()
+            } },
+            hydrateFn = { _, _ -> Fleet(emptyList(), emptyList()) },
+            metadataFn = { throw APIError.Status(404) },
+            liveCallFn = { null },
+            instancesFn = {
+                if (++reads == 2) delayed.await()
+                listOf(Instance("air-engine", "test", snapshot = ProviderSnapshot("available"),
+                    models = ModelCatalog("test", emptyList()), capabilities = InstanceCapabilities(queueing = true)))
+            },
+        )
+        session.awaitRestored()
+        session.connect()
+        runCurrent()
+        assertEquals(setOf("air-engine"), session.steeringInstanceIds.value)
+        session.switchComputer(air.id)
+        runCurrent()
+        assertEquals(2, reads)
+        session.switchComputer(pro.id)
+        runCurrent()
+        assertTrue(session.steeringInstanceIds.value.isEmpty())
+        delayed.complete(Unit)
+        runCurrent()
+        assertTrue(session.steeringInstanceIds.value.isEmpty())
+    }
+
+    @Test
     fun notificationDeliveryCarriesTheSourceComputerForMatchingPayloadsAndSequences() = runTest {
         val delivered = mutableListOf<Pair<String, Int?>>()
+        val counts = mutableListOf<Int>()
+        var badge = 0
         val notification = NotificationFrame("done", "bot-1", "Scout", "thread-1", "Done", "Finished")
         val session = Session(
             scope = backgroundScope,
@@ -46,12 +183,16 @@ class MultiComputerSessionTest {
             notificationSink = object : NotificationSink {
                 override fun deliver(notification: NotificationFrame, sequence: Int?, connectionId: String) {
                     delivered += connectionId to sequence
+                    counts += badge
                 }
-                override fun setBadge(count: Int) = Unit
+                override fun setBadge(count: Int) { badge = count }
             },
             eventsFn = { _, _, _ -> flow {
                 emit(StreamFrame(Frame.Hello(cursor = "s:1", resumed = true), seq = 1))
-                emit(StreamFrame(Frame.Notify(notification), seq = 2))
+                emit(StreamFrame(Frame.Bot(sampleBot.copy(unread = true)), seq = 2))
+                emit(StreamFrame(Frame.Notify(notification), seq = 3))
+                emit(StreamFrame(Frame.Bot(sampleBot.copy(id = "bot-2", threadId = "thread-2", unread = true)), seq = 4))
+                emit(StreamFrame(Frame.Notify(notification.copy(botId = "bot-2", threadId = "thread-2")), seq = 5))
                 awaitCancellation()
             } },
             metadataFn = { throw APIError.Status(404) },
@@ -62,7 +203,8 @@ class MultiComputerSessionTest {
         session.switchComputer(pro.id)
         runCurrent()
 
-        assertEquals(listOf<Pair<String, Int?>>(air.id to 2, pro.id to 2), delivered)
+        assertEquals(listOf<Pair<String, Int?>>(air.id to 3, air.id to 5, pro.id to 3, pro.id to 5), delivered)
+        assertEquals(listOf(1, 2, 1, 2), counts)
     }
 
     @Test

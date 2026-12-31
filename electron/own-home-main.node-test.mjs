@@ -22,23 +22,29 @@ function servers(answers) {
     if (!server) return new Response("", { status: 502 });
     if (pathname === "/api/auth/session") return Response.json(server.signedIn === false ? { error: "unauthorized" } : { kind: "session", scopes: ["admin"], ...(server.own ? { own: true } : {}) }, { status: server.signedIn === false ? 401 : 200 });
     if (pathname === "/.well-known/openmausbot/environment") return Response.json({ environmentId: server.environmentId ?? ID, capabilities: server.move === false ? {} : { move: 1 } });
+    if (pathname === "/api/config") return Response.json({ language: "", serverExecution: server.execution }, { status: server.configStatus ?? 200 });
+    if (pathname === "/api/execution") return Response.json({ revision: 1, primary: server.primary }, { status: server.executionStatus ?? 200 });
     return new Response("", { status: 404 });
   };
   return { fetch, asked };
 }
 
-function install({ answers, cloudJournal = null, journal = null, choice = null, now = () => 1_000 }) {
+function install({ answers, cloudJournal = null, journal = null, choice = null, now = () => 1_000, laptopReady, version,
+  localRequest = async () => new Response("", { status: 503 }), places, lend }) {
   const { fetch, asked } = servers(answers);
   const changes = [];
   const own = installOwnHome({
-    localRequest: async () => new Response("", { status: 503 }),
+    localRequest,
     fetch,
-    environments: () => [garage, family, { id: "home", kind: "remote", name: "My Cloud", origin: "https://omb-u-1.fly.dev", home: true }],
+    laptopReady,
+    version,
+    environments: () => places ?? [garage, family, { id: "home", kind: "remote", name: "My Cloud", origin: "https://omb-u-1.fly.dev", home: true }],
     handoff: async () => null,
     journal: memory(journal),
     choice: memory(choice),
     sendState: memory(),
     cloudJournal: () => cloudJournal,
+    lend,
     onChange: () => changes.push(1),
     now,
   });
@@ -120,6 +126,148 @@ test("each pass goes over the window's sign-in only to the server chosen, while 
   assert.ok(!asked.some((ask) => ask.path === "/api/auth/logout"), "the window's own sign-in stays");
 });
 
+test("an unavailable or malformed execution answer cannot authorize a personal move or a credential handoff", async () => {
+  for (const answer of [{ configStatus: 503 }, { execution: "yes" }, { execution: true, executionStatus: 403, primary: "online" }, { execution: true }]) {
+    const { own } = install({ answers: { [garage.origin]: { own: true, ...answer } } });
+    await assert.rejects(own.start(garage.id), { code: "execution_unverified" });
+    assert.equal(own.chosen(), null);
+    own.close();
+  }
+});
+
+test("the always-on move policy is pinned even when presence changes or the server restarts", async () => {
+  const server = { own: true, execution: true, primary: "unknown" };
+  const answers = { [garage.origin]: server };
+  for (const laptopReady of [undefined, async () => false]) {
+    const { own } = install({ answers, laptopReady });
+    await assert.rejects(own.start(garage.id), { code: "laptop_unavailable" });
+    assert.equal(own.chosen(), null);
+    own.close();
+  }
+  const { own } = install({ answers, laptopReady: async place => {
+    assert.deepEqual(place, { origin: garage.origin, environmentId: ID });
+    return true;
+  } });
+  const { fetch } = servers(answers);
+  await own.start(garage.id);
+  const choice = own.chosen();
+  assert.equal(choice.freshAuth, true);
+  own.close();
+  for (const primary of ["online", "offline", "unknown"]) {
+    server.primary = primary;
+    assert.equal((await openServerSession(choice, fetch)).freshAuth, true);
+  }
+  server.primary = "unconfigured";
+  await assert.rejects(openServerSession(choice, fetch), { code: "execution_changed" });
+  assert.equal((await openServerSession({ ...choice, freshAuth: undefined }, fetch)).freshAuth, false);
+  server.execution = false;
+  await assert.rejects(openServerSession(choice, fetch), { code: "execution_changed" });
+});
+
+test("a resumed always-on switch requires the original freeze and never opens or thaws an uncertain home", async () => {
+  const choice = { v: 1, id: "g", origin: garage.origin, environmentId: ID, name: garage.name, freshAuth: true };
+  const cloud = { origin: garage.origin, account: `own:${ID}`, machine: garage.origin, name: garage.name };
+  const answers = { [garage.origin]: { own: true, execution: true, primary: "online" } };
+  for (const freeze of [{ frozen: false }, { frozen: true, cloud: family.origin }, { frozen: true }]) {
+    const calls = [];
+    const { own, asked } = install({ answers, choice, journal: { v: 1, phase: "switch", holdFrozen: true, cloud },
+      laptopReady: async () => true,
+      localRequest: async (route, { method }) => {
+        calls.push(method);
+        return Response.json(route === "/api/move/freeze" ? freeze : { items: [], automations: [], connections: [], files: [], attachments: [] });
+      },
+    });
+    await own.kick();
+    assert.ok(calls.every(method => method === "GET"));
+    assert.match(own.journal().error, /freeze/u);
+    assert.equal(own.journal().phase, "switch");
+    assert.equal(own.home(), null);
+    assert.equal(own.away(), false);
+    assert.equal(own.origin(), null);
+    assert.equal(own.underWay().phase, "switch");
+    assert.ok(!asked.some(ask => ask.path === "/api/cloud-send/arrived"));
+    own.close();
+  }
+});
+
+test("updating the laptop after an always-on handoff never replays the original frozen workspace", async () => {
+  const choice = { v: 1, id: "g", origin: garage.origin, environmentId: ID, name: garage.name, freshAuth: true };
+  const cloud = { origin: garage.origin, account: `own:${ID}`, machine: garage.origin, name: garage.name };
+  const calls = [];
+  const { own, asked } = install({ answers: {}, choice, version: "new",
+    journal: { v: 1, phase: "done", holdFrozen: true, lent: true, phoneStopped: true, version: "old", cloud },
+    localRequest: async route => { calls.push(route); return Response.json({}); },
+  });
+  await own.kick();
+  assert.equal(own.journal().version, "new");
+  assert.deepEqual(asked, []);
+  assert.deepEqual(calls, []);
+  own.close();
+});
+
+test("a missing selected server keeps lending pending until its saved connection returns", async () => {
+  const places = [];
+  const lent = [];
+  const calls = [];
+  const choice = { v: 1, id: garage.id, origin: garage.origin, environmentId: ID, name: garage.name };
+  const cloud = { origin: garage.origin, account: `own:${ID}`, machine: garage.origin, name: garage.name };
+  const { own } = install({ answers: { [garage.origin]: { own: true } }, places, choice,
+    journal: { v: 1, phase: "done", cloud, doneAt: 1, phoneStopped: true },
+    lend: async (projects, place) => lent.push({ projects, place }),
+    localRequest: async (route, { method }) => {
+      calls.push({ route, method });
+      return Response.json({ bots: [{ cwd: "/fixture/project" }] });
+    },
+  });
+  assert.equal(own.home(), null);
+  await own.kick();
+  assert.equal(own.journal().lent, undefined);
+  assert.deepEqual(lent, []);
+  assert.ok(calls.every(({ method }) => method === "GET"));
+  places.push(garage);
+  await own.kick();
+  assert.deepEqual(lent, [{ projects: ["/fixture/project"], place: garage }]);
+  assert.equal(own.journal().lent, true);
+  own.close();
+});
+
+test("a completed move retries lending after the original server identity returns", async t => {
+  const otherId = "0d9e8f7a-6b5c-4d3e-9f8a-7b6c5d4e3f2a";
+  const answers = { [garage.origin]: { own: true, execution: true, primary: "online", environmentId: otherId } };
+  const choice = { v: 1, id: garage.id, origin: garage.origin, environmentId: ID, name: garage.name, freshAuth: true };
+  const cloud = { origin: garage.origin, account: `own:${ID}`, machine: garage.origin, name: garage.name };
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  let retry;
+  t.mock.method(globalThis, "setTimeout", (work, delay, ...args) => {
+    if (delay === 30_000) {
+      retry = work;
+      return { fake: true, unref() {} };
+    }
+    return originalSetTimeout(work, delay, ...args);
+  });
+  t.mock.method(globalThis, "clearTimeout", timer => {
+    if (!timer?.fake) originalClearTimeout(timer);
+  });
+  const lent = [];
+  const { own } = install({ answers, choice, places: [garage], laptopReady: async () => true,
+    journal: { v: 1, phase: "done", cloud, doneAt: 1, phoneStopped: true },
+    lend: async (projects, place) => { lent.push({ projects, place }); },
+    localRequest: async () => Response.json({ bots: [{ cwd: "/fixture/project" }] }),
+  });
+  await own.kick();
+  assert.equal(own.journal().lent, undefined);
+  assert.deepEqual(lent, []);
+  assert.equal(typeof retry, "function");
+  answers[garage.origin].environmentId = ID;
+  retry();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(lent, [{ projects: ["/fixture/project"], place: garage }]);
+  assert.equal(own.journal().lent, true);
+  own.close();
+});
+
 test("while the move goes, this computer's screen names the server; once home is there, This computer is no place of its own", () => {
   const choice = { v: 1, id: "g", origin: garage.origin, environmentId: ID, name: "Garage server", at: 1 };
   const cloud = { origin: garage.origin, account: `own:${ID}`, machine: garage.origin, name: "Garage server" };
@@ -134,4 +282,21 @@ test("while the move goes, this computer's screen names the server; once home is
   assert.deepEqual(done.own.home(), { id: "g", origin: garage.origin, environmentId: ID, name: "Garage server" });
   assert.equal(done.own.offers(garage), false);
   done.own.close();
+});
+
+test("a verified rollback clears a stale choice after restart and allows a new explicit move", async () => {
+  const { own, asked } = install({
+    answers: { [family.origin]: { own: true, execution: false } },
+    journal: { v: 1, phase: "back", cloud: { origin: garage.origin, account: "own:" + ID }, told: true, rollbackId: ID },
+    choice: { v: 1, id: garage.id, origin: garage.origin, environmentId: ID, name: garage.name, freshAuth: true, at: 1 },
+  });
+  try {
+    assert.equal(own.active(), true);
+    await own.kick();
+    assert.equal(own.active(), false);
+    assert.equal(asked.length, 0);
+    assert.deepEqual(await own.start(family.id), { started: true });
+    assert.equal(own.chosen().origin, family.origin);
+    assert.equal(own.journal()?.rollbackId, undefined);
+  } finally { own.close(); }
 });

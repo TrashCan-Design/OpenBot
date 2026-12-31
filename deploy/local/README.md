@@ -1,8 +1,15 @@
 # Local Docker Compose
 
+**Upgrading an existing installation?** Run `docker compose ls -a` and
+`docker volume ls` before starting. If you used the previous default project
+`openmausbot` with volume `openmausbot_data`, set
+`COMPOSE_PROJECT_NAME=openmausbot` in your root `.env` to keep using that
+project, its data and its Caddy volumes. Keep any custom project or volume
+settings. Starting under the new default `openbot` creates separate volumes.
+
 From the repository root, run `docker compose up -d --build`, then open
 http://localhost:8080. Docker with Linux containers is required.
-Compose supplies defaults; no `.env` file is required.
+Fresh installs use `openbot_data` by default and need no `.env` file.
 The application container uses Docker's init process to reap orphaned agent
 subprocesses.
 

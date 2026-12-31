@@ -69,6 +69,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openmausbot.companion.R
+import com.openmausbot.companion.core.ExecutionLimit
 import com.openmausbot.companion.core.Routine
 import com.openmausbot.companion.core.RoutineRunAvailability
 import com.openmausbot.companion.core.RoutineRunLocation
@@ -107,6 +108,7 @@ internal fun RoutineEditorSheet(
     val state by session.state.collectAsState()
     val scope = rememberCoroutineScope()
 
+    val connectionId = rememberSaveable { session.connection.value?.id.orEmpty() }
     val opened = remember { target }
     val seed = opened.seed
     val zone = remember { ZoneId.systemDefault() }
@@ -160,11 +162,14 @@ internal fun RoutineEditorSheet(
         )
     }
     val legacyDurationMinutes = seed?.durationMinutes ?: RoutineRules.LEGACY_DURATION_MINUTES
-    var timeoutMinutes by rememberSaveable { mutableStateOf(seed?.timeoutMinutes) }
-    var newIntervalTimeoutApplied by rememberSaveable { mutableStateOf(seed != null) }
+    var timeoutInput by rememberSaveable { mutableStateOf(seed?.timeoutMinutes?.toString()) }
+    var limits by rememberSaveable(stateSaver = RoutineLimitsDraft.Saver) {
+        mutableStateOf(RoutineLimitsDraft(seed?.execution))
+    }
+    var intervalSelected by rememberSaveable { mutableStateOf(false) }
     var advancedExpanded by rememberSaveable {
         mutableStateOf(
-            seed?.timeoutMinutes?.let { it != RoutineRules.DEFAULT_INTERVAL_TIMEOUT } ?: false,
+            seed?.execution != null || seed?.timeoutMinutes?.let { it != RoutineRules.DEFAULT_INTERVAL_TIMEOUT } == true,
         )
     }
     var saving by remember { mutableStateOf(false) }
@@ -192,6 +197,18 @@ internal fun RoutineEditorSheet(
     val botEngine = bots.firstOrNull { it.id == agent.botId }?.modelSelection?.instanceId
     val cloudSelectable = RoutineRules.cloudSelectable(availability, runOn, botEngine)
     val intervalMinutes = RoutineRules.intervalMinutes(intervalMinutesText)
+    val defaults = availability?.executionPolicy
+    val timeoutText = timeoutInput ?: RoutineRules.intervalTimeoutOnFirstSelection(
+        current = null,
+        defaultAlreadyApplied = !intervalSelected || opened.routineId != null,
+        serverExecution = availability?.serverExecution ?: (session.connection.value?.pairedWithServer == true),
+    )?.toString().orEmpty()
+    val timeoutMinutes = timeoutText.toIntOrNull()
+    val defaultLabel = when {
+        defaults != null -> stringResource(R.string.mobile_execution_default, defaults.executionMinutes)
+        availability?.serverExecution == true -> stringResource(R.string.mobile_execution_inherit)
+        else -> stringResource(R.string.mobile_no_limit_10850b93)
+    }
     val canSave = RoutineRules.canSave(
         saving = saving,
         kind = kind,
@@ -200,7 +217,8 @@ internal fun RoutineEditorSheet(
         botId = agent.botId,
         weekdays = weekdays,
         everyMinutes = intervalMinutes,
-    )
+    ) && ExecutionLimit.ACTIVE.accepts(timeoutText, inherit = true) &&
+        (!limits.modified || (defaults != null && limits.valid))
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -240,19 +258,17 @@ internal fun RoutineEditorSheet(
                                 weekdays = weekdays,
                                 everyMinutes = intervalMinutes ?: RoutineRules.DEFAULT_INTERVAL,
                             )
-                            val saved = session.saveRoutine(
-                                RoutineRules.input(
-                                    name = name,
-                                    prompt = prompt,
-                                    botId = agent.botId,
-                                    runOn = runOn,
-                                    enabled = opened.enabled,
-                                    schedule = schedule,
-                                    durationMinutes = legacyDurationMinutes,
-                                    timeoutMinutes = timeoutMinutes,
-                                ),
-                                opened.routineId,
+                            val input = RoutineRules.input(
+                                name = name,
+                                prompt = prompt,
+                                botId = agent.botId,
+                                runOn = runOn,
+                                enabled = opened.enabled,
+                                schedule = schedule,
+                                durationMinutes = legacyDurationMinutes,
+                                timeoutMinutes = timeoutMinutes,
                             )
+                            val saved = session.saveRoutine(limits.applyTo(input), opened.routineId, connectionId)
                             if (saved != null) {
                                 onSaved()
                                 onDismiss()
@@ -361,11 +377,7 @@ internal fun RoutineEditorSheet(
                     selected = kind == RoutineSchedule.Kind.INTERVAL,
                     onSelect = {
                         kind = RoutineSchedule.Kind.INTERVAL
-                        timeoutMinutes = RoutineRules.intervalTimeoutOnFirstSelection(
-                            current = timeoutMinutes,
-                            defaultAlreadyApplied = newIntervalTimeoutApplied,
-                        )
-                        newIntervalTimeoutApplied = true
+                        intervalSelected = true
                     },
                 )
 
@@ -509,25 +521,40 @@ internal fun RoutineEditorSheet(
 
             FormSection(
                 header = null,
-                footer = if (advancedExpanded) {
-                    "Optional. This only stops a stuck run; it does not control how often the routine starts."
-                } else {
-                    null
+                footer = when {
+                    !advancedExpanded -> null
+                    defaults != null -> stringResource(R.string.mobile_execution_blank)
+                    else -> "Optional. This only stops a stuck run; it does not control how often the routine starts."
                 },
             ) {
                 ValueRow(
                     label = stringResource(R.string.mobile_advanced_4d064726),
                     value = if (advancedExpanded) {
-                        "Hide"
+                        stringResource(R.string.mobile_hide_34d8b60f)
                     } else {
                         timeoutMinutes?.let {
                             stringResource(R.string.mobile_timeout_minutes_limit, it)
-                        } ?: stringResource(R.string.mobile_no_limit_10850b93)
+                        } ?: defaultLabel
                     },
                     onClick = { advancedExpanded = !advancedExpanded },
                 )
-                if (advancedExpanded) {
-                    TimeoutPicker(value = timeoutMinutes, onSelect = { timeoutMinutes = it })
+                if (advancedExpanded && defaults != null) {
+                    ExecutionFields(
+                        mapOf(ExecutionLimit.ACTIVE to timeoutText) + limits.values,
+                        defaults = defaults,
+                        enabled = !saving,
+                    ) {
+                        timeoutInput = it.getValue(ExecutionLimit.ACTIVE)
+                        limits = limits.copy(values = it - ExecutionLimit.ACTIVE)
+                    }
+                } else if (advancedExpanded) {
+                    TimeoutPicker(timeoutMinutes, defaultLabel) { timeoutInput = it?.toString().orEmpty() }
+                    if (limits.modified && availabilityLoaded) {
+                        Text(stringResource(R.string.mobile_execution_unavailable), color = MaterialTheme.colorScheme.error)
+                        TextButton(onClick = { limits = limits.copy(values = limits.original) }) {
+                            Text(stringResource(R.string.mobile_execution_discard))
+                        }
+                    }
                 }
             }
         }
@@ -698,7 +725,7 @@ internal fun RoutineEditorSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TimeoutPicker(value: Int?, onSelect: (Int?) -> Unit) {
+private fun TimeoutPicker(value: Int?, defaultLabel: String, onSelect: (Int?) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(
         expanded = expanded,
@@ -708,7 +735,7 @@ private fun TimeoutPicker(value: Int?, onSelect: (Int?) -> Unit) {
         OutlinedTextField(
             value = value?.let {
                 stringResource(R.string.mobile_minutes_minutes_29dd88a9, it)
-            } ?: stringResource(R.string.mobile_no_limit_10850b93),
+            } ?: defaultLabel,
             onValueChange = {},
             readOnly = true,
             label = { Text(stringResource(R.string.mobile_stop_if_still_running_after_45efb175)) },
@@ -722,7 +749,7 @@ private fun TimeoutPicker(value: Int?, onSelect: (Int?) -> Unit) {
         )
         ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
-                text = { Text(stringResource(R.string.mobile_no_limit_10850b93)) },
+                text = { Text(defaultLabel) },
                 onClick = {
                     expanded = false
                     onSelect(null)

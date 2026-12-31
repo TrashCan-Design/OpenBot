@@ -1,6 +1,13 @@
 package com.openmausbot.companion.ui
 
+import com.openmausbot.companion.core.AttachedMessageContent
 import com.openmausbot.companion.core.ExportedTranscript
+import com.openmausbot.companion.core.Message
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
 
 /** The two shapes a transcript can leave in — `GET /api/threads/:id/export?format=`. */
 enum class ShareFormat(
@@ -23,6 +30,32 @@ enum class ShareFormat(
  * format's own answer.
  */
 object SharePayload {
+    fun reply(
+        message: Message,
+        author: String,
+        heading: String,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): ExportedTranscript? {
+        if (message.role != Message.Role.BOT || message.kind != Message.Kind.TEXT || !message.at.isFinite()) return null
+        val body = AttachedMessageContent.parse(message.text ?: return null, closeCodeFence = true).text
+        if (body.isBlank()) return null
+        val title = buildString {
+            for (ch in heading) {
+                if (ch in "\\`*_[]<>") append('\\')
+                append(if (ch.isISOControl() || ch == '\u2028' || ch == '\u2029') ' ' else ch)
+            }
+        }
+        val time = Instant.ofEpochMilli(message.at.toLong()).atZone(zone)
+        val sent = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.LONG, FormatStyle.SHORT).format(time)
+        val slug = author.lowercase().replace(Regex("[^a-z0-9]+"), "-").take(64).trim('-').ifEmpty { "bot" }
+        val stamp = DateTimeFormatter.ofPattern("uuuu-MM-dd-HHmm", Locale.ROOT).format(time)
+        return ExportedTranscript(
+            data = "# $title\n_${sent}_\n\n---\n\n$body\n".toByteArray(),
+            filename = "$slug-reply-$stamp.md",
+            contentType = ShareFormat.MARKDOWN.mime,
+        )
+    }
+
     private const val MAX_NAME = 96
     private val SAFE_NAME = Regex("[^A-Za-z0-9._-]")
     private val MIME = Regex("^[A-Za-z0-9!#\$&^_.+-]+/[A-Za-z0-9!#\$&^_.+-]+$")

@@ -14,6 +14,7 @@ import com.openmausbot.companion.avatar.AvatarImageStore
 import com.openmausbot.companion.core.APIError
 import com.openmausbot.companion.core.Connection
 import com.openmausbot.companion.core.ConnectionStore
+import com.openmausbot.companion.core.ExportedTranscript
 import com.openmausbot.companion.core.Fleet
 import com.openmausbot.companion.core.Session
 import com.openmausbot.companion.core.StreamFrame
@@ -74,6 +75,7 @@ internal class WiringScene(
     liveClock: () -> Long = System::currentTimeMillis,
     /** Whether this phone already made a Live call (the first-call disclosure is behind it), with [liveTransports]. */
     liveDisclosureShown: Boolean = true,
+    shareTranscript: (ExportedTranscript, ShareFormat) -> String? = { _, _ -> null },
     /** The body of the nth stream (1-based). Hangs by default, like a live SSE. */
     private val events: (Int) -> Flow<StreamFrame> = { flow { awaitCancellation() } },
 ) {
@@ -147,7 +149,7 @@ internal class WiringScene(
         chatDrafts = ChatDraftHolder(),
         requestPermissions = {},
         openAppSettings = {},
-        shareTranscript = { _, _ -> null },
+        shareTranscript = shareTranscript,
         openDesktop = { null },
         shareInbox = ShareInbox(),
         alwaysOnEnabled = MutableStateFlow(false),

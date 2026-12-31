@@ -127,6 +127,7 @@ import com.openmausbot.companion.core.ChatTarget
 import com.openmausbot.companion.core.LocalMessageLink
 import com.openmausbot.companion.core.PendingMessageAttachment
 import com.openmausbot.companion.core.QueuedSend
+import com.openmausbot.companion.core.Session
 import com.openmausbot.companion.core.CompanionState
 import com.openmausbot.companion.core.Dictation
 import com.openmausbot.companion.core.DisplayedMessageAttachment
@@ -245,6 +246,8 @@ private fun LoadedChat(
     val environment = LocalCompanion.current
     val session = environment.session
     val dictation = environment.dictation
+    val speech = rememberLocalVoice(threadId, session)
+    var micMenu by remember(threadId) { mutableStateOf(false) }
     val chatDrafts = environment.chatDrafts
     val liveCalls = environment.liveCalls
     val liveCall by liveCalls.state.collectAsState()
@@ -257,7 +260,13 @@ private fun LoadedChat(
     // is app-scoped and the call runs on while the person reads another chat,
     // where dictation's audio focus would end it as "another app took the audio".
     val callHoldsMic = liveCall.holdsMedia
-    LaunchedEffect(callHoldsMic) { if (callHoldsMic) dictation.stop() }
+    LaunchedEffect(callHoldsMic) {
+        if (callHoldsMic) {
+            micMenu = false
+            speech.cancel()
+            dictation.stop()
+        }
+    }
     val haptics = rememberHaptics()
     val scope = rememberCoroutineScope()
     var threadOpenJob by remember { mutableStateOf<Job?>(null) }
@@ -592,7 +601,7 @@ private fun LoadedChat(
     // session, and applying that on open would clobber this chat's draft.
     // Merged text stays in the volatile draft / holder — never in the
     // saveable typed snapshot.
-    LaunchedEffect(threadId, dictation) {
+    LaunchedEffect(threadId, dictation, speech) {
         var first = true
         dictation.transcript.collect { next ->
             if (first) {
@@ -600,6 +609,7 @@ private fun LoadedChat(
                 return@collect
             }
             val merged = Dictation.draft(base = dictation.base, transcript = next)
+            if (next.isNotBlank()) speech.heard()
             composer.onDictation(merged)
             publishFrom(composer)
         }
@@ -613,6 +623,7 @@ private fun LoadedChat(
     LaunchedEffect(showingProfile) { if (showingProfile) dictation.stop() }
 
     val connection by session.connection.collectAsState()
+    val openAgy = rememberAgyAction(session, connection, chat, rawTranscript) { dictation.stop() }
     LaunchedEffect(chatId, threadId, connection?.id) {
         environment.chatPreferences.rememberThread(chat, connection?.id)
     }
@@ -701,6 +712,33 @@ private fun LoadedChat(
     }
 
     val bot = (chat as? Chat.BotChat)?.bot
+    speech.Playback(rawTranscript)
+    fun onlineCall() {
+        if (bot == null || callHoldsMic) return
+        speech.cancel()
+        dictation.stop()
+        focusManager.clearFocus()
+        val call = PendingLiveCall(bot.id, threadId, bot.name)
+        if (liveCalls.disclosureDue) pendingLiveCall = call else startLiveCall(call)
+    }
+    val connectionStatus by session.status.collectAsState()
+    val access = if (connectionStatus == Session.Status.Live) connection?.let { session.conversationAccess(it.id, chat) } else null
+    var panel by remember(connection, chat.target, bot?.modelSelection, connectionStatus, access != null) {
+        mutableStateOf<ChatActionId?>(null)
+    }
+    if (access != null && panel != null) {
+        val insert: ((String) -> Unit)? = if (dictationLocked || sendingMessage || preparingAttachments ||
+            pendingApproval || composerQuestion != null || hudOpen || composer.scheduleId != null
+        ) null else { addition ->
+            composer.onTypedChange(if (composer.text.isEmpty()) addition else composer.text + "\n\n" + addition)
+            publishFrom(composer)
+        }
+        if (panel == ChatActionId.DOCUMENT && access.canEditDocument) {
+            ConversationDocumentDialog(access, chat, rawTranscript, insert) { panel = null }
+        } else if (panel == ChatActionId.SIDE && bot != null && access.canAsk) {
+            SideQuestionDialog(access, bot.modelSelection.model, null, insert, rawTranscript) { panel = null }
+        }
+    }
     // The computer is bot-only; a non-DM room exposes task navigation when the
     // paired desktop supplied a task list. Both answers are constants.
     val commands = SlashCommands.forChat(chat)
@@ -748,6 +786,11 @@ private fun LoadedChat(
                 if (bot != null) onOpenComputer(bot.id, bot.threadId)
             }
             ChatActionId.SETTINGS -> if (bot != null) showingProfile = true
+            ChatActionId.DOCUMENT, ChatActionId.SIDE -> {
+                dictation.stop()
+                focusManager.clearFocus()
+                panel = action
+            }
             ChatActionId.SHARE_MARKDOWN -> share(scope, environment, threadId, ShareFormat.MARKDOWN)
             ChatActionId.SHARE_JSON -> share(scope, environment, threadId, ShareFormat.JSON)
             ChatActionId.INTERRUPT -> if (bot != null) scope.launch { session.interrupt(bot) }
@@ -778,6 +821,7 @@ private fun LoadedChat(
         val connectionId = session.connection.value?.id
         val outgoing = attachments.toList()
         val draftAtSend = draft
+        val spokenReceipt = speech.takeReceipt(explicitText == null && bot != null && !chat.busy && question == null)
         sendingMessage = true
         attachmentError = null
         showingPlus = false
@@ -793,7 +837,7 @@ private fun LoadedChat(
                         return@launch
                     }
                     TypedAnswerResult.Gone, null -> {
-                        val sent = session.send(text, outgoing, chat)
+                        val sent = session.send(text, outgoing, chat, spokenReceipt)
                         if (session.connection.value?.id != connectionId) return@launch
                         if (!sent) {
                             attachmentError = session.actionError ?: "Couldn't send this message. Try again."
@@ -811,6 +855,30 @@ private fun LoadedChat(
             } finally {
                 sendingMessage = false
             }
+        }
+    }
+
+    val voiceEligible = bot != null && !callHoldsMic && !pendingApproval && composerQuestion == null &&
+        !preparingAttachments && attachments.isEmpty() && composer.scheduleId == null && !hudOpen &&
+        !showingPlus && !showingTasks && !showingProfile && connectionStatus == Session.Status.Live
+
+    fun beginLocal(read: Boolean) {
+        val automatic = read && draft.isEmpty() && voiceEligible && !chat.busy && !sendingMessage
+        speech.begin(read, automatic)
+        dictation.toggle(capturing = draft, afterPause = if (automatic) speech::pause else null)
+    }
+
+    LaunchedEffect(speech, speech.completed, draft, dictationLocked) {
+        if (dictationLocked || speech.completed != draft) return@LaunchedEffect
+        if (speech.takeCompleted(draft, voiceEligible && !sendingMessage && !chat.busy)) submit()
+    }
+    LaunchedEffect(speech, speech.resume, chat.busy, sendingMessage, voiceEligible, draft) {
+        if (!speech.resume || sendingMessage) return@LaunchedEffect
+        if (!voiceEligible || draft.isNotEmpty() || dictation.locksComposer()) speech.cancel()
+        else if (!chat.busy) beginLocal(true)
+        else {
+            delay(5000)
+            if (speech.resume) speech.cancel()
         }
     }
 
@@ -980,6 +1048,7 @@ private fun LoadedChat(
                                     openLink = ::openLink,
                                     openAttachment = ::openAttachment,
                                     openThread = ::openThread,
+                                    openAgy = openAgy,
                                 )
                                 is TranscriptRow.ActivityRun -> ActivityRunChip(message.items, ::openThread)
                                 is TranscriptRow.AssistantTurn -> AssistantTurnChip(
@@ -1016,6 +1085,23 @@ private fun LoadedChat(
 
                 ChatHeader(
                     chat = chat,
+                    roomActions = {
+                        if (chat is Chat.RoomChat) RoomScheduleClock(
+                            session = session,
+                            connection = connection,
+                            room = chat.room,
+                            bots = state.bots,
+                            composer = composer,
+                            canUseDraft = attachments.isEmpty() && !sendingMessage && !preparingAttachments &&
+                                !dictationListening && !pendingApproval && composerQuestion == null && !hudOpen,
+                            onOpen = {
+                                dictation.stop()
+                                focusManager.clearFocus()
+                                showingPlus = false
+                            },
+                            onDraftChanged = { publishFrom(composer) },
+                        )
+                    },
                     face = remember(chat, rawTranscript) {
                         MausState.forChat(chat, rawTranscript.lastOrNull())
                     },
@@ -1032,17 +1118,7 @@ private fun LoadedChat(
                         dictation.stop()
                         if (bot != null) onOpenComputer(bot.id, bot.threadId)
                     },
-                    onCall = {
-                        if (bot != null) {
-                            // MicPermissionController holds one pending callback:
-                            // dictation must be off before the call asks.
-                            dictation.stop()
-                            focusManager.clearFocus()
-                            val call = PendingLiveCall(bot.id, threadId, bot.name)
-                            // A phone's first Live call says first what a call sends to OpenAI.
-                            if (liveCalls.disclosureDue) pendingLiveCall = call else startLiveCall(call)
-                        }
-                    },
+                    onCall = { onlineCall() },
                     showCall = LiveCallRules.offersCall(liveCall, state.liveCall),
                     // A bot's face is the door to its profile. A room has no
                     // profile and its face opens nothing.
@@ -1063,7 +1139,16 @@ private fun LoadedChat(
                     .padding(horizontal = 12.dp),
             )
 
-            Composer(
+            if (dictationStarting) Text(stringResource(R.string.local_starting))
+            else speech.Status(dictationListening) { speech.cancel(); dictation.stop() }
+            val room = (chat as? Chat.RoomChat)?.room
+            if (room != null) RoomDelegations(room, state.bots)
+            if (room?.threadClosed == true) {
+                TextButton(
+                    onClick = { showingTasks = true },
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                ) { Text(stringResource(R.string.mobile_room_closed_history)) }
+            } else Composer(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
                     .widthIn(max = CHAT_CONTENT_MAX_WIDTH),
@@ -1080,7 +1165,7 @@ private fun LoadedChat(
                 commands = commands,
                 chips = predictiveChips,
                 plusOpen = showingPlus,
-                dictationListening = dictationListening,
+                dictationListening = dictationListening && !dictationStarting,
                 dictationLocked = dictationLocked,
                 dictationError = dictationError,
                 attachments = attachments,
@@ -1090,6 +1175,7 @@ private fun LoadedChat(
                 engineCanSteer = engineCanSteer,
                 questionAsker = composerQuestion?.asker,
                 queuedSends = queuedSends,
+                queueTarget = chat.target as? ChatTarget.Bot,
                 steering = steering,
                 onSteer = steerNow,
                 onCancelQueued = { queued ->
@@ -1147,13 +1233,21 @@ private fun LoadedChat(
                 },
                 onDraftChange = { next ->
                     if (dictationLocked) return@Composer
+                    speech.cancel()
                     composer.onTypedChange(next)
                     publishFrom(composer)
                 },
                 onToggleDictation = {
                     if (callHoldsMic) return@Composer
                     focusManager.clearFocus()
-                    dictation.toggle(capturing = draft)
+                    if (dictationLocked) {
+                        speech.cancel()
+                        dictation.finish()
+                    }
+                    else {
+                        speech.cancel()
+                        micMenu = true
+                    }
                 },
                 onSend = { submit() },
                 onToggleHud = {
@@ -1176,8 +1270,9 @@ private fun LoadedChat(
         PlusSheet(
             open = showingPlus,
             chat = chat,
-            actions = remember(chat, pendingApproval, canAddAttachment) {
-                ChatActions.sheet(chat, hasPendingApproval = pendingApproval, canAddAttachment = canAddAttachment)
+            actions = remember(chat, pendingApproval, canAddAttachment, access?.canEditDocument, access?.canAsk) {
+                ChatActions.sheet(chat, hasPendingApproval = pendingApproval, canAddAttachment = canAddAttachment,
+                    documents = access?.canEditDocument == true, sideQuestions = access?.canAsk == true)
             },
             onDismiss = { showingPlus = false },
             onAction = {
@@ -1199,6 +1294,18 @@ private fun LoadedChat(
                 onOpenOverview(it)
                 showingProfile = false
             },
+        )
+    }
+
+    if (micMenu && !callHoldsMic) {
+        MicrophoneMenu(
+            direct = bot != null,
+            onDismiss = { micMenu = false },
+            onLocal = { read ->
+                micMenu = false
+                beginLocal(read)
+            },
+            onLive = { micMenu = false; onlineCall() },
         )
     }
 
@@ -1291,6 +1398,7 @@ private val THREADS_CHIP_TEXT_SIZE = 14.sp
 @Composable
 private fun ChatHeader(
     chat: Chat,
+    roomActions: @Composable () -> Unit,
     face: MausState,
     unreadElsewhere: Int,
     onBack: () -> Unit,
@@ -1374,7 +1482,7 @@ private fun ChatHeader(
                     onClick = onWatchComputer,
                 )
             } else {
-                Spacer(Modifier.size(MIN_TOUCH_TARGET))
+                Box(Modifier.size(MIN_TOUCH_TARGET)) { roomActions() }
             }
         }
 
@@ -1531,6 +1639,7 @@ private fun BoxScope.PlusSheet(
             modifier = Modifier
                 .chromeSheet()
                 .clip(RoundedCornerShape(PLUS_SHEET_RADIUS))
+                .verticalScroll(rememberScrollState())
                 .padding(vertical = 10.dp),
         ) {
             actions.forEach { action ->
@@ -1566,7 +1675,7 @@ private fun BoxScope.PlusSheet(
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = localizedChatActionTitle(action.id),
+                            text = localizedChatActionTitle(action.id, chat),
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Medium,
                             color = tint.copy(alpha = alpha),
@@ -1584,7 +1693,9 @@ private fun BoxScope.PlusSheet(
 }
 
 @Composable
-private fun localizedChatActionTitle(id: ChatActionId): String = when (id) {
+private fun localizedChatActionTitle(id: ChatActionId, chat: Chat): String = when (id) {
+    ChatActionId.DOCUMENT -> stringResource(if (chat is Chat.BotChat) R.string.mobile_notes_title else R.string.mobile_room_plan)
+    ChatActionId.SIDE -> stringResource(R.string.mobile_side_title)
     ChatActionId.PHOTOS -> stringResource(R.string.mobile_photo_library_26def20d)
     ChatActionId.FILES -> stringResource(R.string.mobile_choose_file_54a2a841)
     ChatActionId.NEW_TASK -> stringResource(R.string.mobile_new_thread_02057e28)
@@ -1598,6 +1709,8 @@ private fun localizedChatActionTitle(id: ChatActionId): String = when (id) {
 
 @Composable
 private fun localizedChatActionSubtitle(id: ChatActionId, chat: Chat): String = when (id) {
+    ChatActionId.DOCUMENT -> stringResource(if (chat is Chat.BotChat) R.string.mobile_notes_subtitle else R.string.mobile_plan_subtitle)
+    ChatActionId.SIDE -> stringResource(R.string.mobile_side_subtitle)
     ChatActionId.PHOTOS -> stringResource(R.string.mobile_action_add_photo)
     ChatActionId.FILES -> stringResource(R.string.mobile_action_add_document)
     ChatActionId.NEW_TASK -> when (chat) {
@@ -1724,6 +1837,10 @@ private fun ComposerStatusLine(text: String) {
 private fun ChatActionIcon(id: ChatActionId, tint: Color) {
     val modifier = Modifier.size(22.dp)
     when (id) {
+        ChatActionId.DOCUMENT ->
+            Icon(Icons.AutoMirrored.Filled.List, null, tint = tint, modifier = modifier)
+        ChatActionId.SIDE ->
+            Icon(painterResource(R.drawable.ic_chat_bubbles), null, tint = tint, modifier = modifier)
         ChatActionId.PHOTOS ->
             Icon(painterResource(R.drawable.ic_photo), null, tint = tint, modifier = modifier)
         ChatActionId.FILES ->
@@ -1772,6 +1889,7 @@ private fun Composer(
     /** The bot waiting on the one open question Send would answer. */
     questionAsker: String?,
     queuedSends: List<QueuedSend>,
+    queueTarget: ChatTarget.Bot?,
     steering: Boolean,
     onSteer: (() -> Unit)?,
     onCancelQueued: (QueuedSend) -> Unit,
@@ -1860,8 +1978,10 @@ private fun Composer(
         }
         // Everything the computer is holding, stacked straight above the chat
         // bar in the order it was sent.
-        queuedSends.forEach { queued ->
+        if (queuedSends.isNotEmpty()) QueuedRows(queueTarget, queuedSends, steering) { queued, up, down ->
             QueuedSendRow(
+                onMoveUp = up,
+                onMoveDown = down,
                 send = queued,
                 onSteer = onSteer,
                 steering = steering,

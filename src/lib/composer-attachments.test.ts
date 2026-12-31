@@ -516,6 +516,15 @@ describe("private document intake", () => {
   /** A file that reports a size without holding the bytes in the test. */
   const sized = (name: string, type: string, size: number) => Object.defineProperty(new File([new Uint8Array(3)], name, { type }), "size", { value: size });
 
+  it("explains a proxy size rejection without echoing its HTML", async () => {
+    const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("<html>proxy</html>", { status: 413 }));
+    try {
+      await expect(fileAttachmentFromFile(new File(["x"], "note.pdf", { type: "application/pdf" })))
+        .rejects.toMatchObject({ status: 413, message: expect.stringContaining("too large") });
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally { request.mockRestore(); }
+  });
+
   it("rejects oversized audio before uploading", async () => {
     const fetch = vi.spyOn(globalThis, "fetch");
     try {
@@ -594,11 +603,11 @@ describe("private document intake", () => {
 describe("private image intake", () => {
   it("creates local pixels immediately and keeps their identity through upload", async () => {
     const createObjectURL = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:instant-preview");
-    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
-      path: "/private/attachments/11111111-1111-4111-8111-111111111111.png",
-      mime: "image/png",
-      bytes: 3,
-    }), { status: 201, headers: { "content-type": "application/json" } }));
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async url => {
+      const id = new URL(String(url), "http://localhost").searchParams.get("uploadId");
+      return new Response(JSON.stringify({ path: `/private/attachments/${id}.png`, mime: "image/png", bytes: 3 }),
+        { status: 201, headers: { "content-type": "application/json" } });
+    });
     try {
       const file = new File([new Uint8Array([1, 2, 3])], "setup.png", { type: "image/png" });
       const optimistic = optimisticImageAttachment(file)!;
@@ -611,7 +620,7 @@ describe("private image intake", () => {
       const completed = await imageAttachmentFromFile(file, optimistic);
       expect(completed).toMatchObject({
         id: optimistic.id,
-        path: "/private/attachments/11111111-1111-4111-8111-111111111111.png",
+        path: `/private/attachments/${new URL(String(fetch.mock.calls[0]?.[0]), "http://localhost").searchParams.get("uploadId")}.png`,
         previewUrl: "blob:instant-preview",
       });
       expect(completed).not.toHaveProperty("uploading");
@@ -642,16 +651,16 @@ describe("private image intake", () => {
   it("retries a lost response with one upload id and canonicalises the display extension", async () => {
     const fetch = vi.spyOn(globalThis, "fetch")
       .mockRejectedValueOnce(new TypeError("connection closed"))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        path: "/private/attachments/11111111-1111-4111-8111-111111111111.png",
-        mime: "image/png",
-        bytes: 3,
-      }), { status: 201, headers: { "content-type": "application/json" } }));
+      .mockImplementationOnce(async url => {
+        const id = new URL(String(url), "http://localhost").searchParams.get("uploadId");
+        return new Response(JSON.stringify({ path: `/private/attachments/${id}.png`, mime: "image/png", bytes: 3 }),
+          { status: 201, headers: { "content-type": "application/json" } });
+      });
     try {
       const file = new File([new Uint8Array([1, 2, 3])], "setup.exe", { type: "image/png" });
-      await expect(imageAttachmentFromFile(file)).resolves.toMatchObject({
+      const image = await imageAttachmentFromFile(file);
+      expect(image).toMatchObject({
         kind: "image",
-        path: "/private/attachments/11111111-1111-4111-8111-111111111111.png",
         name: "setup.png",
         size: 3,
         mime: "image/png",
@@ -660,6 +669,7 @@ describe("private image intake", () => {
       const firstUrl = String(fetch.mock.calls[0]?.[0]);
       expect(firstUrl).toMatch(/^\/api\/attachments\?uploadId=[0-9a-f-]{36}$/);
       expect(fetch.mock.calls[1]?.[0]).toBe(fetch.mock.calls[0]?.[0]);
+      expect(image?.path).toBe(`/private/attachments/${new URL(firstUrl, "http://localhost").searchParams.get("uploadId")}.png`);
     } finally {
       fetch.mockRestore();
     }
@@ -678,11 +688,11 @@ describe("private image intake", () => {
   });
 
   it("rejects inconsistent image metadata instead of surfacing a misleading filename", async () => {
-    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
-      path: "/private/attachments/11111111-1111-4111-8111-111111111111.jpg",
-      mime: "image/png",
-      bytes: 3,
-    }), { status: 201, headers: { "content-type": "application/json" } }));
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async url => {
+      const id = new URL(String(url), "http://localhost").searchParams.get("uploadId");
+      return new Response(JSON.stringify({ path: `/private/attachments/${id}.jpg`, mime: "image/png", bytes: 3 }),
+        { status: 201, headers: { "content-type": "application/json" } });
+    });
     try {
       const file = new File([new Uint8Array([1, 2, 3])], "photo.exe", { type: "image/png" });
       await expect(imageAttachmentFromFile(file)).rejects.toThrow("invalid image metadata");

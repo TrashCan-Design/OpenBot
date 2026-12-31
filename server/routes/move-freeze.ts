@@ -5,6 +5,7 @@
 import { z } from "zod";
 
 import type { MoveFreeze } from "../move-freeze.ts";
+import type { RequestAuth } from "../request-auth.ts";
 import type { MoveWait } from "../move-waits.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
@@ -16,14 +17,30 @@ export interface MoveFreezeRouteDeps {
   /** Starts this server again, as a restored workspace does. */
   restart(): void;
   /** Switches off every automation here (move-freeze.ts `switchAutomationsOff`). */
-  automationsOff?(): Promise<unknown>;
+  automationsOff?(strict?: boolean): Promise<unknown>;
+  rollbackReady?(auth: RequestAuth, environmentId: string, revision: number): boolean;
 }
 
 const freezeBody = z.object({ cloud: z.string().url().max(300).optional(), place: z.string().trim().min(1).max(120).optional() });
-const thawBody = z.object({ automations: z.literal("off").optional() });
+const rollbackBody = z.object({
+  environmentId: z.string().uuid(), revision: z.number().int().positive(), id: z.string().uuid(), confirmed: z.literal(true),
+}).strict();
+const thawBody = z.object({ automations: z.literal("off").optional(), expectedOrigin: z.string().url().optional() });
 
-export function createMoveFreezeRoutes({ freeze, busy, restart, automationsOff }: MoveFreezeRouteDeps): RouteHandler {
+export function createMoveFreezeRoutes({ freeze, busy, restart, automationsOff, rollbackReady }: MoveFreezeRouteDeps): RouteHandler {
   return async ({ req, res, path, method, auth, json, readBody }) => {
+    if (path === "/api/move/retire" && rollbackReady) {
+      if (method !== "POST") return json(res, 405, { error: "Method not allowed" });
+      const parsed = rollbackBody.safeParse(await readBody(req, 1024));
+      if (!parsed.success) return json(res, 400, { error: "Confirm rollback on the original desktop" });
+      const { environmentId, id, revision } = parsed.data;
+      if (!rollbackReady(auth, environmentId, revision) || busy() !== null || (freeze.frozen() && freeze.rollback() !== id)) {
+        return json(res, 409, { error: "Pause Main and resolve outstanding work before rolling back" });
+      }
+      freeze.freeze(null, "the original desktop", id);
+      if (freeze.rollback() !== id) return json(res, 409, { error: "Missing rollback receipt" });
+      return json(res, 200, { environmentId, id, frozen: true });
+    }
     if (path === "/api/move/forget") {
       if (auth.kind !== "loopback") return json(res, 403, { error: "Only OpenBot on this computer can do this." });
       if (method !== "POST") return json(res, 405, { error: "method not allowed" });
@@ -53,9 +70,16 @@ export function createMoveFreezeRoutes({ freeze, busy, restart, automationsOff }
         const body = thawBody.safeParse(await readBody(req, 4096));
         if (!body.success) return json(res, 400, { error: 'send {}, or { automations: "off" } to lift it with every automation off' });
         if (!freeze.lifts()) return json(res, 409, { error: freeze.refusal() });
+        const strict = !!body.data.expectedOrigin;
+        if (strict && (body.data.automations !== "off" || !freeze.frozen() || freeze.cloud() !== body.data.expectedOrigin || busy() !== null)) {
+          return json(res, 409, { error: "Check the original freeze before restoring this workspace" });
+        }
         if (body.data.automations === "off") {
           if (!automationsOff) return json(res, 409, { error: "This server can't switch its automations off." });
-          await automationsOff();
+          if (strict) {
+            try { await automationsOff(true); } catch { return json(res, 409, { error: "Could not pause all local schedules" }); }
+            if (freeze.cloud() !== body.data.expectedOrigin) return json(res, 409, { error: "Workspace changed" });
+          } else await automationsOff();
         }
         return freeze.unfreeze() ? json(res, 200, { frozen: false }) : json(res, 409, { error: freeze.refusal() });
       }

@@ -6,6 +6,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { enableGeminiWorker } from "../gemini-worker.ts";
 import { userHome } from "../../env-path.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
 
@@ -79,4 +80,12 @@ const support: AcpSupport = {
   buildPromptText: (turn) => (turn.system ? `${turn.system}\n\n${turn.text}` : turn.text),
 };
 
-export const GeminiAgentDriver = createAcpDriver(support);
+const driver = createAcpDriver(support);
+export const GeminiAgentDriver: typeof driver = {
+  ...driver,
+  async create(input) {
+    const instance = await driver.create(input);
+    enableGeminiWorker(instance, input.environment);
+    return instance;
+  },
+};

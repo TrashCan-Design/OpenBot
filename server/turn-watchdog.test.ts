@@ -79,6 +79,39 @@ describe("TurnWatchdog", () => {
     expect(stalls).toHaveLength(0);
   });
 
+  it.each(["queue", "approval"])("excludes a live execution %s even when there is no local engine", phase => {
+    const waiting = new Set(["t1"]);
+    const { dog, stalls, adapters, tick } = rig({ executionWaiting: id => waiting.has(id) });
+    for (const id of ["t1", "other"]) {
+      adapters.set(id, tracked(undefined));
+      dog.watch(id, "bot1");
+      if (phase === "queue") dog.setWaitingOnComputer(id, true);
+      else dog.setWaitingOnHuman(id, true);
+    }
+    tick(PARKED_STALL * 2);
+    dog.sweep();
+    expect(stalls.map(turn => turn.threadId)).toEqual(["other"]);
+    waiting.delete("t1");
+    tick(PARKED_STALL - 1);
+    dog.sweep();
+    expect(dog.watching("t1")).toBe(true);
+    tick(1);
+    dog.sweep();
+    expect(stalls.map(turn => turn.threadId)).toEqual(["other", "t1"]);
+  });
+
+  it("does not suppress the silence limit on a stop while waiting for admission", () => {
+    const { dog, limits, tick } = rig({ executionWaiting: () => true });
+    dog.watch("t1", "bot1");
+    dog.setWaitingOnComputer("t1", true);
+    tick(PARKED_STALL * 2);
+    dog.sweep();
+    dog.eventsDiscarded("t1");
+    tick(STALL);
+    dog.sweep();
+    expect(limits).toEqual([STALL]);
+  });
+
   it("never stalls a turn waiting on a human while its engine may still run it, however long they take", () => {
     const engines: Array<[string, Pick<ProviderAdapter, "enginePid"> | undefined]> = [
       ["no engine known", undefined],

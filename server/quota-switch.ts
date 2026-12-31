@@ -212,7 +212,7 @@ export function createQuotaSwitch(deps: QuotaSwitchDeps): QuotaSwitch {
       const backups = enabled() ? deps.takeover?.backups(bot.id, from, scope, approvalModeFor(thread)) ?? [] : [];
       const resetsAt = scope === "signed-out" ? undefined : flags?.limitResetsAt;
       // A sign-out is told once, first and without a backup's name: what the person must do is sign in again.
-      const told = scope === "signed-out" ? deps.takeover?.tell(thread, from, { scope }) : undefined;
+      const told = scope === "signed-out" ? deps.takeover?.tell(thread, from, { scope, threadId }) : undefined;
       if (told) notice(threadId, told, true, true);
       const tell = (backup?: ModelSelection) => {
         if (scope !== "signed-out") deps.takeover?.tell(thread, from, { ...(resetsAt ? { resetsAt } : {}), scope, ...(backup ? { backup } : {}) });

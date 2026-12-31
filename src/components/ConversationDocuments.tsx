@@ -40,7 +40,7 @@ export function RoomPlan({ group }: { group: Group }) {
   </>;
 }
 
-type Document = { text: string; revision: string | null };
+type Document = { text: string; revision: string | null; linked?: boolean; deviceNoteAvailable?: boolean };
 type Target = { bot: Bot; group?: never } | { group: Group; bot?: never };
 
 function validDocument(doc: Document): boolean {
@@ -52,6 +52,7 @@ function DocumentEditor({ group, bot, onClose }: Target & { onClose(): void }) {
   const path = group ? `/api/groups/${group.id}/plan` : `/api/bots/${bot.id}/tasks/${bot.threadId}/private-notes`;
   const dialog = useRef<HTMLDivElement>(null);
   const [saved, setSaved] = useState<Document>();
+  const [previous, setPrevious] = useState<Document>();
   const [draft, setDraft] = useState("");
   const [proposal, setProposal] = useState("");
   const [sharing, setSharing] = useState(false);
@@ -91,6 +92,29 @@ function DocumentEditor({ group, bot, onClose }: Target & { onClose(): void }) {
       setPending(false);
     }
   };
+  const deviceNote = async () => {
+    if (!bot || !saved?.linked || !saved.deviceNoteAvailable || pending || sharing || dirty) return;
+    if (previous && (saved.revision || !previous.revision)) return;
+    setPending(true);
+    try {
+      const note = await api<Document>(path + (previous ? "/import" : "/device"), {
+        method: "POST", cache: "no-store",
+        ...(previous && { body: JSON.stringify({ revision: previous.revision, confirmed: true }) }),
+      });
+      if (!validDocument(note) || !note.revision || (previous && previous.text !== note.text)) throw new Error();
+      if (!previous) setPrevious(note);
+      else {
+        setSaved({ ...note, linked: true });
+        setDraft(note.text);
+        setPrevious(undefined);
+      }
+      setError(undefined);
+    } catch (cause) {
+      setError(cause instanceof ApiError && cause.status === 409 ? "conflict" : "failed");
+    } finally {
+      setPending(false);
+    }
+  };
   const task = group?.tasks?.find(item => item.threadId === group.threadId);
   const proposals = group && !group.working ? group.messages.flatMap(message => {
     if (message.role !== "bot" || message.kind !== "text" || !message.from || !group.memberIds.includes(message.from.botId)) return [];
@@ -108,6 +132,16 @@ function DocumentEditor({ group, bot, onClose }: Target & { onClose(): void }) {
       </div>
       <p className="mb-3 text-[13px] text-ink-secondary">{t(group ? "room.planHint" : "chat.notesHint")}</p>
       {saved && <>
+        {bot && saved.linked && <p className="mb-2 text-[13px] text-ink-secondary">{t("ownerDevices.notes")}</p>}
+        {bot && saved.linked && saved.deviceNoteAvailable && <div className="mb-2 space-y-2">
+          {previous && <p dir="auto" className="max-h-36 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-inset p-2 text-[13px]">
+            {previous.text}
+          </p>}
+          {(!previous || !saved.revision) && <button type="button" className={button + " bg-raised"}
+            disabled={pending || sharing || dirty || error === "conflict"} onClick={() => void deviceNote()}>
+            {t(previous ? "ownerDevices.copy" : "ownerDevices.previous")}
+          </button>}
+        </div>}
         {proposals.length > 0 && <Select className="mb-2 w-full" aria-label={t("room.planProposal")}
           value={proposal} disabled={pending || (dirty && draft !== proposals.find(item => item.id === proposal)?.text)} onChange={event => {
             setProposal(event.target.value);

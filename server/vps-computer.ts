@@ -37,6 +37,7 @@ import { SPAWNED_PROXIES } from "./proxy-paths.ts";
 import { privateDockerIpv4, runVpsCommand, openVpsDesktopBridge, type VpsDesktopBridge, type VpsPrivateStream } from "./vps-tunnel.ts";
 import { prepareVpsBrowserProfile, vpsBrowserProfileMount } from "./vps-browser-profile.ts";
 export { vpsSshTunnelArgs } from "./vps-tunnel.ts";
+export { answerPowerAsk, cancelPowerAsks, dismissPowerAsks, prepareTurnVps } from "./vps-turn.ts";
 
 export const VPS_IMAGE = CUA_IMAGE;
 export const OPENBOT_VPS_MANAGED_LABEL = "com.openbot.vps";
@@ -90,7 +91,7 @@ type VpsScreenshot = { png: string; format: "png" | "jpeg" };
 const pendingScreenshots = new Map<string, Promise<VpsScreenshot>>();
 const viewerConnections = new WeakMap<VpsComputerStatus, { privateIp: string; password: string }>();
 const REMOTE_VIEWER_GRACE_MS = 30_000;
-const SHARED_VIEWER_INSPECTION_MS = 6_000;
+const VIEWER_INSPECTION_MS = 6_000;
 const NATIVE_VIEWER_LIFETIME_MS = 8 * 60 * 60_000;
 interface DesktopTunnel {
   bridge: VpsDesktopBridge; alias: string; containerId: string; imageId: string; password: string;
@@ -843,10 +844,7 @@ async function waitForVpsReady(
     ) {
       return status;
     }
-    await new Promise((resolve) => {
-      const sleep = setTimeout(resolve, Math.min(delayMs, Math.max(0, deadline - Date.now())));
-      sleep.unref?.();
-    });
+    await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, Math.max(0, deadline - Date.now()))));
     delayMs = Math.min(delayMs * 2, 4_000);
     const container = status.container_id ?? status.container_name;
     const driverAnswers = await boundedRunner(
@@ -1057,6 +1055,7 @@ export async function vpsComputerAction(
   botId: string,
   runner: VpsCommandRunner = defaultRunner,
   preparedSsh?: VpsSshSetup,
+  authorizeStart?: (status: VpsComputerStatus) => boolean,
 ): Promise<VpsComputerStatus> {
   if (action === "remove" && isProfileVpsContainerName(vpsContainerName(botId))) throw Object.assign(new Error("Delete this dedicated browser guest through its browser profile."), { status: 409 });
   cfg = snapshotVpsConfig(cfg);
@@ -1094,6 +1093,7 @@ export async function vpsComputerAction(
         if (before.container === "missing") throw Object.assign(new Error("No VPS container exists for this bot"), { status: 409 });
         if (before.container === "running") throw Object.assign(new Error("The VPS container is already running"), { status: 409 });
         assertUsableContainer(before);
+        if (authorizeStart && !authorizeStart(before)) throw new Error("VPS start permission expired");
         await run(["start", containerRef]);
       } else if (action === "remove") {
         // Skips the usability check (remove escapes a broken container); the ownership labels are the only gate.
@@ -1201,13 +1201,13 @@ export async function vpsComputerJoin(cfg: AppConfig, botId: string, runner: Vps
   const check = () => { physical(); if (tunnel && desktopTunnels.get(botId) !== tunnel) throw new Error("The VPS viewer generation changed."); };
   const open = async (authorized: () => void) => {
     const live = () => { check(); authorized(); }; live();
-    const deadline = Date.now() + SHARED_VIEWER_INSPECTION_MS;
+    const deadline = Date.now() + VIEWER_INSPECTION_MS;
     const next = await computeVpsComputerStatus(cfg, botId, (args, options) => {
       live();
-      const remaining = shared ? deadline - Date.now() : 2_000;
+      const remaining = deadline - Date.now();
       if (remaining <= 0) throw new Error("VPS viewer inspection timed out");
       return runner(args, { ...options, timeoutMs: Math.min(options?.timeoutMs ?? remaining, remaining), termGraceMs: 250 });
-    }, shared ? "viewer" : "full");
+    }, "viewer");
     live();
     const latest = viewerConnections.get(next);
     const replaced = !next.ready || next.container_id !== status.container_id || next.image_id !== status.image_id;

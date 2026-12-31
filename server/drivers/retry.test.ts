@@ -114,6 +114,10 @@ describe("computeBackoff", () => {
 });
 
 describe("classifyError — usage limits", () => {
+  it("distinguishes temporary throttling from a configured spending cap", () => {
+    expect(classifyError({ text: "HTTP 429: not your usage limit" }).transient).toBe(true);
+    expect(classifyError({ text: "You have reached your specified API usage limits" }).reason).toBe("quota");
+  });
   it("keeps a generic short-lived 429 transient in both transport shapes", () => {
     const text = "HTTP 429: rate limit reached; retry after 1s";
     expect(classifyError({ text })).toEqual({ transient: true, reason: "rate_limited" });

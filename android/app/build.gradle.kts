@@ -77,10 +77,6 @@ private val appVersionName = "1.0.0"
 // that for any `X.Y.Z` with each part in 0..999: 1.0.0 is 1000000, 1.0.1 is 1000001,
 // 1.2.0 is 1002000, 2.0.0 is 2000000. A name outside that shape fails the build
 // rather than resolving to some number nobody chose.
-//
-// Nothing has shipped under `versionCode = 1`, so opening at 10000 costs
-// nothing; it could not be undone later, because an installer refuses to
-// replace an app with a lower code and Play refuses the upload outright.
 private val appVersionCode = run {
     val parts = appVersionName.split(".").map { it.toIntOrNull() ?: -1 }
     check(parts.size == 3 && parts.all { it in 0..999 }) {
@@ -88,6 +84,22 @@ private val appVersionCode = run {
             "versionCode to be derived from it; got \"$appVersionName\"."
     }
     parts[0] * 1_000_000 + parts[1] * 1_000 + parts[2]
+}
+
+val speechAssets = rootProject.file(".gradle/local-speech")
+val prepareLocalSpeech by tasks.registering(Exec::class) {
+    val tools = rootProject.file("../tools/local-voice")
+    val python = providers.environmentVariable("OPENBOT_VOICE_PYTHON").orElse(
+        if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
+    )
+    inputs.files(fileTree(tools) { include("*.py", "*.LICENSE", "*.NOTICE", "requirements.txt") })
+    outputs.dir(speechAssets)
+    commandLine(python.get(), tools.resolve("android_pack.py"), speechAssets.resolve("voice"))
+}
+
+tasks.configureEach {
+    val mergesAssets = name.startsWith("merge") && name.endsWith("Assets")
+    if (mergesAssets || name.contains("lint", ignoreCase = true)) dependsOn(prepareLocalSpeech)
 }
 
 android {
@@ -179,6 +191,9 @@ android {
         compose = true
     }
 
+    sourceSets["main"].assets.directories.add(speechAssets.toString())
+    androidResources.noCompress += "onnx"
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -209,6 +224,7 @@ kotlin {
 }
 
 dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
     implementation(project(":core"))
     // Live calls: a prebuilt libwebrtc (BSD-3), the phone's own audio path to
     // OpenAI GPT-Live. Only `audio/WebRtcLiveCallTransport.kt` may import

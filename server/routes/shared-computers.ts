@@ -6,7 +6,7 @@ import type { DeviceLinks } from "../device-links.ts";
 import { requestSource, type RequestAuth } from "../request-auth.ts";
 import type { SessionRecord } from "../sessions.ts";
 import { desktopPresence, type Answerer, type ComputerAsks } from "../computer-asks.ts";
-import { responseGone, sharedComputerRegistration, type SharedComputers } from "../shared-computers.ts";
+import { responseGone, sharedComputerRegistration, type SharedComputers, type SharedComputerStatus } from "../shared-computers.ts";
 import { PASS, type RouteContext, type RouteHandler } from "./table.ts";
 import type { Upgrades } from "./upgrades.ts";
 
@@ -20,6 +20,7 @@ export function createSharedComputerRoutes(deps: {
   /** On a Cloud home every lent computer is the owner's, under this one name. */
   cloudHomeLender: string | null;
   principal: (auth: RequestAuth) => string | null;
+  linkedFolders?: (auth: RequestAuth) => SharedComputerStatus[];
   personKey: (session: Pick<SessionRecord, "id" | "email">) => string;
   /** A Cloud home that agreed to sleep sends the desktop away until it wakes (server/cloud-power.ts). */
   power: () => Pick<CloudPower, "sleeping" | "sleepSignal"> | null;
@@ -34,7 +35,10 @@ export function createSharedComputerRoutes(deps: {
   return async ({ req, res, path, method, auth, json, readBody }: RouteContext): Promise<typeof PASS | void> => {
     if (path !== "/api/shared-computers" && !path.startsWith("/api/shared-computers/")) return PASS;
     if (method === "GET" && path === "/api/shared-computers" && deps.enabled()) {
-      return json(res, 200, { computers: deps.computers.status(deps.principal(auth)), known: deps.computers.known(deps.principal(auth)) });
+      const principal = deps.principal(auth);
+      const computers = deps.computers.status(principal);
+      if (principal && deps.linkedFolders) computers.push(...deps.linkedFolders(auth));
+      return json(res, 200, { computers, known: deps.computers.known(principal) });
     }
     const link = LINK.exec(path);
     if (link && method === "GET" && deps.enabled() && deps.links) {

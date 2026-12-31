@@ -26,6 +26,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +73,7 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(
     onBack: () -> Unit,
     onOpenRoutines: (() -> Unit)? = null,
+    onExecutionThread: ((String) -> Unit)? = null,
     onOpenConnectedApps: (() -> Unit)? = null,
     /** Offered instead of the computer's details when there is no pairing. */
     onConnect: (() -> Unit)? = null,
@@ -80,6 +82,7 @@ fun SettingsScreen(
     val session = environment.session
     val connection by session.connection.collectAsState()
     val connections by session.connections.collectAsState()
+    val companionState by session.state.collectAsState()
     val status by session.status.collectAsState()
     val notifications by environment.notifications.access.collectAsState()
     val activityDetail by environment.chatPreferences.activityDetail.collectAsState()
@@ -89,19 +92,38 @@ fun SettingsScreen(
     val clipboard = LocalClipboard.current
     val haptics = rememberHaptics()
 
-    var editingAddress by remember { mutableStateOf(false) }
-    var addressText by remember { mutableStateOf("") }
-    var addressError by remember { mutableStateOf<String?>(null) }
+    var editingAddress by remember(connection?.id) { mutableStateOf(false) }
+    var addressText by remember(connection?.id) { mutableStateOf("") }
+    var addressError by remember(connection?.id) { mutableStateOf<String?>(null) }
     val invalidAddressMessage = stringResource(R.string.mobile_settings_invalid_address)
-    var showingFullAddress by remember { mutableStateOf(false) }
-    var addressCopied by remember { mutableStateOf(false) }
+    var showingFullAddress by remember(connection?.id) { mutableStateOf(false) }
+    var addressCopied by remember(connection?.id) { mutableStateOf(false) }
     var reconnecting by remember { mutableStateOf(false) }
-    var confirmingUnpair by remember { mutableStateOf(false) }
+    var confirmingUnpair by remember(connection?.id) { mutableStateOf(false) }
     var pendingComputerRemoval by remember { mutableStateOf<Connection?>(null) }
     var choosingActivity by remember { mutableStateOf(false) }
     var choosingAppearance by remember { mutableStateOf(false) }
     var choosingDensity by remember { mutableStateOf(false) }
     var editingQuickReplies by remember { mutableStateOf(false) }
+    var showingUsage by remember(connection?.id) { mutableStateOf(false) }
+    var showingSkills by remember(connection?.id) { mutableStateOf(false) }
+    var showingSkillAssignments by remember(connection?.id) { mutableStateOf(false) }
+    var showingOrganization by remember(connection?.id) { mutableStateOf(false) }
+    var showingCharts by remember(connection?.id) { mutableStateOf(false) }
+    var showingSharedSearch by remember(connection?.id) { mutableStateOf(false) }
+    val ownerConnectionId = connection?.takeIf {
+        it.pairedWithServer && "admin" in it.serverScopes.orEmpty() && status == Session.Status.Live
+    }?.id
+
+    LaunchedEffect(status, connection?.id) {
+        if (status != Session.Status.Live) {
+            showingUsage = false
+            showingSkills = false
+            showingOrganization = false
+            showingCharts = false
+            showingSharedSearch = false
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -159,6 +181,27 @@ fun SettingsScreen(
                         haptics.play(TactileAction.CONNECT_ANOTHER_COMPUTER)
                         session.beginPairing()
                     }
+                }
+            }
+
+            connection?.let { ExecutionSettings(session, it.id, it.name, onExecutionThread) }
+
+            if (ownerConnectionId != null) {
+                SettingsSection(stringResource(R.string.mobile_usage_title)) {
+                    SettingsButton(stringResource(R.string.mobile_usage_open)) { showingUsage = true }
+                }
+                SettingsSection(stringResource(R.string.mobile_skills_library_title)) {
+                    SettingsButton(stringResource(R.string.mobile_skills_library_open)) { showingSkills = true }
+                    SettingsButton(stringResource(R.string.mobile_skill_assign_open)) { showingSkillAssignments = true }
+                }
+                SettingsSection(stringResource(R.string.mobile_org_library_title)) {
+                    SettingsButton(stringResource(R.string.mobile_org_library_open)) { showingOrganization = true }
+                }
+                SettingsSection(stringResource(R.string.mobile_data_charts_title)) {
+                    SettingsButton(stringResource(R.string.mobile_data_charts_open)) { showingCharts = true }
+                }
+                SettingsSection(stringResource(R.string.mobile_shared_search_title)) {
+                    SettingsButton(stringResource(R.string.mobile_shared_search_open)) { showingSharedSearch = true }
                 }
             }
 
@@ -294,7 +337,27 @@ fun SettingsScreen(
         }
     }
 
-    if (editingAddress) {
+    if (showingUsage && ownerConnectionId != null) {
+        UsageDialog(session, ownerConnectionId) { showingUsage = false }
+    }
+    if (showingSkills && ownerConnectionId != null) {
+        SkillsLibraryDialog(session, ownerConnectionId) { showingSkills = false }
+    }
+    if (showingSkillAssignments && ownerConnectionId != null) {
+        SkillAssignmentsDialog(session, ownerConnectionId, companionState.bots) { showingSkillAssignments = false }
+    }
+    if (showingOrganization && ownerConnectionId != null) {
+        OrganizationLibraryDialog(session, ownerConnectionId) { showingOrganization = false }
+    }
+    if (showingCharts && ownerConnectionId != null) {
+        SavedDataChartsDialog(session, ownerConnectionId, companionState.bots) { showingCharts = false }
+    }
+    if (showingSharedSearch && ownerConnectionId != null) {
+        SharedFileSearchDialog(session, ownerConnectionId) { showingSharedSearch = false }
+    }
+
+    val editingConnectionId = connection?.id
+    if (editingAddress && editingConnectionId != null) {
         AlertDialog(
             onDismissRequest = { editingAddress = false },
             title = { Text(stringResource(R.string.mobile_edit_address_31fe67f4)) },
@@ -324,7 +387,7 @@ fun SettingsScreen(
                         // Session re-parses, re-dials and persists; the walk and
                         // promote semantics stay its job. The form only refuses
                         // what it can already tell is not an address.
-                        if (session.updateAddress(addressText)) {
+                        if (session.updateAddress(addressText, editingConnectionId)) {
                             editingAddress = false
                         } else {
                             addressError = invalidAddressMessage
@@ -357,7 +420,7 @@ fun SettingsScreen(
                         confirmingUnpair = false
                         // Local token and connection only. Revoking the device
                         // itself is Settings → Phone on the computer (§6).
-                        session.signOut()
+                        session.signOut(editingConnectionId)
                     },
                 ) {
                     // With another computer saved this removes one of them; the
@@ -511,7 +574,7 @@ private fun <T> ChoiceDialog(
 }
 
 @Composable
-private fun SettingsSection(title: String?, content: @Composable () -> Unit) {
+internal fun SettingsSection(title: String?, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         title?.let {
             Text(

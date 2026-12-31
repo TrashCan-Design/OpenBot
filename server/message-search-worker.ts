@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { Worker } from "node:worker_threads";
+import { lightweightLinux } from "./execution/host-pressure.ts";
 import type { SearchHit } from "./message-search-query.ts";
 
 export class SearchUnavailable extends Error {
@@ -18,9 +19,21 @@ export class MessageSearchWorker {
 
   private readonly file: string;
   private readonly timeoutMs: number;
-  constructor(file: string, timeoutMs = 30_000) {
+  private readonly idleMs: number;
+  private idleTimer?: NodeJS.Timeout;
+  constructor(file: string, timeoutMs = 30_000, idleMs = lightweightLinux() ? 120_000 : 0) {
     this.file = file;
     this.timeoutMs = timeoutMs;
+    this.idleMs = idleMs;
+  }
+
+  private idle(worker: Worker): void {
+    worker.unref();
+    if (this.idleMs <= 0) return;
+    const timer = setTimeout(() => {
+      if (this.idleTimer === timer && this.worker === worker && !this.pending.size) void this.close();
+    }, this.idleMs);
+    this.idleTimer = timer.unref();
   }
 
   search(query: string, limit: number, threadId?: string): Promise<SearchHit[]> {
@@ -41,7 +54,7 @@ export class MessageSearchWorker {
         this.pending.delete(reply.id);
         if (reply.failed) request.reject(new SearchUnavailable("Search could not finish. Try again shortly."));
         else request.resolve(reply.hits ?? []);
-        if (!this.pending.size) worker.unref();
+        if (!this.pending.size) this.idle(worker);
       });
       worker.on("error", () => {
         if (this.worker === worker) void this.close();
@@ -51,10 +64,14 @@ export class MessageSearchWorker {
       });
     }
     const worker = this.worker;
+    clearTimeout(this.idleTimer);
+    this.idleTimer = undefined;
     worker.ref();
     const id = ++this.sequence;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { void this.close(); }, this.timeoutMs);
+      const timer = setTimeout(() => {
+        if (this.worker === worker && this.pending.has(id)) void this.close();
+      }, this.timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       try { worker.postMessage({ id, query, limit, threadId }); }
       catch { void this.close(); }
@@ -62,6 +79,8 @@ export class MessageSearchWorker {
   }
 
   async close(): Promise<void> {
+    clearTimeout(this.idleTimer);
+    this.idleTimer = undefined;
     const worker = this.worker;
     this.worker = undefined;
     for (const request of this.pending.values()) {

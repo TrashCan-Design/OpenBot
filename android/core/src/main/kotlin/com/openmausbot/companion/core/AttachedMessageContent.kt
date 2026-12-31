@@ -32,7 +32,7 @@ data class AttachedMessageContent(
 ) {
     companion object {
         /** Split only exact standalone tags; inline examples remain ordinary prose. */
-        fun parse(source: String): AttachedMessageContent {
+        fun parse(source: String, closeCodeFence: Boolean = false): AttachedMessageContent {
             val attachments = mutableListOf<DisplayedMessageAttachment>()
             val visible = StringBuilder()
             var fence: Fence? = null
@@ -99,6 +99,11 @@ data class AttachedMessageContent(
 
                 if (!consumedTransportTag) visible.append(source, cursor, wholeLineEnd)
                 cursor = wholeLineEnd
+            }
+            val open = fence
+            if (closeCodeFence && open != null) {
+                if (!visible.endsWith('\n')) visible.append('\n')
+                visible.append(open.character.toString().repeat(open.length))
             }
             return AttachedMessageContent(
                 text = visible.toString().trim(),

@@ -379,7 +379,7 @@ describe("quota switch", () => {
         expect(thread().modelSelection).toEqual(CODEX);
         expect(resend).toHaveBeenCalledTimes(1);
         expect(resend.mock.calls[0]![2]).toMatchObject({ id: messageId });
-        expect(told).toEqual([{ botId: bot.id, from: defaultSelection(), facts: { scope: "signed-out" } }]);
+        expect(told).toEqual([{ botId: bot.id, from: defaultSelection(), facts: { scope: "signed-out", threadId: bot.threadId } }]);
         expect(moves, "so it goes back once Claude is signed in again").toEqual([{ threadId: bot.threadId, from: defaultSelection(), to: CODEX, scope: "signed-out" }]);
       });
 

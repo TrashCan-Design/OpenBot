@@ -256,6 +256,15 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
     const r = await api("/api/internal/room-targets");
     return { text: JSON.stringify(r), ...(r.error ? { isError: true } : {}) };
   }
+  if (name === "delegate_agy") {
+    if (context.externalRuntime || !jsonRecord(args) || Object.keys(args).length) {
+      return { text: "AGY takes no arguments and requires a live bot turn.", isError: true };
+    }
+    const { ok, body } = await apiResponse("/api/internal/agy", { method: "POST", body: "{}" });
+    return ok && body.accepted === true
+      ? { text: "AGY will answer once this turn ends. End the turn now without polling or submitting another request." }
+      : { text: "AGY could not accept this request. Do not retry it or claim it was delegated.", isError: true };
+  }
   if (name === "coordinate_bots") {
     const canonical: Json = { ...args };
     delete canonical.botIds;

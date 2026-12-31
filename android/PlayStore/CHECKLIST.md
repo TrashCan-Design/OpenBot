@@ -1,4 +1,4 @@
-# MausBot Play release checklist
+# OpenBot Play release checklist
 
 Use with the [release preparation guide](README.md). Complete this for the exact
 commit and artifact being submitted; unchecked items remain release work.
@@ -7,7 +7,7 @@ commit and artifact being submitted; unchecked items remain release work.
 
 - [ ] Record the release commit and intended version from
   `android/app/build.gradle.kts`; confirm the version against Console uploads.
-- [ ] Confirm Android branding is MausBot and desktop references are OpenMausBot.
+- [ ] Confirm Android and desktop branding use OpenBot.
 - [ ] Confirm package `com.openmausbot.companion` and the release SDK settings.
 - [ ] Have the release owner confirm signing configuration, certificate identity,
   key backups, and supported installation/upgrade paths.
@@ -16,7 +16,7 @@ commit and artifact being submitted; unchecked items remain release work.
 - [ ] Verify the signature of
   `android/app/build/outputs/bundle/release/app-release.aab`; record its hash,
   version, and certificate identity.
-- [ ] Run the applicable [Android checks](../../docs/verification/android-threads.md)
+- [ ] Run the applicable [Android checks](../README.md#build-and-test)
   and manual release workflows using an isolated fixture and disposable emulator.
   Record results and gaps; do not use the user's live app or data.
 - [ ] Test installation/upgrade and every advertised workflow on the release
@@ -25,10 +25,10 @@ commit and artifact being submitted; unchecked items remain release work.
 ## Listing and reviewer access
 
 - [ ] Write the description and release notes from features verified in this
-  release, including its OpenMausBot desktop dependency.
+  release, including the required OpenBot desktop or server setup.
 - [ ] Exclude unmerged call-mode and voice-key setup claims (#739/#1531).
 - [ ] Review icon, feature graphic, and each selected screenshot against the
-  release, with MausBot branding and no private data.
+  release, with OpenBot branding and no private data.
 - [ ] Keep `assets/screenshots/03-call.png` excluded: it is unapproved and unusable
   until the actual release supports and verifies the depicted call feature.
 - [ ] Check current Console asset requirements and use only reviewed images.

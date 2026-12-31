@@ -16,6 +16,7 @@ import { movesThreadToTop } from "../../shared/wire"; import type { DefaultBotFi
 import { reorderStable } from "../../shared/bot-order";
 import { withOneChief } from "../../shared/bot-owner";
 import { DATA_ROUTES, type DataSheet, type DataTable } from "../../shared/data-surface";
+import type { DataPreviewChoice } from "../../shared/data-preview";
 import type { NotificationLogEntry } from "../../shared/notification";
 import { isNotificationFeedAction, reduceNotificationFeed, type NotificationFeedAction } from "./notification-feed";
 import { bumpThreadUpdatedAt, mergeTaskStamps, rewindThreadUpdatedAt } from "./thread-stamps";
@@ -149,6 +150,7 @@ export interface Message extends Pick<import("../../shared/wire").WireMessage, "
   requestMessageId?: string;
   turnId?: string;
   turnTerminal?: boolean;
+  turnSucceeded?: boolean;
   turnCompletedAt?: number;
   optimisticThreadOrderAt?: number;
   hasImage?: boolean;
@@ -602,6 +604,8 @@ export interface AppState {
   computerControl: Record<string, ComputerControlState>;
   dataSheets: Record<string, DataSheet>;
   dataTables: Record<string, DataTable[]>;
+  dataExecutionAvailable: Record<string, boolean>;
+  dataLaptopPreviews: Record<string, Array<Pick<DataPreviewChoice, "target" | "label">>>;
   dataResultFocus: { botId: string; id: string; requestId: number; consumed: boolean } | null;
   signInFocus: { botId: string; messageId: string; url: string; site: string; place: import("../../shared/wire").Surface; requestId: number; consumed: boolean } | null;
   dataView: import("@/lib/composer-attachments").DataViewContext | null;
@@ -709,6 +713,7 @@ export type Action =
   | { type: "select"; id: string }
   | {
       type: "send";
+      voiceReply?: boolean;
       botId: string;
       text: string;
       sendId?: string;
@@ -771,9 +776,9 @@ export type Action =
   | { type: "optimisticMessageRemoved"; threadId: string; sendId: string; restoreLeafId?: string | null }
   | { type: "computerStart"; botId: string; start: ComputerStart | null }
   | ({ type: "computerControl"; botId: string } & ComputerControlState)
-  | { type: "dataSheet"; sheet: DataSheet; tables?: DataTable[] }
+  | { type: "dataSheet"; sheet: DataSheet; tables?: DataTable[]; executionAvailable?: boolean; laptopPreviews?: Array<Pick<DataPreviewChoice, "target" | "label">> }
   | { type: "dataView"; view: AppState["dataView"] }
-  | { type: "loadDataSheet"; botId: string; onError?: (message: string) => void }
+  | { type: "loadDataSheet"; botId: string; onLoaded?: (sheet: DataSheet) => void; onError?: (message: string) => void }
   | { type: "modelVariantRuntime"; event: RuntimeEvent }
   | { type: "setModel"; botId: string; selection: ModelSelection; threadId?: string; updateBotDefault?: boolean; resetApprovalToAsk?: boolean }
   | { type: "interrupt"; botId: string; threadId?: string; onError?: () => void }
@@ -1408,7 +1413,8 @@ export function reducer(state: AppState, action: Action): AppState {
       })));
     }
     case "connected":
-      return { ...state, connected: action.value };
+      return { ...state, connected: action.value,
+        dataLaptopPreviews: action.value ? state.dataLaptopPreviews : {} };
     case "error":
       return {
         ...(action.message && state.selectedId
@@ -1812,7 +1818,9 @@ export function reducer(state: AppState, action: Action): AppState {
       return {
         ...state,
         dataSheets: { ...state.dataSheets, [action.sheet.botId]: action.sheet },
+        ...(action.executionAvailable !== undefined ? { dataExecutionAvailable: { ...state.dataExecutionAvailable, [action.sheet.botId]: action.executionAvailable } } : {}),
         ...(action.tables ? { dataTables: { ...state.dataTables, [action.sheet.botId]: action.tables } } : {}),
+        ...(action.laptopPreviews && state.connected ? { dataLaptopPreviews: { ...state.dataLaptopPreviews, [action.sheet.botId]: action.laptopPreviews } } : {}),
       };
     case "dataView":
       return { ...state, dataView: action.view };
@@ -1845,6 +1853,14 @@ export function reducer(state: AppState, action: Action): AppState {
 export function dataTablesFromResponse(body: unknown): DataTable[] {
   const tables = body && typeof body === "object" && "tables" in body ? (body as { tables: unknown }).tables : undefined;
   return Array.isArray(tables) ? (tables as DataTable[]).filter((table) => table && typeof table.name === "string") : [];
+}
+
+export function dataLaptopPreviewsFromResponse(body: unknown): Array<Pick<DataPreviewChoice, "target" | "label">> {
+  const previews = body && typeof body === "object" && "laptopPreviews" in body ? (body as { laptopPreviews: unknown }).laptopPreviews : undefined;
+  if (!Array.isArray(previews)) return [];
+  return previews.filter((item): item is Pick<DataPreviewChoice, "target" | "label"> =>
+    !!item && typeof item === "object" && typeof item.target === "string" && /^[a-f0-9]{64}$/.test(item.target) &&
+    typeof item.label === "string" && item.label.length > 0 && item.label.length <= 256).slice(0, 32);
 }
 
 export function dataSheetFromResponse(body: unknown, botId: string): DataSheet {
@@ -1907,6 +1923,8 @@ export const initialState: AppState = {
   computerControl: {},
   dataSheets: {},
   dataTables: {},
+  dataExecutionAvailable: {},
+  dataLaptopPreviews: {},
   dataResultFocus: null,
   signInFocus: null,
   dataView: null,
@@ -2376,7 +2394,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "loadDataSheet":
           api(DATA_ROUTES.sheet(action.botId))
-            .then((body) => rawDispatch({ type: "dataSheet", sheet: dataSheetFromResponse(body, action.botId), tables: dataTablesFromResponse(body) }))
+            .then((body) => {
+              const sheet = dataSheetFromResponse(body, action.botId);
+              const readOnly = "readOnly" in sheet && sheet.readOnly === true;
+              const unavailable = body && typeof body === "object" && "executionAvailable" in body && body.executionAvailable === false;
+              rawDispatch({ type: "dataSheet", sheet, tables: dataTablesFromResponse(body),
+                executionAvailable: !readOnly && !unavailable, laptopPreviews: dataLaptopPreviewsFromResponse(body) });
+              action.onLoaded?.(sheet);
+            })
             .catch((error) => (action.onError ?? showError)(error instanceof Error ? error.message : String(error)));
           break;
         case "markRoutineRunSeen":

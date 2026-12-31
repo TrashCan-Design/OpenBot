@@ -1,4 +1,4 @@
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { textRequest, validTextRequest } from "../electron/shared-text-rules.mjs";
 import type { DeviceLinks, LinkedComputer } from "./device-links.ts";
@@ -23,6 +23,8 @@ export const sharedComputerRegistration = z.object({
   longCommands: z.literal(true).optional(),
   /** It takes edit_file, append_file and delete_file; sent only to a server that advertises fileEdits. */
   fileEdits: z.literal(true).optional(),
+  /** Existing-file writes use staged replacement with a checked outcome. */
+  atomicFileReplace: z.literal(true).optional(),
 }).strict();
 export const sharedComputerOperation = z.object({
   computer_id: z.string().uuid(),
@@ -33,11 +35,20 @@ export const sharedComputerOperation = z.object({
   content: z.string().max(350_000).optional(), encoding: z.enum(["utf8", "base64"]).optional(),
   old_text: z.string().min(1).max(350_000).optional(), new_text: z.string().max(350_000).optional(),
   expected_sha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  atomic_required: z.literal(true).optional(),
   command: z.string().max(8000).optional(), timeout_seconds: z.number().int().min(1).max(900).optional(), tool_name: z.string().max(100).optional(),
   arguments: z.record(z.string(), z.unknown()).optional(),
-}).strict().refine(validTextRequest);
+}).strict().refine(validTextRequest).refine(operation => !operation.atomic_required ||
+  operation.action === "write_file" && !!operation.expected_sha256);
 type Registration = z.infer<typeof sharedComputerRegistration>;
 type Operation = z.infer<typeof sharedComputerOperation>;
+export type SharedFileTarget = { computerId: string; folderId: string; path: string };
+const mutationTarget = (operation: Operation): SharedFileTarget | null => {
+  if (operation.action !== "write_file" && operation.action !== "edit_file" &&
+      operation.action !== "append_file" && operation.action !== "delete_file") return null;
+  return operation.folder_id && operation.path !== undefined
+    ? { computerId: operation.computer_id, folderId: operation.folder_id, path: operation.path } : null;
+};
 const COMMAND_SECONDS = 120;
 const OLD_MAX_COMMAND_SECONDS = 240;
 /** A command's deadline is its own limit on the desktop plus time for the result to come back. */
@@ -46,8 +57,8 @@ const jobDeadlineMs = (registration: Registration, operation: Operation) =>
 /** The registering session alone may poll, answer and disconnect; only that person's bot turns may see or use it. */
 export type SharedComputerOwner = { session: string; person: string };
 export type SharedComputerStatus = {
-  id: string; name: string; online: boolean; busy: boolean; lastSeenAt: number;
-  scopes: { folders: { id: string; name: string; write: boolean }[]; terminal: boolean; screen: boolean; internet: boolean; chrome: boolean };
+  id: string; name: string; online: boolean; busy: boolean; lastSeenAt: number; atomicFileReplace: boolean;
+  scopes: { folders: { id: string; name: string; write: boolean; fileText: boolean }[]; terminal: boolean; screen: boolean; internet: boolean; chrome: boolean };
 };
 /** A computer lent now or before: what the person's own Cloud page shows, online or not, across restarts. */
 export type KnownLentComputer = {
@@ -55,11 +66,20 @@ export type KnownLentComputer = {
   lastSeenAt: number; lastUsedAt: number | null; scopes: { folders: number; terminal: boolean; screen: boolean; internet: boolean; chrome: boolean };
 };
 type Job = {
-  id: string; operation: Operation; active: () => boolean; sent: boolean; leased: boolean; resolve: (result: unknown) => void; reject: (error: Error) => void;
+  id: string; operation: Operation; active: () => boolean; held: () => boolean; onlineOnly: boolean;
+  sent: boolean; leased: boolean; refused: boolean; resolve: (result: unknown) => void; reject: (error: Error) => void;
   timer: NodeJS.Timeout; delivery?: NodeJS.Timeout;
 };
 type Computer = { registration: Registration; owner: SharedComputerOwner; secret: string; seen: number; jobs: Map<string, Job>; wake?: () => void; polls: number };
 const failure = (message: string, status = 409) => Object.assign(new Error(message), { status });
+export class SharedComputerNotLeasedError extends Error {
+  readonly status: number;
+  constructor(message: string, status = 409) { super(message); this.status = status; }
+}
+export const sharedComputerNeverLeased = (error: unknown): error is SharedComputerNotLeasedError =>
+  error instanceof SharedComputerNotLeasedError;
+const unleased = (error: Error): SharedComputerNotLeasedError => new SharedComputerNotLeasedError(error.message,
+  "status" in error && typeof error.status === "number" ? error.status : 409);
 const TOTAL = 100;
 const RETAIN_MS = 14 * 24 * 60 * 60_000;
 /** The desktop leases a job before it runs it, so a job not leased by then went to a poll whose answer never arrived. */
@@ -97,6 +117,7 @@ export function sharedComputerScopeRefusal(registration: Registration, operation
     case "delete_file": {
       const lent = registration.folders.find(entry => entry.id === operation.folder_id);
       if (!lent) return "This folder has not been shared with this server.";
+      if (operation.atomic_required && !registration.atomicFileReplace) return "This desktop cannot replace shared files atomically.";
       if (textRequest(operation) && !lent.fileText) return "This folder does not support text search or line reads.";
       if (operation.action === "list_files" || operation.action === "read_file" || operation.action === "search_text") return null;
       if (!lent.write) return "This folder is read-only.";
@@ -130,12 +151,16 @@ export class SharedComputers {
   private links: Pick<DeviceLinks, "drop"> | undefined;
   /** A Cloud home's copies of lent folders: what a computer that is away still lends (server/lent-copies.ts). */
   private copies: Pick<LentCopies, "away" | "answer"> | undefined;
+  private heldTarget: ((target: SharedFileTarget) => boolean) | undefined;
+  private heldComputer: ((computerId: string) => boolean) | undefined;
   /** A computer connected, changed what it lends, or stopped. */
   changed: () => void = () => {};
   /** On the person's own Cloud, the bots' tool that asks them to turn on what their computer doesn't give now. */
   askTool: string | null = null;
-  constructor(sessionLive: (id: string) => boolean, lent?: LentComputers, links?: Pick<DeviceLinks, "drop">, copies?: Pick<LentCopies, "away" | "answer">) {
+  constructor(sessionLive: (id: string) => boolean, lent?: LentComputers, links?: Pick<DeviceLinks, "drop">, copies?: Pick<LentCopies, "away" | "answer">,
+    heldTarget?: (target: SharedFileTarget) => boolean, heldComputer?: (computerId: string) => boolean) {
     this.sessionLive = sessionLive; this.lent = lent; this.links = links; this.copies = copies;
+    this.heldTarget = heldTarget; this.heldComputer = heldComputer;
   }
   private static key(session: string, id: string) { return `${session}\n${id}`; }
   register(registration: Registration, owner: SharedComputerOwner, secret: string) {
@@ -180,6 +205,17 @@ export class SharedComputers {
     const entry = this.computers.get(SharedComputers.key(session, id));
     if (!entry || !this.sessionLive(session) || !/^[a-f0-9]{64}$/.test(secret) || !timingSafeEqual(Buffer.from(secret), Buffer.from(entry.secret))) throw failure("Shared computer is disconnected or not authorized", 403);
     return entry;
+  }
+  registeredBy(session: string) {
+    const entry = [...this.computers.values()].find(candidate => candidate.owner.session === session);
+    if (!entry || !this.sessionLive(session)) return;
+    return { registration: entry.registration, person: entry.owner.person, online: this.online(entry), seen: entry.seen, busy: entry.jobs.size > 0 };
+  }
+  fileDesktopKey(id: string, principal: string): string {
+    const matches = [...this.computers.values()].filter(entry => entry.registration.id === id && entry.owner.person === principal);
+    if (matches.length !== 1 || !this.online(matches[0]!)) throw failure("Shared desktop unavailable");
+    const entry = matches[0]!;
+    return createHash("sha256").update(JSON.stringify(["file-review", entry.registration.environmentId, id, entry.secret])).digest("hex");
   }
   list(principal: string | null) {
     if (!principal) return [];
@@ -242,8 +278,9 @@ export class SharedComputers {
     this.reap();
     return [...this.computers.values()].filter(entry => entry.owner.person === principal).map(entry => ({
       id: entry.registration.id, name: entry.registration.name, online: this.online(entry), busy: entry.jobs.size > 0, lastSeenAt: entry.seen,
+      atomicFileReplace: entry.registration.atomicFileReplace === true,
       scopes: {
-        folders: entry.registration.folders.map(({ id, name, write }) => ({ id, name, write })),
+        folders: entry.registration.folders.map(({ id, name, write, fileText }) => ({ id, name, write, fileText: fileText === true })),
         terminal: entry.registration.terminal, screen: entry.registration.computer, internet: entry.registration.internet === true, chrome: entry.registration.chrome === true,
       },
     }));
@@ -258,7 +295,10 @@ export class SharedComputers {
     const next = () => {
       if (entry.polls !== mine || gone?.aborted) return null;
       for (const job of entry.jobs.values()) {
-        if (!job.active()) { this.finish(entry, job, failure("The requesting turn ended")); continue; }
+        if (job.refused || !job.active()) {
+          this.finish(entry, job, failure(job.held() ? "Shared file action needs review before using this computer" : "The requesting turn ended"));
+          continue;
+        }
         if (!job.sent) { this.send(entry, job); return { id: job.id, operation: job.operation }; }
       }
       return null;
@@ -280,6 +320,10 @@ export class SharedComputers {
     job.sent = true;
     job.delivery = setTimeout(() => {
       if (job.leased || entry.jobs.get(job.id) !== job) return;
+      if (job.refused) {
+        this.finish(entry, job, failure("The requesting turn ended"));
+        return;
+      }
       entry.jobs.delete(job.id);
       job.id = randomUUID(); job.sent = false;
       entry.jobs.set(job.id, job); entry.wake?.();
@@ -290,15 +334,22 @@ export class SharedComputers {
     entry.seen = Date.now();
     const job = entry.jobs.get(jobId);
     if (job?.sent !== true) return false;
+    if (job.refused || !job.active()) {
+      job.refused = true;
+      clearTimeout(job.delivery);
+      return false;
+    }
     job.leased = true; clearTimeout(job.delivery);
-    return job.active();
+    return true;
   }
   complete(id: string, session: string, secret: string, jobId: string, result: unknown) {
     const entry = this.authorize(id, session, secret);
     const job = entry.jobs.get(jobId);
     if (!job || !job.sent) throw failure("This computer operation expired; it will not be replayed");
     this.lent?.used(entry.owner.person, id);
-    this.finish(entry, job, job.active() ? null : failure("The requesting turn ended"), result);
+    this.finish(entry, job, job.refused || !job.active()
+      ? failure(job.held() ? "Shared file action needs review before using this computer" : "The requesting turn ended")
+      : job.onlineOnly && !job.leased ? failure("Computer action was never leased") : null, result);
   }
   /** `paused`: the desktop still lends and comes back by itself (waiting for its Cloud sign-in), so it reads as offline,
    * not as no longer lent. Older desktops never send it. */
@@ -311,14 +362,31 @@ export class SharedComputers {
   }
   /** Another person's computer answers exactly like one that does not exist. */
   async request(operation: Operation, principal: string | null, active: () => boolean): Promise<unknown> {
-    if (!principal) throw failure("This conversation cannot use a shared computer: only a conversation started by the person who shared it can.", 403);
-    if (!validTextRequest(operation)) throw failure("Invalid shared text request", 400);
+    return this.dispatch(operation, principal, active, false);
+  }
+  async requestOnline(operation: Operation, principal: string | null, active: () => boolean): Promise<unknown> {
+    return this.dispatch(operation, principal, active, true);
+  }
+  private async dispatch(operation: Operation, principal: string | null, active: () => boolean, onlineOnly: boolean): Promise<unknown> {
+    const denied = (message: string, status = 409) => onlineOnly
+      ? new SharedComputerNotLeasedError(message, status) : failure(message, status);
+    if (!principal) throw denied("This conversation cannot use a shared computer: only a conversation started by the person who shared it can.", 403);
+    if (!validTextRequest(operation)) throw denied("Invalid shared text request", 400);
     const needsText = textRequest(operation);
+    const target = mutationTarget(operation);
+    const canMutateOutsideFileTools = operation.action === "run_command" || operation.action === "computer_call";
+    const held = () => {
+      if (onlineOnly) return false;
+      try {
+        return Boolean(target && this.heldTarget?.(target) ||
+          canMutateOutsideFileTools && this.heldComputer?.(operation.computer_id));
+      } catch { return true; }
+    };
     const lent = () => [...this.computers.values()].find(candidate => candidate.registration.id === operation.computer_id && candidate.owner.person === principal);
     for (const deadline = Date.now() + RECONNECT_WAIT_MS; ;) {
       const known = lent();
       if (known && this.online(known)) break;
-      if (needsText) throw failure(OFFLINE);
+      if (needsText || onlineOnly) throw denied(OFFLINE);
       if (!known || Date.now() - known.seen > RECONNECTING_MS || Date.now() >= deadline || !active()) {
         // Away: its lent folders answer from their copy here, a write to one lent with editing waits for it.
         const copy = active() ? this.copies?.answer(operation, principal, this.list(principal)) : null;
@@ -326,28 +394,32 @@ export class SharedComputers {
         const why = known && this.sessionLive(known.owner.session)
           ? lentButOffline(known.registration.name, known.seen, deviceWord(known.registration.platform))
           : this.offline(principal, operation.computer_id);
-        throw failure(this.askTool ? `${why} ${askHint(this.askTool, operation.action === "run_command" ? "terminal" : operation.action.startsWith("computer_") ? "screen" : "folders")}` : why);
+        throw denied(this.askTool ? `${why} ${askHint(this.askTool, operation.action === "run_command" ? "terminal" : operation.action.startsWith("computer_") ? "screen" : "folders")}` : why);
       }
       await new Promise(resolve => setTimeout(resolve, 250));
     }
     const entry = lent()!;
     const refusal = sharedComputerScopeRefusal(entry.registration, operation, this.askTool);
-    if (refusal) throw failure(refusal, 403);
+    if (refusal) throw denied(refusal, 403);
+    if (held()) throw denied("Shared file action needs review before using this computer");
     if (operation.action === "run_command" && entry.registration.commandTimeouts && !entry.registration.longCommands && (operation.timeout_seconds ?? 0) > OLD_MAX_COMMAND_SECONDS) {
-      throw failure(`${entry.registration.name} runs an older OpenBot that stops a command after at most ${OLD_MAX_COMMAND_SECONDS} seconds. Give timeout_seconds of ${OLD_MAX_COMMAND_SECONDS} or less, or run longer jobs in the background with output to a file.`, 400);
+      throw denied(`${entry.registration.name} runs an older OpenBot that stops a command after at most ${OLD_MAX_COMMAND_SECONDS} seconds. Give timeout_seconds of ${OLD_MAX_COMMAND_SECONDS} or less, or run longer jobs in the background with output to a file.`, 400);
     }
-    if (entry.jobs.size >= 1) throw failure("This shared computer is busy. Wait for its current action to finish.");
-    if (!active()) throw failure("The requesting turn ended", 401);
+    if (entry.jobs.size >= 1) throw denied("This shared computer is busy. Wait for its current action to finish.");
+    if (!active()) throw denied("The requesting turn ended", 401);
     const { timeout_seconds: _timeout, ...withoutTimeout } = operation;
     const timed = entry.registration.commandTimeouts ? operation : withoutTimeout;
-    const { old_text: _old, new_text: _new, ...withoutEdits } = timed;
-    const forDesktop = entry.registration.fileEdits ? timed : withoutEdits;
+    const { atomic_required: _atomic, ...desktopOperation } = timed;
+    const { old_text: _old, new_text: _new, ...withoutEdits } = desktopOperation;
+    const forDesktop = entry.registration.fileEdits ? desktopOperation : withoutEdits;
     return new Promise((resolve, reject) => {
       const id = randomUUID();
       const registration = entry.registration;
-      const authorized = () => active() && (!needsText || registration === entry.registration) &&
+      const authorized = () => active() && !held() && (!needsText && !onlineOnly || registration === entry.registration) &&
+        (!onlineOnly || this.online(entry)) &&
         (!operation.folder_id || sharedComputerScopeRefusal(entry.registration, operation) === null);
-      const job: Job = { id, operation: forDesktop, active: authorized, sent: false, leased: false, resolve, reject, timer: setTimeout(() => this.finish(entry, job, failure("Computer action timed out. Its outcome is unknown; inspect before retrying.")), jobDeadlineMs(entry.registration, operation)) };
+      const job: Job = { id, operation: forDesktop, active: authorized, held, onlineOnly, sent: false, leased: false, refused: false,
+        resolve, reject, timer: setTimeout(() => this.finish(entry, job, failure("Computer action timed out. Its outcome is unknown; inspect before retrying.")), jobDeadlineMs(entry.registration, operation)) };
       entry.jobs.set(id, job); entry.wake?.();
     });
   }
@@ -371,6 +443,6 @@ export class SharedComputers {
   }
   private finish(entry: Computer, job: Job, error: Error | null, result?: unknown) {
     clearTimeout(job.timer); clearTimeout(job.delivery); entry.jobs.delete(job.id);
-    if (error) job.reject(error); else job.resolve(result);
+    if (error) job.reject(job.onlineOnly && !job.leased ? unleased(error) : error); else job.resolve(result);
   }
 }

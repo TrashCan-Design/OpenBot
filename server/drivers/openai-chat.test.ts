@@ -70,6 +70,29 @@ describe("createOpenAIChatRuntime one-shot usage", () => {
   };
   const choices = [{ message: { content: "helper result" }, finish_reason: "stop" }];
 
+  it.each(["length", "content_filter"])("rejects incomplete one-shot replies ending with %s and preserves usage", async reason => {
+    const instance = await fixture({
+      choices: [{ message: { content: "unfinished" }, finish_reason: reason }],
+      usage: { prompt_tokens: 10, completion_tokens: 3 },
+    });
+    const options = { model: "grok-4.7", onUsage: vi.fn() };
+    try {
+      await expect(instance.isolatedChat!({ text: "ask" }, options)).rejects.toThrow("did not finish");
+      await expect(instance.isolatedText!("ask", options)).rejects.toThrow("did not finish");
+      await expect(instance.generateText!("ask", options)).rejects.toThrow("did not finish");
+      expect(options.onUsage).toHaveBeenCalledTimes(3);
+      expect(options.onUsage).toHaveBeenCalledWith(expect.objectContaining({ input: 10, output: 3 }));
+    } finally { await instance.dispose(); }
+  });
+
+  it("keeps one-shot providers that omit a finish reason compatible", async () => {
+    const instance = await fixture({ choices: [{ message: { content: "answer" } }] });
+    try {
+      await expect(instance.isolatedChat!({ text: "ask" }, { model: "grok-4.7" })).resolves.toBe("answer");
+      await expect(instance.isolatedText!("ask", { model: "grok-4.7" })).resolves.toBe("answer");
+    } finally { await instance.dispose(); }
+  });
+
   it("keeps side questions on the chosen model with no tools, redirects or hidden reasoning in the answer", async () => {
     const instance = await fixture({ choices: [{ message: { content: "", reasoning_content: "private" }, finish_reason: "stop" }] });
     await expect(instance.isolatedText!("ask", { model: "grok-4.7" })).resolves.toBe("");
@@ -955,6 +978,20 @@ describe("createOpenAIChatRuntime rejected keys", () => {
       expect(requests).toBe(3);
       expect(events.filter(event => event.type === "turn.retrying")).toMatchObject([{ attempt: 1, delayMs }, { attempt: 2, delayMs }]);
       expect(events.at(-1)).toMatchObject({ type: "turn.completed", ok: false });
+    } finally { await instance.dispose(); }
+  });
+
+  it.each([false, true])("only retries an embedded 429 before output (partial=%s)", async partial => {
+    const instance = await create("fixture-embedded-limit");
+    let requests = 0;
+    const delta = 'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n';
+    answer(() => ++requests === 1
+      ? sse((partial ? delta : "") + 'data: {"error":{"code":"rate_limit_exceeded","message":"Slow down"}}\n\n')
+      : sse('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+    try {
+      const events = await turn(instance);
+      expect(requests).toBe(partial ? 1 : 2);
+      expect(events.at(-1)).toMatchObject({ type: "turn.completed", ok: !partial });
     } finally { await instance.dispose(); }
   });
 

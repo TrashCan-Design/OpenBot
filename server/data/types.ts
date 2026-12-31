@@ -73,6 +73,7 @@ export interface BotDatabase {
 }
 
 export interface DataEngine {
+  readonly metadataOnly?: boolean;
   unavailable(): string | null;
   forBot(botId: string): Promise<BotDatabase>;
   deleteBot(botId: string): Promise<void>;

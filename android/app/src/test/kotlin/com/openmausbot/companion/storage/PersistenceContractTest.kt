@@ -101,6 +101,17 @@ class PersistenceContractTest {
         assertEquals(PermissionPreferences.NAME + ".xml", PermissionPreferences.FILE)
     }
 
+    @Test
+    fun backupAndTransferExcludePendingSharedFileEditReceipts() {
+        val needle = "path=\"${SharedFileEditJournal.FILE}\""
+        assertTrue(readXml("backup_rules.xml").contains(needle))
+        val extraction = readXml("data_extraction_rules.xml")
+        val cloud = extraction.substringAfter("<cloud-backup>").substringBefore("</cloud-backup>")
+        val transfer = extraction.substringAfter("<device-transfer>").substringBefore("</device-transfer>")
+        assertTrue(cloud.contains(needle))
+        assertTrue(transfer.contains(needle))
+    }
+
     private fun readXml(name: String): String {
         val candidates = listOf(
             File("src/main/res/xml", name),

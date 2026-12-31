@@ -44,7 +44,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import com.openmausbot.companion.core.APIError
 import com.openmausbot.companion.core.Bot
+import com.openmausbot.companion.core.chat
 import com.openmausbot.companion.core.BotTask
 import com.openmausbot.companion.core.Chat
 import com.openmausbot.companion.core.Session
@@ -83,7 +85,7 @@ fun TaskSheet(
             is Chat.BotChat -> state.bots.firstOrNull { it.id == chat.id }?.let {
                 Chat.BotChat(it.forTask(chat.threadId) ?: it)
             }
-            is Chat.RoomChat -> state.rooms.firstOrNull { it.id == chat.id }?.let(Chat::RoomChat)
+            is Chat.RoomChat -> state.chat(chat.target)
         }
     }
     if (current == null) {
@@ -92,6 +94,12 @@ fun TaskSheet(
         return
     }
 
+    val connection by session.connection.collectAsState()
+    val status by session.status.collectAsState()
+    val canClose = current is Chat.RoomChat && current.supportsTasks && status == Session.Status.Live &&
+        connection?.pairedWithServer == true && "admin" in connection?.serverScopes.orEmpty()
+    var pendingClose by remember(connection, canClose) { mutableStateOf<BotTask?>(null) }
+    var closeError by remember(pendingClose) { mutableStateOf<Int?>(null) }
     var renaming by remember { mutableStateOf<BotTask?>(null) }
     var title by remember { mutableStateOf("") }
     var pendingDelete by remember { mutableStateOf<BotTask?>(null) }
@@ -126,7 +134,10 @@ fun TaskSheet(
                     .takeIf { it.tasks.isNotEmpty() }
             } to folded
         }
-        is Chat.RoomChat -> listOf(BotThreadGroup(null, TaskRules.tasks(current))) to emptyList()
+        is Chat.RoomChat -> {
+            val (open, completed) = TaskRules.tasks(current).partition { it.closedAt == null }
+            listOf(BotThreadGroup(null, open)) to completed.sortedByDescending { it.closedAt }
+        }
     }
 
     val pinHandler: (BotTask) -> Unit = { task ->
@@ -227,7 +238,19 @@ fun TaskSheet(
                 }
 
                 LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                    groups.forEach { group ->
+                    val sections = if (archived.isEmpty()) groups else groups + BotThreadGroup(null, archived)
+                    sections.forEachIndexed { index, group ->
+                        if (index == groups.size) {
+                            item(key = "archived") {
+                                Text(
+                                    stringResource(if (current is Chat.RoomChat) R.string.mobile_room_history else R.string.mobile_archived_eddc813f),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = secondaryTint,
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
                         group.project?.let { project ->
                             item(key = group.id) {
                                 Text(
@@ -260,7 +283,7 @@ fun TaskSheet(
                                     error = null
                                     renaming = task
                                 },
-                                onSnooze = if (current is Chat.BotChat) {
+                                onSnooze = if (current is Chat.BotChat && index < groups.size) {
                                     { error = null; pendingSnooze = task.threadId }
                                 } else {
                                     null
@@ -269,47 +292,16 @@ fun TaskSheet(
                                 onArchive = (current as? Chat.BotChat)?.let { archiveHandler },
                                 onPin = pinHandler,
                             )
-                        }
-                    }
-                    if (archived.isNotEmpty()) {
-                        item(key = "archived") {
-                            Text(
-                                stringResource(R.string.mobile_archived_eddc813f),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = secondaryTint,
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                            )
-                        }
-                        items(archived, key = { it.threadId }) { task ->
-                            TaskRow(
-                                task = task,
-                                chat = current,
+                            if (canClose) TextButton(
+                                onClick = { pendingClose = task },
                                 enabled = !saving,
-                                now = now,
-                                queued = task.threadId in state.queuedThreadIds,
-                                onSwitch = {
-                                    saving = true
-                                    error = null
-                                    scope.launch {
-                                        val selected = switchTask(session, task, current)
-                                        saving = false
-                                        if (selected == null) failed() else {
-                                            onSelectTask(selected.target)
-                                            onDismiss()
-                                        }
-                                    }
-                                },
-                                onRename = {
-                                    title = task.title
-                                    error = null
-                                    renaming = task
-                                },
-                                onSnooze = null,
-                                onDelete = { error = null; pendingDelete = task },
-                                onArchive = (current as? Chat.BotChat)?.let { archiveHandler },
-                                onPin = pinHandler,
-                            )
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                            ) {
+                                Text(stringResource(
+                                    if (task.closedAt == null) R.string.mobile_room_close else R.string.mobile_room_reopen,
+                                    TaskRules.title(task),
+                                ))
+                            }
                         }
                     }
                 }
@@ -324,6 +316,50 @@ fun TaskSheet(
                 }
             }
         }
+    }
+
+    pendingClose?.let { task ->
+        val closed = task.closedAt == null
+        val label = stringResource(
+            if (closed) R.string.mobile_room_close else R.string.mobile_room_reopen, TaskRules.title(task),
+        )
+        val live = (current as? Chat.RoomChat)?.room?.tasks?.find { it.threadId == task.threadId }
+        if (live == null || live.closedAt != task.closedAt) {
+            LaunchedEffect(task) { pendingClose = null }
+        } else AlertDialog(
+            onDismissRequest = { if (!saving) pendingClose = null },
+            title = { Text(label) },
+            text = {
+                Column {
+                    Text(stringResource(if (closed) R.string.mobile_room_close_hint else R.string.mobile_room_reopen_hint))
+                    closeError?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !saving, onClick = {
+                    val id = connection?.id ?: return@TextButton
+                    saving = true
+                    closeError = null
+                    scope.launch {
+                        try {
+                            session.setRoomTaskClosed(id, ChatTarget.Room(current.id, task.threadId), closed)
+                            pendingClose = null
+                        } catch (failure: APIError) {
+                            closeError = if ((failure as? APIError.Status)?.code == 409) {
+                                R.string.mobile_room_close_conflict
+                            } else R.string.mobile_room_close_failed
+                        } finally {
+                            saving = false
+                        }
+                    }
+                }) { Text(label) }
+            },
+            dismissButton = {
+                TextButton(enabled = !saving, onClick = { pendingClose = null }) {
+                    Text(stringResource(R.string.mobile_cancel_77dfd213))
+                }
+            },
+        )
     }
 
     renaming?.let { task ->

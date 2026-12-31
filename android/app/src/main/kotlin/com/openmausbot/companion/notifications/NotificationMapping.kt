@@ -20,7 +20,7 @@ object NotificationMapping {
     const val CHANNEL_ROUTINE_FAILED = "routine_failed"
 
     fun channelId(notification: NotificationFrame): String = when (notification.kind) {
-        "approval", "question" -> CHANNEL_BLOCKING
+        "approval", "approval-grace", "question", "sign-in" -> CHANNEL_BLOCKING
         "routine-failed" -> CHANNEL_ROUTINE_FAILED
         else -> CHANNEL_DONE
     }

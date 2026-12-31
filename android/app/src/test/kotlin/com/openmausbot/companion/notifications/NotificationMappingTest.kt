@@ -10,12 +10,11 @@ import kotlin.test.assertTrue
 class NotificationMappingTest {
     @Test
     fun blockingKindsUseHighImportanceChannel() {
-        val approval = frame("approval")
-        val question = frame("question")
-        assertEquals(NotificationMapping.CHANNEL_BLOCKING, NotificationMapping.channelId(approval))
-        assertEquals(NotificationMapping.CHANNEL_BLOCKING, NotificationMapping.channelId(question))
-        assertTrue(NotificationMapping.isHighImportance(approval))
-        assertTrue(NotificationMapping.isHighImportance(question))
+        for (kind in listOf("approval", "approval-grace", "question", "sign-in")) {
+            val notification = frame(kind)
+            assertEquals(NotificationMapping.CHANNEL_BLOCKING, NotificationMapping.channelId(notification))
+            assertTrue(NotificationMapping.isHighImportance(notification))
+        }
     }
 
     @Test

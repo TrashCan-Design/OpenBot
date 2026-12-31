@@ -282,11 +282,14 @@ class LiveCallChatWiringTest {
         assertEquals(LiveCallPhase.LIVE, liveCalls.state.value.phase)
         assertTrue(requests.none { it.path == "/api/live/call/end" }, "the call is still up")
 
-        // Once the call is over, the same tap reaches dictation (which the
-        // scene denies the microphone, so it settles on the denied notice).
+        compose.onNodeWithText("Dictate · Local").assertDoesNotExist()
         compose.runOnIdle { liveCalls.hangUp() }
         compose.waitUntil(5_000) { compose.runOnIdle { liveCalls.state.value.phase } == LiveCallPhase.IDLE }
         compose.onNodeWithContentDescription("Start dictation").performClick()
+        compose.onNodeWithText("Voice mode · Local").assertIsDisplayed()
+        compose.onNodeWithText("OpenAI Live · Online").assertIsDisplayed()
+        assertNull(dictation.error.value)
+        compose.onNodeWithText("Dictate · Local").performClick()
         compose.waitUntil(5_000) { compose.runOnIdle { dictation.error.value } != null }
     }
 

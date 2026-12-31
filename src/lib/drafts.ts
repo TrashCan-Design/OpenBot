@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore, type SetStateAction } from "react";
-import { isAttachment, type Attachment } from "./composer-attachments.js";
+import type { PointedElement } from "../../shared/app-frame/point.js";
+import { isAttachment, type Attachment, type DataContext } from "./composer-attachments.js";
+import { pointedChipRevision } from "./pointed-chips.js";
 
 const KEY = "omb-drafts";
 const ATTACHMENTS_KEY = "omb-draft-attachments";
@@ -23,16 +25,20 @@ export interface FailedComposerSend {
   replyToId?: string;
   threadId: string;
   channelMode?: "chat" | "goal";
+  dataContext?: DataContext;
+  pointed?: PointedElement[];
 }
 type FailedComposerSendInput = Omit<FailedComposerSend, "id">;
 export interface ComposerSendSnapshot extends FailedComposerSendInput {
   draftId: string;
   revision: number;
+  pointRevision?: number;
   attachments: Attachment[];
 }
 const failedSends = new Map<string, FailedComposerSend[]>();
 const failedSendListeners = new Map<string, Set<(sends: FailedComposerSend[]) => void>>();
-type RestoredSend = { sendId: string; requestText?: string };
+type StoredSend = { sendId: string; requestText?: string };
+type RestoredSend = StoredSend & { dataContext?: DataContext; threadId?: string; pointRevision?: number };
 const restoredSends = new Map<string, RestoredSend>();
 let failedSendSequence = 0;
 
@@ -268,8 +274,12 @@ export function restoredRequestText(draftId: string): string | undefined {
   return restoredSend(draftId)?.requestText;
 }
 
-function restoredSend(draftId: string): RestoredSend | undefined {
+export function restoredSend(draftId: string): RestoredSend | undefined {
   const memory = restoredSends.get(draftId);
+  if (memory?.threadId && memory.pointRevision !== undefined && memory.pointRevision !== pointedChipRevision(memory.threadId)) {
+    markDraftEdited(draftId);
+    return undefined;
+  }
   if (memory) return memory;
   const stored = read(getStore(), SEND_IDS_KEY)[draftId];
   if (!stored || (typeof stored !== "string" && typeof stored !== "object")) return undefined;
@@ -280,7 +290,7 @@ function restoredSend(draftId: string): RestoredSend | undefined {
   return send;
 }
 
-function setStoredSendId(store: Store, draftId: string, send: RestoredSend | undefined): void {
+function setStoredSendId(store: Store, draftId: string, send: StoredSend | undefined): void {
   const ids = read(store, SEND_IDS_KEY);
   if (send) ids[draftId] = send;
   else delete ids[draftId];
@@ -417,7 +427,8 @@ export function rememberFailedComposerSend(
 }
 
 export function recoverFailedComposerSend(sent: ComposerSendSnapshot): "restored" | "outbox" {
-  if (draftRevision(sent.draftId) !== sent.revision) {
+  const pointsChanged = sent.pointRevision !== undefined && sent.pointRevision !== pointedChipRevision(sent.threadId);
+  if (draftRevision(sent.draftId) !== sent.revision || pointsChanged) {
     rememberFailedComposerSend(sent.draftId, {
       sendId: sent.sendId,
       text: sent.text,
@@ -425,6 +436,8 @@ export function recoverFailedComposerSend(sent: ComposerSendSnapshot): "restored
       replyToId: sent.replyToId,
       threadId: sent.threadId,
       channelMode: sent.channelMode,
+      dataContext: sent.dataContext,
+      pointed: sent.pointed,
     });
     return "outbox";
   }
@@ -436,7 +449,9 @@ export function recoverFailedComposerSend(sent: ComposerSendSnapshot): "restored
   });
   // The response may have vanished after the server accepted it: the next Send reuses this identity.
   const retry = { sendId: sent.sendId, requestText: sent.requestText };
-  restoredSends.set(sent.draftId, retry);
+  restoredSends.set(sent.draftId, {
+    ...retry, dataContext: sent.dataContext, threadId: sent.threadId, pointRevision: sent.pointRevision,
+  });
   setStoredSendId(getStore(), sent.draftId, retry);
   return "restored";
 }

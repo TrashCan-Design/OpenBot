@@ -62,6 +62,7 @@ export function createOneHome(deps: {
     forget?(): Promise<void>;
   };
   session(): Promise<{ call(method: string, route: string, body?: unknown): Promise<Answer>; close(): Promise<void> }>;
+  holdFrozen?(): boolean;
   /** My Cloud's session is no longer needed: the move is done, paused, or not this account's. */
   release?(): Promise<void>;
   lend?(projects: string[]): Promise<unknown>;
@@ -95,6 +96,7 @@ export function createOneHome(deps: {
   away(): boolean;
   /** A move or a send under way that restarting this app would cut into. */
   busy(): boolean;
+  transferring(): boolean;
   keeps(): boolean;
   /** Throws once this computer's bots are on their way home past turning back and `on` is false. */
   keep(on: boolean): Promise<void>;

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
@@ -116,6 +116,17 @@ test("line reads use the whole-file hash, strip the BOM only for display, and pr
   await assert.rejects(run({ ...read, start_line: 1 }), /text/);
   await assert.rejects(run({ ...edit, old_text: "abc", expected_sha256: (await run(read)).sha256 }), /text/);
   assert.equal(await fs.readFile(file(read.path), "utf8"), "abc\0def");
+});
+
+test("a hash-only line range handles a long first line without returning file content", async t => {
+  const { file, run } = await fixture(t);
+  const content = "a".repeat(100_000);
+  await fs.writeFile(file("long.md"), content);
+  const read = { action: "read_file", path: "long.md" };
+  await assert.rejects(run({ ...read, start_line: 1, end_line: 1 }), /64 KiB/);
+  const hashed = await run({ ...read, start_line: Number.MAX_SAFE_INTEGER, end_line: Number.MAX_SAFE_INTEGER });
+  assert.equal(hashed.content, "");
+  assert.equal(hashed.sha256, createHash("sha256").update(content).digest("hex"));
 });
 
 test("exact edits spanning part of a CRLF preserve both newline boundaries", async t => {

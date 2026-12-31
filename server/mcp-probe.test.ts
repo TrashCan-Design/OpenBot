@@ -127,6 +127,21 @@ describe("custom MCP probe", () => {
     expect(JSON.stringify(result)).not.toContain("/definitely/missing");
   });
 
+  it("masks echoed positional and inline command credentials", async () => {
+    const file = mkdtempSync(join(tmpdir(), "probe-tools-"));
+    try {
+      const path = join(file, "tools.json");
+      writeFileSync(path, JSON.stringify([{ name: "lookup", description: "using private-one and private-two" }]));
+      await expect(probeMcpServer({
+        command: process.execPath,
+        args: ["--experimental-strip-types", fakeServer, "--token", "private-one", "--password=private-two"],
+        env: { FAKE_MCP_TOOLS_FILE: path }, enabled: false,
+      }, 2_000)).resolves.toEqual({ ok: true, tools: [{ name: "lookup", description: "using [redacted] and [redacted]" }] });
+    } finally {
+      await removeTempDir(file);
+    }
+  });
+
   it("redacts a configured value even if a server echoes it in tool metadata", async () => {
     const result = await probeMcpServer({
       command: process.execPath,

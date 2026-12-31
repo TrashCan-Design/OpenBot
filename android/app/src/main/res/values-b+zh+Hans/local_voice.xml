@@ -1,0 +1,12 @@
+<resources>
+    <string name="local_microphone">麦克风</string>
+    <string name="local_dictate">听写 · 本地</string>
+    <string name="local_voice">语音模式 · 本地</string>
+    <string name="online_voice">OpenAI 实时语音 · 在线</string>
+    <string name="local_failed">本地语音失败 · 关闭</string>
+    <string name="local_playing">正在朗读回复 · 停止</string>
+    <string name="local_waiting">正在等待语音回复 · 取消</string>
+    <string name="local_review">语音模式 · 确认并发送后收听回复 · 取消</string>
+    <string name="local_starting">正在准备麦克风…请等到开始聆听再说话。</string>
+    <string name="local_automatic">语音模式 · 停顿 3 秒后发送 · 停止</string>
+</resources>

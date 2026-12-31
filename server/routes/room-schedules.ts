@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { liveCardKind } from "../../shared/live-approval.ts";
-import type { RoomSchedule } from "../../shared/room-schedule.ts";
+import type { OwnerDevicePreview, SelectedSend } from "../../shared/owner-devices.ts";
+import type { RoomSchedule, RoomScheduleList } from "../../shared/room-schedule.ts";
 import { writeFileAtomic } from "../atomic.ts";
 import type { VisibleSet } from "../bot-visibility.ts";
 import { channelDeliveryPending } from "../channel-queue.ts";
@@ -12,6 +13,7 @@ import type { AppConfig } from "../config.ts";
 import { requestNeedsInput } from "../guarded-requests.ts";
 import type { ViewerIdentity } from "../host/visibility-host.ts";
 import { messageTextRefusal } from "../message-text.ts";
+import type { DeviceLinks } from "../owner/device-links.ts";
 import { personKey } from "../person-key.ts";
 import { ownerOrAdmin } from "../request-auth.ts";
 import { isStopCommand, stopWordPlacement } from "../room-holds.ts";
@@ -27,6 +29,7 @@ export interface RoomScheduleDeps {
   cfg: Pick<AppConfig, "budgets">;
   dataDir: string;
   sessions: Pick<SessionRegistry, "isLive" | "list">;
+  ownerDevices?: DeviceLinks;
   desktopManaged: boolean;
   supported(): boolean;
   lastRestore?: string;
@@ -50,20 +53,29 @@ const payload = {
   responderIds: ids,
 };
 const confirmed = { ...payload, confirmed: z.literal(true) };
+const ownerKey = z.string().regex(/^owner:[\da-f-]{36}$/);
 const request = z.discriminatedUnion("action", [
   z.object({ action: z.literal("status") }).strict(),
   z.object({ action: z.literal("list") }).strict(),
   z.object({ action: z.literal("schedule"), ...confirmed }).strict(),
   z.object({ action: z.literal("confirm"), ...confirmed, revision: uuid }).strict(),
+  z.object({ action: z.literal("edit"), ...confirmed, revision: uuid }).strict(),
   z.object({ action: z.literal("cancel"), id: uuid, revision: uuid }).strict(),
 ]);
 const record = z.object({
   ...payload, revision: uuid, groupId: key, threadId: key,
   status: z.enum(["pending", "review", "uncertain"]),
   session: key.nullable(), audience: z.string().regex(/^[a-f0-9]{64}$/),
-}).strict();
+  transferred: z.object({
+    owner: ownerKey,
+    author: z.object({ id: key, name: z.string().max(80) }).strict(),
+  }).strict().optional(),
+  uncertainOwner: ownerKey.optional(),
+}).strict().refine(row => !row.uncertainOwner || row.status === "uncertain");
 const LIMIT = 128;
-const journal = z.object({ version: z.literal(1), restore: z.string().optional(), schedules: z.array(record).max(LIMIT) }).strict();
+const journal = z.object({
+  version: z.literal(1), restore: z.string().optional(), schedules: z.array(record).max(LIMIT), transaction: uuid.optional(),
+}).strict();
 type Entry = z.infer<typeof record>;
 
 function publicSchedule({ id, revision, at, text, memberIds, responderIds, status }: Entry): RoomSchedule {
@@ -83,19 +95,22 @@ export function createRoomSchedules(deps: RoomScheduleDeps) {
   const file = join(dataDir, "room-schedules.json");
   let rows: Entry[] = [];
   let unreadable = false;
+  let lastTransaction: string | undefined;
   try {
     const disk = journal.parse(JSON.parse(readFileSync(file, "utf8")));
     if (new Set(disk.schedules.map(row => row.id)).size !== disk.schedules.length) throw new Error("duplicate schedule");
     rows = disk.schedules.map(row => row.status === "pending" && disk.restore !== lastRestore ? review(row) : row);
+    if (disk.restore === lastRestore) lastTransaction = disk.transaction;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") unreadable = true;
   }
 
-  function save(next: Entry[]) {
+  function save(next: Entry[], transaction = lastTransaction) {
     if (unreadable) return false;
     try {
-      writeFileAtomic(file, JSON.stringify({ version: 1, restore: lastRestore, schedules: next }), { mode: 0o600 });
+      writeFileAtomic(file, JSON.stringify({ version: 1, restore: lastRestore, schedules: next, transaction }), { mode: 0o600 });
       rows = next;
+      lastTransaction = transaction;
       return true;
     } catch {
       return false;
@@ -133,6 +148,67 @@ export function createRoomSchedules(deps: RoomScheduleDeps) {
     return createHash("sha256").update(JSON.stringify([group.audienceFloor, permissions])).digest("hex");
   }
 
+  function canTransfer(row: Entry, group: GroupRecord) {
+    return row.status === "pending" && row.at > Date.now() && target(group, row.threadId, row) === row.audience &&
+      !store.messagesFor(row.threadId).some(message => message.sendId === "scheduled-" + row.id);
+  }
+
+  function previewTransfer(from: string, to: string): OwnerDevicePreview | null {
+    const author = owner(from), recipient = owner(to);
+    const linked = deps.ownerDevices?.sessionKey(from);
+    if (unreadable || !deps.supported() || !author || !recipient || !linked ||
+        from === to || deps.ownerDevices?.sessionKey(to) !== linked) return null;
+    const requested = rows.filter(row => row.session === from);
+    const schedules = requested.flatMap(row => {
+      const { id, revision, groupId, threadId, text, at, status } = row;
+      const group = store.group(groupId);
+      const task = store.groupTaskByThread(groupId, threadId);
+      if (!group || group.dm || !task ||
+          (row.transferred && row.transferred.owner !== linked) ||
+          !canSeeDestination(author, group, threadId) || !canSeeDestination(recipient, group, threadId)) return [];
+      return [{
+        id, revision, groupId, threadId, groupName: group.name, threadTitle: task.title ?? "",
+        text, at, status, transferable: canTransfer(row, group),
+      }];
+    });
+    const scheduleRevision = createHash("sha256").update(JSON.stringify([
+      from, to, requested.map(row => [row.id, row.revision]), schedules.map(row => [row.id, row.transferable]),
+    ])).digest("hex");
+    return { scheduleRevision, schedules, hidden: requested.length - schedules.length };
+  }
+
+  function transfer(from: string, to: string, linked: string, selection: SelectedSend[], begin: () => string | undefined) {
+    const author = owner(from);
+    const recipient = owner(to);
+    const selected = new Map(selection.map(item => [item.id, item.revision]));
+    if (unreadable || !deps.supported() || author?.kind !== "session" || !recipient || from === to ||
+        deps.ownerDevices?.sessionKey(from) !== linked || deps.ownerDevices.sessionKey(to) !== linked ||
+        selected.size !== selection.length) return "conflict";
+    const original = { id: personKey(author.session), name: author.session.label };
+    const next = [...rows];
+    for (const [id, revision] of selected) {
+      const index = rows.findIndex(row => row.id === id);
+      const row = rows[index];
+      if (!row || row.revision !== revision || row.session !== from ||
+          (row.transferred && row.transferred.owner !== linked)) return "conflict";
+      const group = store.group(row.groupId);
+      if (!group || !canSeeDestination(author, group, row.threadId) || !canSeeDestination(recipient, group, row.threadId) ||
+          !canTransfer(row, group)) return "conflict";
+      next[index] = {
+        ...row, session: to, revision: randomUUID(),
+        transferred: row.transferred ?? { owner: linked, author: original },
+      };
+    }
+    const transaction = begin();
+    if (!transaction) return "conflict";
+    const retained = next.flatMap(row => {
+      if (row.session !== from) return [row];
+      if (row.status !== "uncertain") return [];
+      return [{ ...row, uncertainOwner: linked }];
+    });
+    return save(retained, transaction) ? "ok" : "failed";
+  }
+
   store.onChange(change => {
     if (!rows.length || unreadable) return;
     if (change.type === "thread.deleted") {
@@ -166,23 +242,42 @@ export function createRoomSchedules(deps: RoomScheduleDeps) {
     const failed = () => json(res, 503, { error: "Cannot access room schedules" });
     if (unreadable) return failed();
     const input = body.data;
-    const here = (row: Entry) => row.groupId === groupId && row.threadId === threadId && row.session === session;
-    const list = () => json(res, 200, { schedules: rows.filter(here).map(publicSchedule) });
-    if (input.action === "status") return json(res, 200, { review: rows.some(row => here(row) && row.status !== "pending") });
+    const linked = deps.ownerDevices?.key(auth);
+    const here = (row: Entry) => row.groupId === groupId && row.threadId === threadId &&
+      (row.session === session || (!!linked && row.uncertainOwner === linked));
+    const readable = (row: Entry) => {
+      if (row.transferred && row.transferred.owner !== linked) return false;
+      if (here(row)) return true;
+      if (!linked || !row.session || row.groupId !== groupId || row.threadId !== threadId ||
+          deps.ownerDevices?.sessionKey(row.session) !== linked) return false;
+      const origin = owner(row.session);
+      return !!origin && canSeeDestination(origin, group, threadId);
+    };
+    const list = () => json(res, 200, {
+      canEdit: true,
+      schedules: rows.filter(readable).map(row => here(row) ? publicSchedule(row) : { ...publicSchedule(row), readOnly: true }),
+    } satisfies RoomScheduleList);
+    if (input.action === "status") return json(res, 200, { review: rows.some(row => readable(row) && row.status !== "pending") });
     if (input.action === "list") return list();
     const previous = rows.find(row => row.id === input.id);
     const conflict = () => json(res, 409, { error: "Check the scheduled time, room members and responder before confirming" });
     if (input.action === "schedule") {
       if (previous || rows.length >= LIMIT) return conflict();
     } else {
-      if (!previous || !here(previous) || previous.revision !== input.revision) return conflict();
+      if (!previous || !here(previous) || !readable(previous) || previous.revision !== input.revision) return conflict();
       if (input.action === "cancel") return update(previous) ? list() : failed();
-      if (previous.status !== "review" || previous.text !== input.text || !sameIds(previous.responderIds, input.responderIds)) return conflict();
+      if (previous.status === "uncertain") return conflict();
+      if (input.action === "confirm" && (previous.status !== "review" ||
+          previous.text !== input.text || !sameIds(previous.responderIds, input.responderIds))) return conflict();
     }
     const audience = target(group, threadId, input);
     if (!audience || input.at <= Date.now() || store.messagesFor(threadId).some(m => m.sendId === "scheduled-" + input.id)) return conflict();
+    if (previous?.status === "pending" && previous.audience !== audience) {
+      return update(previous, review(previous)) ? conflict() : failed();
+    }
     const { id, text, memberIds, responderIds, at } = input;
-    const entry: Entry = { id, text, memberIds, responderIds, at, session, audience, groupId, threadId, status: "pending", revision: randomUUID() };
+    const entry: Entry = { id, text, memberIds, responderIds, at, session, audience, groupId, threadId, status: "pending", revision: randomUUID(),
+      ...(previous?.transferred && { transferred: previous.transferred }) };
     return (previous ? update(previous, entry) : save([...rows, entry])) ? list() : failed();
   };
 
@@ -192,11 +287,16 @@ export function createRoomSchedules(deps: RoomScheduleDeps) {
       if (!rows.includes(row)) continue;
       const identity = owner(row.session);
       const group = store.group(row.groupId);
+      if (row.uncertainOwner && !identity && group && store.groupTaskByThread(row.groupId, row.threadId)) continue;
       if (!identity || !group || !store.groupTaskByThread(row.groupId, row.threadId)) {
         update(row);
         continue;
       }
       if (row.status !== "pending" || row.at > now) continue;
+      if (row.transferred && (!row.session || deps.ownerDevices?.sessionKey(row.session) !== row.transferred.owner)) {
+        update(row, review(row));
+        continue;
+      }
       const { groupId, threadId, text } = row;
       if (now - row.at > catchUp || !canSeeDestination(identity, group, threadId) || target(group, threadId, row) !== row.audience) {
         update(row, review(row));
@@ -221,7 +321,7 @@ export function createRoomSchedules(deps: RoomScheduleDeps) {
       try {
         deps.startGroupTurn(groupId, text, undefined, sendId, "chat", undefined, {
           threadId, sender: identity.kind === "session"
-            ? { id: personKey(identity.session), name: identity.session.email ?? identity.session.label } : undefined,
+            ? row.transferred?.author ?? { id: personKey(identity.session), name: identity.session.email ?? identity.session.label } : undefined,
           trigger: { kind: "routine", routineId: sendId, runId: row.id },
         });
         update(claim);
@@ -230,5 +330,14 @@ export function createRoomSchedules(deps: RoomScheduleDeps) {
       }
     }
   }
-  return { route, tick, pending: (threadId: string) => rows.some(row => row.threadId === threadId) };
+  return {
+    pauseForRollback() {
+      if (unreadable || rows.some(row => row.status === "uncertain")) throw new Error("Check scheduled room sends before restoring this workspace");
+      if (rows.some(row => row.status === "pending") && !save(rows.map(row => row.status === "pending" ? review(row) : row))) {
+        throw new Error("Could not pause scheduled room sends");
+      }
+    },
+    route, tick, pending: (threadId: string) => rows.some(row => row.threadId === threadId),
+    previewTransfer, transfer, committed: (transaction: string) => unreadable ? undefined : lastTransaction === transaction,
+  };
 }

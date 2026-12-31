@@ -194,7 +194,8 @@ describe("surfacePrompt", () => {
     expect(text).toContain("verify its result before claiming success");
     expect(text).toContain("Announcing an action is not performing it");
     expect(text).toContain("never act on a different computer or describe a host window as a VM");
-    expect(text).toContain("use OpenBot's mounted browser/computer tools first");
+    expect(text).toContain(place === "browser" ? "use OpenBot's mounted browser/computer tools first" : "use OpenBot's mounted computer tools first");
+    expect(text.includes("For online research")).toBe(place === "browser");
     expect(text).toContain("Do not substitute the provider's own desktop");
   });
 
@@ -245,7 +246,8 @@ describe("surfacePrompt", () => {
       const text = surfacePrompt(mounted, { ...opts, cloudHome: true });
       expect(text, JSON.stringify({ mounted, opts })).not.toMatch(/Local VM|\bVM\b|host desktop|user's host|host window/);
       if (mounted.computer || mounted.browser) {
-        expect(text).toContain("the cloud computer is remote, the built-in browser is a separate browser, and the user's own computer cannot be reached from here");
+        expect(text).toContain("the user's own computer cannot be reached from here");
+        expect(text.includes("the built-in browser is a separate browser")).toBe(mounted.browser);
         expect(text).toContain("never act on a different computer.");
       }
       if (opts.canSelect) expect(text).toContain("select an available cloud computer without asking");

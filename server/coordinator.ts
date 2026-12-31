@@ -4,6 +4,7 @@ import type { LegacyThreadResolver } from "./runtime/import-legacy.ts";
 import type { Answerer, Assignment, EnvelopeNames, Level, Limits, Mode, Origin, Outcome, Owner, Reply, Requester, StatusView, TurnEvidence } from "./runtime/types.ts";
 import type { ModelSelection } from "../shared/wire.ts";
 import type { NewThreadLevel } from "./task-record.ts";
+import type { AgyHandoff, HandoffClaim, SerialHandoffs } from "./execution/handoff.ts";
 
 /** One coordinate_bots call, as the internal route hands it to the server. */
 export type CoordinateBotsCall = {
@@ -32,6 +33,7 @@ export type HandoffStatus = "source" | "queued" | "running" | "waiting" | "resum
 
 export interface HandoffView {
   id: string;
+  agy?: AgyHandoff & { recover?: true };
   rootId: string;
   parentId?: string;
   groupId?: string;
@@ -135,6 +137,7 @@ export interface CoordinatorHost {
   busy(node: HandoffView): boolean;
   /** For a root this is the person's own conversation continuing: person-visible, never internal. */
   run(node: HandoffView, resumed: boolean, signal: AbortSignal, composed: ComposedTurn): Promise<HostTurnResult>;
+  recoverAgy?(node: HandoffView, signal: AbortSignal): Promise<HostTurnResult>;
   report(child: HandoffView, parent?: HandoffView): void;
   changed(groupIds: ReadonlySet<string>, directThreadIds: ReadonlySet<string>): void;
   names(node: HandoffView, parent?: HandoffView): EnvelopeNames;
@@ -156,6 +159,9 @@ export interface CoordinatorHost {
 
 export interface Coordinator {
   node(id: string): HandoffView | undefined;
+  delegateAgy(id: string, threadId: string, request: AgyHandoff): boolean;
+  pendingSerialWork(threadId: string): boolean;
+  handoff(id: string, threadId: string): HandoffClaim | undefined;
   /** The conversation the running assignment `id` may answer with a one-way notice: its requester, when it was handed
    * with reply none outside rooms. */
   answersTo(id: string): { botId: string; threadId: string } | undefined;
@@ -206,6 +212,7 @@ export interface Coordinator {
 export interface CoordinatorOptions {
   dataDir: string;
   host: CoordinatorHost;
+  serialHandoffs?: SerialHandoffs;
   now?: () => number;
   runtimeLimits?: Partial<Limits>;
   log?: (line: string) => void;

@@ -177,7 +177,10 @@ describe.skipIf(process.platform === "win32")("private CLI metadata child", () =
     const options = { ...f.options, timeoutMs: kind === "timeout" ? 150 : 2000, now: () => now };
     expect(await antigravityMetadata(f.tokenPath, options)).toBeUndefined();
     expect(await antigravityMetadata(f.tokenPath, options)).toBeUndefined(); expect(await f.count()).toBe(1);
-    now += 60_000; await f.command({}); expect((await antigravityMetadata(f.tokenPath, options))?.usage).toBeDefined(); expect(await f.count()).toBe(2);
+    now += 60_000;
+    await f.command({});
+    expect((await antigravityMetadata(f.tokenPath, { ...f.options, now: options.now }))?.usage).toBeDefined();
+    expect(await f.count()).toBe(2);
   });
   it.each(["credential", "runtime", "revocation"])("discards a delayed CLI result after %s changes", async kind => {
     const f = await fixture(); await f.command({ wait: true });

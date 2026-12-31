@@ -3,14 +3,18 @@ import type { ServerResponse } from "node:http";
 import { z } from "zod";
 
 import { DATA_LIMITS, type DataError, type DataErrorCode } from "../../shared/data-surface.ts";
+import { dataPreviewInput } from "../../shared/data-preview.ts";
 import { PASS, type RouteContext, type RouteHandler } from "../routes/table.ts";
+import { savedSheet } from "./saved-sheet.ts";
+import type { DataPreviewBridge } from "./preview.ts";
 import type { DataSheetRegistry } from "./sheet.ts";
 import { cancelCardRun, exportData, renderCard, resultRelation, showCard, toDataError, type DataContext } from "./tools.ts";
 import { DataFailure, type ChartCompiler, type ChartRenderer, type DataEngine, type VegaLiteValidator } from "./types.ts";
 
 export interface DataRouteDeps {
   bot(id: string): { id: string; cwd?: string } | null | undefined;
-  engine: Pick<DataEngine, "unavailable" | "forBot">;
+  engine: Pick<DataEngine, "unavailable" | "forBot" | "metadataOnly">;
+  preview?: DataPreviewBridge;
   sheets: Pick<DataSheetRegistry, "for">;
   compileChart: ChartCompiler;
   validateVegaLite: VegaLiteValidator;
@@ -98,9 +102,24 @@ export function createDataRoutes(deps: DataRouteDeps): RouteHandler {
     res.setHeader("cache-control", "no-store");
     const bot = deps.bot(match[1]!);
     if (!bot) return replyError(ctx, { code: "source_not_found", message: "no such bot" });
-    const unavailable = deps.engine.unavailable();
-    if (unavailable !== null) return replyError(ctx, { code: "engine_unavailable", message: unavailable });
     const rest = match[2] ?? "";
+    const laptopPreviews = () => deps.preview?.choices(ctx.auth, bot.id) ?? [];
+    if (rest === "laptop-preview" && method === "POST") {
+      if (!deps.preview) return replyError(ctx, { code: "engine_unavailable", message: "Laptop Data preview is unavailable" });
+      const input = await body(ctx, dataPreviewInput);
+      if (!input) return;
+      if (input.botId !== bot.id) return replyError(ctx, invalid("The preview bot does not match this route."));
+      const abort = new AbortController();
+      res.once("close", () => { if (!res.writableEnded) abort.abort(); });
+      try { return ctx.json(res, 200, await deps.preview.run(ctx.auth, input, abort.signal)); }
+      catch { return replyError(ctx, { code: "engine_unavailable", message: "Laptop Data preview is unavailable" }); }
+    }
+    const unavailable = deps.engine.unavailable();
+    if (unavailable !== null && deps.engine.metadataOnly && !match[2] && method === "GET") {
+      const sheet = savedSheet(deps.sheets.for(bot.id).sheet(), unavailable);
+      return ctx.json(res, 200, { sheet, tables: [], executionAvailable: false, laptopPreviews: laptopPreviews() });
+    }
+    if (unavailable !== null) return replyError(ctx, { code: "engine_unavailable", message: unavailable });
     const [head, second, third] = rest.split("/");
     const abort = new AbortController();
     res.once("close", () => { if (!res.writableEnded) abort.abort(); });
@@ -112,7 +131,7 @@ export function createDataRoutes(deps: DataRouteDeps): RouteHandler {
     };
     try {
       if (rest === "" && method === "GET") {
-        return ctx.json(res, 200, { sheet: sheet.sheet(), tables: await database.listTables() });
+        return ctx.json(res, 200, { sheet: sheet.sheet(), tables: await database.listTables(), laptopPreviews: laptopPreviews() });
       }
       if (rest === "page" && method === "POST") {
         const input = await body(ctx, pageBody);

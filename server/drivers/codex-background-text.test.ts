@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ProviderInstance, SmallModelFallback, TextGenerationUsage } from "../contracts.ts";
+import { UnverifiedStopError } from "../contracts.ts";
 import { killCliTree, spawnCli } from "../procs.ts";
 import { QuickModelFallback } from "../quick-model-fallback.ts";
 import { createSideJobs } from "../side-jobs.ts";
@@ -183,8 +184,52 @@ describe("Codex generateMemoryText (fake CLI)", () => {
     expect(call!.argv[call!.argv.indexOf("--model") + 1]).toBe(codex.models.default);
   });
 
+  it("runs enrolled questions on the approved model without a helper fallback or tools", async () => {
+    const codex = await create({ FAKE_CODEX_LUNA: "1", FAKE_CODEX_ASTRA: "1" });
+    expect(codex.isolatedText).toBeUndefined();
+    await codex.workerText!("private question", { model: "gpt-6-astra" });
+    await expect(codex.workerText!("other question", { model: "not-listed" })).rejects.toThrow(/not available/);
+    expect(modelsRun()).toEqual(["gpt-6-astra"]);
+    expect(calls()[0]!.argv).toEqual(expect.arrayContaining(["--ignore-user-config", "--ephemeral", "read-only"]));
+    expect(calls()[0]!.argv.join(" ")).not.toContain("private question");
+  });
+
+  it("keeps the enrolled chat's model, effort and context in one ephemeral tool-free call", async () => {
+    const codex = await create({ FAKE_CODEX_ASTRA: "1", FAKE_CODEX_TEXT_REPLY: "chat answer" });
+    const model = "gpt-6-astra";
+    const chat = { text: "User: earlier\n\nLatest question", system: "Answer briefly", effort: "high" as const };
+    await expect(codex.isolatedChat!(chat, { model })).resolves.toBe("chat answer");
+    const [call] = calls();
+    expect(call!.prompt.trim()).toBe(chat.system + "\n\n" + chat.text);
+    expect(call!.argv).toEqual(expect.arrayContaining(["--ephemeral", "--ignore-user-config", "read-only", model, 'model_reasoning_effort="high"']));
+    expect(call!.argv.join(" ")).not.toMatch(/earlier|Latest question|Answer briefly/);
+    await expect(codex.isolatedChat!({ ...chat, transcript: [{ role: "user", text: "earlier" }] }, { model })).rejects.toThrow(/turn text/);
+    await expect(codex.isolatedChat!(chat, { model: "missing" })).rejects.toThrow(/not available/);
+    expect(modelsRun()).toEqual([model]);
+  });
+
+  it("passes verified laptop images from a private turn folder and removes them on exit", async () => {
+    const codex = await create({ FAKE_CODEX_ASTRA: "1", FAKE_CODEX_TEXT_REPLY: "described" });
+    const model = "gpt-6-astra";
+    const image = { mimeType: "image/jpeg" as const, data: "/9j/2Q==" };
+    expect(codex.workerImages?.(model)).toBe(true);
+    expect(codex.workerImages?.("other::gpt-6-astra")).toBe(false);
+    await expect(codex.isolatedChat!({ text: "Look", images: [image, image] }, { model })).resolves.toBe("described");
+    const [call] = calls();
+    expect(call!.argv.filter(item => item === "--image")).toHaveLength(2);
+    expect(call!.argv).toEqual(expect.arrayContaining([join(call!.cwd, "attachment-0.jpeg"), join(call!.cwd, "attachment-1.jpeg"),
+      "--ignore-user-config", "--ephemeral", "read-only", "features.view_image=false"]));
+    expect(call!.argv.join(" ")).not.toContain(image.data);
+    expect(existsSync(call!.cwd)).toBe(false);
+    await expect(codex.isolatedChat!({ text: "Look", images: [{ ...image, data: "AAAA" }] }, { model })).rejects.toThrow(/Image bytes/);
+    await expect(codex.isolatedChat!({ text: "Look", images: Array(5).fill(image) }, { model })).rejects.toThrow(/budget/);
+    expect(modelsRun()).toEqual([model]);
+  });
+
   it("keeps a Company's routing and approved models, and refuses without its key", async () => {
     const codex = await create({}, true);
+    expect(codex.isolatedChat).toBeUndefined();
+    expect(codex.workerText).toBeUndefined();
     await codex.generateMemoryText!("hello");
     const [call] = calls();
     expect(call!.argv[call!.argv.indexOf("--model") + 1]).toBe("gpt-6-luna");
@@ -293,6 +338,16 @@ describe("Codex generateMemoryText (fake CLI)", () => {
     const started = Date.now();
     await expect(runCodexOneShot({ spawn: spawnCli, kill: killCliTree, cli: FAKE_CLI, env, prompt: "hello", model: "gpt-6-luna", providerArgs: [], options: { timeoutMs: 1_500 } })).rejects.toThrow(/timed out/);
     expect(Date.now() - started).toBeLessThan(CODEX_BACKGROUND_TIMEOUT_MS);
+  });
+
+  it("does not report a timeout as a confirmed stop if termination cannot be verified", async () => {
+    const env = { ...process.env, FAKE_CODEX_TEXT_MODE: "hang" };
+    const kill: typeof killCliTree = async child => {
+      await killCliTree(child);
+      return false;
+    };
+    await expect(runCodexOneShot({ spawn: spawnCli, kill, cli: FAKE_CLI, env, prompt: "hello", model: "gpt-6-luna", providerArgs: [], timeoutMs: 100 }))
+      .rejects.toBeInstanceOf(UnverifiedStopError);
   });
 
   it("stops the process on timeout and on abort", async () => {

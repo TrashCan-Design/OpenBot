@@ -73,6 +73,11 @@ describe("what the app may do", () => {
     ["DELETE", "/api/bots/bot_123/tasks/th_1"],
     ["PATCH", "/api/bots/bot_123/profile"],
     ["PATCH", "/api/bots/bot_123/model"],
+    ["PUT", "/api/bots/bot_123/skills-library"],
+    ["GET", "/api/shared-computers"],
+    ["POST", "/api/owner/shared-files/search"],
+    ["POST", "/api/owner/shared-files/edit"],
+    ["POST", "/api/agy/file-effects"],
     ["POST", "/api/bots/bot_123/avatar/generate"],
     ["POST", "/api/bots/bot_123/computer/join"],
     ["POST", "/api/bots/bot_123/secret-cards/message_1/provide"],
@@ -354,7 +359,7 @@ describe("what it may not", () => {
     expect(ask("DELETE", "/api/bots/bot_123", false)?.status).toBe(401);
   });
 
-  it("reads a bot's skills and changes none of them", () => {
+  it("reads a bot's skills and changes only its Library assignments", () => {
     expect(ask("GET", "/api/bots/bot_123/skills", false)?.status).toBe(401);
     for (const [method, path] of [
       ["POST", "/api/bots/bot_123/skills"],
@@ -364,6 +369,9 @@ describe("what it may not", () => {
       ["GET", "/api/bots/bot_123/skills/research"],
       ["PATCH", "/api/bots/bot_123/skills/research"],
       ["POST", "/api/bots/bot_123/skills/import"],
+      ["POST", "/api/skills-library"],
+      ["PATCH", "/api/skills-library/research"],
+      ["PUT", "/api/bots/bot_123/skills-library/extra"],
       ["GET", "/api/bots/bot_123/../skills"],
       ["GET", "/api/skills"],
     ] as Array<[string, string]>) {

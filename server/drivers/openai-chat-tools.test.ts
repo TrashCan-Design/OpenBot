@@ -162,6 +162,18 @@ async function fixture(script: Script, provider: Provider = "openai-compat", api
   };
 }
 
+it("stops before a tool or follow-up call if the primary laptop returns during a server request", async () => {
+  let offline = true;
+  const f = await fixture((_body, response) => {
+    offline = false;
+    sse(response, [chunk({ tool_calls: [toolCall()] }, "tool_calls")]);
+  });
+  await f.start({ approvalMode: "full", executionAllowed: () => offline });
+  expect(await f.completed()).toMatchObject({ ok: false });
+  expect(f.effects()).toEqual([]);
+  expect(f.requests).toHaveLength(1);
+});
+
 describe("bounded action announcement recovery", () => {
   const later = `${"The terminal output is absent; the launch receipt only confirms the process. ".repeat(7)}\n\nLet me execute the commands to create the file and read it back.`;
 

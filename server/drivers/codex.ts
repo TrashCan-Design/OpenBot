@@ -1,3 +1,4 @@
+import { permissionTimeout } from "../execution/approval-deadline.ts";
 import { redactSecretsInText } from "../../shared/redact.ts";
 import { CodexSearchEvents, isCodexSearch } from "./codex-search-events.ts";
 import { CodexTurnUsage } from "./codex-turn-usage.ts";
@@ -42,7 +43,7 @@ import type {
 import { newEventId, newId } from "../contracts.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, readCodexModelCatalog, STATIC_CODEX_MODELS } from "./codex-catalog.ts";
 import { codexLocalProviderArgs } from "./local-inject.ts";
-import { codexBackgroundRoute, runCodexBackgroundRoute, runCodexOneShot } from "./codex-background-text.ts";
+import { type CodexOneShotInput, codexBackgroundRoute, runCodexBackgroundRoute, runCodexOneShot } from "./codex-background-text.ts";
 import { augmentedPath } from "../env-path.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS } from "./retry.ts";
 import { appendNative } from "./native.ts";
@@ -631,6 +632,18 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       }
       const retryScale = Number(process.env.FAKE_CODEX_RETRY_SCALE ?? "1");
       let announced = false;
+      const invalidLaunchValue = (error: unknown) => error !== null && typeof error === "object" &&
+        "code" in error && error.code === "ERR_INVALID_ARG_VALUE";
+      const launchFailed = (error: unknown) => {
+        const running = active.get(threadId);
+        if (running?.turnId === turnId) active.delete(threadId);
+        else if (announced || running) return;
+        const message = invalidLaunchValue(error)
+          ? "Codex could not start: an argument or environment value cannot be passed to a process."
+          : redactSecretsInText(error instanceof Error ? error.message : String(error)).slice(0, 500);
+        emit({ ...base(threadId, turnId), type: "runtime.error", message });
+        emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "launch_error", cost: null });
+      };
       const waitForLaunchSlot = async (attempt: number) => {
         const waiting: Turn = { stop: async () => { stopRequested = true; stopSignal.abort(); return true; }, turnId, asks: new Map() };
         active.set(threadId, waiting);
@@ -755,6 +768,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const commandCwd = permissionLaunchCwd(turn.cwd ?? homedir());
         const releaseSlot = tryCodexLaunchSlot() ?? await waitForLaunchSlot(attempt);
         if (!releaseSlot) return;
+        if (turn.executionAllowed?.() === false) {
+          releaseSlot();
+          throw new Error("Execution stopped before Codex started because the assigned computer changed");
+        }
         const child = spawnHoldingSlot(releaseSlot, () => spawnCli(...codexLaunch(config.cli, appServerArgs), {
           cwd: turn.cwd ?? homedir(),
           env,
@@ -905,7 +922,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           return settle(false, failedStop);
         }
         await interruptibleDelay(Math.max(1, Math.round(delayMs * retryScale)), stopSignal.signal).promise;
-        if (!stopRequested) void launchAttempt(attempt).catch((error: unknown) => { const running = active.get(threadId); if (running?.turnId === turnId) active.delete(threadId); else if (announced || running) return; const message = (error instanceof Error ? error.message : String(error)).slice(0, 500); emit({ ...base(threadId, turnId), type: "runtime.error", message }); emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "launch_error", cost: null }); });
+        if (!stopRequested) void launchAttempt(attempt).catch(launchFailed);
         else await settle(false, "interrupted");
       };
 
@@ -1042,7 +1059,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           }
           emit({ ...base(threadId, turnId), type: "request.resolved", requestId, behavior, source });
         };
-        const timer = isQuestion ? undefined : setTimeout(() => finish("deny", DENY_TIMEOUT_NOTE, "timeout"), 15 * 60_000);
+        const timer = isQuestion ? undefined : setTimeout(() => finish("deny", DENY_TIMEOUT_NOTE, "timeout"), permissionTimeout(threadId));
         timer?.unref?.();
         asks.set(requestId, finish);
         emit({
@@ -1093,7 +1110,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const mark = loginMark();
         if (!mark || (!missing && mark[1] === launchedLogin)) return false;
         loginRaceRetried = true;
-        void relaunch("auth", raw, "auth_required").catch(() => {});
+        void relaunch("auth", raw, "auth_required").catch(launchFailed);
         return true;
       };
       const turnError = (error: { message?: unknown; codexErrorInfo?: unknown }) => {
@@ -1344,7 +1361,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       });
       child.on("error", (e) => {
         if (abandoned) return;
-        emit({ ...base(threadId, turnId), type: "runtime.error", ...describeSpawnFailure(e, config.cli, turn.cwd ?? homedir()) });
+        emit({ ...base(threadId, turnId), type: "runtime.error", ...(invalidLaunchValue(e)
+          ? { message: "Codex could not start: an argument or environment value cannot be passed to a process.", setup: false }
+          : describeSpawnFailure(e, config.cli, turn.cwd ?? homedir())) });
         void settle(false, "spawn_error");
       });
       child.on("close", (code, signal) => {
@@ -1372,7 +1391,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }`;
         // Relaunch only when turn/start was never acknowledged: a replay could re-run tools the user saw.
         if (!stopRequested && codexTurnId === null && earlyNotifications.length === 0 && verdict.transient && attempt < RETRY_MAX_ATTEMPTS - 1) {
-          void relaunch(verdict.reason, exitMessage, "exit_before_result").catch(() => {});
+          void relaunch(verdict.reason, exitMessage, "exit_before_result").catch(launchFailed);
           return;
         }
         emit({ ...base(threadId, turnId), type: "runtime.error", message: exitMessage });
@@ -1557,6 +1576,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         ];
         const startTurn = () => {
           if (computerStartupFailed) throw new Error(CODEX_COMPUTER_FAILED);
+          if (turn.executionAllowed?.() === false) throw new Error("Execution stopped before sending the prompt because the assigned computer changed");
           promptSubmitted = true;
           startingNativeTurn = true;
           return request("turn/start", {
@@ -1604,7 +1624,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       }
     };
 
-    void launchAttempt(0).catch((error: unknown) => { const running = active.get(threadId); if (running?.turnId === turnId) active.delete(threadId); else if (announced || running) return; const message = (error instanceof Error ? error.message : String(error)).slice(0, 500); emit({ ...base(threadId, turnId), type: "runtime.error", message }); emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "launch_error", cost: null }); });
+    void launchAttempt(0).catch(launchFailed);
     return { turnId };
   };
 
@@ -1641,7 +1661,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
 
   /** The background one-shot: `codex exec` with no tools or session, in an empty folder. Never
    * generateText, or titles and compaction would each start a Codex process. */
-  const generateMemoryText = async (prompt: string, options: TextGenerationOptions = {}): Promise<string> => {
+  const workerImages = (model: string) => decodeCodexSelection(model).modelProvider === OFFICIAL_CODEX_PROVIDER &&
+    models.options.some(option => option.id === model && !("custom" in option && option.custom));
+  const oneShot = async (prompt: string, options: TextGenerationOptions, exact?: string, chat?: CodexOneShotInput["chat"]): Promise<string> => {
     if (startupModelRefresh) await startupModelRefresh;
     if (disposed) throw new Error("This provider was removed.");
     if (planUnavailable) throw new Error(planUnavailable);
@@ -1660,12 +1682,15 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       }
       providerArgs = managedCodexArgs(config.managed);
     }
-    const route = codexBackgroundRoute(models, smallModelsUsable(), options.fallback);
+    if (exact !== undefined && (!/^[A-Za-z0-9][!-~]*$/.test(exact) || !models.options.some(m => m.id === exact && !("custom" in m && m.custom)))) {
+      throw new Error("The selected Codex model is not available for isolated questions");
+    }
+    const route = exact ? { model: exact } : codexBackgroundRoute(models, smallModelsUsable(), options.fallback);
     if (!route) throw new Error("Codex lists no model for background calls. Refresh models in Settings → Model providers → Codex.");
     return runCodexBackgroundRoute(route, (id) => {
       const selection = planAuth || config.managed ? { model: id, modelProvider: null } : decodeCodexSelection(id);
       return runCodexOneShot({
-        spawn: spawnCli, kill: killCliTree, cli: config.cli, env, prompt, options,
+        spawn: spawnCli, kill: killCliTree, cli: config.cli, env, prompt, options, chat,
         model: selection.model ?? id,
         modelProvider: selection.modelProvider,
         providerArgs: planAuth || config.managed ? providerArgs : codexLocalProviderArgs(env, id),
@@ -1685,7 +1710,16 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     quickModelsUsable: smallModelsUsable,
     refreshModels,
     ...(startupModelRefresh ? { startupModelRefresh } : {}),
-    generateMemoryText,
+    generateMemoryText: (prompt, options = {}) => oneShot(prompt, options),
+    ...(!config.managed ? {
+      workerText: (prompt: string, options: TextGenerationOptions & { model: string }) => oneShot(prompt, options, options.model),
+      workerImages,
+      isolatedChat: async ({ text, system, effort, transcript, images }, options) => {
+        if (images?.length && !workerImages(options.model)) throw new Error("This model cannot receive laptop images");
+        if (transcript?.length) throw new Error("Codex needs the conversation in the turn text");
+        return oneShot(system ? system + "\n\n" + text : text, options, options.model, { effort, images });
+      },
+    } satisfies Pick<ProviderInstance, "workerText" | "isolatedChat" | "workerImages"> : {}),
     ...(plan ? { authenticationMethod: "browser-pkce" as const } : {}),
     startAuthentication: async () => {
       if (planUnavailable) throw new Error(planUnavailable);

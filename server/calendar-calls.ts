@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
+import { MAX_DATE_MS } from "./routine-intervals.ts";
 import { nextOccurrence } from "./routines.ts";
 
 export type CalendarCallSchedule =
@@ -62,8 +63,9 @@ interface CalendarCallFile {
 const MAX_BOTS = 100;
 const MAX_ATTACHMENTS = 50;
 
+const timestampSchema = z.number().int().nonnegative().max(MAX_DATE_MS);
 const scheduleSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("once"), at: z.number().finite() }),
+  z.object({ type: z.literal("once"), at: timestampSchema }),
   z.object({
     type: z.literal("daily"),
     time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
@@ -86,9 +88,9 @@ const callSchema = z.object({
   durationMinutes: z.number().int().min(5).max(240),
   attachments: z.array(attachmentSchema).max(MAX_ATTACHMENTS),
   roomId: z.string().min(1).optional(),
-  nextRunAt: z.number().finite().nonnegative().nullable().optional(),
-  createdAt: z.number().finite().nonnegative(),
-  updatedAt: z.number().finite().nonnegative(),
+  nextRunAt: timestampSchema.nullable().optional(),
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema,
 });
 const fileSchema = z.object({
   version: z.literal(1),
@@ -116,27 +118,31 @@ function cloneCall(call: CalendarCall): CalendarCall {
   };
 }
 
+class CalendarInputError extends Error {
+  readonly status = 400;
+}
+
 function cleanSchedule(value: CalendarCallSchedule): CalendarCallSchedule {
   const parsed = scheduleSchema.safeParse(value);
-  if (!parsed.success) throw new Error("Choose a valid call schedule");
+  if (!parsed.success) throw new CalendarInputError("Choose a valid call schedule");
   if (parsed.data.type === "once") return { type: "once", at: parsed.data.at };
   const weekdays = [...new Set(parsed.data.weekdays)].sort((a, b) => a - b);
-  if (!weekdays.length) throw new Error("Choose at least one day");
+  if (!weekdays.length) throw new CalendarInputError("Choose at least one day");
   return { type: "daily", time: parsed.data.time, weekdays };
 }
 
 function cleanAttachments(value: CalendarCallAttachment[] | undefined): CalendarCallAttachment[] {
   if (value == null) return [];
   if (!Array.isArray(value) || value.length > MAX_ATTACHMENTS) {
-    throw new Error(`Add no more than ${MAX_ATTACHMENTS} attachments`);
+    throw new CalendarInputError(`Add no more than ${MAX_ATTACHMENTS} attachments`);
   }
   const ids = new Set<string>();
   return value.map((candidate) => {
     const parsed = attachmentSchema.safeParse(candidate);
     if (!parsed.success || parsed.data.name.includes("\0") || parsed.data.path.includes("\0")) {
-      throw new Error("Choose a valid attachment");
+      throw new CalendarInputError("Choose a valid attachment");
     }
-    if (ids.has(parsed.data.id)) throw new Error("Each attachment must be unique");
+    if (ids.has(parsed.data.id)) throw new CalendarInputError("Each attachment must be unique");
     ids.add(parsed.data.id);
     return { ...parsed.data };
   });
@@ -146,19 +152,20 @@ function cleanInput(
   input: CalendarCallInput,
   botExists: CalendarCallManagerOptions["botExists"],
 ): Omit<CalendarCall, "id" | "roomId" | "nextRunAt" | "createdAt" | "updatedAt"> {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new CalendarInputError("Invalid scheduled call");
   const name = String(input.name ?? "").trim().slice(0, 120);
   const description = String(input.description ?? "").trim().slice(0, 20_000);
-  if (!name) throw new Error("Give the call a title");
+  if (!name) throw new CalendarInputError("Give the call a title");
 
-  if (!Array.isArray(input.botIds)) throw new Error("Add at least one bot");
+  if (!Array.isArray(input.botIds)) throw new CalendarInputError("Add at least one bot");
   const botIds = [...new Set(input.botIds.map((id) => String(id ?? "").trim()).filter(Boolean))];
-  if (!botIds.length) throw new Error("Add at least one bot");
-  if (botIds.length > MAX_BOTS) throw new Error(`Add no more than ${MAX_BOTS} bots`);
-  if (botIds.some((botId) => !botExists(botId))) throw new Error("One or more bots no longer exist");
+  if (!botIds.length) throw new CalendarInputError("Add at least one bot");
+  if (botIds.length > MAX_BOTS) throw new CalendarInputError(`Add no more than ${MAX_BOTS} bots`);
+  if (botIds.some((botId) => !botExists(botId))) throw new CalendarInputError("One or more bots no longer exist");
 
   const duration = input.durationMinutes ?? 30;
   if (!Number.isInteger(duration) || duration < 5 || duration > 240) {
-    throw new Error("Call duration must be between 5 and 240 minutes");
+    throw new CalendarInputError("Call duration must be between 5 and 240 minutes");
   }
 
   return {
@@ -177,6 +184,7 @@ export class CalendarCallManager {
   private readonly botExists: CalendarCallManagerOptions["botExists"];
   private readonly onDue: CalendarCallManagerOptions["onDue"];
   private calls: CalendarCall[] = [];
+  private unreadable = false;
   private timer: ReturnType<typeof setInterval> | null = null;
   private ticking = false;
 
@@ -187,22 +195,26 @@ export class CalendarCallManager {
     this.onDue = options.onDue;
     let migrated = false;
     try {
-      const parsed = fileSchema.safeParse(JSON.parse(readFileSync(this.file, "utf8")));
-      this.calls = parsed.success
-        ? parsed.data.calls.flatMap((candidate) => {
-            const call = callSchema.safeParse(candidate);
-            if (!call.success) return [];
-            if (call.data.nextRunAt === undefined) migrated = true;
-            const nextRunAt = call.data.nextRunAt === undefined
-              ? this.loadedOccurrence(call.data.schedule)
-              : call.data.nextRunAt;
-            return [cloneCall({ ...call.data, nextRunAt })];
-          })
-        : [];
-    } catch {
-      this.calls = [];
+      const parsed = fileSchema.parse(JSON.parse(readFileSync(this.file, "utf8")));
+      const ids = new Set<string>();
+      for (const candidate of parsed.calls) {
+        const call = callSchema.safeParse(candidate);
+        if (!call.success || ids.has(call.data.id)) {
+          this.unreadable = true;
+          continue;
+        }
+        ids.add(call.data.id);
+        const saved = call.data.nextRunAt;
+        if (saved === undefined) migrated = true;
+        const nextRunAt = saved === undefined ? this.loadedOccurrence(call.data.schedule) : saved;
+        this.calls.push(cloneCall({ ...call.data, nextRunAt }));
+      }
+    } catch (error) {
+      this.unreadable = (error as NodeJS.ErrnoException).code !== "ENOENT";
     }
-    if (migrated) {
+    if (this.unreadable) {
+      console.error("Calendar scheduling paused. Repair calendar-calls.json and restart the server.");
+    } else if (migrated) {
       try {
         this.save();
       } catch (error) {
@@ -231,7 +243,7 @@ export class CalendarCallManager {
       updatedAt: timestamp,
     };
     this.commit(() => this.calls.push(call));
-    if (this.timer) queueMicrotask(() => void this.tick());
+    if (this.timer) queueMicrotask(() => this.tickInBackground());
     return cloneCall(call);
   }
 
@@ -243,6 +255,7 @@ export class CalendarCallManager {
     const held = index < 0 ? null : this.calls[index]!;
     const call: CalendarCall = { id: record.id, ...clean, ...(record.roomId ? { roomId: record.roomId } : {}), nextRunAt: held?.nextRunAt ?? null,
       createdAt: record.createdAt, updatedAt: this.now() };
+    if (!callSchema.safeParse(call).success) throw new Error("Invalid scheduled call");
     this.commit(() => { if (held) this.calls[index] = call; else this.calls.push(call); });
     return cloneCall(call);
   }
@@ -250,6 +263,7 @@ export class CalendarCallManager {
   update(id: string, patch: CalendarCallPatch): CalendarCall {
     const index = this.calls.findIndex((call) => call.id === id);
     if (index < 0) throw new Error("Call not found");
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new CalendarInputError("Invalid scheduled call");
     const previous = this.calls[index]!;
     const clean = cleanInput({
       name: patch.name ?? previous.name,
@@ -270,7 +284,7 @@ export class CalendarCallManager {
     this.commit(() => {
       this.calls[index] = updated;
     });
-    if (this.timer) queueMicrotask(() => void this.tick());
+    if (this.timer) queueMicrotask(() => this.tickInBackground());
     return cloneCall(updated);
   }
 
@@ -286,6 +300,7 @@ export class CalendarCallManager {
   }
 
   linkRoom(id: string, roomId: string): CalendarCall {
+    if (!roomId) throw new Error("Missing room ID");
     const call = this.calls.find((candidate) => candidate.id === id);
     if (!call) throw new Error("Call not found");
     if (call.roomId === roomId) return cloneCall(call);
@@ -319,10 +334,14 @@ export class CalendarCallManager {
 
   get isTicking(): boolean { return this.ticking; }
 
+  private tickInBackground(): void {
+    this.tick().catch(error => console.error("Calendar scheduling failed", error));
+  }
+
   start(): void {
-    if (this.timer) return;
-    void this.tick();
-    this.timer = setInterval(() => void this.tick(), 10_000);
+    if (this.timer || this.unreadable) return;
+    this.tickInBackground();
+    this.timer = setInterval(() => this.tickInBackground(), 10_000);
     this.timer.unref?.();
   }
 
@@ -332,12 +351,15 @@ export class CalendarCallManager {
   }
 
   async tick(): Promise<void> {
-    if (this.ticking) return;
+    if (this.ticking || this.unreadable) return;
     this.ticking = true;
     try {
-      const now = this.now();
-      for (const call of this.calls) {
-        if (call.nextRunAt == null || call.nextRunAt > now) continue;
+      const startedAt = this.now();
+      const due = this.calls.filter(call => call.nextRunAt != null && call.nextRunAt <= startedAt);
+      for (const { id } of due) {
+        const call = this.calls.find(candidate => candidate.id === id);
+        const now = this.now();
+        if (!call || call.nextRunAt == null || call.nextRunAt > now) continue;
         const scheduledFor = call.nextRunAt;
         if (now - scheduledFor < call.durationMinutes * 60_000) {
           try {
@@ -347,10 +369,12 @@ export class CalendarCallManager {
             continue;
           }
         }
-        call.nextRunAt = call.schedule.type === "once"
-          ? null
-          : nextOccurrence(call.schedule, Math.max(now, scheduledFor));
-        this.save();
+        if (call.nextRunAt !== scheduledFor || !this.calls.includes(call)) continue;
+        this.commit(() => {
+          call.nextRunAt = call.schedule.type === "once"
+            ? null
+            : nextOccurrence(call.schedule, Math.max(now, scheduledFor));
+        });
       }
     } finally {
       this.ticking = false;
@@ -369,13 +393,14 @@ export class CalendarCallManager {
   }
 
   private commit(mutate: () => void): void {
+    if (this.unreadable) throw Object.assign(new Error("Repair calendar-calls.json and restart the server before changing calls."), { status: 503 });
     const before = this.calls.map(cloneCall);
     try {
       mutate();
       this.save();
     } catch (error) {
       this.calls = before;
-      throw error;
+      throw Object.assign(new Error("Could not save scheduled calls. Check calendar storage and try again.", { cause: error }), { status: 503 });
     }
   }
 

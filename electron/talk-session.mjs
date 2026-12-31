@@ -65,8 +65,8 @@ export function createTalkSession({ speech, server, panel, voiceInUse, release, 
   }
 
   function cancel(ask) {
-    if (ask.state === "listening") speech.stop(ask.sink);
     closeBox(ask);
+    if (ask.state === "listening") speech.stop(ask.sink);
   }
 
   function hovered() {
@@ -171,7 +171,7 @@ export function createTalkSession({ speech, server, panel, voiceInUse, release, 
       settle(ask, "error", TALK_TEXT.unavailable, TALK_TIMING.noticeHideMs);
       return;
     }
-    ask.listenTimer = setTimeout(() => { if (listening()) speech.finish(ask.sink); }, TALK_TIMING.maxListenMs);
+    if (listening()) ask.listenTimer = setTimeout(() => { if (listening()) speech.finish(ask.sink); }, TALK_TIMING.maxListenMs);
   }
 
   const dismiss = () => { if (current) cancel(current); };

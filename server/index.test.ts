@@ -33,6 +33,7 @@ import {
   type PhoneSecretContext,
 } from "./phone-secret.ts";
 
+const SERVER_STARTUP_MS = 20_000;
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(SERVER_DIR, "..");
 const FAKE_CLAUDE_CLI = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
@@ -1059,7 +1060,7 @@ beforeAll(async () => {
   });
   child.stderr!.on("data", (c) => (stderr += c));
 
-  const deadline = Date.now() + 20_000;
+  const deadline = Date.now() + SERVER_STARTUP_MS;
   for (;;) {
     try {
       const res = await fetch(`${BASE}/api/health`);
@@ -1505,7 +1506,7 @@ describe("harness HTTP API", () => {
       const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
         // On Windows without wmic the lease reads the other server's start time through Windows PowerShell, whose first
         // start on a CI runner takes several seconds.
-        const timer = setTimeout(() => reject(new Error("competing server did not exit")), process.platform === "win32" ? 30_000 : 5_000);
+        const timer = setTimeout(() => reject(new Error("competing server did not exit")), process.platform === "win32" ? 30_000 : SERVER_STARTUP_MS);
         timer.unref?.();
         contender.once("close", (code, signal) => {
           clearTimeout(timer);
@@ -7942,6 +7943,23 @@ describe("harness HTTP API", () => {
       expect(fiveMinutePatch.body.call.durationMinutes).toBe(5);
       const invalidPatch = await api("PATCH", `/api/calendar-calls/${callId}`, { durationMinutes: 4 });
       expect(invalidPatch.status).toBe(400);
+      const file = join(home, ".openmausbot", "calendar-calls.json");
+      const backup = file + ".fixture";
+      renameSync(file, backup);
+      try {
+        mkdirSync(file);
+        const failed = await api("PATCH", `/api/calendar-calls/${callId}`, { name: "Unsaved change" });
+        expect(failed.status).toBe(503);
+        expect(failed.body.error).not.toContain(home);
+        expect((await api("POST", "/api/calendar-calls", created.body.call)).status).toBe(503);
+        const before = await api("GET", "/api/bots?messages=0");
+        expect((await api("POST", `/api/calendar-calls/${callId}/room`, {})).status).toBe(503);
+        const after = await api("GET", "/api/bots?messages=0");
+        expect(after.body.groups).toHaveLength(before.body.groups.length);
+      } finally {
+        rmSync(file, { recursive: true, force: true });
+        renameSync(backup, file);
+      }
       expect((await api("GET", "/api/calendar-calls")).body.calls).toEqual(
         expect.arrayContaining([expect.objectContaining({ id: callId, name: "Weekly bot sync", durationMinutes: 5 })]),
       );
@@ -8492,7 +8510,7 @@ describe("harness HTTP API", () => {
     const isolatedStatic = join(isolatedHome, "static");
     const isolatedPort = await freePortBlock([0, 1]);
     mkdirSync(join(isolatedStatic, "assets"), { recursive: true });
-    mkdirSync(isolatedData, { recursive: true });
+    mkdirSync(isolatedData, { recursive: true, mode: 0o700 });
     writeFileSync(join(isolatedStatic, "index.html"), "<!doctype html><title>Cleanup restart test</title>");
     writeFileSync(join(isolatedStatic, "assets", "smoke.css"), "body{}");
     writeFileSync(join(isolatedData, "config.json"), JSON.stringify({

@@ -302,6 +302,10 @@ const __APP_VERSION__: string;
         frame(serial: string): Promise<{ serial: string; dataUrl: string }>;
         input(serial: string, payload: AndroidDeviceInput): Promise<void>;
       };
+      localSpeech?: {
+        run(request: { id: string; mode: "listen" | "read" | "cancel" | "finish"; voiceId?: string; text?: string }): Promise<boolean>;
+        subscribe(callback: (event: { id: string; ready?: boolean; text?: string; partial?: boolean; paused?: boolean }) => void): () => void;
+      };
       /** Start native dictation. Call mode supplies endpointMs so silence
        * finalizes a turn; composer dictation omits it and remains manual. */
       speechStart(options?: { endpointMs?: number }): Promise<void>;

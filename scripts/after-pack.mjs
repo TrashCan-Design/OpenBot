@@ -1,5 +1,5 @@
 import { chmod, lstat, readFile, readdir } from "node:fs/promises";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import path from "node:path";
 import { LICENSE_FILES } from "./cua-linux-release.mjs";
 import {
@@ -158,6 +158,15 @@ export default async function afterPack(context) {
 
   if (context.electronPlatformName === "win32") {
     await validateCuaWin(resources, Boolean(context.packager));
+    if (context.packager) {
+      const voice = path.join(resources, "local-voice");
+      execFileSync(process.platform === "win32" ? "python" : "python3", [
+        path.join(root, "tools", "local-voice", "windows_pack.py"), voice,
+      ], { stdio: "inherit" });
+      for (const file of ["python.exe", "worker.py", "models/encoder.int8.onnx", "models/kitten_tts_nano_v0_8.onnx"]) {
+        await requireRegularFile(path.join(voice, file));
+      }
+    }
     return;
   }
 

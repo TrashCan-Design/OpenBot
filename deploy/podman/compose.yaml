@@ -30,7 +30,14 @@ services:
       OMB_PUBLIC_URL: ${OMB_PUBLIC_URL:-http://localhost:8080}
       OMB_WEBHOOK_PUBLIC_URL: ${OMB_PUBLIC_URL:-http://localhost:8080}
     healthcheck:
-      test: [CMD-SHELL, 'curl -fsS http://127.0.0.1:$$OMB_PORT/api/health | grep -q openmausbot']
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:' + process.env.OMB_PORT + '/api/health', { signal: AbortSignal.timeout(4000) })
+          .then(async r => { if (!r.ok || (await r.json()).app !== 'openbot') process.exit(1); })
+          .catch(() => process.exit(1))
       interval: 15s
       timeout: 5s
       start_period: 30s

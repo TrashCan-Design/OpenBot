@@ -14,6 +14,7 @@ const KIND_LOOK: Record<NotifyKind, { Icon: LucideIcon; className: string; statu
   done: { Icon: CheckCircle2, className: "text-success", status: "notifications.status.done" },
   "delegation-settled": { Icon: CheckCircle2, className: "text-success", status: "notifications.status.done" },
   approval: { Icon: HandHelping, className: "text-warning", status: "notifications.status.approval" },
+  "approval-grace": { Icon: HandHelping, className: "text-warning", status: "notifications.status.approval" },
   question: { Icon: CircleHelp, className: "text-warning", status: "notifications.status.question" },
   "sign-in": { Icon: LogIn, className: "text-warning", status: "notifications.status.signIn" },
   mention: { Icon: AtSign, className: "text-accent", status: "notifications.status.mention" },

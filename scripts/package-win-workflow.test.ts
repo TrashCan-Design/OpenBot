@@ -8,7 +8,7 @@ import { evaluate } from "./testing/github-expression.ts";
 const workflow = parse(readFileSync(new URL("../.github/workflows/package-win.yml", import.meta.url), "utf8"));
 describe("OpenBot Windows build and updater release", () => {
   it("builds installer and release branches on Windows with a read-only build token", () => {
-    expect(workflow.on.push.branches).toEqual(["codex/windows-installer", "release/0.1.143", "release/0.1.144", "release/0.1.145", "release/0.1.146", "release/0.1.147", "release/0.1.148", "release/0.1.148.1", "release/0.1.149", "release/0.1.150", "release/0.1.151", "release/0.1.152", "release/0.1.153", "release/0.1.154", "release/0.1.155", "release/0.1.156", "release/0.1.157", "release/0.1.158", "release/0.1.159", "release/0.1.160"]);
+    expect(workflow.on.push.branches).toEqual(["codex/windows-installer", "release/0.1.143", "release/0.1.144", "release/0.1.145", "release/0.1.146", "release/0.1.147", "release/0.1.148", "release/0.1.148.1", "release/0.1.149", "release/0.1.150", "release/0.1.151", "release/0.1.152", "release/0.1.153", "release/0.1.154", "release/0.1.155", "release/0.1.156", "release/0.1.157", "release/0.1.158", "release/0.1.159", "release/0.1.160", "release/0.1.161"]);
     expect(Object.keys(workflow.on).sort()).toEqual(["push", "workflow_dispatch"]);
     expect(workflow.on.workflow_dispatch.inputs.ref.required).toBe(false);
     expect(workflow.permissions).toEqual({ contents: "read" });
@@ -84,6 +84,7 @@ describe("OpenBot Windows build and updater release", () => {
     expect(workflow.jobs.android.steps.some((step: { run?: string }) => step.run?.includes(":app:assembleRelease"))).toBe(true);
     const prepareStep = workflow.jobs.android.steps.find((step: { name?: string }) => step.name === "Prepare Android release artifacts");
     expect(prepareStep?.run).toContain("sha256sum *.apk > SHA256SUMS-android.txt");
+    expect(prepareStep?.run).toContain("git rev-parse HEAD > SOURCE_COMMIT.txt");
     const sdkStep = workflow.jobs.android.steps.find((step: { name?: string }) => step.name === "Set up Android SDK");
     expect(sdkStep?.shell).toBe("bash");
     expect(sdkStep?.run).toContain("env --default-signal=PIPE yes");

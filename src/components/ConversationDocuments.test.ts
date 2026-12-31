@@ -113,3 +113,22 @@ it("does not offer editing on a peer with an incompatible response", async () =>
   expect(editor()).toBeNull();
   expect(request).toHaveBeenCalledOnce();
 });
+
+it("copies an earlier note to linked devices only after showing it and confirming its revision", async () => {
+  request.mockResolvedValueOnce(Response.json({ text: "", revision: null, linked: true, deviceNoteAvailable: true }));
+  flushSync(() => root.render(createElement(PrivateNotes, { bot })));
+  requestPrivateNotes("t");
+  await vi.waitFor(() => expect(button("Show earlier notes from this device")).toBeDefined());
+  expect(request).toHaveBeenCalledOnce();
+  button("Show earlier notes from this device").click();
+  await vi.waitFor(() => expect(button("Copy to linked devices")).toBeDefined());
+  expect(document.body.textContent).toContain("Original");
+  expect(editor().value).toBe("");
+  expect(request).toHaveBeenLastCalledWith("/api/bots/a/tasks/t/private-notes/device", expect.objectContaining({ method: "POST" }));
+  button("Copy to linked devices").click();
+  await vi.waitFor(() => expect(editor().value).toBe("Original"));
+  expect(request).toHaveBeenLastCalledWith("/api/bots/a/tasks/t/private-notes/import", expect.objectContaining({
+    method: "POST", body: JSON.stringify({ revision: saved.revision, confirmed: true }),
+  }));
+  expect(appendComposerDraft).not.toHaveBeenCalled();
+});

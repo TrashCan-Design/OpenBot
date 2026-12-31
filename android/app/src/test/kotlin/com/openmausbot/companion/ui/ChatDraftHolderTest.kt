@@ -33,6 +33,38 @@ import kotlin.test.assertTrue
 class ChatDraftHolderTest {
 
     @Test
+    fun canceledMessageCannotOverwriteAnInFlightUploadOrAnotherDraft() {
+        val holder = ChatDraftHolder()
+        val draft = holder.composer("thread")
+        val attachments = holder.attachments("thread")
+        attachments.preparing.value = true
+        assertFalse(draft.editCanceledSchedule("old message"))
+        attachments.preparing.value = false
+        draft.onTypedChange("new message")
+        assertFalse(draft.editCanceledSchedule("old message"))
+        assertEquals("new message", draft.text)
+        draft.onTypedChange("")
+        assertTrue(draft.editCanceledSchedule("old message"))
+        assertEquals("old message", draft.text)
+    }
+
+    @Test
+    fun lateRoomScheduleAcknowledgmentCannotClearAReplacedDraftEvenIfItMatchesAgain() {
+        val draft = ChatDraftHolder().composer("room-thread", "Hello")
+        val first = draft.claimSchedule()
+        assertEquals(first, draft.claimSchedule())
+        draft.onTypedChange("An edit")
+        draft.onTypedChange("Hello")
+        val second = draft.claimSchedule()
+        assertFalse(draft.clearScheduled(first))
+        assertEquals("Hello", draft.text)
+        assertTrue(draft.clearScheduled(second))
+        assertEquals("", draft.text)
+        assertEquals("", draft.saveableValue)
+        assertNull(draft.scheduleId)
+    }
+
+    @Test
     fun taskSwitchKeepsSeparateDraftsAndRestoresTheSource() {
         val holder = ChatDraftHolder()
         holder.register("bot-1", "thread-a")

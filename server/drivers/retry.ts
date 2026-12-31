@@ -48,7 +48,7 @@ const TRANSIENT_PATTERNS: Array<{ pattern: RegExp; reason: TransientReason }> = 
 /** A subscription's usage running out: terminal even when phrased as a rate limit. Claude Code 2.1.295
  * says "You've hit your weekly limit · resets …", "…your session limit", "…your Opus limit", "…your
  * team's shared budget", "You're out of usage credits", "You're out of extra usage". */
-export const USAGE_LIMIT = /\busage limit\b|\bhit your (?:(?!rate\b)[\w'’-]+ ){0,3}(?:limit|budget)\b|\b(?:weekly|daily|monthly|subscription|usage|session|5-hour) limit reached\b|\bout of (?:usage(?: credits)?|extra usage|credits)\b/i;
+export const USAGE_LIMIT = /(?<!\bnot\s+(?:your\s+|a\s+)?)\busage limit\b|\breached your (?:specified )?(?:API )?usage limits\b|\bhit your (?:(?!rate\b)[\w'’-]+ ){0,3}(?:limit|budget)\b|\b(?:weekly|daily|monthly|subscription|session|5-hour) limit reached\b|\bout of (?:usage(?: credits)?|extra usage|credits)\b/i;
 
 const TERMINAL_PATTERNS: Array<{ pattern: RegExp; reason: TerminalReason }> = [
   {

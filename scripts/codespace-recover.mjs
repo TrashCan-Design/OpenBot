@@ -812,13 +812,15 @@ export async function withKernelLock(lock, action, root = '/nonexistent-openbot-
 export async function main(argv = process.argv.slice(2)) {
   const options = parseArgs(argv); if (options.help) { process.stdout.write(HELP); return 0; }
   const ctx = await context(options);
+  const volume = await exists(BASE) ? BASE : path.dirname(BASE);
   const generationFile = path.join(ctx.state, 'generation.json');
   if (await exists(generationFile)) {
     await privateDirectory(ctx.state); const generation = await json(generationFile);
     if (generation.bootId === ctx.boot && typeof generation.runtime === 'string' && generation.runtime.startsWith(ctx.runtime + '-')) { await privateDirectory(generation.runtime); ctx.runtime = generation.runtime; }
   }
   if (options.mode === 'restore') {
-    await diskBudget(BASE, 1024 * 1024); await diskBudget('/tmp', 1024 * 1024);
+    await diskBudget(volume, 1024 * 1024); await diskBudget('/tmp', 1024 * 1024);
+    if (volume !== BASE) await privateDirectory(BASE, true);
     await privateDirectory(ctx.state, true);
     const result = await withKernelLock(path.join(ctx.state, 'restore.lock'), async () => {
       const previousFile = path.join(ctx.state, 'latest.json');
@@ -854,7 +856,7 @@ export async function main(argv = process.argv.slice(2)) {
   }
   const report = { mode: options.mode, bootId: ctx.boot, sourceSha256: ctx.sourceHash, runtime: ctx.runtime, state: ctx.state, reserve: RESERVE, targets: options.targets, components: {}, limitations: ['No credential/account recovery or authentication automation', 'No production provider/image/package/device/platform acceptance', 'Docker default daemon and graph are never mutated'] };
   const disk = async (name) => { const st = await fs.statfs(name); return { free: st.bavail * st.bsize, freeInodes: st.ffree, inodeReserve: 4096, reserve: RESERVE, sufficient: st.bavail * st.bsize >= RESERVE && st.ffree >= 4096 }; };
-  report.disk = { durable: await disk(BASE), runtime: await disk('/tmp') };
+  report.disk = { durable: await disk(volume), runtime: await disk('/tmp') };
   if (await exists(path.join(ctx.state, 'latest.json'))) {
     await privateDirectory(ctx.state);
     try { const previous = await json(path.join(ctx.state, 'latest.json')); report.history = { bootId: previous.bootId, sourceSha256: previous.sourceSha256, status: previous.status ?? 'interrupted/unknown', sameBoot: previous.bootId === ctx.boot, processStillMatches: previous.bootId === ctx.boot && sameProcess(previous.identity, await processIdentity(previous.identity?.pid, ctx.boot)), evidence: 'Historical receipt only; current component probes take precedence' }; }
@@ -870,12 +872,18 @@ export async function main(argv = process.argv.slice(2)) {
     } catch (error) { report.components[target] = { status: 'unavailable', reason: error.message }; }
   }
   if (options.mode === 'plan') {
-    const data = await ctx.data(); const cache = [];
-    for (const pin of data.assets) {
+    let data;
+    try { data = await ctx.data(); }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      report.cacheUnavailable = 'Reviewed recovery catalog missing. Asset restore requires the retained manifests.';
+    }
+    const cache = [];
+    for (const pin of data?.assets ?? []) {
       try { await verifyFile(pin.cache, pin); cache.push({ path: pin.path, status: 'verified-existing', size: pin.size }); }
       catch (error) { cache.push({ path: pin.path, status: error.code === 'ENOENT' ? 'missing-exact-official-restore' : 'invalid-refused', size: pin.size, sha256: pin.sha256, url: pin.url }); }
     }
-    report.cache = cache; report.cacheSummary = { present: cache.filter((row) => row.status === 'verified-existing').length, missing: cache.filter((row) => row.status === 'missing-exact-official-restore').length, invalid: cache.filter((row) => row.status === 'invalid-refused').length };
+    report.cache = cache; report.cacheSummary = !data ? null : { present: cache.filter((row) => row.status === 'verified-existing').length, missing: cache.filter((row) => row.status === 'missing-exact-official-restore').length, invalid: cache.filter((row) => row.status === 'invalid-refused').length };
     report.proposed = options.targets.map((target) => ({ target, dependencies: DEPENDENCIES[target], scope: target === 'docker' ? 'Unavailable private-daemon restore; inspect external API only' : target === 'deps' ? 'Frozen workspace dependencies; requires workspace reserve+2GiB; approved electron/esbuild builds only' : target === 'native' ? 'Pinned private rootless image+offline Qt/Obscura tool execution;32GiB runtime allowance' : 'Reuse valid tooling or restore only exact retained pins in private runtime' }));
   }
   process.stdout.write(JSON.stringify(report, null, 2) + '\n');

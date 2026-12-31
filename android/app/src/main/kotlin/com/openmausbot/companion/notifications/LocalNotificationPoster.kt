@@ -54,6 +54,7 @@ class LocalNotificationPoster(
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(pending)
             .setAutoCancel(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setNumber(lastBadge)
             .setPriority(
                 if (NotificationMapping.isHighImportance(notification)) {

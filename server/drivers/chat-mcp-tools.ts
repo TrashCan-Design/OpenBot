@@ -36,6 +36,7 @@ export interface ChatToolResult { text: string; ok: boolean; images?: ChatImageP
 export interface ChatToolCallView { title: string; /** mcp__<server>__<tool>: the name a saved grant knows it by. */ permissionTool?: string; input: Record<string, unknown>; ask: boolean; grant?: string }
 /** A dispatched operation may already have taken effect: never retry it through a new round. */
 export class ChatToolSessionError extends Error {}
+export class UnverifiedChatStopError extends ChatToolSessionError {}
 export interface SkippedChatMcpServer { server: string; reason: string }
 /** A built-in server that listed only its first `listed` of `of` tools, so the turn fits the model's tool limit. */
 export interface TrimmedChatMcpServer { server: string; listed: number; of: number }
@@ -97,6 +98,7 @@ export class ChatMcpClient {
   private readonly slot = new CommandSlot();
   private child: ChildProcessWithoutNullStreams;
   private buffer = "";
+  private bufferedBytes = 0;
   private nextId = 1;
   private frames = 0;
   private closed = false;
@@ -140,6 +142,7 @@ export class ChatMcpClient {
     for (const entry of this.pending.values()) entry.reject(new Error("MCP session closed"));
     this.pending.clear();
     this.buffer = "";
+    this.bufferedBytes = 0;
     // Windows reaps the tree via taskkill /T, which can exceed shorter budgets on a loaded machine;
     // elsewhere the budget is the TERM grace before KILL, not a verdict race, so it stays short.
     this.closing = this.slot.stop(process.platform === "win32" ? 15_000 : 5_000).then((stopped) => {
@@ -162,13 +165,19 @@ export class ChatMcpClient {
 
   private onData(chunk: string): void {
     if (this.closed) return;
-    this.buffer += chunk;
-    let newline: number;
-    while ((newline = this.buffer.indexOf("\n")) !== -1) {
-      const line = this.buffer.slice(0, newline);
-      this.buffer = this.buffer.slice(newline + 1);
+    let offset = 0;
+    while (offset < chunk.length) {
+      const newline = chunk.indexOf("\n", offset);
+      const part = chunk.slice(offset, newline < 0 ? undefined : newline);
+      this.bufferedBytes += Buffer.byteLength(part);
+      if (this.bufferedBytes > this.frameBytes) return this.fail(new Error("MCP response exceeds the frame limit"));
+      this.buffer += part;
+      if (newline < 0) return;
+      const line = this.buffer;
+      this.buffer = "";
+      this.bufferedBytes = 0;
+      offset = newline + 1;
       if (++this.frames > MAX_FRAMES) return this.fail(new Error("MCP session exceeded the response frame count limit"));
-      if (Buffer.byteLength(line) > this.frameBytes) return this.fail(new Error("MCP response exceeds the frame limit"));
       if (!line.trim()) continue;
       let message: unknown;
       try { message = JSON.parse(line); }
@@ -189,7 +198,6 @@ export class ChatMcpClient {
       else if (!("result" in message)) entry.reject(new Error("MCP response has no result"));
       else entry.resolve(message.result);
     }
-    if (Buffer.byteLength(this.buffer) > this.frameBytes) this.fail(new Error("MCP response exceeds the frame limit"));
   }
 
   async call(method: string, params: unknown, signal: AbortSignal, timeout: number, keepOnRefusal = false): Promise<unknown> {
@@ -298,14 +306,23 @@ function omitBlankDefaults(builtInBrowser: boolean, tool: string, args: unknown)
 
 /** Under `schemaProfile` the model reads each tool's schema fitted to its provider; calls are still checked against the full one. */
 export async function mountChatTools(integrations: SendTurnInput["integrations"], signal: AbortSignal, computerUse = false, toolScope?: ToolScope, callTimeoutMs: number = DEFAULT_CALL_MS,
-  schemaProfile?: ToolSchemaProfile, browserLookup = false, optimization?: SendTurnInput["optimization"], contextWindow?: number): Promise<ChatToolSession> {
+  schemaProfile?: ToolSchemaProfile, browserLookup = false, optimization?: SendTurnInput["optimization"], contextWindow?: number, workerComputer?: ChatTransport,
+  workerData?: ChatTransport): Promise<ChatToolSession> {
   const parsed = parseToolScope(toolScope);
   if (!parsed.ok) throw new Error(parsed.error);
   const scope = parsed.scope;
-  const servers: Array<[string, Server]> = [];
+  const servers: Array<[string, Server | ChatTransport]> = [];
   const observers = new Map<string, AppObserver>();
   const searchable = new Set<string>();
   const eligible = (server: string) => scope === undefined || canUseMcpServer(scope, server);
+  if (workerData) {
+    if (integrations || workerComputer || !eligible("data")) throw new Error("Incompatible Data task");
+    servers.push(["data", workerData]);
+  }
+  if (workerComputer) {
+    if (integrations || !computerUse || !eligible("computer")) throw new Error("Incompatible desktop task");
+    servers.push(["computer", workerComputer]);
+  }
   if (computerUse && integrations?.localComputer && eligible("computer")) servers.push(["computer", integrations.localComputer]);
   if (computerUse && integrations?.browser && eligible("browser")) servers.push(["browser", integrations.browser]);
   // Security: a selection matches the name in the call, so with one the agents server is never bridged.
@@ -327,7 +344,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
   ], contextWindow);
   let beforeBytes = 2;
   let deferredServers = 0;
-  const besideBrowser = servers.some(([, descriptor]) => descriptor === integrations?.browser);
+  const besideBrowser = !!workerComputer || servers.some(([, descriptor]) => descriptor === integrations?.browser);
   for (const [name, server] of configuredServers) {
     const remote = remoteMcpSpec(server) !== undefined;
     const apps = appMountFor(name, { integrations });
@@ -350,7 +367,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
     closed = true;
     signal.removeEventListener("abort", cancel);
     closing = Promise.allSettled(clients.map((client) => client.close())).then((results) => {
-      if (results.some((result) => result.status === "rejected")) throw new ChatToolSessionError("MCP server shutdown could not be confirmed; execution outcome may be uncertain");
+      if (results.some((result) => result.status === "rejected")) throw new UnverifiedChatStopError("MCP server shutdown could not be confirmed; execution outcome may be uncertain");
     });
     return closing;
   };
@@ -363,12 +380,15 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
     // Concurrent starts, consumed in config order so names and collision suffixes stay stable.
     const mounts = await Promise.allSettled(servers.map(async ([name, descriptor], index) => {
       if (signal.aborted || closed) throw aborted();
-      const cacheKey = index < builtIns ? lazyCatalogKey(name, descriptor, scope) : undefined;
-      const start = () => new ChatMcpClient(descriptor, computerUse);
-      const client = cacheKey ? lazyTransport(cacheKey, start) : start();
+      const connect = (server: Server) => {
+        const cacheKey = index < builtIns ? lazyCatalogKey(name, server, scope) : undefined;
+        const start = () => new ChatMcpClient(server, computerUse);
+        return cacheKey ? lazyTransport(cacheKey, start) : start();
+      };
+      const client = "command" in descriptor ? connect(descriptor) : descriptor;
       clients.push(client);
       started.set(name, client);
-      const computer = descriptor === integrations?.localComputer;
+      const computer = descriptor === integrations?.localComputer || descriptor === workerComputer;
       const keeps = (tool: unknown) => !computer || !object(tool) || typeof tool.name !== "string" ||
         (listsComputerTool(tool.name, besideBrowser) && !(browserLookup && besideBrowser && !scope && DESKTOP_DISCOVERY.has(tool.name)));
       const include = (tool: unknown) => keeps(tool) && (scope === undefined || (object(tool) && typeof tool.name === "string"
@@ -377,7 +397,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
       if (!tools.length && scope === undefined && descriptor === integrations?.localComputer) throw new Error("The Local VM listed no tools");
       // Harness mounts are known by descriptor, never by a name a configured server could claim. A grant
       // hashes the descriptor (no credential kept); machine bridges mint a bearer per turn, so theirs last a turn.
-      const launch = createHash("sha256").update(JSON.stringify(descriptor)).digest("hex");
+      const launch = descriptor === workerComputer || descriptor === workerData ? "worker" : createHash("sha256").update(JSON.stringify(descriptor)).digest("hex");
       return { name, client, launch, builtInBrowser: descriptor === integrations?.browser, agents: descriptor === agentsServer,
         hostComputer: descriptor === integrations?.localComputer && integrations?.localComputer?.scope === "local-computer", tools };
     }));
@@ -495,6 +515,8 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
         }
       }
     }
+    if (workerData && !registered.has(chatToolName("data", "data_describe"))) throw new Error("Laptop Data unavailable");
+    if (workerComputer && !registered.has(chatToolName("computer", "get_desktop_state"))) throw new Error("Shared desktop unavailable");
     if (signal.aborted || closed) throw aborted();
   } catch (error) { await close(); throw error; }
   if (optimization) optimization.delivery.toolMenu = {
@@ -520,7 +542,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
   const view = (name: string, args: Record<string, unknown>): ChatToolCallView => {
     const tool = registered.get(name);
     const runs = tool ? target(tool, args) : name;
-    if (runs === undefined || tool?.agents) return { title: name, input: args, ask: false };
+    if (runs === undefined || tool?.agents || (workerComputer && tool?.client === workerComputer) || (workerData && tool?.client === workerData)) return { title: name, input: args, ask: false };
     const grant = tool && !tool.hostComputer ? JSON.stringify([tool.server, tool.launch, runs]) : undefined, permissionTool = tool ? `mcp__${tool.server}__${runs}` : undefined;
     if (!tool?.searched || tool.name !== CALL_TOOL) return { title: name, permissionTool, input: args, ask: true, ...(grant ? { grant } : {}) };
     return { title: chatToolName(tool.server, runs), permissionTool, input: object(args.arguments) ? args.arguments : {}, ask: true, ...(grant ? { grant } : {}) };

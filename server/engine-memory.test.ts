@@ -565,6 +565,21 @@ describe("an engine's adapter on a Cloud home", () => {
     expect(sent).toEqual([]);
   });
 
+  it("does not start on Main if the laptop reconnects while waiting for memory", async () => {
+    const h = host({ available: 300 * MB });
+    h.memory.turnStarted("busy"); h.spawn("busy");
+    const { instance, sent } = fakeInstance();
+    let offline = true;
+    const decorated = withEngineMemory(instance, h.memory);
+    const turn = decorated.adapter.sendTurn({ threadId: "t1", text: "hi", executionAllowed: () => offline } as SendTurnInput);
+    await settle();
+    offline = false;
+    h.state.available = 4 * GB;
+    h.memory.tick();
+    await expect(turn).rejects.toBeInstanceOf(TurnNotStartedError);
+    expect(sent).toEqual([]);
+  });
+
   it("starts at once when the thread's engine is still running, and keeps the instance's live getters", async () => {
     const h = host({ available: 100 * MB });
     h.memory.turnStarted("busy"); h.spawn("busy");

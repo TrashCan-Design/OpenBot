@@ -97,6 +97,7 @@ export interface TurnWatchdogOptions {
   engineExitStallMs?: number;
   checkMs: number;
   engineGone?: (turn: WatchedTurn) => boolean;
+  executionWaiting?: (threadId: string) => boolean;
   engineExited?: (turn: WatchedTurn) => boolean;
   commandCpuMs?: (turn: WatchedTurn, since: number) => Promise<number | null>;
   onStall: (turn: WatchedTurn, silentMs: number, reason: StallReason) => void;
@@ -205,6 +206,10 @@ export class TurnWatchdog {
   sweep(sleptMs = 0): void {
     const at = this.now();
     for (const turn of this.turns.values()) {
+      if (parked(turn) && this.opts.executionWaiting?.(turn.threadId)) {
+        turn.lastEventAt = at;
+        continue;
+      }
       if (sleptMs) turn.lastEventAt = Math.min(at, turn.lastEventAt + sleptMs);
       const limit = this.silenceLimit(turn);
       if (limit === null) continue;

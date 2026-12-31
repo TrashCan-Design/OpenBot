@@ -59,6 +59,13 @@ function fail(message: string): never {
   process.exit(1);
 }
 
+function startProblem(error: unknown, command: string): string {
+  if (error && typeof error === "object" && "code" in error && error.code === "ERR_INVALID_ARG_VALUE") {
+    return "could not start the server: its command, arguments or variables contain a value no program can receive";
+  }
+  return `could not start ${command}: ${String(error)}`;
+}
+
 function toolScope(): ToolScope | undefined {
   const raw = gateEnv.OMB_GATE_TOOL_SCOPE;
   if (raw === undefined) return;
@@ -234,13 +241,17 @@ for (const key of Object.keys(childEnv)) if (key.startsWith("OMB_GATE_")) delete
 
 // CreateProcess cannot exec an npm .cmd shim or a node-shebang script, and a shell would re-interpret JSON argv.
 const resolved = resolveCliSpawn(spec.command, spec.args ?? []);
-const child = spawnCli(resolved.command, resolved.args, {
-  stdio: ["pipe", "pipe", "pipe"],
-  env: childEnv,
-  shell: false,
-  // a console app spawned from the desktop shell flashes a window otherwise
-  ...(process.platform === "win32" ? { windowsHide: true } : {}),
-});
+const child = (() => {
+  try {
+    return spawnCli(resolved.command, resolved.args, {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: childEnv,
+      shell: false,
+      // a console app spawned from the desktop shell flashes a window otherwise
+      ...(process.platform === "win32" ? { windowsHide: true } : {}),
+    });
+  } catch (error) { fail(startProblem(error, resolved.command)); }
+})();
 
 let reaping: Promise<boolean> | undefined;
 const reapChild = (ending = false) => {
@@ -257,7 +268,7 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
 }
 
 child.on("error", (error) => {
-  process.stderr.write(`mcp-gate(${NAME}): could not start ${resolved.command}: ${String(error)}\n`);
+  process.stderr.write(`mcp-gate(${NAME}): ${startProblem(error, resolved.command)}\n`);
   process.exitCode = 1;
   void reapChild();
 });

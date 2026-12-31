@@ -78,6 +78,26 @@ describe("what a move compares", () => {
 });
 
 describe("My Cloud takes a routine", () => {
+  it("includes execution limits in the move comparison, export and import without changing activation", async () => {
+    const execution = { queueMinutes: 18, approvalMinutes: 7, graceMinutes: 4, retentionMinutes: 10 };
+    const source = (fields: Partial<Routine>) => deps(HERE, { routines: () => routinesHeld([routine(fields)]) });
+    const before = source({});
+    const here = source({ timeoutMinutes: 27, execution });
+    const stamp = (d: MoveKindsDeps) => moveItems(d, new Set(["b1"]))[0]!.parts.def;
+    expect(stamp(here)).not.toEqual(stamp(before));
+    const exported = kindRecord(here, "routine", "r1")!.record;
+    expect(exported).toMatchObject({ timeoutMinutes: 27, execution });
+    const held = routinesHeld();
+    const destination = deps("/data", { routines: () => held });
+    const key = itemKey.moved("routine", "r1");
+    expect((await take(destination, key, exported)).status).toBe(200);
+    expect(held.routines[0]).toMatchObject({ execution, timeoutMinutes: 27, enabled: false });
+    for (const fields of [{ execution: { queueMinutes: 0 } }, { execution: { agyEnabled: true } }, { timeoutMinutes: -1 }]) {
+      expect((await take(destination, key, { ...routine(), ...fields })).status).toBe(400);
+    }
+    expect(held.routines[0]?.execution).toEqual(execution);
+  });
+
   it("under its own id, switched off, with its finished runs, this computer's folder named as its own, and as its owner's", async () => {
     const cloud = mkdtempSync(join(tmpdir(), "omb-kinds-"));
     const held = routinesHeld();

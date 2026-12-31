@@ -32,7 +32,7 @@ data class NotificationFrame(
     val title: String,
     val body: String,
 ) {
-    val isBlocking: Boolean get() = kind == "approval" || kind == "question"
+    val isBlocking: Boolean get() = kind in setOf("approval", "approval-grace", "question", "sign-in")
 }
 
 @Serializable

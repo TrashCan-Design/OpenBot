@@ -1,5 +1,14 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+
+export function configureDesktopProfile(app, platform = process.platform) {
+  const pilot = app.isPackaged && platform === "win32" &&
+    Object.hasOwn(JSON.parse(readFileSync(join(app.getAppPath(), "package.json"), "utf8")), "openbotPilot");
+  const current = app.getPath("userData");
+  const directory = pilot ? join(app.getPath("appData"), "OpenBot Pilot") : openBotUserDataPath(current);
+  if (directory !== current) app.setPath("userData", directory);
+  return pilot;
+}
 
 /** Keep an existing installation's Electron state intact while using OpenBot for fresh installs. */
 export function openBotUserDataPath(current, exists = existsSync) {

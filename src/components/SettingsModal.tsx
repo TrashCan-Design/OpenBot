@@ -45,6 +45,7 @@ import { RoomTurnTimeoutSettings } from "./RoomTurnTimeoutSettings";
 import { McpCallTimeoutSettings } from "./McpCallTimeoutSettings";
 import { ProfileFields } from "./ProfileSettings";
 import { ThreadConcurrencySettings } from "./ThreadConcurrencySettings";
+import { ServerExecutionSettings } from "./ServerExecutionSettings";
 import { AutomaticRecoverySettings } from "./AutomaticRecoverySettings";
 import { ThreadCleanupSettings } from "./ThreadCleanupSettings";
 import { PinnedPanelsSettings } from "./PinnedPanelsSettings";
@@ -192,11 +193,13 @@ export function SettingsModal() {
     .filter((entry) => entry.id !== "people" || (!window.ogb && state.config?.cloudHome !== true))
     .filter((entry) => entry.id !== "activity" || (!window.ogb && ownerOrAdmin === true));
   const availableSections = baseSections.filter((entry) => entry.id !== "skills" || skillsLibraryEnabled(state.config));
-  const visibleSections = availableSections.filter((entry) => sectionMatches(entry, q));
+  const executionMatch = state.config?.serverExecution === true && ownerOrAdmin === true &&
+    [t("execution.title"), t("execution.agyEnabled"), t("execution.approvalMinutes")].some(value => value.toLowerCase().includes(q));
+  const visibleSections = availableSections.filter((entry) => sectionMatches(entry, q) || (entry.id === "general" && executionMatch));
 
   const simpleAvailable = new Set<AppSettingsSection>([...availableSections.map((entry) => entry.id), ...(remoteActive ? [] : ["updates" as const])]);
   const simplePages = advanced ? [] : simpleSettingsPages(simpleAvailable, section);
-  const visiblePages = simplePages.filter((page) => simplePageMatches(page, q));
+  const visiblePages = simplePages.filter((page) => simplePageMatches(page, q) || (page.id === "general" && executionMatch));
   const currentPage = simplePages.find((page) => page.sections.includes(section));
 
   const sectionLabelKey = advanced
@@ -342,6 +345,7 @@ export function SettingsModal() {
               <McpCallTimeoutSettings />
             </Card>
             <ThreadConcurrencySettings />
+            <ServerExecutionSettings />
 
             <AutomaticRecoverySettings />
             <ThreadCleanupSettings />

@@ -239,8 +239,11 @@ object RoutineRules {
     fun defaultIntervalAnchor(nowMillis: Long, everyMinutes: Int = DEFAULT_INTERVAL): Long =
         nowMillis + everyMinutes * 60_000L
 
-    fun intervalTimeoutOnFirstSelection(current: Int?, defaultAlreadyApplied: Boolean): Int? =
-        if (defaultAlreadyApplied) current else DEFAULT_INTERVAL_TIMEOUT
+    fun intervalTimeoutOnFirstSelection(
+        current: Int?,
+        defaultAlreadyApplied: Boolean,
+        serverExecution: Boolean = false,
+    ): Int? = if (defaultAlreadyApplied || serverExecution) current else DEFAULT_INTERVAL_TIMEOUT
 
     fun validTimeout(minutes: Int?): Boolean = minutes == null || minutes in TIMEOUT_RANGE
 

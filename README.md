@@ -33,6 +33,9 @@ third terminal. Keep the default harness address `127.0.0.1:8799` private.
   and [server deployment](docs/deploy-vps.md).
 - To give bots a Linux desktop over SSH, see [Bring your own VPS](docs/byo-vps.md).
   The OpenBot server and model processes stay on their original host.
+- For [scheduled room edits](docs/plans/always-on-openbot.md#editing-a-scheduled-room-message)
+  and [execution history](docs/plans/always-on-openbot.md#reviewing-a-held-laptop-task),
+  see the owner guide for web and [Android](android/README.md).
 
 ## Windows releases and updates
 
@@ -61,6 +64,10 @@ PostHog analytics, can contact their respective services when configured or
 enabled. Analytics are off by default. The packaging scripts still fetch
 verified, pinned upstream native browser and computer-use components; consult
 their provenance records under `third_party/` before distributing a build.
+
+When a paired owner [checks a public branch](docs/plans/always-on-openbot.md#checking-a-public-github-branch),
+the server sends the repository and branch names to GitHub without credentials.
+It compares the expected commit locally.
 
 ## Checks
 

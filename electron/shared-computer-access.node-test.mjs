@@ -105,9 +105,116 @@ test("selected folders are read-only; writes require an explicit grant and fresh
   assert.equal(await readFile(path.join(dir, "new.txt"), "utf8"), "new");
 });
 
+test("a failed expected-hash staged write leaves the original intact", { skip: process.platform !== "win32" }, async t => {
+  const { dir, folder, run } = await fixture(t);
+  folder.write = true;
+  const target = path.join(dir, "note.txt");
+  await writeFile(target, "keep this file");
+  const previous = payload(await run({ action: "read_file", path: "note.txt" }));
+  const open = fs.open;
+  fs.open = async (...args) => {
+    const file = await open(...args);
+    if (path.basename(args[0]).startsWith(".openbot-") && path.dirname(args[0]) === dir) {
+      const write = file.write.bind(file);
+      let writes = 0;
+      file.write = async (buffer, offset, length, position) => {
+        if (writes++) throw new Error("simulated disk failure");
+        return write(buffer, offset, Math.min(length, 3), position);
+      };
+    }
+    return file;
+  };
+  try {
+    await assert.rejects(run({ action: "write_file", path: "note.txt", content: "overwrite completely",
+      expected_sha256: previous.sha256 }), /simulated disk failure/);
+  } finally {
+    fs.open = open;
+  }
+  assert.equal(await readFile(target, "utf8"), "keep this file");
+  assert.deepEqual((await fs.readdir(dir)).sort(), ["note.txt"]);
+});
+
+test("revoking a folder after staging prevents expected-hash replacement", { skip: process.platform !== "win32" }, async t => {
+  const { dir, folder, grant, run } = await fixture(t);
+  folder.write = true;
+  const target = path.join(dir, "note.txt");
+  await writeFile(target, "before");
+  const previous = payload(await run({ action: "read_file", path: "note.txt" }));
+  const open = fs.open;
+  fs.open = async (...args) => {
+    const file = await open(...args);
+    if (path.basename(args[0]).startsWith(".openbot-") && path.dirname(args[0]) === dir) {
+      const write = file.write.bind(file);
+      file.write = async (...parts) => {
+        const result = await write(...parts);
+        grant.enabled = false;
+        return result;
+      };
+    }
+    return file;
+  };
+  try {
+    await assert.rejects(run({ action: "write_file", path: "note.txt", content: "after",
+      expected_sha256: previous.sha256 }), /folder grant changed/);
+  } finally {
+    fs.open = open;
+  }
+  assert.equal(await readFile(target, "utf8"), "before");
+  assert.deepEqual((await fs.readdir(dir)).sort(), ["note.txt"]);
+});
+
+test("expected-hash replacement returns the durable new digest and keeps ordinary file permissions", async t => {
+  const { dir, folder, run } = await fixture(t);
+  folder.write = true;
+  const target = path.join(dir, "note.txt");
+  await writeFile(target, "before", { mode: 0o640 });
+  const before = await stat(target);
+  const previous = payload(await run({ action: "read_file", path: "note.txt" }));
+  const result = payload(await run({ action: "write_file", path: "note.txt", content: "after",
+    expected_sha256: previous.sha256 }));
+  assert.equal(await readFile(target, "utf8"), "after");
+  assert.equal(result.sha256, payload(await run({ action: "read_file", path: "note.txt" })).sha256);
+  assert.equal(result.bytes, 5);
+  if (process.platform !== "win32") {
+    assert.equal((await stat(target)).mode & 0o777, before.mode & 0o777);
+    assert.equal((await stat(target)).ino, before.ino);
+  }
+});
+
+test("an exact text edit stages the replacement and leaves the original intact when staging fails", { skip: process.platform !== "win32" }, async t => {
+  const { dir, folder, run } = await fixture(t);
+  folder.write = true;
+  const target = path.join(dir, "note.md");
+  await writeFile(target, "Before this line.\n", { mode: 0o640 });
+  const before = await stat(target);
+  const previous = payload(await run({ action: "read_file", path: "note.md" }));
+  const open = fs.open;
+  fs.open = async (...args) => {
+    const file = await open(...args);
+    if (path.basename(args[0]).startsWith(".openbot-") && path.dirname(args[0]) === dir) {
+      file.write = async () => { throw new Error("simulated staging failure"); };
+    }
+    return file;
+  };
+  try {
+    await assert.rejects(run({ action: "edit_file", path: "note.md", old_text: "Before", new_text: "After",
+      expected_sha256: previous.sha256 }), /simulated staging failure/);
+  } finally {
+    fs.open = open;
+  }
+  assert.equal(await readFile(target, "utf8"), "Before this line.\n");
+  assert.deepEqual((await fs.readdir(dir)).sort(), ["note.md"]);
+  const result = payload(await run({ action: "edit_file", path: "note.md", old_text: "Before", new_text: "After",
+    expected_sha256: previous.sha256 }));
+  assert.equal(await readFile(target, "utf8"), "After this line.\n");
+  assert.equal(result.sha256, payload(await run({ action: "read_file", path: "note.md" })).sha256);
+  if (process.platform !== "win32") assert.equal((await stat(target)).mode & 0o777, before.mode & 0o777);
+});
+
 test("a passage is edited, lines appended and a file deleted only where writes are lent, guarded like an overwrite", async t => {
   const { dir, folder, run } = await fixture(t);
   await writeFile(path.join(dir, "rules.md"), "keep\nWhere: Mac\nkeep\n");
+  const original = await stat(path.join(dir, "rules.md"));
   await writeFile(path.join(dir, "old.tmp"), "");
   await assert.rejects(run({ action: "edit_file", path: "rules.md", old_text: "Where: Mac", new_text: "Where: Cloud" }), /read-only/);
   await assert.rejects(run({ action: "append_file", path: "log.txt", content: "x" }), /read-only/);
@@ -116,6 +223,7 @@ test("a passage is edited, lines appended and a file deleted only where writes a
 
   const edited = payload(await run({ action: "edit_file", path: "rules.md", old_text: "Where: Mac", new_text: "Where: Cloud" }));
   assert.equal(await readFile(path.join(dir, "rules.md"), "utf8"), "keep\nWhere: Cloud\nkeep\n");
+  if (process.platform !== "win32") assert.equal((await stat(path.join(dir, "rules.md"))).ino, original.ino);
   assert.equal(edited.sha256, payload(await run({ action: "read_file", path: "rules.md" })).sha256);
   await assert.rejects(run({ action: "edit_file", path: "rules.md", old_text: "keep", new_text: "x" }), /more than once/);
   await assert.rejects(run({ action: "edit_file", path: "rules.md", old_text: "absent", new_text: "x" }), /not found/);

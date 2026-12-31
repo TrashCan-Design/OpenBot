@@ -1,3 +1,4 @@
+import { windowTree } from "./browser-compact.ts";
 import type { createSharedBrowser } from "./shared-vps-browser.ts";
 
 type Browser = ReturnType<typeof createSharedBrowser>;
@@ -33,7 +34,7 @@ export function windowEvidence(result: Args, args: Args, browser?: Browser) {
     if (state.window_id != null && String(state.window_id) !== String(args.window_id)) return "mismatch";
     if (state.pid != null && ((args.pid != null && String(state.pid) !== String(args.pid)) ||
         (assigned && !assigned.targets({ window_id: args.window_id, pid: state.pid })))) return "mismatch";
-    if ([state.window_title, state.title, state.tree, state.text].some(value => typeof value === "string" && value.trim()) ||
+    if ([state.window_title, state.title, state.tree, state.tree_markdown, state.text].some(value => typeof value === "string" && value.trim()) ||
         (Array.isArray(state.elements) && state.elements.length)) hasText = true;
   }
   if (imagesIn(result)) return "visual";
@@ -49,11 +50,14 @@ export class BrowserObservations {
   };
   private grant?: { browser: Browser; owner: string; epoch: number };
   private inspected = false;
+  private tokens = new Set<string>();
+  private tokenEpoch?: number;
   private visualEpoch?: number;
 
   prepare(browser: Browser, owner: string, epoch: number) {
     this.grant = { browser, owner, epoch };
     this.inspected = false;
+    this.tokens.clear();
     this.visualEpoch = undefined;
     this.counts.textOnly++;
   }
@@ -74,13 +78,22 @@ export class BrowserObservations {
     if (!this.inspected) return false;
     if (name === "bring_to_front") return true;
     if (args.delivery_mode !== "foreground") return false;
+    if (args.element_token != null) return this.permitsElement(name, args, this.grant?.epoch);
     if (pixelAction(name, args)) return this.visualEpoch === this.grant?.epoch && this.visualEpoch != null;
     if (pointer.has(name) || args.x != null || args.y != null) return false;
     return ["type_text", "hotkey", "press_key", "scroll"].includes(name);
   }
 
+  permitsElement(name: string, args: Args, epoch: number | undefined) {
+    return epoch !== undefined && epoch === this.tokenEpoch && args.delivery_mode === "foreground" &&
+      (name === "click" || name === "type_text" || name === "set_value") &&
+      typeof args.element_token === "string" && this.tokens.has(args.element_token) &&
+      args.x == null && args.y == null && args.element_index == null;
+  }
+
   dispatch(name: string, args: Args) {
     if (name === "open_bot_browser" || name === "get_window_state") this.inspected = false;
+    this.tokens.clear();
     this.visualEpoch = undefined;
     if (pixelAction(name, args)) this.counts.pixelActions++;
   }
@@ -96,6 +109,16 @@ export class BrowserObservations {
 
   inspect(result: Args, epoch: number) {
     this.inspected = true;
+    this.tokenEpoch = epoch;
+    this.tokens.clear();
+    const tree = windowTree(result);
+    const elements = tree?.elements;
+    if (!Array.isArray(elements) && typeof tree?.snapshot_id === "string" && /^s[0-9a-f]{8}$/.test(tree.snapshot_id) && typeof tree.tree_markdown === "string") {
+      for (const row of tree.tree_markdown.matchAll(/^[\s-]*\[(\d+)\]/gm)) this.tokens.add(tree.snapshot_id + ":" + row[1]);
+    }
+    if (Array.isArray(elements)) for (const e of elements) {
+      if (e?.enabled !== false && e?.visible !== false && typeof e?.element_token === "string" && e.element_token) this.tokens.add(e.element_token);
+    }
     this.visualEpoch = imagesIn(result) ? epoch : undefined;
     if (this.visualEpoch == null) this.counts.textOnly++;
   }

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
+import { createConnection } from "node:net";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1167,6 +1168,7 @@ describe("VPS computer", () => {
 
   it("waits for readiness with a cheap driver probe and backoff, not full re-inspections", async () => {
     vi.useFakeTimers();
+    const timers = vi.spyOn(globalThis, "setTimeout");
     try {
       const fake = fixture({ container: false });
       let driverProbes = 0;
@@ -1178,6 +1180,10 @@ describe("VPS computer", () => {
         return fake.runner(args, options);
       };
       const pending = vpsComputerAction("provision", CONFIG, BOT_ID, runner);
+      await vi.advanceTimersByTimeAsync(0);
+      const poll = timers.mock.calls.findIndex(([, ms]) => ms === 500);
+      expect(poll).toBeGreaterThanOrEqual(0);
+      expect(timers.mock.results[poll].value.hasRef()).toBe(true);
       await vi.advanceTimersByTimeAsync(10_000);
       const status = await pending;
       expect(status.ready).toBe(true);
@@ -1187,6 +1193,7 @@ describe("VPS computer", () => {
       expect(healthCalls).toHaveLength(1);
       expect(driverProbes).toBeGreaterThanOrEqual(4);
     } finally {
+      timers.mockRestore();
       vi.useRealTimers();
     }
   });
@@ -1561,4 +1568,32 @@ it.each([false, true])("inspects shared viewer identity in one call and rejects 
     else await expect(join).resolves.toMatchObject({ state: "running" });
     expect(runner).toHaveBeenCalledTimes(1);
   } finally { await closeAllVpsDesktopTunnels(botId); }
+});
+
+it("rechecks a retained per-bot viewer in one bounded inspection and rejects a replaced guest", async () => {
+  const fake = fixture();
+  const audit: Array<{ args: string[]; timeout?: number }> = [];
+  let connected = false;
+  const runner: VpsCommandRunner = async (args, options) => {
+    if (!connected) return fake.runner(args, options);
+    audit.push({ args: args.slice(2), timeout: options?.timeoutMs });
+    const image = await fake.runner([...args.slice(0, 2), "image", "inspect", VPS_IMAGE]);
+    const guest = await fake.runner([...args.slice(0, 2), "inspect", vpsContainerName(BOT_ID)]);
+    return { stdout: JSON.stringify([...JSON.parse(image.stdout), ...JSON.parse(guest.stdout)]), stderr: "" };
+  };
+  try {
+    await vpsComputerJoin(CONFIG, BOT_ID, runner, true);
+    const connection = (await vpsDesktopConnection(BOT_ID))!;
+    const release = connection.retain();
+    connected = true;
+    fake.state.containerId = "e".repeat(64);
+    const client = createConnection(connection.port, "127.0.0.1");
+    try {
+      await once(client, "close");
+      expect(audit).toHaveLength(1);
+      expect(audit[0]!.args).toEqual(["inspect", VPS_IMAGE, vpsContainerName(BOT_ID)]);
+      expect(audit[0]!.timeout).toBeGreaterThan(2_000);
+      expect(audit[0]!.timeout).toBeLessThanOrEqual(6_000);
+    } finally { client.destroy(); release(); }
+  } finally { await closeAllVpsDesktopTunnels(BOT_ID); }
 });

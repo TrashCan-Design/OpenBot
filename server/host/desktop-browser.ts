@@ -116,7 +116,9 @@ for name in os.listdir('/proc'):
 env=dict(HOME=home,USER='cua',DISPLAY=':1',XAUTHORITY='/home/cua/.Xauthority',PATH='/usr/local/bin:/usr/bin:/bin',XDG_CONFIG_HOME=home+'/config',XDG_CACHE_HOME=home+'/cache',XDG_DATA_HOME=home+'/data')
 if browser=='qutebrowser':
  env['QTWEBENGINE_DISABLE_SANDBOX']='1'
- args=['/usr/local/bin/qutebrowser','--no-err-windows','--config-py','/etc/qutebrowser/config.py','--basedir',profile,'about:blank']
+ env['QT_LINUX_ACCESSIBILITY_ALWAYS_ON']='1'
+ env['QTWEBENGINE_CHROMIUM_FLAGS']='--force-renderer-accessibility'
+ args=['/usr/local/bin/qutebrowser','--no-err-windows','--config-py','/etc/qutebrowser/config.py','--basedir',profile,'--set','window.title_format','{perc}[{protocol}://{host}] {current_title}{title_sep}qutebrowser','about:blank']
 else:
  args=['/usr/bin/firefox-esr','-no-remote','-profile',profile,'about:blank']
  if proxy:

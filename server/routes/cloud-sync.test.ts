@@ -71,6 +71,21 @@ it("registers, uploads in parts, lists, serves a range, deletes and restores", a
   expect((await call("GET", "/api/sync")).body.folders).toEqual([]);
 });
 
+it("refuses to restore a deleted file from a folder hidden from this session", async () => {
+  const id = (await call("POST", "/api/sync/folders", { computerId: PC, computerName: "PC", pcPath: "/p", name: "P" })).body.folder.id;
+  const text = "one";
+  const { uploadId } = (await call("POST", `/api/sync/folders/${id}/uploads`, { path: "a.txt", size: text.length, sha256: sha(text), baseSha256: null })).body;
+  await call("PUT", `/api/sync/uploads/${uploadId}?offset=0`, new TextEncoder().encode(text));
+  await call("POST", `/api/sync/uploads/${uploadId}/commit`);
+  await call("POST", `/api/sync/folders/${id}/ops`, { ops: [{ op: "delete", path: "a.txt", baseSha256: sha(text) }] });
+  const [entry] = (await call("GET", "/api/sync/trash")).body.entries;
+  routes.showFolders(() => folderId => folderId !== id);
+  expect((await call("GET", "/api/sync/trash")).body.entries).toEqual([]);
+  expect((await call("POST", "/api/sync/trash/restore", { entryId: entry.id })).status).toBe(404);
+  routes.showFolders(() => () => true);
+  expect((await call("POST", "/api/sync/trash/restore", { entryId: entry.id })).body).toEqual({ folderId: id, path: "a.txt" });
+});
+
 it("answers a stale commit with what is there now", async () => {
   const id = (await call("POST", "/api/sync/folders", { computerId: PC, computerName: "PC", pcPath: "/p", name: "P" })).body.folder.id;
   const upload = async (text: string, baseSha256: string | null) => {

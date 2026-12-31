@@ -17,7 +17,7 @@ export function agentsToolList(env: NodeJS.ProcessEnv) {
   const bridge = env[TOOL_BRIDGE_ENV] === "1" ? createToolBridge(available) : undefined;
   const direct = bridge?.listed ?? (env[DEFER_TOOLS_ENV] === "1" ? withDeferMarks(available, env.OMB_CHIEF_OF_STAFF === "1") : available);
   const share = readShare(env[TOOL_BYTES_ENV]);
-  const listed = share === undefined ? direct : fitDefinitions(direct, share, true).tools;
+  const listed = share === undefined ? direct : fitDefinitions<(typeof direct)[number]>(direct, share, true).tools;
   return { available, bridge, listed };
 }
 

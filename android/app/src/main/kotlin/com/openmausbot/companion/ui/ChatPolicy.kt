@@ -183,7 +183,9 @@ object SearchPolicy {
  * with a task list get the same task controls as an agent. Exporting is not a
  * bot idea — a room has a transcript like anything else.
  */
-enum class ChatActionId { PHOTOS, FILES, NEW_TASK, TASKS, WATCH_COMPUTER, SETTINGS, SHARE_MARKDOWN, SHARE_JSON, INTERRUPT }
+enum class ChatActionId {
+    PHOTOS, FILES, NEW_TASK, TASKS, WATCH_COMPUTER, SETTINGS, SHARE_MARKDOWN, SHARE_JSON, INTERRUPT, DOCUMENT, SIDE,
+}
 
 data class ChatAction(
     val id: ChatActionId,
@@ -203,7 +205,10 @@ object ChatActions {
      * fresh thread over the one question on screen that only a person can
      * answer.
      */
-    fun sheet(chat: Chat, hasPendingApproval: Boolean, canAddAttachment: Boolean): List<ChatAction> {
+    fun sheet(
+        chat: Chat, hasPendingApproval: Boolean, canAddAttachment: Boolean,
+        documents: Boolean = false, sideQuestions: Boolean = false,
+    ): List<ChatAction> {
         val bot = (chat as? Chat.BotChat)?.bot
         val out = mutableListOf<ChatAction>()
         // Attachments first, for a bot and a room alike — the order of iOS's
@@ -221,6 +226,9 @@ object ChatActions {
             subtitle = "Add a document from Files",
             enabled = canAddAttachment,
         )
+        if (documents) out += if (bot == null) ChatAction(ChatActionId.DOCUMENT, "Room plan", "Review a proposed plan")
+            else ChatAction(ChatActionId.DOCUMENT, "Private notes", "Notes for this thread")
+        if (sideQuestions && bot != null) out += ChatAction(ChatActionId.SIDE, "Ask a side question", "Separate from this chat")
         if (bot != null) {
             out += ChatAction(
                 id = ChatActionId.NEW_TASK,

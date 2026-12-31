@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createLoginHandoffClient, type ConnectionAsk } from "../../electron/cloud-logins.mjs";
 import { createCloudSend, type CloudMoveCheck, type CloudSendOutcome, type CloudSendSnapshot } from "../../electron/cloud-send.mjs";
@@ -23,8 +23,6 @@ import { freePortBlock } from "../../server/testing/ports.ts";
 import { fixtureEngineInputs } from "../../server/testing/cloud-engine-fixture.ts";
 
 const SERVER_DIR = fileURLToPath(new URL("../../server/", import.meta.url));
-const FIXTURE_DEPENDENCIES = realpathSync(join(SERVER_DIR, "..", "node_modules", ".pnpm"));
-if (basename(FIXTURE_DEPENDENCIES) !== ".pnpm" || basename(dirname(FIXTURE_DEPENDENCIES)) !== "node_modules") throw new Error("Fixture dependency root must be a pnpm package store");
 export const CLOUD_HOST = "omb-t-5e6d7c8b9a0f.fly.dev";
 const EDGE = { host: CLOUD_HOST, "x-forwarded-for": "203.0.113.9", "x-forwarded-proto": "https", origin: `https://${CLOUD_HOST}` };
 const parse = (text: string) => { try { return JSON.parse(text); } catch { return null; } };
@@ -177,6 +175,10 @@ export async function launchCloudSendFixture({ onePasswordToken, cloudOnePasswor
   /** False: My Cloud's own Claude is signed out, as on a new Cloud. */
   cloudSignedIn?: boolean;
 }): Promise<CloudSendFixture> {
+  const modules = join(realpathSync(join(SERVER_DIR, "..")), "node_modules");
+  const store = join(modules, ".pnpm");
+  const fixtureDependencies = existsSync(store) ? store : modules;
+  if (realpathSync(fixtureDependencies) !== fixtureDependencies) throw new Error("Fixture dependencies must stay inside the project");
   const root = mkdtempSync(join(tmpdir(), "omb-cloud-send-"));
   const secret = randomBytes(32).toString("base64url");
   const ownerCapability = randomBytes(32).toString("base64url");
@@ -189,7 +191,7 @@ export async function launchCloudSendFixture({ onePasswordToken, cloudOnePasswor
   async function start(name: string, own: NodeJS.ProcessEnv, port: number, extra: string[] = [], ipc = false, acceptedToken = onePasswordToken, calls = 0, engine = "", signedIn = true): Promise<ChildProcess> {
     const home = join(root, name);
     const dataDir = join(home, ".openmausbot");
-    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const inputs = fixtureEngineInputs(home);
     mkdirSync(inputs, { recursive: true });
     const cli = join(inputs, "fixture-claude.mjs");
@@ -206,7 +208,7 @@ await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-cl
 `, { mode: 0o755 });
     if (!existsSync(join(dataDir, "config.json"))) writeFileSync(join(dataDir, "config.json"), JSON.stringify({ instances: {
       ...Object.fromEntries(["codex", "cursor", "githubCopilot", "openaiCompat", "qwen", "hermes", "pi", "grok"].map((id) => [id, { driver: "not-a-real-driver" }])),
-      claude: { driver: "claudeAgent", displayName: "Claude", config: { cli: `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} ${JSON.stringify(inputs)} ${JSON.stringify(FIXTURE_DEPENDENCIES)}` } },
+      claude: { driver: "claudeAgent", displayName: "Claude", config: { cli: `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} ${JSON.stringify(inputs)} ${JSON.stringify(fixtureDependencies)}` } },
     } }));
     const offline = `data:text/javascript,${encodeURIComponent('const real = globalThis.fetch; globalThis.fetch = async (url, init) => String(url).startsWith("http://127.0.0.1:") ? real(url, init) : new Response("offline fixture", { status: 503 });')}`;
     const child = spawn(process.execPath, ["--import", offline, ...extra, join(SERVER_DIR, "index.ts")], {

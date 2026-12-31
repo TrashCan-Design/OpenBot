@@ -3,6 +3,16 @@ import { BotCreationDraft, EMPTY_BOT_DEFAULTS } from "./bot-creation-draft";
 import { api } from "@/state/store";
 
 describe("isolated creation draft", () => {
+  it("keeps workspace execution limits out of a reusable routine template", async () => {
+    const draft = new BotCreationDraft(EMPTY_BOT_DEFAULTS, vi.fn(), vi.fn() as typeof api);
+    await draft.request("/api/routines", { method: "POST", body: JSON.stringify({
+      botId: draft.id, name: "Weekly", prompt: "Check", execution: { queueMinutes: 30 },
+      schedule: { type: "daily", time: "09:00", weekdays: [1] },
+    }) });
+    expect(draft.export().routines[0]).not.toHaveProperty("execution");
+    draft.dispose();
+  });
+
   it("clears a selection without exposing a malformed null bot status", async () => {
     const draft = new BotCreationDraft({ ...EMPTY_BOT_DEFAULTS, profile: { toolScope: { allow: [] } } }, vi.fn());
     expect(draft.bot).toHaveProperty("toolScope", { allow: [] });

@@ -10,6 +10,7 @@ import { typeOneCharacterAtATime, typesInOneBurst } from "./paced-typing.mjs";
 import { helperMissing } from "./lent-screen-failures.mjs";
 import { commandPath } from "./shell-path.mjs";
 import { textRequest, validTextRequest, visibleTextPath } from "./shared-text-rules.mjs";
+import { replaceWholeFile } from "./shared-atomic-replace.mjs";
 
 /** Reads stay under the 4 MB body that carries a result to the server (base64 of 2 MiB is 2.8 MB); writes stay small. */
 const READ_LIMIT = 2 * 1024 * 1024;
@@ -65,6 +66,18 @@ export const insideHomeSettings = relative => {
   return Boolean(first) && (first.startsWith(".") || ["library", "appdata"].includes(first.normalize("NFC").toLowerCase()));
 };
 const hash = data => createHash("sha256").update(data).digest("hex");
+
+async function readOpenedFile(file) {
+  const buffer = Buffer.alloc(READ_LIMIT + 1);
+  let total = 0;
+  while (total < buffer.length) {
+    const { bytesRead } = await file.read(buffer, total, buffer.length - total, total);
+    if (!bytesRead) break;
+    total += bytesRead;
+  }
+  if (total > READ_LIMIT) throw new Error("File grew beyond the 2 MiB limit");
+  return buffer.subarray(0, total);
+}
 
 function editedText(current, oldText, newText, keepStyle) {
   const before = current.toString("utf8");
@@ -523,6 +536,7 @@ export async function executeSharedOperation(grant, operation, signal, cua) {
   else if (append) opening = constants.O_RDWR | constants.O_CREAT;
   const flags = opening | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
   const file = await fs.open(target, flags, 0o600);
+  let fileClosed = false;
   try {
     const stat = await file.stat({ bigint: true });
     if (!stat.isFile() || stat.nlink !== 1n || stat.size > READ_LIMIT) throw new Error("Only regular, single-link files up to 2 MiB can be shared");
@@ -534,15 +548,7 @@ export async function executeSharedOperation(grant, operation, signal, cua) {
     await assertOutsideProtected(protectedRoots, target);
     let current = Buffer.alloc(0);
     if (!write || operation.expected_sha256) {
-      const buffer = Buffer.alloc(READ_LIMIT + 1);
-      let total = 0;
-      while (total < buffer.length) {
-        const { bytesRead } = await file.read(buffer, total, buffer.length - total, total);
-        if (!bytesRead) break;
-        total += bytesRead;
-      }
-      if (total > READ_LIMIT) throw new Error("File grew beyond the 2 MiB limit");
-      current = buffer.subarray(0, total);
+      current = await readOpenedFile(file);
     }
     if (changes && operation.expected_sha256 && hash(current) !== operation.expected_sha256) throw new Error("File changed since it was read. Read it again first.");
     if (remove) {
@@ -562,6 +568,29 @@ export async function executeSharedOperation(grant, operation, signal, cua) {
     // An append writes only its own bytes, after what is there.
     const at = append ? current.length : 0;
     if (data && at + data.length > READ_LIMIT) throw new Error("A file changed here is limited to 2 MiB");
+    if (process.platform === "win32" && ((write && operation.expected_sha256) || edit)) {
+      const expected = operation.expected_sha256 ?? hash(current);
+      const result = await replaceWholeFile({ target, data, original: stat, expected, signal,
+        async verify() {
+          signal.throwIfAborted();
+          if (folder.write !== true || !grant.enabled || !grant.folders.includes(folder)) throw new Error("The folder grant changed");
+          if (await sharedPath(folder, operation.path) !== target) throw new Error("The shared folder changed");
+          const nowProtected = await protectedIdentities(grant.protectedPaths);
+          await assertOutsideProtected(nowProtected, target);
+          const opened = await file.stat({ bigint: true });
+          const named = await fs.lstat(target, { bigint: true });
+          if (!opened.isFile() || opened.nlink !== 1n || opened.dev !== stat.dev || opened.ino !== stat.ino ||
+              named.dev !== stat.dev || named.ino !== stat.ino || named.isSymbolicLink() ||
+              opened.mode !== stat.mode || opened.uid !== stat.uid || opened.gid !== stat.gid ||
+              nowProtected.has(`${opened.dev}:${opened.ino}`) ||
+              hash(await readOpenedFile(file)) !== expected) {
+            throw new Error("File changed since it was read. Read it again first.");
+          }
+        },
+        async releaseOriginal() { await file.close(); fileClosed = true; },
+      });
+      return text(result);
+    }
     if (data) {
       signal.throwIfAborted();
       for (let offset = 0; offset < data.length;) {
@@ -579,5 +608,5 @@ export async function executeSharedOperation(grant, operation, signal, cua) {
     // Text full of quotes or control characters grows when escaped twice; base64 never does.
     if (Buffer.byteLength(JSON.stringify(read)) > RESULT_LIMIT) throw new Error("This file is too big to read as text. Read it with encoding base64.");
     return read;
-  } finally { await file.close(); }
+  } finally { if (!fileClosed) await file.close(); }
 }

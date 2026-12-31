@@ -1,9 +1,11 @@
 import { RoomMessageSchedule } from "./RoomMessageSchedule";
 import { SideQuestionPanel } from "./SideQuestionPanel";
 import { directMessageSent, roomMessageSent } from "@/lib/product-events";
+import { MicrophoneButton, SpeechMenu } from "./ComposerSpeech";
+import { useLocalSpeech } from "@/lib/use-local-speech";
 import { useComposerDictation } from "@/lib/use-composer-dictation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from "react";
-import { ArrowUp, Clock, Mic, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, Clock, Paperclip, Square, X } from "lucide-react";
 import { useStore, visibleMessages, currentTaskBot, type Bot, type Group, type InstanceInfo, type Message } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { PHONE_LAYOUT, useMediaQuery } from "@/lib/use-media-query";
@@ -22,8 +24,7 @@ import {
   recoverFailedComposerSend,
   rememberFailedComposerSend,
   replaceDraftAttachment,
-  restoredSendId,
-  restoredRequestText,
+  restoredSend,
   useComposerDraft,
   useComposerChannelMode,
   useDraftAttachmentPending,
@@ -36,7 +37,7 @@ import { SlashCommandMenu } from "./SlashCommandMenu";
 import { MentionTextarea } from "./MentionTextarea";
 import { ComposerAttachments, pathForFile } from "./ComposerAttachments";
 import { PointedChips } from "./app/PointedChips"; import { SetupRequestChip, setupRequestPlaceholder } from "./SetupOffer";
-import { takePointedChips } from "@/lib/pointed-chips";
+import { pointedChipRevision, takePointedChips, usePointedChips } from "@/lib/pointed-chips";
 import { splitTranscriptCitations, type CitationAttachment } from "@/lib/citations";
 import { PlaceChip } from "./PlaceChip";
 import { ApprovalModeSelector } from "./ApprovalModeSelector";
@@ -186,8 +187,9 @@ export function Composer({
     [draftId, setAttachments],
   );
   const restoreDraft = useCallback(
-    (sent: ComposerDraftSnapshot) => {
+    (sent: ComposerDraftSnapshot, restorePoints?: () => void) => {
       if (recoverFailedComposerSend(sent) === "restored") {
+        restorePoints?.();
         if (sent.reply) onRestoreReply?.(sent.reply, sent.threadId);
       }
     },
@@ -222,7 +224,7 @@ export function Composer({
     },
     [text, editText, editAttachments],
   );
-  const { recording, speechError, toggle: toggleMic, stop: stopDictation } = useComposerDictation({
+  const { recording: nativeRecording, speechError, toggle: toggleNative, stop: stopNative } = useComposerDictation({
     draftId, text, onText: editText, available: capabilities.dictation.available,
   });
   const [caret, setCaret] = useState(0);
@@ -421,6 +423,7 @@ export function Composer({
   );
   const [steering, setSteering] = useState(false);
   const interruptTurn = () => {
+    local.reset();
     if (group) dispatch({ type: "interruptGroup", groupId: group.id, threadId });
     else if (bot) dispatch({ type: "interrupt", botId: bot.id, threadId });
   };
@@ -530,12 +533,41 @@ export function Composer({
   const media = useLiveMedia();
   const callTarget = group?.id ?? bot?.id;
   const calling = callTarget !== undefined && (onCall === callTarget || (isLiveCallRunning(media.phase) && media.botId === callTarget));
+  const points = usePointedChips(threadId);
+  const voiceEligible = !!bot && !group && !busy && !blocking && !approval && effectiveChannelMode === "chat" &&
+    !attachmentPending && !attachments.length && !points.length && !replyTo && !text.startsWith("/");
+  const local = useLocalSpeech(draftId, text, editText, bot ? visibleMessages(bot) : [],
+    locked || Boolean(onCall) || isLiveCallRunning(media.phase), voiceEligible);
+  const capturing = local.phase === "listening" || local.phase === "starting";
+  const recording = nativeRecording || capturing;
+  const stopDictation = () => { stopNative(); local.cancel(); };
+  const toggleMic = () => {
+    if (!local.enabled) toggleNative();
+    else if (capturing) local.finish();
+    else if (local.phase !== "idle") local.reset();
+    else local.showMenu(!local.menu);
+  };
   const stoppable = busy || Boolean(!group && bot?.waitingForTeammates);
   // Simple mode's round button is the call, Send while there is text, and Stop while the bot works.
   const stopInSlot = simpleDock && stoppable && !locked && !hasContent && !calling;
   const callShown = !simpleDock || (!hasContent && !stopInSlot);
   const slot = slotColors(bot?.color, Boolean(group));
   const sendNames = sendLabels({ simple: !advanced, busy, canSteer, name: busyName, sendLabel });
+  const dispatchSend = (message: Omit<FailedComposerSend, "id">, onError: () => void, voiceReply = false) => {
+    const request = {
+      sendId: message.sendId,
+      text: message.requestText,
+      replyToId: message.replyToId,
+      threadId: message.threadId,
+      mode: message.channelMode ?? "chat",
+      onError,
+    };
+    if (group) {
+      dispatch({ type: "sendGroup", groupId: group.id, ...request });
+    } else if (bot) {
+      dispatch({ type: "send", botId: bot.id, ...request, ...(voiceReply ? { voiceReply } : {}), dataContext: message.dataContext, pointed: message.pointed });
+    }
+  };
   const retryFailedSend = (failed: FailedComposerSend) => {
     const failedMode = failed.channelMode ?? "chat";
     if (failed.requestText.includes("<attached-image ") && !imageTargetsSupport(failed.requestText, failedMode)) {
@@ -543,27 +575,7 @@ export function Composer({
       return;
     }
     forgetFailedComposerSend(draftId, failed.id);
-    const retry = {
-      sendId: failed.sendId,
-      text: failed.requestText,
-      replyToId: failed.replyToId,
-      threadId: failed.threadId,
-      onError: () => {
-        rememberFailedComposerSend(draftId, {
-          sendId: failed.sendId,
-          text: failed.text,
-          requestText: failed.requestText,
-          replyToId: failed.replyToId,
-          threadId: failed.threadId,
-          channelMode: failed.channelMode,
-        });
-      },
-    };
-    if (group) {
-      dispatch({ type: "sendGroup", groupId: group.id, mode: failedMode, ...retry });
-    } else if (bot) {
-      dispatch({ type: "send", botId: bot.id, mode: failedMode, ...retry });
-    }
+    dispatchSend(failed, () => rememberFailedComposerSend(draftId, failed));
   };
   const send = () => {
     if (locked || attachmentPending) return;
@@ -576,13 +588,19 @@ export function Composer({
     }
     const composed = composeMessage(serializeThreadRefs(effectiveText, threads, currentBotId), attachments);
     if (!composed) return;
-    stopDictation();
-    const body = restoredRequestText(draftId) ?? composed;
-    const dataContext = dataContextFor(body, state.computerOpen ? state.dataView : null, !group && bot ? { botId: bot.id, threadId } : undefined);
+    stopNative();
+    const retry = restoredSend(draftId);
+    const body = retry?.requestText ?? composed;
+    const recipient = !group && bot ? { botId: bot.id, threadId } : undefined;
+    const acceptsPoints = recipient && effectiveChannelMode !== "goal";
+    const points = acceptsPoints ? takePointedChips(threadId) : null;
     const sentDraft: ComposerDraftSnapshot = {
       draftId,
       revision: draftRevision(draftId),
-      sendId: restoredSendId(draftId) ?? crypto.randomUUID(),
+      sendId: retry?.sendId ?? crypto.randomUUID(),
+      dataContext: retry ? retry.dataContext : dataContextFor(body, state.computerOpen ? state.dataView : null, recipient),
+      pointed: points?.pointed,
+      pointRevision: acceptsPoints ? pointedChipRevision(threadId) : undefined,
       text,
       requestText: body,
       attachments: [...attachments],
@@ -591,25 +609,15 @@ export function Composer({
       threadId,
       channelMode: effectiveChannelMode,
     };
+    const spoken = local.voice && !!bot && !group && effectiveChannelMode === "chat" && !busy;
+    local.sent(sentDraft.sendId, spoken);
+    dispatchSend(sentDraft, () => {
+      local.failed(sentDraft.sendId);
+      restoreDraft(sentDraft, points?.restore);
+    }, spoken);
     if (group) {
-      dispatch({
-        type: "sendGroup",
-        groupId: group.id,
-        text: body,
-        sendId: sentDraft.sendId,
-        replyToId: replyTo?.id,
-        threadId,
-        mode: effectiveChannelMode,
-        onError: () => restoreDraft(sentDraft),
-      });
       roomMessageSent(effectiveChannelMode, busy);
     } else if (bot) {
-      const points = effectiveChannelMode === "goal" ? null : takePointedChips(threadId);
-      dispatch({
-        type: "send", botId: bot.id, text: body, sendId: sentDraft.sendId, replyToId: replyTo?.id, threadId, dataContext, mode: effectiveChannelMode,
-        ...(points ? { pointed: points.pointed } : {}),
-        onError: () => { points?.restore(); restoreDraft(sentDraft); },
-      });
       directMessageSent(state.instances, bot.modelSelection?.instanceId, busy && !canSteer);
     }
     setText("");
@@ -617,6 +625,10 @@ export function Composer({
     onConsumeReply?.();
     setChannelMode("chat");
   };
+
+  useEffect(() => {
+    if (local.completed && local.takeCompleted()) send();
+  }, [local.completed]);
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const imageFiles = clipboardImageFiles(e.clipboardData);
@@ -699,6 +711,7 @@ export function Composer({
 
   return (
     <div className={cn("pointer-events-none relative px-5", simpleDock ? "pb-4" : "pb-3")}>
+      <SpeechMenu local={local} target={bot && !group && effectiveChannelMode === "chat" ? { botId: bot.id, threadId } : undefined} />
       {speechError && (
         <div className="pointer-events-auto mb-2 w-full rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12px] text-warning">
           {speechError}
@@ -855,7 +868,7 @@ export function Composer({
           rows={1}
           value={text}
           onChange={(e) => {
-            if (recording) stopDictation();
+            if (recording || local.voice || local.phase !== "idle") stopDictation();
             editText(e.target.value);
             setCaret(e.target.selectionStart ?? e.target.value.length);
             setDismissedAt(null);
@@ -927,7 +940,7 @@ export function Composer({
               }
               send();
             }
-            if (e.key === "Escape" && recording) stopDictation();
+            if (e.key === "Escape" && recording) { if (capturing) local.finish(); else stopDictation(); }
           }}
           // Disabling a textarea during an upload drops keyboard focus.
           disabled={blocking || locked}
@@ -963,21 +976,8 @@ export function Composer({
             <Square size={simpleDock ? 10 : 14} className="fill-current" />
           </button>
         )}
-        {!locked && !busy && capabilities.dictation.available && (
-          <button
-            onClick={toggleMic}
-            aria-label={recording ? t("composer.dictation.stop") : t("composer.dictation.start")}
-            className={cn(
-              "flex shrink-0 items-center justify-center rounded-full",
-              simpleDock ? "size-7" : "size-8",
-              recording
-                ? "animate-pulse bg-danger/20 text-danger"
-                : advanced || singleRow ? "text-ink-secondary hover:bg-raised hover:text-ink" : SIMPLE_CONTROL,
-            )}
-            title={recording ? t("composer.dictation.stopHint") : t("composer.dictation.hint")}
-          >
-            <Mic size={16} strokeWidth={1.75} absoluteStrokeWidth className="[&_rect]:fill-current" />
-          </button>
+        {!locked && (!busy || capturing) && (local.enabled ? !onCall && !isLiveCallRunning(media.phase) : capabilities.dictation.available) && (
+          <MicrophoneButton toggleMic={toggleMic} recording={recording} simpleDock={simpleDock} plain={advanced || singleRow} />
         )}
         {group && !group.dm && !locked && <RoomMessageSchedule key={draftId} group={group} members={members ?? []}
           text={!replyTo && !attachments.length && !attachmentPending && effectiveChannelMode === "chat" ? text : ""} onScheduled={() => editText("")} />}

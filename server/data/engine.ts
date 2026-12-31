@@ -10,6 +10,7 @@ import type * as DuckDB from "@duckdb/node-api";
 import { DATA_LIMITS, DATA_RESULTS_SCHEMA } from "../../shared/data-surface.ts";
 import { botFolder as defaultBotFolder } from "../bot-folder.ts";
 import { DATA_DIR } from "../config.ts";
+import { lightweightLinux } from "../execution/host-pressure.ts";
 import {
   DataFailure,
   ResultNameTaken,
@@ -776,6 +777,11 @@ class Engine implements DataEngine {
 }
 
 export function createDataEngine(options: DataEngineOptions = {}): DataEngine {
+  if (lightweightLinux(options.env)) {
+    const message = "Data queries are disabled on this lightweight installation. Saved cards are read-only.";
+    const unavailable = async (): Promise<never> => { throw new DataFailure({ code: "engine_unavailable", message }); };
+    return { metadataOnly: true, unavailable: () => message, forBot: unavailable, deleteBot: unavailable, closeAll: async () => {} };
+  }
   return new Engine(options);
 }
 

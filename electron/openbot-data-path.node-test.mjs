@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import { openBotDataDir, openBotUserDataPath, withoutHostedPlaces } from "./openbot-data-path.mjs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { configureDesktopProfile, openBotDataDir, openBotUserDataPath, withoutHostedPlaces } from "./openbot-data-path.mjs";
 
 test("existing desktop data survives the display-name change", () => {
   const current = join("/data", "OpenBot"), legacy = join("/data", "OpenMausBot");
@@ -28,4 +30,22 @@ test("hosted places cannot reconnect, while paired self-hosted servers remain", 
   assert.deepEqual(withoutHostedPlaces(state), {
     ...state, activeId: "local", environments: [state.environments[2]],
   });
+});
+
+test("only the packaged Windows pilot selects an isolated profile", t => {
+  const dir = mkdtempSync(join(tmpdir(), "openbot-profile-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const paths = { appData: dir, userData: join(dir, "OpenBot") };
+  const app = {
+    isPackaged: true, getAppPath: () => dir,
+    getPath: key => paths[key], setPath: (key, value) => { paths[key] = value; },
+  };
+  writeFileSync(join(dir, "package.json"), "{}");
+  assert.equal(configureDesktopProfile(app, "win32"), false);
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ openbotPilot: "fixture" }));
+  assert.equal(configureDesktopProfile(app, "linux"), false);
+  assert.equal(configureDesktopProfile({ ...app, isPackaged: false }, "win32"), false);
+  assert.equal(paths.userData, join(dir, "OpenBot"));
+  assert.equal(configureDesktopProfile(app, "win32"), true);
+  assert.equal(paths.userData, join(dir, "OpenBot Pilot"));
 });

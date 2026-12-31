@@ -65,9 +65,9 @@ internal fun BotThreadRow(
         else -> null
     }
     val snoozed = task.isSnoozed(now)
-    val dimmed = (task.isClosed || task.isArchived || snoozed) && runtime == null && task.unread != true
+    val dimmed = (task.isClosed || task.closedAt != null || task.isArchived || snoozed) && runtime == null && task.unread != true
     val foldedState = when {
-        task.isClosed -> stringResource(R.string.mobile_thread_closed)
+        task.isClosed || task.closedAt != null -> stringResource(R.string.mobile_thread_closed)
         task.isArchived -> stringResource(R.string.mobile_archived_eddc813f)
         snoozed -> stringResource(R.string.mobile_thread_snoozed)
         else -> null
@@ -119,7 +119,12 @@ internal fun BotThreadRow(
             val byline = listOfNotNull(
                 RelativeStamp.updated(task.listStamp).takeIf { it.isNotEmpty() },
                 stringResource(R.string.mobile_roster_pinned).takeIf { task.pinned == true },
-                task.bylineLabel(now),
+                task.openedBy?.takeIf {
+                    !task.isClosed && !task.isArchived && !snoozed &&
+                        (it.kind == "work" || (it.kind == null && !it.delegationId.isNullOrBlank()))
+                }?.let {
+                    stringResource(R.string.mobile_task_delegated, it.name)
+                } ?: task.bylineLabel(now),
             ).joinToString(" · ")
             if (byline.isNotEmpty()) {
                 Text(

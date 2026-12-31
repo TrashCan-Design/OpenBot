@@ -317,3 +317,82 @@ settled and its reply was read back. Both the message and runtime databases
 passed SQLite integrity and foreign-key checks. Failure tests exercised
 rejected inserts, relinking, metadata saves, registry saves, final commit
 failure, interrupted indexing and reopening a pending trash move.
+
+## Always-on server planning — 28 December 2026 (UTC)
+
+Fetched `milind-soni/OpenMausBot` at
+[`acc42ea92267955f53d04d73016a05acf5a29f7d`](https://github.com/milind-soni/OpenMausBot/commit/acc42ea92267955f53d04d73016a05acf5a29f7d)
+and compared it with `release/0.1.160` at
+`f899b317cd9ae69320ebb84fe3380afb09f11532` before writing the
+[always-on design and verification plan](plans/always-on-openbot.md).
+The histories have 337 fork-only and 11,247 upstream-only commits.
+Two upstream commits followed the previous check at `1aa6f5fc2`.
+
+- `7b1b2d69b` stabilizes workspace tabs during switching, native resizing
+  and page recovery. Its tab implementation depends on upstream's
+  `PlaceTabs.tsx`, which this fork does not ship.
+- `acc42ea92` removes the vertical workspace switcher. Keep this fork's
+  current desktop navigation and saved preferences.
+
+Neither change affects server execution, shared contracts, Android or
+release workflows. No port was needed. The plan records isolated checks
+of the existing move, scheduling, desktop sharing, server limits, Data
+and packaging behavior. No app settings or deployment were changed.
+
+## Always-on development — 29 December 2026 (UTC)
+
+Fetched `milind-soni/OpenMausBot` at
+[`5b1412c98e1d5105e5769fc4d0434ccb39c5a7fa`](https://github.com/milind-soni/OpenMausBot/commit/5b1412c98e1d5105e5769fc4d0434ccb39c5a7fa)
+and compared its retained features with this fork at `fb0f8104b`. The
+upstream range after `acc42ea922` contains 410 commits. No upstream branch
+was merged.
+
+| Upstream fix | Decision |
+| --- | --- |
+| `00eed132f`, `998735344` | Ported plain web URL validation for engine sign-in and bounded image upload with exact receipt checks. |
+| `02fdc7736`, `5f3400a00` | Ported visibility checks on synced trash restore using a direct entry lookup, including entries older than the newest 200. |
+| `3dfe0fc66` | Ported the shared bot profile's edit access requirement. |
+| `bd09c4e54` | Ported credential redaction before Claude exit errors enter a conversation. |
+| `7582643a6` | Ported fixed errors for unpassable process values in the retained Codex and MCP gate launch paths, including retry settlement. |
+| `c8fc63632`, `7f885e5b2` | Existing local database deletion is transactional; backup copy already syncs each file. |
+| `1e7844e56`, `caf0409eb`, `a15cb9306` | Mapped IPv6 checks already exist in this fork; the thread notes route is absent; Pi emits a generic early-exit error without stderr. |
+| `98b772d72`, `9d2538165`, `8e911cee7`, `9f211e6df`, `917e400f4` | The affected upstream hosting, app settings, internal MCP and published page paths are absent or removed here. |
+
+Vendor hosting and Boat integrations remain excluded. The affected local
+checks passed: 100 renderer attachment and sign-in cases, 278 focused server
+cases with one skip, a separate Claude redaction case, and 316 Codex and MCP
+gate cases. The disposable fake-engine chat settled and returned its reply.
+
+## Three-machine rehearsal — 30 December 2026 (UTC)
+
+Fetched [`5750fe7e381b112063c25d7043d8aa8b7ceb625e`](https://github.com/milind-soni/OpenMausBot/commit/5750fe7e381b112063c25d7043d8aa8b7ceb625e)
+from `milind-soni/OpenMausBot` and compared the 85 commits since `5b1412c98`
+with the retained paths at fork base `14d756d2f` plus the local work in progress.
+
+| Upstream | Decision |
+| --- | --- |
+| `e8e6b86cb`, `0468ec1f4` | Ported Windows device filename handling, original attachment matching and clear size errors for proxy-rejected composer and browser uploads. |
+| `0acc719b9`, `12f6c87f9` | Ported full-width file identities to log readers and split UTF-8 decoding to fake engines. Existing numeric sentinel offsets remain readable. |
+| `3e7e5fb43`, `a611f70e7` | Adapted quota wording and embedded 429 handling. A partial reply or an executed tool prevents replay. |
+| `6e2d30070` | Verified stored memory after writing, returned the saved revision and guarded archive retries. This fork has no corresponding thread-notes module. |
+| `b10be6c11` | Scoped browser instructions to turns that actually have the built-in browser. Kept the shared VPS guidance separate. |
+| `e67d391b2`, `6c35eb751`, `88a5ff164`, `ec19d65df` | The local ACP reader already dispatches only newline-terminated frames. The upstream all-bots marker, Antigravity skill stager and Responses driver are absent here. |
+| `f107994a1`, `b2f3b9969`, `22143dcce`, `f1594a789` | The newer computer-call gate and driver changes depend on a different bridge and desktop image. Retained the fork's worker checks and pinned Cua build for this rehearsal. |
+| Other changes | Kept vendor hosting, Boat, hosted transfers, store pairing and release bumps out of the fork. The new outbox protocol, suggestions, ACP UI, research, terminal, file browser and performance work require separate feature review. |
+
+The focused renderer, driver, file, memory, browser and prompt checks passed.
+The isolated fake-engine chat settled with the expected reply.
+
+## Local voice verification — 31 December 2026 (UTC)
+
+Fetched `milind-soni/OpenMausBot` at `e1db4f961b5a0969170d47a5d55ca2e862620e99`
+and compared the seven first-parent changes since `5750fe7e3` with `14d756d2f`
+and the working tree. Adapted `388a1ecec` and `1e7e135e9` to ignore empty
+handoff questions and bound default parsing. Adapted `64305da40` to mask
+echoed command arguments in the retained MCP tool metadata. This probe
+already discards stderr. Tool budgeting retains all names here. The newer
+display driver, workflow portfolio, upload parts, OAuth refresh queue,
+outbox, feedback classifier and hosted account paths differ or are absent.
+Kept the pinned desktop runtime and excluded hosting, Boat and new features.
+
+The three affected test files passed all 125 checks.

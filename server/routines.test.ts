@@ -618,6 +618,35 @@ describe("a run waiting on an approval nobody is there to give", () => {
     expect(h.manager.listRuns()[0]).toMatchObject({ status: "failed", error: "Stopped after reaching the 10-minute run limit" });
   });
 
+  it.each([false, true])("pauses the limit during a live handoff then charges the resumed turn (restart %s)", async restart => {
+    const h = harness();
+    h.options.sharedExecutionBudget = true;
+    const at = await started(h);
+    h.options.hasPendingDelegations = h.options.handedOffWorkLive = id => id === "thread-1";
+    const event = base("thread-1", "handoff");
+    h.setNow(at + minutes(2));
+    h.manager.handleRuntimeEvent({ ...event, type: "turn.completed", ok: true });
+    h.setNow(at + minutes(15));
+    const manager = restart ? new RoutineManager(h.options) : h.manager;
+    await manager.tick();
+    expect(manager.listRuns()[0]).toMatchObject({ status: "waiting" });
+    manager.handleRuntimeEvent({ ...event, type: "turn.started" });
+    h.setNow(at + minutes(23) - 1); await manager.tick();
+    expect(manager.listRuns()[0]).toMatchObject({ status: "running", waitedMs: minutes(13) });
+    h.setNow(at + minutes(23)); await manager.tick();
+    expect(manager.listRuns()[0]).toMatchObject({ status: "failed", error: "Stopped after reaching the 10-minute run limit" });
+    expect(h.interruptedTurns).toEqual([{ botId: "maus-1", threadId: "thread-1" }]);
+  });
+
+  it("counts teammate time when no execution service shares the routine budget", async () => {
+    const h = harness();
+    const at = await started(h);
+    h.options.hasPendingDelegations = h.options.handedOffWorkLive = id => id === "thread-1";
+    h.manager.handleRuntimeEvent({ ...base("thread-1", "handoff"), type: "turn.completed", ok: true });
+    h.setNow(at + minutes(10)); await h.manager.tick();
+    expect(h.manager.listRuns()[0]).toMatchObject({ status: "failed", error: "Stopped after reaching the 10-minute run limit" });
+  });
+
   it("drops an ask the engine took with it on a restart, so the limit counts again for work the run still waits on", async () => {
     const h = harness();
     const at = await started(h);
@@ -1460,6 +1489,25 @@ describe("RoutineManager", () => {
     if (process.platform !== "win32") {
       expect(statSync(h.options.file!).mode & 0o777).toBe(0o600);
     }
+  });
+
+  it("keeps the original limits on an interrupted run and never replays a server dispatch", async () => {
+    const h = harness();
+    const routine = h.manager.create({
+      name: "Morning brief", prompt: "Summarize what changed", botId: "maus-1",
+      schedule: { type: "once", at: new Date(2026, 7, 17, 8, 5).getTime() },
+      execution: { queueMinutes: 20, approvalMinutes: 6 },
+    });
+    h.setNow(routine.nextRunAt!);
+    await h.manager.tick();
+    const run = h.manager.listRuns()[0]!;
+    h.manager.update(routine.id, { execution: { queueMinutes: 15 } });
+    const restarted = new RoutineManager({ ...h.options, routineDispatched: id => id === run.id });
+    expect(restarted.listRuns()[0]).toMatchObject({ id: run.id, status: "failed", execution: { queueMinutes: 20, approvalMinutes: 6 } });
+    expect(restarted.listRoutines()[0]?.execution).toEqual({ queueMinutes: 15 });
+    h.setNow(routine.nextRunAt! + 20_000);
+    await restarted.tick();
+    expect(h.started).toHaveLength(1);
   });
 
   it("persists definitions separately from permanent run receipts", async () => {
@@ -3987,6 +4035,25 @@ describe("runs that report into a chat", () => {
     ...(type === "turn.completed" ? { ok: true } : {}),
     ...(type === "request.opened" ? { requestId: "ask-1", requestType: "question", tool: "ask_user", summary: "Which account?" } : {}),
   }) as never;
+
+  it.each(["completed", "failed", "cancelled"])("settles exactly the waiting occurrence after AGY reports %s", async status => {
+    const h = harness();
+    h.options.hasPendingDelegations = () => true;
+    const run = h.manager.runNow(h.manager.create(input()).id)!;
+    await h.manager.tick();
+    const thread = h.started[0]!.threadId;
+    h.manager.finishAgy(thread, run.id, status, "too early");
+    expect(h.manager.runForThread(thread)?.status).toBe("running");
+    h.manager.handleRuntimeEvent(event(thread, "turn.completed"));
+    h.manager.finishAgy("other", run.id, "completed", "wrong thread");
+    h.manager.finishAgy(thread, "stale", "completed", "wrong occurrence");
+    expect(h.manager.runForThread(thread)?.status).toBe("waiting");
+    h.manager.finishAgy(thread, run.id, status, "result");
+    h.manager.finishAgy(thread, run.id, "completed", "replay");
+    expect(new RoutineManager(h.options).runForThread(thread)).toMatchObject({
+      status, ...(status === "completed" ? { output: "result" } : status === "failed" ? { error: "result" } : {}),
+    });
+  });
 
   it("keeps what a run left in its chat across a restart", async () => {
     const h = harness();

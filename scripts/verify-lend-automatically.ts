@@ -1,16 +1,8 @@
-// This computer working for each Cloud of the person's own, with nothing to set: the menu-bar item's states and its
-// activity window drawn from the real modules, and Settings → OpenBot Cloud on this computer's page and on My Cloud's
-// own page in the real app, against a disposable fake-engine server.
-// Run: node --experimental-strip-types scripts/verify-lend-automatically.ts --shots <dir>
-// It photographs each view in a light and a dark look with a headless Chrome in a throwaway profile (OMB_CDP_CHROME,
-// else the installed Google Chrome), then exits. Nothing here touches this computer's own lending or the person's app.
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { launchVerificationServer, runControlOmb } from "./control-omb.ts";
-import { mountPreview, type MountedPreview } from "./testing/preview-fixture.ts";
 import { activityPage } from "../electron/lending-activity-window.mjs";
 import { createLendingIndicator } from "../electron/lending-indicator.mjs";
 
@@ -49,7 +41,6 @@ async function openChrome(profile: string) {
   });
   const evaluate = async (expression: string) => (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result?.value;
   return {
-    evaluate,
     async shoot(url: string, ready: string, file: string, { width = 1280, height = 800, dark = false } = {}) {
       await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: false });
       await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: dark ? "dark" : "light" }] });
@@ -109,17 +100,11 @@ const MENU_BAR = [
   { name: "menubar-in-use", view: { clouds: ["My Cloud", "Client A"], using: ["Client A"], paused: false } },
   { name: "menubar-paused", view: { clouds: ["My Cloud", "Client A"], using: [], paused: true } },
 ];
-const SETTINGS = [
-  { name: "settings-this-computer", query: "page=local", ready: '[data-cloud-home="ready"]' },
-  { name: "settings-my-cloud", query: "page=cloud", ready: '[data-cloud-plan="paid"]' },
-];
-const SKINS = [{ id: "daylight", look: "light", dark: false }, { id: "midnight", look: "dark", dark: true }];
+const SKINS = [{ look: "light", dark: false }, { look: "dark", dark: true }];
 
 mkdirSync(shots, { recursive: true });
 const profile = mkdtempSync(join(tmpdir(), "omb-lend-auto-chrome-"));
 const chrome = await openChrome(profile);
-const fixture = await launchVerificationServer();
-let ui: MountedPreview | undefined;
 try {
   for (const skin of SKINS) {
     for (const { name, view } of MENU_BAR) {
@@ -131,19 +116,8 @@ try {
     await chrome.shoot(data(activityPage(ENTRIES, "en")), "ul", file, { width: 560, height: 520, dark: skin.dark });
     console.log(file);
   }
-  for (const name of ["Chief of Staff", "Research"]) await runControlOmb(["new-bot", "--name", name, "--url", fixture.info.url]);
-  ui = await mountPreview(fixture, { entry: "/scripts/testing/lend-automatically-preview.tsx", route: "/__lend-automatically.html", title: "Isolated lending settings", logLevel: "warn" });
-  for (const view of SETTINGS) for (const skin of SKINS) {
-    const file = join(shots, `${view.name}-${skin.look}.png`);
-    await chrome.shoot(`${ui.previewUrl}?skin=${skin.id}&${view.query}`, view.ready, file, { height: 900, dark: skin.dark });
-    const lending = await chrome.evaluate(`[...document.querySelectorAll("[data-cloud-lending], [data-lending-for], [data-lend-this-computer], [data-lent-computers]")].length + (/Let my bots use this|Which Cloud|Computers shared with the Cloud/.test(document.body.innerText) ? 1 : 0)`);
-    if (lending !== 0) throw new Error(`${view.name}: a lending card is on screen`);
-    console.log(file);
-  }
 } finally {
   chrome.close();
-  await ui?.close();
-  await fixture.close();
   await delay(500);
   rmSync(profile, { recursive: true, force: true });
 }

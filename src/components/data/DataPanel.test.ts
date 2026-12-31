@@ -11,6 +11,8 @@ import { setLocale } from "@/lib/i18n";
 const fixture = vi.hoisted(() => ({
   sheets: {} as Record<string, DataSheet>,
   tables: {} as Record<string, DataTable[]>,
+  execution: {} as Record<string, boolean>,
+  laptopPreviews: {} as Record<string, Array<{ target: string; label: string }>>,
   connected: true,
   dispatch: vi.fn(),
   api: vi.fn(),
@@ -19,7 +21,8 @@ const fixture = vi.hoisted(() => ({
 }));
 vi.mock("@/state/store", () => ({
   api: fixture.api,
-  useStore: () => ({ state: { dataSheets: fixture.sheets, dataTables: fixture.tables, connected: fixture.connected }, dispatch: fixture.dispatch }),
+  useStore: () => ({ state: { dataSheets: fixture.sheets, dataTables: fixture.tables, dataExecutionAvailable: fixture.execution,
+    dataLaptopPreviews: fixture.laptopPreviews, connected: fixture.connected }, dispatch: fixture.dispatch }),
 }));
 vi.mock("../ChatMarkdown", () => ({ ChatMarkdown: ({ text }: { text: string }) => createElement("div", { "data-testid": "markdown" }, text) }));
 vi.mock("vega-embed", () => {
@@ -85,6 +88,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   fixture.sheets = {};
   fixture.tables = {};
+  fixture.execution = {};
+  fixture.laptopPreviews = {};
   fixture.connected = true;
   fixture.embedLoaded = false;
   fixture.embed.mockResolvedValue({ view: { resize: () => ({ runAsync: async () => undefined }) }, finalize: vi.fn() });
@@ -332,13 +337,15 @@ describe("DataPanel", () => {
     fixture.sheets = { pepper: sheet([created]) };
     render();
     await settle();
+    expect(runRequests()).toHaveLength(1);
+    expect(viewedResult()).toBeNull();
+    answerCreate({ card: { id: "c_new" }, result: { id: "c_new" } });
+    await settle();
     expect(host.querySelector("article")?.getAttribute("data-card-id")).toBe("c_new");
     expect(editorValue()).toBe("select 1 + 1");
     expect(viewedResult()).toEqual({ botId: "pepper", threadId: "thread-1", cardId: "c_new", draftSql: "select 1 + 1" });
     expect(runRequests()).toHaveLength(2);
     expect(JSON.parse(runRequests()[1]![1].body)).toEqual({ cardId: "c_new", sql: "select 1 + 1" });
-    answerCreate({ card: { id: "c_new" }, result: { id: "c_new" } });
-    await settle();
     fixture.sheets = { pepper: sheet([{ ...created, status: "ready", result: "q_new", rowCount: 2, sql: "select 1 + 1" }]) };
     render();
     await settle();
@@ -347,6 +354,138 @@ describe("DataPanel", () => {
     await typeAndRun("select 2");
     expect(JSON.parse(runRequests()[2]![1].body)).toEqual({ cardId: "c_new", sql: "select 2", live: true });
     expect(host.querySelector('[data-testid="data-result-footer"]')?.textContent).toContain("Running…");
+  });
+
+  it("detaches a pending create when History selects an existing personal query", async () => {
+    const old = card("old", { by: "person" });
+    const note = card("note", { kind: "text", sql: undefined, result: null });
+    fixture.sheets.pepper = sheet([old, note]);
+    let answer!: (body: unknown) => void;
+    fixture.api.mockImplementation((path: string) => path.endsWith("/run") ? new Promise(resolve => { answer = resolve; }) : Promise.resolve(page));
+    render();
+    await typeAndRun("select new");
+    await typeAndRun("select new plus 1");
+    selectHistory("old");
+    await settle();
+    expect(editorValue()).toBe("select * from old");
+    expect(viewedResult()).toEqual({ botId: bot.id, threadId: bot.threadId, cardId: "old" });
+    answer({ card: { id: "new" } });
+    fixture.sheets.pepper = sheet([old, note, card("new", { by: "person" })]);
+    render();
+    await settle();
+    expect(editorValue()).toBe("select * from old");
+    expect(runRequests()).toHaveLength(1);
+  });
+
+  it("waits for the acknowledged card even when an unrelated personal result arrives first", async () => {
+    fixture.sheets.pepper = sheet([]);
+    let answer!: (body: unknown) => void;
+    fixture.api.mockImplementation((path: string) => path.endsWith("/run") ? new Promise(resolve => { answer = resolve; }) : Promise.resolve(page));
+    render();
+    await typeAndRun("select 1");
+    answer({ result: { id: "mine" } });
+    await settle();
+    expect(fixture.dispatch.mock.calls.filter(([action]) => action.type === "loadDataSheet")).toHaveLength(2);
+    const other = card("other", { by: "person", sql: "select 1" });
+    fixture.sheets.pepper = sheet([other]);
+    render();
+    await typeAndRun("select 2");
+    expect(runRequests()).toHaveLength(1);
+    expect(viewedResult()).toBeNull();
+    fixture.sheets.pepper = sheet([card("mine", { by: "person", sql: "select 1" }), other]);
+    render();
+    await settle();
+    expect(runRequests()).toHaveLength(2);
+    expect(JSON.parse(runRequests()[1]![1].body)).toEqual({ cardId: "mine", sql: "select 2", live: true });
+    expect(viewedResult()).toMatchObject({ cardId: "mine", draftSql: "select 2" });
+  });
+
+  it("honors a receipt opened as the pending creation reaches the sheet", async () => {
+    const old = card("old", { by: "person" });
+    const note = card("note", { kind: "text", sql: undefined, result: null });
+    fixture.sheets.pepper = sheet([old, note]);
+    fixture.api.mockImplementation((path: string) => Promise.resolve(path.endsWith("/run") ? { card: { id: "mine" } } : page));
+    render({ id: "note", requestId: 1 });
+    await typeAndRun("select 1");
+    type("select 2");
+    fixture.sheets.pepper = sheet([old, note, card("mine", { by: "person", sql: "select 1" })]);
+    render({ id: "old", requestId: 2 });
+    await settle();
+    expect(runRequests()).toHaveLength(1);
+    expect(editorValue()).toBe("select * from old");
+    expect(viewedResult()).toEqual({ botId: bot.id, threadId: bot.threadId, cardId: "old" });
+  });
+
+  it("allows new queries after the acknowledged result cannot be found on refresh", async () => {
+    fixture.sheets.pepper = sheet([]);
+    fixture.api.mockResolvedValue({ card: { id: "removed" } });
+    render();
+    await typeAndRun("select 1");
+    const refresh = fixture.dispatch.mock.calls.filter(([action]) => action.type === "loadDataSheet").at(-1)![0];
+    flushSync(() => refresh.onLoaded(sheet([])));
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("no longer available");
+    await typeAndRun("select 2");
+    expect(JSON.parse(runRequests()[1]![1].body)).toEqual({ sql: "select 2" });
+  });
+
+  it("shows saved SQL, history and sources without querying an unavailable engine", async () => {
+    const saved = card("saved", { by: "person", status: "failed", result: null, error: { code: "engine_unavailable", message: "Offline" } });
+    fixture.execution.pepper = false;
+    fixture.sheets.pepper = sheet([card("old", {}), saved], [
+      { name: "orders", kind: "csv", source: "orders.csv", rowCount: 3, loadedAt: now, columns: [] },
+    ]);
+    fixture.tables.pepper = [];
+    render();
+    await settle();
+    expect(host.querySelector('[data-testid="sources-strip"]')?.textContent).toContain("orders");
+    expect(host.textContent).toContain("SQL execution is unavailable");
+    expect(dock().textContent).toContain("select * from saved");
+    expect(editorDom()).toBeNull();
+    selectHistory("old");
+    await settle();
+    expect(dock().textContent).toContain("select * from old");
+    expect(host.querySelector('[aria-label="Export"]')).toBeNull();
+    expect(fixture.api).not.toHaveBeenCalled();
+    fixture.execution.pepper = true;
+    render();
+    await settle();
+    expect(editorValue()).toBe("select * from old");
+    await typeAndRun("select 3");
+    expect(runRequests()).toHaveLength(1);
+  });
+
+  it("drops debounced edits when the sheet switches to read-only", async () => {
+    fixture.sheets.pepper = sheet([card("old", {})]);
+    render();
+    await settle();
+    type("select unfinished");
+    fixture.execution.pepper = false;
+    render();
+    await pause(LIVE_RUN_DELAY_MS + 10);
+    expect(editorDom()).toBeNull();
+    expect(runRequests()).toHaveLength(0);
+    expect(viewedResult().draftSql).toBeUndefined();
+  });
+
+  it("keeps a granted laptop preview visible in fullscreen on a read-only sheet", async () => {
+    fixture.sheets.pepper = sheet([]);
+    fixture.execution.pepper = false;
+    fixture.laptopPreviews.pepper = [{ target: "a".repeat(64), label: "Laptop" }];
+    fixture.api.mockResolvedValue({ tables: [{ name: "orders", rowCount: 3, columns: [{ name: "n", type: "INTEGER" }] }] });
+    render();
+    toggleFullscreen("Enter fullscreen");
+    await settle();
+    click("Laptop");
+    await settle();
+    const dialog = fullscreenElement!.querySelector<HTMLDialogElement>("dialog[open]")!;
+    expect(dialog.textContent).toContain("orders");
+    expect(fixture.api.mock.calls.map(([url]) => url)).toEqual(["/api/bots/pepper/data/laptop-preview"]);
+    toggleFullscreen("Exit fullscreen");
+    await settle();
+    expect(document.body.querySelector("dialog[open]")).toBe(dialog);
+    flushSync(() => dialog.dispatchEvent(new Event("cancel")));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(host.querySelector('[data-testid="laptop-data-choices"] summary'));
   });
 
   it("shows Cancel while a live run is on the wire; Cancel drops it and asks the server to stop the card", async () => {

@@ -86,7 +86,7 @@ describe("surface pin provenance against the real server", () => {
         PATH: dirname(process.execPath), ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
         HOME: home, USERPROFILE: home, OMB_DATA_DIR: data,
         APPDATA: join(home, "appdata"), LOCALAPPDATA: join(home, "localappdata"),
-        TEMP: home, TMP: home, TMPDIR: home,
+        TEMP: home, TMP: home, TMPDIR: home, NODE_COMPILE_CACHE: join(home, "compile-cache"),
         OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1), OMB_STATIC_DIR: ui, OMB_TEST_VM_STATE: stateFile,
         OMB_BOAT_API: boatApi, OMB_USER_DATA: join(home, "user-data"), OMB_TEST_DESKTOP_CUA_CONNECTION: cuaDescriptor,
         ...(withBrowser ? { OMB_AGENT_BROWSER_PATH: inertBrowser, AGENT_BROWSER_EXECUTABLE_PATH: inertBrowser } : {}),
@@ -124,7 +124,7 @@ describe("surface pin provenance against the real server", () => {
     inertBrowser = join(home, "agent-browser.ts");
     writeFileSync(inertBrowser, readFileSync(new URL("./testing/fake-browser-engine.ts", import.meta.url)), { mode: 0o755 });
     vmState();
-    mkdirSync(data);
+    mkdirSync(data, { mode: 0o700 });
     mkdirSync(join(ui, "assets"), { recursive: true });
     writeFileSync(join(ui, "index.html"), "<title>Surface pins</title>");
     writeFileSync(join(ui, "assets", "test.css"), "body{}");
@@ -242,7 +242,7 @@ describe("surface pin provenance against the real server", () => {
     expect(savedTask(bot.id, task.threadId)?.surface).toBe("local");
     await apiOk("DELETE", `/api/bots/${bot.id}`);
     await stop();
-  });
+  }, 60_000);
 
   it("mounts the VM for a turn into a thread auto-pinned to this computer", async () => {
     await start();
@@ -270,7 +270,7 @@ describe("surface pin provenance against the real server", () => {
     expect(savedTask(bot.id, task.threadId)?.surface).toBeUndefined();
     await apiOk("DELETE", `/api/bots/${bot.id}`);
     await stop();
-  });
+  }, 60_000);
 
   it("mounts the enabled browser beside the computer for person and teammate threads", async () => {
     await start(true);

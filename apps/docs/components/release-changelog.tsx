@@ -1,15 +1,9 @@
 import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 
-const RELEASE_REPOSITORIES = [
-  'TrashCan-Design/OpenBot',
-  'milind-soni/OpenMausBot',
-  'milind-soni/openmausbot-releases',
-] as const;
-const RELEASES_PER_PAGE = 100;
-const MAX_RELEASE_PAGES = 10;
-const LEGACY_DRAFT_NOTES =
-  /^Draft assembled by the release workflow from milind-soni\/OpenMausBot@([0-9a-f]{40})\. Edit these notes, then publish\.\s*$/i;
+const RELEASE_REPOSITORY = 'TrashCan-Design/OpenBot';
+const RELEASES_PER_PAGE = 20;
+const MAX_RELEASE_PAGES = 50;
 
 interface GitHubRelease {
   body: string | null;
@@ -57,23 +51,12 @@ function compareVersions(
   return 0;
 }
 
-function releaseNotes(release: GitHubRelease) {
-  const body = release.body?.trim();
-  if (!body) return 'No release notes were provided for this build.';
-
-  const legacyDraft = LEGACY_DRAFT_NOTES.exec(body);
-  if (!legacyDraft) return body;
-
-  const commit = legacyDraft[1];
-  return `This build predates curated release notes. [View its source commit (${commit.slice(0, 7)})](https://github.com/milind-soni/OpenMausBot/commit/${commit}).`;
-}
-
-async function fetchPublishedReleases(repository: string): Promise<GitHubRelease[]> {
+async function fetchPublishedReleases(): Promise<GitHubRelease[]> {
   try {
     const token = process.env.GITHUB_RELEASES_TOKEN ?? process.env.GITHUB_TOKEN;
     const releases: GitHubRelease[] = [];
     for (let page = 1; page <= MAX_RELEASE_PAGES; page += 1) {
-      const endpoint = `https://api.github.com/repos/${repository}/releases?per_page=${RELEASES_PER_PAGE}&page=${page}`;
+      const endpoint = `https://api.github.com/repos/${RELEASE_REPOSITORY}/releases?per_page=${RELEASES_PER_PAGE}&page=${page}`;
       const response = await fetch(endpoint, {
         headers: {
           Accept: 'application/vnd.github+json',
@@ -88,24 +71,21 @@ async function fetchPublishedReleases(repository: string): Promise<GitHubRelease
       if (!Array.isArray(pageReleases)) throw new Error('GitHub returned an invalid release list');
       releases.push(...(pageReleases as GitHubRelease[]));
       if (pageReleases.length < RELEASES_PER_PAGE) break;
-      if (page === MAX_RELEASE_PAGES) throw new Error('release history exceeded the pagination limit');
     }
     return releases.filter(
       (release) => !release.draft && !release.prerelease && release.published_at,
     );
   } catch (error) {
-    console.warn(`[docs] Could not load releases from ${repository}:`, error);
+    console.warn(`[docs] Could not load releases from ${RELEASE_REPOSITORY}:`, error);
     return [];
   }
 }
 
 async function publishedReleases(): Promise<GitHubRelease[]> {
-  const [canonical, legacy] = await Promise.all(
-    RELEASE_REPOSITORIES.map((repository) => fetchPublishedReleases(repository)),
-  );
+  const releases = await fetchPublishedReleases();
   const byTag = new Map<string, GitHubRelease>();
 
-  for (const release of [...canonical, ...legacy]) {
+  for (const release of releases) {
     const tag = release.tag_name.trim().toLowerCase();
     if (!byTag.has(tag)) byTag.set(tag, release);
   }
@@ -130,7 +110,7 @@ export async function ReleaseChangelog() {
     return (
       <p>
         The live release history is temporarily unavailable.{' '}
-        <a href="https://github.com/milind-soni/OpenMausBot/releases">Browse releases on GitHub</a>.
+        <a href={`https://github.com/${RELEASE_REPOSITORY}/releases`}>Browse releases on GitHub</a>.
       </p>
     );
   }
@@ -145,7 +125,7 @@ export async function ReleaseChangelog() {
               {version} — {displayDate(release.published_at!)}
             </h2>
             <ReactMarkdown components={markdownComponents}>
-              {releaseNotes(release)}
+              {release.body?.trim() || 'No release notes were provided for this build.'}
             </ReactMarkdown>
             <p>
               <a href={release.html_url} rel="noreferrer" target="_blank">

@@ -306,6 +306,7 @@ export class Store {
   groups: GroupRecord[] = [];
   private closedRoomThreads = new ClosedRoomThreads();
   private threads = new ThreadCache(() => this.busyThreadIds());
+  disposeThreadCache() { this.threads.dispose(); }
   private defaultSelection: () => ModelSelection;
   private completeNewBotSelection: (selection: ModelSelection) => ModelSelection;
   private driverKindOf: (instanceId: string) => string | undefined;
@@ -331,7 +332,7 @@ export class Store {
     this.driverKindOf = driverKindOf;
     this.initialLanguage = initialLanguage;
     this.personName = personName;
-    mkdirSync(DATA_DIR, { recursive: true });
+    mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
     for (const file of [BOTS_FILE, GROUPS_FILE]) tightenRegistryFile(file);
     // An unreadable bots.json must never read as "every member was deleted".
     let botsLoaded = false;

@@ -2,6 +2,7 @@
  * interrupting someone for, emitted as the `notify` live frame. */
 export type NotifyKind =
   | "approval"
+  | "approval-grace"
   | "question"
   | "done"
   | "routine-failed"

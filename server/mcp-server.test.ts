@@ -519,16 +519,16 @@ describe("MCP tool execution", () => {
     ]);
   });
 
-  it("does not expose executable paths from the model catalog", async () => {
+  it("reports sign-in state without exposing account details or executable paths", async () => {
     const fetcher = vi.fn(async () => ({ instances: [{
-      instanceId: "codex", displayName: "Codex", snapshot: { state: "available" }, models: {}, capabilities: {},
+      instanceId: "codex", displayName: "Codex", snapshot: { state: "available", authenticated: false, account: { email: "private@example.test" } }, models: {}, capabilities: {},
       cli: "/secret/bin/codex", cliCandidates: ["/secret/bin/codex"], install: { command: "secret" },
     }] }));
     const result: any = await handleToolCall("list_available_models", {}, fetcher);
     expect(result.instances[0]).not.toHaveProperty("cli");
     expect(result.instances[0]).not.toHaveProperty("cliCandidates");
     expect(result.instances[0]).not.toHaveProperty("install");
-    expect(result.instances[0].snapshot).toEqual({ state: "available" });
+    expect(result.instances[0].snapshot).toEqual({ state: "available", authenticated: false });
   });
 });
 

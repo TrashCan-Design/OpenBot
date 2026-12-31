@@ -9,7 +9,7 @@ import { activityPreview, failedTurnCause } from "@/lib/failed-turn";
 import { roomActivityVisible } from "@/lib/room-activity";
 
 const dispatch = vi.fn();
-const store = vi.hoisted(() => ({ state: { bots: [{ id: "bot" }], dataSheets: {} as Record<string, unknown> } }));
+const store = vi.hoisted(() => ({ state: { bots: [{ id: "bot" }], dataSheets: {} as Record<string, unknown>, dataExecutionAvailable: {} as Record<string, boolean> } }));
 vi.mock("@/state/store", () => ({ useStore: () => ({ state: store.state, dispatch }) }));
 vi.mock("./data/DataChart", () => ({
   DataChart: (props: { botId: string; cardId: string; spec: unknown; inline?: boolean }) =>
@@ -35,6 +35,20 @@ function mount(...messages: Message[]) {
 }
 
 describe("a chart result in the chat", () => {
+  it("keeps the receipt but never loads chart rows when execution is disabled", () => {
+    store.state.bots = [{ id: "saved" }];
+    store.state.dataSheets = { saved: sheet("saved", [chartCard("c_1")]) };
+    store.state.dataExecutionAvailable.saved = false;
+    const { container, unmount } = mount(receipt("saved", "c_1"));
+    try {
+      expect(container.textContent).toContain("Weekly revenue by plan");
+      expect(container.querySelector("[data-testid=inline-data-chart]")).toBeNull();
+    } finally {
+      unmount();
+      delete store.state.dataExecutionAvailable.saved;
+    }
+  });
+
   it("draws the chart in the message itself, with its SQL hidden until the title is tapped", () => {
     dispatch.mockClear();
     store.state.bots = [{ id: "bot" }, { id: "inline" }];

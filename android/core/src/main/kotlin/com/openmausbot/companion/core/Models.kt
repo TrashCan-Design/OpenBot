@@ -2,6 +2,7 @@ package com.openmausbot.companion.core
 
 import java.net.URI
 import java.util.Base64
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -18,6 +19,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -255,12 +257,26 @@ data class Message(
     /** Completed provider turns can fold narration without guessing which reply is final. */
     val turnId: String? = null,
     val turnTerminal: Boolean? = null,
+    val turnSucceeded: Boolean? = null,
+    val requestMessageId: String? = null,
+    val sendId: String? = null,
     /**
      * "api" for a user line that arrived through the computer's HTTP API,
-     * "call" for a request the person spoke on a Live call. Last on purpose:
-     * tests build messages positionally.
+     * "call" for a request the person spoke on a Live call.
      */
     val via: String? = null,
+    val queued: Boolean? = null,
+    val requestPending: Boolean? = null,
+    val requestCancelled: Boolean? = null,
+    val aside: Boolean? = null,
+    val webhookPost: Boolean? = null,
+    val relayed: Boolean? = null,
+    val setupRequest: Boolean? = null,
+    val automation: JsonObject? = null,
+    val peerAsk: JsonObject? = null,
+    val relay: JsonObject? = null,
+    val fromApp: JsonObject? = null,
+    val reaction: String? = null,
 ) {
     @Serializable(with = MessageKindSerializer::class)
     enum class Kind { TEXT, OPTIONS, ACTIVITY, SCREEN, DIGEST, COMPACTION, ROUTINE_RUN, UNKNOWN }
@@ -324,6 +340,7 @@ data class ThreadOpener(
     val name: String,
     val delegationId: String? = null,
     val at: Double,
+    val kind: String? = null,
 )
 
 /**
@@ -352,6 +369,8 @@ data class BotTask(
     val busy: Boolean? = null,
     /** This thread's own turn is done and a dispatched teammate has not
      * settled yet (#1223): a wait, never work. Newer harnesses only. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @JsonNames("waitingForTeammates")
     val waitingOnTeammate: Boolean? = null,
     val unread: Boolean? = null,
     val approvalMode: String? = null,
@@ -377,6 +396,12 @@ data class BotTask(
      */
     val snoozedUntil: Double? = null,
     val surface: String? = null,
+    val closedAt: Double? = null,
+    val working: Boolean? = null,
+    val busyBotId: String? = null,
+    val inbox: Boolean? = null,
+    val openAsks: Int? = null,
+    val lastReadMessageId: String? = null,
 )
 
 /** The time the thread list sorts and stamps by. */
@@ -435,6 +460,8 @@ data class Bot(
     val busy: Boolean? = null,
     val activity: String? = null,
     /** A dispatched teammate has not settled; the bot waits, it does not work. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @JsonNames("waitingForTeammates")
     val waitingOnTeammate: Boolean? = null,
     val pinned: Boolean? = null,
     val hidden: Boolean? = null,
@@ -536,7 +563,35 @@ data class Room(
     val tasks: List<BotTask>? = null,
     val messages: List<Message>? = null,
     val hasMore: Boolean? = null,
+    val holds: Map<String, JsonObject>? = null,
+    val queue: List<RoomQueueEntry>? = null,
+    val heldMessages: Map<String, List<RoomHeldMessage>>? = null,
+    val lastReadMessageId: String? = null,
+) {
+    val threadClosed: Boolean get() = tasks.orEmpty().any { it.threadId == threadId && it.closedAt != null }
+
+    val threadQueue: List<RoomQueueEntry> get() = queue.orEmpty().filter {
+        it.threadId == threadId && it.botId in memberIds && it.position in 1..it.of &&
+            it.state in setOf("queued", "running")
+    }.sortedBy { it.position }
+}
+
+@Serializable
+data class RoomHeldMessage(val threadId: String)
+
+@Serializable
+data class RoomQueueEntry(
+    val botId: String,
+    val threadId: String,
+    val state: String,
+    val position: Int,
+    val of: Int,
+    val waitingForBotId: String? = null,
+    val assignmentId: String? = null,
 )
+
+@Serializable
+internal class RoomTaskResponse(val task: BotTask)
 
 @Serializable(with = FleetSerializer::class)
 data class Fleet(
@@ -950,6 +1005,8 @@ data class ConfigStatus(
     val profile: Profile? = null,
     /** Live-call settings; absent on a harness older than Live calls. */
     val live: LiveSettings? = null,
+    val serverExecution: Boolean = false,
+    val agySummary: Boolean = false,
 ) {
     /**
      * "This engine can speak", not "a key is on file" — under the built-in
@@ -1227,11 +1284,12 @@ data class Routine(
     val schedule: RoutineSchedule,
     /** Legacy calendar/display length retained for older desktop compatibility. */
     val durationMinutes: Int,
-    /** Optional execution guard. Missing means the routine has no time limit. */
+    /** Missing means the paired server may supply its workspace default. */
     val timeoutMinutes: Int? = null,
     val nextRunAt: Double? = null,
     val createdAt: Double,
     val updatedAt: Double,
+    val execution: RoutineExecution? = null,
 ) {
     val runLocation: RoutineRunLocation
         get() = RoutineRunLocation.entries.firstOrNull { it.wireValue == runOn }
@@ -1269,6 +1327,7 @@ data class RoutineRun(
     val error: String? = null,
     val createdAt: Double,
     val seenAt: Double? = null,
+    val execution: RoutineExecution? = null,
 )
 
 @Serializable
@@ -1285,6 +1344,8 @@ data class RoutineInput(
     val timeoutMinutes: Int? = null,
     /** Interpreted by CompanionClient as an explicit JSON null. */
     @kotlinx.serialization.Transient val clearTimeout: Boolean = false,
+    val execution: RoutineExecution? = null,
+    @kotlinx.serialization.Transient val clearExecution: Boolean = false,
 )
 
 @Serializable
@@ -1307,9 +1368,12 @@ data class RoutineRunAvailability(
     val cloudConfigured: Boolean,
     /** The available engines that have computer tools, by instance id. */
     val cloudEngines: Set<String>,
+    val serverExecution: Boolean = false,
+    val executionPolicy: ExecutionPolicy? = null,
 ) {
     constructor(config: ConfigStatus?, instances: List<Instance>) : this(
         cloudConfigured = config?.box?.configured == true,
+        serverExecution = config?.serverExecution == true,
         cloudEngines = instances
             .filter { it.capabilities?.computerMcp == true && it.snapshot.isAvailable }
             .map { it.instanceId }
@@ -1324,7 +1388,7 @@ data class RoutineRunAvailability(
 }
 
 @Serializable
-data class APIErrorBody(val error: String)
+data class APIErrorBody(val error: String, val code: JsonElement? = null)
 
 data class ScreenFrame(val png: String, val mime: String) {
     val data: ByteArray?

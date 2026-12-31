@@ -33,19 +33,30 @@ it.skipIf(process.platform === "win32")("binds scheduled posts to the original r
       text: "@Dahlia report", memberIds: [bot.id], responderIds: [bot.id] };
     await api(path, schedule, undefined, 403);
     await api(path, schedule, limited, 403);
-    await api(path, schedule, owner);
+    expect(await api(path, schedule, owner)).toMatchObject({ canEdit: true });
     await api(thread, { closed: true }, owner, 409, "PATCH");
     await api(group, { memberIds: [bot.id, extra.id] }, owner, 200, "PATCH");
     await api(group, { memberIds: [bot.id] }, owner, 200, "PATCH");
-    const [entry] = (await api(path, { action: "list" }, owner)).schedules;
+    const listed = await api(path, { action: "list" }, owner);
+    expect(listed.canEdit).toBe(true);
+    const [entry] = listed.schedules;
     expect(entry.status).toBe("review");
-    await api(path, { ...schedule, action: "confirm", revision: entry.revision, at: Date.now() + 1_000 }, owner);
+    const confirmed = await api(path, { ...schedule, action: "confirm", revision: entry.revision }, owner);
+    const edit = { ...schedule, action: "edit", revision: confirmed.schedules[0].revision, text: "@Dahlia revised report" };
+    await api(path, edit, limited, 403);
+    await api(path, edit, await pair(["admin", "client"]), 409);
     const { task } = await api(group + "/tasks", { title: "Other work" }, owner, 201);
+    await api(group + "/tasks/" + task.threadId + "/schedules", edit, owner, 409);
+    const edited = await api(path, { ...edit, at: Date.now() + 1_000 }, owner);
+    expect(edited).toMatchObject({ canEdit: true, schedules: [{ id: schedule.id, text: edit.text, status: "pending" }] });
+    expect(edited.schedules[0].revision).not.toBe(edit.revision);
+    await api(path, edit, owner, 409);
     const messages = async (id: string) => (await api("/api/threads/" + id + "/messages")).messages as WireMessage[];
     await expect.poll(async () => (await messages(channel.activeTaskId)).some(m =>
       m.role === "bot" && m.kind === "text" && m.from?.botId === bot.id), { timeout: 30_000 }).toBe(true);
     expect((await api(path, { action: "list" }, owner)).schedules).toEqual([]);
-    expect((await messages(channel.activeTaskId)).filter(m => m.text === schedule.text)).toHaveLength(1);
+    const posts = (await messages(channel.activeTaskId)).filter(m => m.role === "user");
+    expect(posts).toMatchObject([{ text: edit.text, sendId: "scheduled-" + schedule.id }]);
     expect(await messages(task.threadId)).toHaveLength(0);
     await api(group + "/messages", { text: "@Dahlia hello", threadId: task.threadId }, owner, 202);
   } finally {
