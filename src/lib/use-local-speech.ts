@@ -5,7 +5,7 @@ import { t } from "./i18n";
 export function spokenAnswer(messages: Message[], sendId: string) {
   const source = messages.findLast(m => m.role === "user" && m.sendId === sendId);
   if (!source || source.steered) return;
-  return messages.find(m => m.role === "bot" && m.kind === "text" && m.turnTerminal &&
+  return messages.find(m => m.role === "bot" && m.kind === "text" && m.turnTerminal && m.turnSucceeded !== undefined &&
     m.requestMessageId === source.id);
 }
 

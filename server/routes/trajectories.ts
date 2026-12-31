@@ -19,13 +19,15 @@ export function createTrajectoryRoutes(recorder: TrajectoryRecorder,
     }
     res.setHeader("Cache-Control", "private, no-store");
     try {
-      const stats = await recorder.storage.status();
-      if (!download) return json(res, 200, { enabled: recorder.enabled(), ...stats });
-      const date = new Date();
-      res.setHeader("Content-Type", "application/gzip");
-      res.setHeader("Content-Disposition", 'attachment; filename="openbot-trajectories-' + date.toISOString().slice(0, 10) + '.tar.gz"');
-      if (method === "HEAD") { res.end(); return; }
-      await pipeline(trajectoryArchive(recorder.storage, stats, date), createGzip(), res);
+      if (!download) return json(res, 200, { enabled: recorder.enabled(), ...await recorder.storage.status() });
+      const snapshot = await recorder.storage.snapshot();
+      try {
+        const date = new Date();
+        res.setHeader("Content-Type", "application/gzip");
+        res.setHeader("Content-Disposition", 'attachment; filename="openbot-trajectories-' + date.toISOString().slice(0, 10) + '.tar.gz"');
+        if (method === "HEAD") { res.end(); return; }
+        await pipeline(trajectoryArchive(recorder.storage, snapshot, date), createGzip(), res);
+      } finally { snapshot.close(); }
     } catch {
       if (!res.headersSent && !res.destroyed) return json(res, 500, { error: "Trajectory storage unavailable" });
       res.destroy();

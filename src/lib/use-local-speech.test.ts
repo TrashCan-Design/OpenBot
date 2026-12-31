@@ -12,7 +12,7 @@ const reply: Message = { id: "a", requestMessageId: "q", role: "bot", kind: "tex
 afterEach(() => { delete window.ogb; });
 
 it("ignores a different turn, an interim note or a steer", () => {
-  for (const change of [{ turnTerminal: false }, { requestMessageId: "old" }, { role: "user" as const }]) {
+  for (const change of [{ turnSucceeded: undefined }, { turnTerminal: false }, { requestMessageId: "old" }, { role: "user" as const }]) {
     expect(spokenAnswer([question, { ...reply, ...change }], "client")).toBeUndefined();
   }
   expect(spokenAnswer([{ ...question, steered: true }, reply], "client")).toBeUndefined();

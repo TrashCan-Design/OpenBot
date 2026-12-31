@@ -15,7 +15,7 @@ type Step = {
 type Slot = { step: Step; id?: string; at: number; done: boolean; tapped: boolean; request?: string; opened?: boolean; started?: boolean; sensitive?: boolean };
 type Turn = {
   id: string; thread: string; context: Context; provider: string; engine: string; started: string;
-  slots: Slot[]; next: number; staged?: string; reasoning: string; reply: string; delta: string;
+  slots: Slot[]; next: number; staged?: { id: string; bytes: number }; reasoning: string; reply: string; delta: string;
   failure?: string; usage?: { input: number; output: number; reasoning?: number }; bytes: number;
 };
 const MAX_TEXT = 2_000_000;
@@ -47,7 +47,7 @@ export class TrajectoryRecorder {
 
   reset() {
     for (const group of this.turns.values()) for (const turn of group.values()) {
-      if (turn.staged) this.storage.discard(turn.staged);
+      if (turn.staged) this.storage.discard(turn.staged.id);
     }
     this.turns.clear();
     this.prompts.clear();
@@ -81,9 +81,9 @@ export class TrajectoryRecorder {
       if (!first || (!first.done && turn.slots.length < 256 && turn.bytes < 16_000_000)) break;
       if (!first.done) first.step.error ??= "Result pending at buffer boundary";
       const part = encode(first.step) + ",";
-      const id = turn.staged ?? randomUUID();
-      if (!this.storage.stage(id, part)) throw new Error("Recorder queue full");
-      turn.staged = id;
+      const staged = turn.staged ??= { id: randomUUID(), bytes: 0 };
+      if (!this.storage.stage(staged.id, part)) throw new Error("Recorder queue full");
+      staged.bytes += Buffer.byteLength(part);
       turn.slots.shift();
       turn.bytes = Math.max(0, turn.bytes - part.length);
     }
@@ -240,7 +240,7 @@ export class TrajectoryRecorder {
 
   private drop(turn: Turn) {
     this.release(turn);
-    if (turn.staged) this.storage.discard(turn.staged);
+    if (turn.staged) this.storage.discard(turn.staged.id);
     console.error("Trajectory recording failed for a turn");
   }
 

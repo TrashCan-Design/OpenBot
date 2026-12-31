@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, createReadStream } from "node:fs";
+import { constants } from "node:fs";
 import { chmod, lstat, mkdir, open, opendir, readFile, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -70,7 +70,7 @@ async function recoverTail(root: string, file: FileHandle, size: number) {
     for await (const chunk of tail().setEncoding("utf8")) text += chunk;
     try {
       const record = JSON.parse(text);
-      if (record.schema === "openbot.trajectory.v1" && Array.isArray(record.steps)) {
+      if (record?.schema === "openbot.trajectory.v1" && Array.isArray(record.steps)) {
         await file.writeFile("\n");
         return true;
       }
@@ -85,6 +85,37 @@ async function recoverTail(root: string, file: FileHandle, size: number) {
   return true;
 }
 
+async function countEpisodes(root: string, path: string, stats: Stats) {
+  const file = await open(path, constants.O_RDONLY | noFollow);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.nlink !== 1 || !stat.size) return;
+    const last = Buffer.alloc(1);
+    if ((await file.read(last, 0, 1, stat.size - 1)).bytesRead !== 1) throw new Error("Incomplete trajectory read");
+    if (last[0] !== 10) {
+      const damaged = await open(path, constants.O_RDWR | constants.O_APPEND | noFollow);
+      try {
+        const current = await damaged.stat();
+        if (current.nlink !== 1 || current.dev !== stat.dev || current.ino !== stat.ino || current.size !== stat.size) {
+          throw new Error("Trajectory changed during recovery");
+        }
+        await recoverTail(root, damaged, current.size);
+      } finally { await damaged.close(); }
+    }
+    const lines = createInterface({ input: file.createReadStream({ start: 0, autoClose: false }), crlfDelay: Infinity });
+    for await (const line of lines) {
+      try {
+        const record = JSON.parse(line);
+        if (record?.schema === "openbot.trajectory.v1" && Array.isArray(record.steps)) {
+          stats.turns++;
+          stats.steps += record.steps.length;
+        }
+      } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+    }
+    stats.jsonlBytes += (await file.stat()).size;
+  } finally { await file.close(); }
+}
+
 async function rebuild(root: string) {
   const stats = emptyStats();
   for await (const name of files(root)) {
@@ -92,17 +123,7 @@ async function rebuild(root: string) {
     const stat = await lstat(path);
     if (!stat.isFile() || stat.nlink !== 1) continue;
     if (name.endsWith(".jsonl")) {
-      const lines = createInterface({ input: createReadStream(path, { flags: "r" }), crlfDelay: Infinity });
-      for await (const line of lines) {
-        try {
-          const record = JSON.parse(line);
-          if (record.schema === "openbot.trajectory.v1" && Array.isArray(record.steps)) {
-            stats.turns++;
-            stats.steps += record.steps.length;
-          }
-        } catch { /* A crash can leave an incomplete last line. */ }
-      }
-      stats.jsonlBytes += stat.size;
+      await countEpisodes(root, path, stats);
     } else {
       stats.frameCount++;
       stats.frameBytes += stat.size;
@@ -118,19 +139,27 @@ export class TrajectoryStorage {
   private tail = Promise.resolve();
   private pending = 0;
   private failure = false;
-  private writing?: { path: string; size: number };
+  private readonly exports = new Set<Map<string, number>>();
 
   constructor(dataDir: string) { this.root = join(dataDir, "trajectories"); }
 
   private async load() {
     if (this.stats) return this.stats;
+    const pending = await lstat(join(this.root, "stats.pending")).catch(error => {
+      if (!missing(error)) throw error;
+    });
+    if (pending) {
+      const stats = await rebuild(this.root);
+      await this.save(stats);
+      return this.stats = stats;
+    }
     try {
       const file = join(this.root, "stats.json");
       const stat = await lstat(file);
       if (stat.isFile() && stat.size < 4096) {
         const values = JSON.parse(await readFile(file, "utf8"));
         const stats = emptyStats();
-        for (const key of Object.keys(stats) as (keyof Stats)[]) stats[key] = values[key];
+        for (const key of Object.keys(stats) as (keyof Stats)[]) stats[key] = values?.[key];
         if (Object.values(stats).every(n => Number.isSafeInteger(n) && n >= 0) &&
           stats.totalBytes === stats.frameBytes + stats.jsonlBytes) return this.stats = stats;
       }
@@ -140,11 +169,17 @@ export class TrajectoryStorage {
     return this.stats = stats;
   }
 
+  private async changing(path: string, size: number) {
+    for (const offsets of this.exports) if (!offsets.has(path)) offsets.set(path, size);
+    await writeFile(join(this.root, "stats.pending"), "", { ...mode, flag: "wx" });
+  }
+
   private async save(stats: Stats) {
     const tmp = join(this.root, randomUUID() + ".tmp");
     try {
       await writeFile(tmp, JSON.stringify(stats), { ...mode, flag: "wx" });
       await rename(tmp, join(this.root, "stats.json"));
+      await rm(join(this.root, "stats.pending"), { force: true });
     } catch (error) { await rm(tmp, { force: true }); throw error; }
   }
 
@@ -164,13 +199,12 @@ export class TrajectoryStorage {
 
   async flush() { await this.tail; }
 
-  async status(): Promise<Stats> {
-    await this.flush();
-    if (this.failure) {
-      this.failure = false;
-      throw new Error("Some trajectory data could not be saved");
-    }
+  private readStats<T>(read: (stats: Stats) => T): Promise<T> {
     const task = this.tail.then(async () => {
+      if (this.failure) {
+        this.failure = false;
+        throw new Error("Some trajectory data could not be saved");
+      }
       if (this.stats?.totalBytes) {
         try { await lstat(join(this.root, "stats.json")); }
         catch (error) {
@@ -178,14 +212,26 @@ export class TrajectoryStorage {
           this.stats = undefined;
         }
       }
-      return { ...await this.load() };
+      return read({ ...await this.load() });
     });
     this.tail = task.then(() => {}, () => {});
     return task;
   }
 
-  committedSize(path: string, size: number) {
-    return this.writing?.path === path ? Math.min(size, this.writing.size) : size;
+  status() {
+    return this.readStats(stats => stats);
+  }
+
+  snapshot() {
+    return this.readStats(stats => {
+      const offsets = new Map<string, number>();
+      this.exports.add(offsets);
+      return {
+        stats,
+        size: (path: string, size: number) => offsets.get(path) ?? size,
+        close: () => this.exports.delete(offsets),
+      };
+    });
   }
 
   frame(bytes: Buffer, ext: string) {
@@ -204,6 +250,7 @@ export class TrajectoryStorage {
       const tmp = join(dir, randomUUID() + ".tmp");
       try {
         await writeFile(tmp, bytes, { ...mode, flag: "wx" });
+        await this.changing(path, 0);
         await rename(tmp, path);
       } catch (error) { await rm(tmp, { force: true }); throw error; }
       stats.frameCount++;
@@ -226,7 +273,7 @@ export class TrajectoryStorage {
     this.queue(0, () => rm(join(this.root, id + ".part"), { force: true }));
   }
 
-  append(day: string, thread: string, start: string, staged: string | undefined, end: string, count: number) {
+  append(day: string, thread: string, start: string, staged: { id: string; bytes: number } | undefined, end: string, count: number) {
     const accepted = this.queue(Buffer.byteLength(start) + Buffer.byteLength(end), async () => {
       let stats = await this.load();
       await directory(this.root);
@@ -234,29 +281,40 @@ export class TrajectoryStorage {
       const path = join(dir, threadFile(thread));
       const file = await open(path, constants.O_CREAT | constants.O_APPEND | constants.O_RDWR | noFollow, mode.mode);
       let size = 0;
+      let rollback: number | undefined;
       try {
         const stat = await file.stat();
         if (!stat.isFile() || stat.nlink !== 1) throw new Error("Invalid trajectory file");
         if (process.platform !== "win32" && stat.mode & 0o077) await file.chmod(0o600);
         let offset = stat.size;
+        await this.changing(path, offset);
         if (await recoverTail(this.root, file, offset)) {
           offset = (await file.stat()).size;
           stats = await rebuild(this.root);
           this.stats = stats;
         }
-        this.writing = { path, size: offset };
+        rollback = offset;
         if (!staged) await file.writeFile(start + end);
         else {
-          await file.writeFile(start);
-          for await (const chunk of createReadStream(join(this.root, staged + ".part"))) await file.writeFile(chunk);
+          const part = await open(join(this.root, staged.id + ".part"), constants.O_RDONLY | noFollow);
+          try {
+            const stat = await part.stat();
+            if (!stat.isFile() || stat.nlink !== 1 || stat.size !== staged.bytes) throw new Error("Invalid trajectory stage");
+            await file.writeFile(start);
+            let copied = 0;
+            for await (const chunk of part.createReadStream({ autoClose: false })) {
+              await file.writeFile(chunk);
+              copied += chunk.length;
+            }
+            if (copied !== staged.bytes) throw new Error("Incomplete trajectory stage");
+          } finally { await part.close(); }
           await file.writeFile(end);
         }
         size = (await file.stat()).size - offset;
       } catch (error) {
-        if (this.writing) await file.truncate(this.writing.size);
+        if (rollback !== undefined) await file.truncate(rollback);
         throw error;
       } finally {
-        this.writing = undefined;
         await file.close();
       }
       stats.turns++;
@@ -265,7 +323,7 @@ export class TrajectoryStorage {
       stats.totalBytes += size;
       await this.save(stats);
     });
-    if (staged) this.discard(staged);
+    if (staged) this.discard(staged.id);
     return accepted;
   }
 }

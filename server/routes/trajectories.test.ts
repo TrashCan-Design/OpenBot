@@ -8,6 +8,7 @@ import { extract } from "tar";
 import { expect, it } from "vitest";
 import { json, readBody } from "../harness/http.ts";
 import type { RequestAuth } from "../request-auth.ts";
+import { trajectoryArchive } from "../trajectories/export.ts";
 import { TrajectoryRecorder } from "../trajectories/recorder.ts";
 import { createTrajectoryRoutes } from "./trajectories.ts";
 
@@ -39,6 +40,7 @@ it("guards status and export, then streams an extractable archive of completed e
     recorder.capture({ ...base, surface: "cua", tool: "get_window_state", frame });
     recorder.observe({ ...base, type: "turn.completed", ok: true });
     const headers = { authorization: "owner" };
+    expect((await fetch(url + "export", { method: "HEAD", headers })).status).toBe(200);
     const stats = await (await fetch(url + "status", { headers })).json();
     expect(stats).toMatchObject({ enabled: true, turns: 1, steps: 1, frameCount: 1 });
     writeFileSync(join(dir, "trajectories", "private.part"), "excluded");
@@ -54,9 +56,43 @@ it("guards status and export, then streams an extractable archive of completed e
     const record = JSON.parse(readFileSync(join(cwd, "trajectories", "2026-11-07", "t.jsonl"), "utf8"));
     expect(record.steps[0].observation_after).toMatchObject({ frame_sha256: hash, frame_mime: "image/webp" });
     expect(readdirSync(cwd, { recursive: true })).not.toContain("private.part");
+    rmSync(join(dir, "trajectories"), { recursive: true });
+    writeFileSync(join(dir, "trajectories"), "storage unavailable");
+    for (const method of ["HEAD", "GET"]) {
+      const failed = await fetch(url + "export", { method, headers });
+      expect(failed.status).toBe(500);
+      expect(failed.headers.has("content-disposition")).toBe(false);
+    }
   } finally {
     server.closeAllConnections();
     server.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it("keeps streaming archive entries consistent with the manifest while recording continues", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "trajectory-snapshot-"));
+  const { storage } = new TrajectoryRecorder({ dataDir: dir, enabled: () => true });
+  const line = JSON.stringify({ schema: "openbot.trajectory.v1", steps: [] }) + "\n";
+  const append = (thread: string) => storage.append("2026-12-31", thread, line, undefined, "", 0);
+  try {
+    append("original");
+    const snapshot = await storage.snapshot();
+    const archive = trajectoryArchive(storage, snapshot, new Date());
+    const chunks = [(await archive.next()).value!];
+    append("original");
+    append("second");
+    storage.frame(Buffer.from("RIFF....WEBPtest"), "webp");
+    await storage.flush();
+    try { for await (const chunk of archive) chunks.push(chunk); } finally { snapshot.close(); }
+    const file = join(dir, "snapshot.tar"), cwd = join(dir, "out");
+    mkdirSync(cwd);
+    writeFileSync(file, Buffer.concat(chunks));
+    await extract({ file, cwd, strict: true });
+    expect(JSON.parse(readFileSync(join(cwd, "manifest.json"), "utf8"))).toMatchObject({ turns: 1, frameCount: 0 });
+    expect(readFileSync(join(cwd, "trajectories", "2026-12-31", "original.jsonl"), "utf8")).toBe(line);
+    expect(readdirSync(join(cwd, "trajectories", "2026-12-31"))).toEqual(["original.jsonl"]);
+    expect(readdirSync(cwd)).not.toContain("frames");
+    expect(await storage.status()).toMatchObject({ turns: 3, frameCount: 1 });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

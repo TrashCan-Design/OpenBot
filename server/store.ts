@@ -1174,13 +1174,15 @@ export class Store {
     return path.reverse();
   }
 
-  markTerminalAssistantMessage(threadId: string, turnId: string): Message | null {
+  markTerminalAssistantMessage(threadId: string, turnId: string, outcome?: Pick<Message, "turnSucceeded" | "taskProgress">): Message | null {
     const path = this.activePath(threadId);
     for (let i = path.length - 1; i >= 0; i -= 1) {
       const message = path[i];
       if (message.role === "bot" && message.kind === "text" && message.turnId === turnId) {
-        if (message.turnTerminal) return message;
-        return this.patchMessage(threadId, message.id, { turnTerminal: true, turnCompletedAt: Date.now() });
+        if (message.turnTerminal && !outcome) return message;
+        return this.patchMessage(threadId, message.id, {
+          turnTerminal: true, turnCompletedAt: message.turnCompletedAt ?? Date.now(), ...outcome,
+        });
       }
     }
     return null;

@@ -6757,9 +6757,10 @@ bus.subscribe((event: RuntimeEvent) => {
         }
       }
       if (completedTurnId) {
-        const terminal = store.markTerminalAssistantMessage(event.threadId, completedTurnId);
-        if (terminal) store.patchMessage(event.threadId, terminal.id, { turnSucceeded: event.ok && !objectivesPending,
-          ...(completion?.progress ? { taskProgress: completion.progress } : {}) });
+        try {
+          store.markTerminalAssistantMessage(event.threadId, completedTurnId, { turnSucceeded: event.ok && !objectivesPending,
+            ...(completion?.progress ? { taskProgress: completion.progress } : {}) });
+        } catch (error) { console.error("Could not save turn outcome", redactSecretsInText(String(error))); }
         if (bot && event.ok) store.suggestTaskLink(bot.id, event.threadId, store.activePath(event.threadId)
           .filter((message) => message.role === "bot" && message.kind === "text" && message.turnId === completedTurnId)
           .map((message) => message.text ?? "").join("\n"));
@@ -6802,6 +6803,7 @@ bus.subscribe((event: RuntimeEvent) => {
         const generation = directTurnGenerationByThread.get(event.threadId);
         const isCurrent = () => directTurnGenerationByThread.get(event.threadId) === generation &&
           Boolean(store.taskByThread(bot.id, event.threadId));
+        const settleFailed = (error: unknown) => console.error("Turn settlement failed", redactSecretsInText(String(error)));
         const settleDirectTurn = (resumeQueued = false) => {
           settlingTurns.delete(event.threadId);
           // A stale capture must never release a replacement generation's VM or busy state.
@@ -6894,10 +6896,8 @@ bus.subscribe((event: RuntimeEvent) => {
           }).catch(() => {}).finally(() => {
             clearTimeout(timeout);
           });
-          void Promise.all([screenSettled, digestSettled]).finally(() => settleDirectTurn(true)).finally(fileIncident);
-        } else {
-          void digestSettled.finally(() => settleDirectTurn(true)).finally(fileIncident);
-        }
+          void Promise.all([screenSettled, digestSettled]).finally(() => settleDirectTurn(true)).finally(fileIncident).catch(settleFailed);
+        } else void digestSettled.finally(() => settleDirectTurn(true)).finally(fileIncident).catch(settleFailed);
       } else if (group && speaker) {
         const tokens = event.usage ?? lastReported;
         const speakingBot = store.bot(speaker.botId);

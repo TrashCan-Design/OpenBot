@@ -458,8 +458,10 @@ it("sends a finalized pause exactly once, reads only its reply, then listens for
     expect(sends()[0]![0]).toMatchObject({ voiceReply: true, text: "Train tomorrow" });
     const answered: Bot = { ...bot, messages: [
       { id: "question", role: "user", kind: "text", at: 1, sendId: sends()[0]![0].sendId, text: "Train tomorrow" },
-      { id: "answer", role: "bot", kind: "text", at: 2, requestMessageId: "question", turnTerminal: true, text: "At nine." },
+      { id: "answer", role: "bot", kind: "text", at: 2, requestMessageId: "question", turnTerminal: true, turnSucceeded: true, text: "At nine." },
     ] };
+    render({ bot: { ...answered, busy: true, messages: answered.messages.map(m => ({ ...m, turnSucceeded: undefined })) } });
+    expect(run.mock.calls).toHaveLength(1);
     render({ bot: { ...answered, busy: true } });
     expect(run.mock.calls[1]?.[0]).toMatchObject({ mode: "read", voiceId: id, text: "At nine." });
     expect(run.mock.calls).toHaveLength(2);

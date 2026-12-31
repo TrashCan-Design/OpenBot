@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -115,6 +115,8 @@ it("correlates real bus events, a non-host CUA journal, native escalation, CDP a
   expect(await recorder.storage.status()).toEqual(stats);
   expect(existsSync(join(root, "stats.json"))).toBe(true);
   expect(await new TrajectoryStorage(dir).status()).toEqual(stats);
+  writeFileSync(join(root, "stats.json"), "null");
+  expect(await new TrajectoryStorage(dir).status()).toEqual(stats);
 });
 
 it("spills long turns without pruning steps or earlier episodes and finalizes concurrent turns separately", async () => {
@@ -227,4 +229,51 @@ it("recovers from an interrupted append without losing complete episodes or join
   finish();
   expect(await recorder.storage.status()).toMatchObject({ turns: 4, jsonlBytes: Buffer.byteLength(intact) * 4 });
   expect(records()).toHaveLength(4);
+});
+
+it("rebuilds a stale counter after interruption between episode and stats commits", async () => {
+  start();
+  finish();
+  await recorder.storage.flush();
+  writeFileSync(join(root, "stats.pending"), "");
+  appendFileSync(file(), readFileSync(file()));
+  expect(await new TrajectoryStorage(dir).status()).toMatchObject({ turns: 2, jsonlBytes: statSync(file()).size });
+  expect(existsSync(join(root, "stats.pending"))).toBe(false);
+  expect(JSON.parse(readFileSync(join(root, "stats.json"), "utf8")).turns).toBe(2);
+});
+
+it("recovers an interrupted final line before the first export after a restart", async () => {
+  start();
+  finish();
+  await recorder.storage.flush();
+  const intact = readFileSync(file(), "utf8");
+  writeFileSync(join(root, "stats.pending"), "");
+  appendFileSync(file(), '{"steps":[');
+  const snapshot = await new TrajectoryStorage(dir).snapshot();
+  try {
+    expect(snapshot.stats).toMatchObject({ turns: 1, jsonlBytes: Buffer.byteLength(intact) });
+    expect(readFileSync(file(), "utf8")).toBe(intact);
+    const backup = readdirSync(root).find(name => name.endsWith(".partial"))!;
+    expect(readFileSync(join(root, backup), "utf8")).toBe('{"steps":[');
+  } finally { snapshot.close(); }
+});
+
+it("rejects a truncated spill without counting missing steps or corrupting adjacent turns", async () => {
+  start();
+  finish();
+  start();
+  for (let i = 0; i < 72; i++) recorder.capture({ ...identity, surface: "mcp", tool: "read", arguments: { i } });
+  await recorder.storage.flush();
+  const part = readdirSync(root).find(name => name.endsWith(".part"))!;
+  writeFileSync(join(root, part), '{"index":0},');
+  const report = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    finish();
+    await expect(recorder.storage.status()).rejects.toThrow("could not be saved");
+    expect(records()).toHaveLength(1);
+    start();
+    finish();
+    expect(await recorder.storage.status()).toMatchObject({ turns: 2, steps: 0 });
+    expect(records()).toHaveLength(2);
+  } finally { report.mockRestore(); }
 });

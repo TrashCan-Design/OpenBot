@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { Header, Pax } from "tar";
-import { files, type Stats, type TrajectoryStorage } from "./storage.ts";
+import { files, type TrajectoryStorage } from "./storage.ts";
 
 function header(path: string, size: number, mtime: Date) {
   const block = Buffer.alloc(512);
@@ -13,8 +13,8 @@ function header(path: string, size: number, mtime: Date) {
 
 const padding = (size: number) => Buffer.alloc((512 - size % 512) % 512);
 
-export async function* trajectoryArchive(storage: TrajectoryStorage, stats: Stats, date: Date) {
-  const manifest = Buffer.from(JSON.stringify({ schema: "openbot.trajectory.v1", exported_at: date.toISOString(), ...stats }));
+export async function* trajectoryArchive(storage: TrajectoryStorage, snapshot: Awaited<ReturnType<TrajectoryStorage["snapshot"]>>, date: Date) {
+  const manifest = Buffer.from(JSON.stringify({ schema: "openbot.trajectory.v1", exported_at: date.toISOString(), ...snapshot.stats }));
   yield header("manifest.json", manifest.length, date);
   yield manifest;
   yield padding(manifest.length);
@@ -23,7 +23,7 @@ export async function* trajectoryArchive(storage: TrajectoryStorage, stats: Stat
     const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {
       const stat = await file.stat();
-      const size = storage.committedSize(path, stat.size);
+      const size = snapshot.size(path, stat.size);
       if (!stat.isFile() || stat.nlink !== 1 || !size) continue;
       yield header(name.startsWith("frames/") ? name : "trajectories/" + name, size, stat.mtime);
       let remaining = size;

@@ -2,6 +2,7 @@
 // The openmausbot headless verbs for verifying an isolated fixture. A verb that
 // changes something never runs on a server it merely found.
 import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
@@ -296,68 +297,77 @@ export async function launchVerificationServer(
   const port = range ? await freePortBlock([0, 1], Number(range[1]), Number(range[2]) - Number(range[1])) : await freePortBlock([0, 1]);
   if (signal?.aborted) throw new ControlOmbError("verification launch cancelled");
   const url = `http://127.0.0.1:${port}`;
+  const browserEnv = browser && verificationBrowserEnvironment(browser);
   // Native browser daemons use UNIX sockets, and a macOS temp home can exceed
   // their path limit.
   const dataDir = mkdtempSync(join(browser && process.platform !== "win32" ? "/tmp" : tmpdir(), "openmausbot-verify-data-"));
   const fixtureTemp = join(dataDir, "tmp");
   const fixtureDumpPath = join(dataDir, "fake-claude-dump.json");
-  mkdirSync(fixtureTemp, { recursive: true });
   const evidenceDir = join(tmpdir(), "openmausbot-verification-evidence");
-  mkdirSync(evidenceDir, { recursive: true });
   const logPath = join(evidenceDir, `server-${Date.now()}-${process.pid}.log`);
-  writeFileSync(join(dataDir, "config.json"), JSON.stringify({
-    ...(boatFixtureApi ? { box: { token: "box_verification_fixture" } } : {}),
-    // A setup card's answers would be one more engine call at every new bot, taking replies a test scripts for its turns.
-    features: { smartSetupChoices: false },
-    instances: {
-      ...(extraProviders.includes("codex") ? { codex: {
-        driver: "codex", displayName: "Verification Codex", config: { cli: fileURLToPath(new URL("../server/testing/fake-codex-app-server.ts", import.meta.url)) },
-      } } : {}),
-      ...(extraProviders.includes("cline") ? { cline: {
-        driver: "clineAgent", displayName: "Verification Cline",
-        config: { cli: fileURLToPath(new URL("../server/testing/fake-acp-cli.ts", import.meta.url)) },
-        environment: { CLINE_PROVIDER: "openai-compatible", CLINE_MODEL: "fixture-model", CLINE_API_KEY: "fixture-only",
-          FAKE_ACP_DUMP: join(dataDir, "cline-launch.json") },
-      } } : {}),
-      ...(extraProviders.includes("copilot") ? { githubCopilot: {
-        driver: "copilotAgent", displayName: "Verification Copilot",
-        config: { cli: fileURLToPath(new URL("../server/testing/fake-acp-cli.ts", import.meta.url)) },
-        environment: { FAKE_ACP_MODELS: "auto,claude-haiku-4.5,gpt-5.6-luna", FAKE_ACP_DUMP: join(dataDir, "copilot-launch.json") },
-      } } : {}),
-      ...(extraProviders.includes("customAcp") ? { myAgent: {
-        driver: "customAcp", displayName: "Verification custom ACP",
-        config: { cli: fileURLToPath(new URL("../server/testing/fake-acp-cli.ts", import.meta.url)) },
-        environment: { FAKE_ACP_MODELS: "fixture-fast,fixture-deep", FAKE_ACP_DUMP: join(dataDir, "custom-acp-launch.json") },
-      } } : {}),
-      claude: {
-        driver: "claudeAgent",
-        displayName: "Verification fixture",
-        config: { cli: FAKE_CLI },
-        ...(room?.scripted ? { environment: { FAKE_CLAUDE_ROOM_PLAN: join(dataDir, "room-plan.json") } } : {}),
+  let child: ChildProcess;
+  try {
+    mkdirSync(fixtureTemp, { recursive: true });
+    mkdirSync(evidenceDir, { recursive: true });
+    writeFileSync(join(dataDir, "config.json"), JSON.stringify({
+      ...(boatFixtureApi ? { box: { token: "box_verification_fixture" } } : {}),
+      // A setup card's answers would be one more engine call at every new bot, taking replies a test scripts for its turns.
+      features: { smartSetupChoices: false },
+      instances: {
+        ...(extraProviders.includes("codex") ? { codex: {
+          driver: "codex", displayName: "Verification Codex", config: { cli: fileURLToPath(new URL("../server/testing/fake-codex-app-server.ts", import.meta.url)) },
+        } } : {}),
+        ...(extraProviders.includes("cline") ? { cline: {
+          driver: "clineAgent", displayName: "Verification Cline",
+          config: { cli: fileURLToPath(new URL("../server/testing/fake-acp-cli.ts", import.meta.url)) },
+          environment: { CLINE_PROVIDER: "openai-compatible", CLINE_MODEL: "fixture-model", CLINE_API_KEY: "fixture-only",
+            FAKE_ACP_DUMP: join(dataDir, "cline-launch.json") },
+        } } : {}),
+        ...(extraProviders.includes("copilot") ? { githubCopilot: {
+          driver: "copilotAgent", displayName: "Verification Copilot",
+          config: { cli: fileURLToPath(new URL("../server/testing/fake-acp-cli.ts", import.meta.url)) },
+          environment: { FAKE_ACP_MODELS: "auto,claude-haiku-4.5,gpt-5.6-luna", FAKE_ACP_DUMP: join(dataDir, "copilot-launch.json") },
+        } } : {}),
+        ...(extraProviders.includes("customAcp") ? { myAgent: {
+          driver: "customAcp", displayName: "Verification custom ACP",
+          config: { cli: fileURLToPath(new URL("../server/testing/fake-acp-cli.ts", import.meta.url)) },
+          environment: { FAKE_ACP_MODELS: "fixture-fast,fixture-deep", FAKE_ACP_DUMP: join(dataDir, "custom-acp-launch.json") },
+        } } : {}),
+        claude: {
+          driver: "claudeAgent",
+          displayName: "Verification fixture",
+          config: { cli: FAKE_CLI },
+          ...(room?.scripted ? { environment: { FAKE_CLAUDE_ROOM_PLAN: join(dataDir, "room-plan.json") } } : {}),
+        },
       },
-    },
-  }, null, 2));
+    }, null, 2));
 
-  const log = openSync(logPath, "a", 0o600);
-  const childEnv = verificationServerEnvironment(parentEnv, dataDir, port);
-  // Opt-in live Local VM fixture: keep the temporary home and fake engine,
-  // granting only the explicitly selected machine connection and static UI.
-  if (localVm) Object.assign(childEnv, {
-    OMB_EXTRA_PATH: [localVm.binDir, ...(process.platform === "win32" ? [join(childEnv.SYSTEMROOT || "C:\\Windows", "System32")] : [])].join(delimiter),
-    CONTAINER_HOST: localVm.host,
-    CONTAINER_SSHKEY: localVm.sshKey,
-    OMB_STATIC_DIR: localVm.staticDir,
-  });
-  if (enterprise) Object.assign(childEnv, { OMB_ENTERPRISE_DIR: enterprise.dir, OMB_LICENSE_KEY: enterprise.licenseKey });
-  if (browser) Object.assign(childEnv, verificationBrowserEnvironment(browser));
-  if (boatFixtureApi) childEnv.OMB_BOAT_API = boatFixtureApi;
-  if (staticDir) childEnv.OMB_STATIC_DIR = staticDir;
-  const child = spawn(process.execPath, verificationServerArgs(childEnv), {
-    cwd: ROOT,
-    env: childEnv,
-    stdio: ["ignore", log, log],
-  });
-  closeSync(log);
+    const childEnv = verificationServerEnvironment(parentEnv, dataDir, port);
+    // Opt-in live Local VM fixture: keep the temporary home and fake engine,
+    // granting only the explicitly selected machine connection and static UI.
+    if (localVm) Object.assign(childEnv, {
+      OMB_EXTRA_PATH: [localVm.binDir, ...(process.platform === "win32" ? [join(childEnv.SYSTEMROOT || "C:\\Windows", "System32")] : [])].join(delimiter),
+      CONTAINER_HOST: localVm.host,
+      CONTAINER_SSHKEY: localVm.sshKey,
+      OMB_STATIC_DIR: localVm.staticDir,
+    });
+    if (enterprise) Object.assign(childEnv, { OMB_ENTERPRISE_DIR: enterprise.dir, OMB_LICENSE_KEY: enterprise.licenseKey });
+    if (browserEnv) Object.assign(childEnv, browserEnv);
+    if (boatFixtureApi) childEnv.OMB_BOAT_API = boatFixtureApi;
+    if (staticDir) childEnv.OMB_STATIC_DIR = staticDir;
+    const log = openSync(logPath, "a", 0o600);
+    try {
+      child = spawn(process.execPath, verificationServerArgs(childEnv), {
+        cwd: ROOT,
+        env: childEnv,
+        stdio: ["ignore", log, log],
+      });
+    } finally { closeSync(log); }
+    await once(child, "spawn");
+  } catch (error) {
+    await removeTempDir(dataDir);
+    throw error;
+  }
 
   // A CI runner's temporary folder goes with the runner, so a failed start carries the end of the server's log.
   const logTail = () => {
@@ -419,16 +429,13 @@ export async function launchVerificationServer(
     throw error;
   }
 
-  let closed = false;
+  let closing: Promise<void> | undefined;
   return {
     info: { url, pid: child.pid!, dataDir, logPath },
     fixtureDumpPath,
     child,
-    async close() {
-      if (closed) return;
-      closed = true;
-      await waitForExit(child, { signal: "SIGTERM" });
-      await removeTempDir(dataDir);
+    close() {
+      return closing ??= waitForExit(child, { signal: "SIGTERM" }).then(() => removeTempDir(dataDir));
     },
   };
 }

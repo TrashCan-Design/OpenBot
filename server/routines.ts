@@ -1255,7 +1255,7 @@ export class RoutineManager {
     } else if (event.type === "request.resolved") {
       const unanswered = settleAsk(run, event, this.now());
       if (unanswered) {
-        void this.stopRun(run, unanswered, "stopped");
+        void this.stopRun(run, unanswered, "stopped").catch(error => console.error("Routine stop failed", redactSecretsInText(String(error))));
         return cloneRun(run);
       }
       run.status = "running";
@@ -1369,10 +1369,11 @@ export class RoutineManager {
 
   private async stopRun(run: RoutineRun, detail: string, status: "stopped" | "limit-reached") {
     if (run.target === "room-goal") run.goalStatus = status;
-    this.failRun(Object.assign(run, { partial: Boolean(run.output) || undefined }), detail);
-    if (!run.threadId) return;
-    if (run.target === "room-goal") await this.options.interruptGoal?.(run.groupId, run.threadId, { status, detail }).catch(() => {});
-    else await this.options.interruptTurn?.(run.botId, run.threadId).catch(() => {});
+    try { this.failRun(Object.assign(run, { partial: Boolean(run.output) || undefined }), detail); }
+    finally {
+      if (run.threadId && run.target === "room-goal") await this.options.interruptGoal?.(run.groupId, run.threadId, { status, detail }).catch(() => {});
+      else if (run.threadId) await this.options.interruptTurn?.(run.botId, run.threadId).catch(() => {});
+    }
   }
 
   private failRun(run: RoutineRun, message: string, status: "failed" | "missed" = "failed", alert?: RoutineAlert | null) {

@@ -160,7 +160,7 @@ internal fun spokenAnswer(messages: List<Message>, sendId: String): Message? {
     val source = messages.lastOrNull { it.role == Message.Role.USER && it.sendId == sendId } ?: return null
     if (source.steered == true) return null
     return messages.firstOrNull {
-        it.role == Message.Role.BOT && it.kind == Message.Kind.TEXT && it.turnTerminal == true && it.requestMessageId == source.id
+        it.role == Message.Role.BOT && it.kind == Message.Kind.TEXT && it.turnTerminal == true && it.turnSucceeded != null && it.requestMessageId == source.id
     }
 }
 

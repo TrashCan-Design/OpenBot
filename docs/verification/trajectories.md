@@ -38,5 +38,6 @@ in `final_thinking`.
 For a non-null `observation_after.frame_sha256`, take the first two hash digits
 as the directory name under `frames/`. The filename is the full hash followed
 by `.webp`, `.png`, or `.jpg` according to `frame_mime`. Repeated observations
-can refer to the same file. The manifest reports the totals at export start.
-Stop recording before downloading if the totals must match the archive exactly.
+can refer to the same file. The manifest and archive reflect the same point in time.
+Recording can continue during a download. Later appends and new frames appear
+in the next download.
