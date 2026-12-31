@@ -1,12 +1,12 @@
 // The pi coding agent (@earendil-works/pi-coding-agent) over its own stdio JSON-RPC mode
 // (`pi --mode rpc --no-session`), not ACP. pi is BYOK and reads ~/.pi/agent/auth.json itself, so
 // this driver holds no key; resumeCursor is pi's `sessionFile` (switch_session).
+import { trajectorySink } from "../trajectories/capture.ts";
 import { permissionTimeout } from "../execution/approval-deadline.ts";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-
 import { PROVIDER_CREDENTIAL_ENV, stripWorkspaceCredentialEnv } from "../config.ts";
 import { openStartupModelCatalog, writeStartupModelCache } from "../startup-model-catalog.ts";
 import { augmentedPath } from "../env-path.ts";
@@ -21,7 +21,6 @@ import {
 import type { PromptSplitReceipt } from "./prompt-split.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { commandSummary, toolDetailPreview } from "../tool-summary.ts";
-
 import type {
   DriverCreateInput,
   EffortLevel,
@@ -48,7 +47,6 @@ import {
 import { appendNative } from "./native.ts";
 import { allowsTool, parseToolScope } from "../../shared/tool-scope.ts";
 import { buildMcpServers } from "./pi-mcp-servers.ts";
-
 import { decodePiFrame, PiRpcChunks, piLineReader } from "./pi-rpc.ts";
 export { decodePiFrame, PiRpcChunks, piLineReader } from "./pi-rpc.ts";
 
@@ -668,9 +666,11 @@ export const PiDriver: ProviderDriver<PiConfig> = {
               summary: commandSummary(evt.args),
               input: toolDetailPreview(evt.args),
             });
+            if (evt.toolCallId) trajectorySink()?.native(threadId, turnId, evt.toolCallId, evt.args);
             return;
           }
           case "tool_execution_end": {
+            if (evt.toolCallId) trajectorySink()?.output(threadId, turnId, evt.toolCallId, evt.result);
             emit({
               ...base(threadId, turnId),
               type: "item.completed",

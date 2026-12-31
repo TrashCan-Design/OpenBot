@@ -1,4 +1,9 @@
 {
+  "settings.trajectoryLogging.title": "Yürütme adımlarını kaydet",
+  "settings.trajectoryLogging.subtitle": "İstemleri, akıl yürütmeyi, eylemleri, ekran görüntülerini ve yanıtları OpenBot’un çalıştığı bilgisayara kaydeder. Kayıtlar özel veriler içerebilir ve depolama sınırı yoktur.",
+  "settings.trajectoryLogging.usage": "{size} kullanıldı · {turns} bölüm · {steps} adım · {frames} ekran görüntüsü",
+  "settings.trajectoryLogging.error": "Kayıt ayarları yüklenemedi veya kaydedilemedi.",
+  "settings.trajectoryLogging.downloadError": "Kayıtlar indirilemedi.",
   "browser.control.readOnly": "Salt okunur",
   "whop.description": "Whop'un resmi entegrasyonu üzerinden ürünler, ödeme bağlantıları, üyelikler ve ödemeler.",
   "whop.otherAppsSetup": "Whop bağlı. Diğer uygulamaları kullanmak için bağlantı hizmetini kurun veya geri yükleyin.",

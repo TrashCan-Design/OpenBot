@@ -59,11 +59,10 @@ class SpeechTest(unittest.TestCase):
             if info.get("ready"):
                 self.assertEqual(len(gate.calibration), 4)
                 self.assertFalse(gate.frames)
-            if info.get("partial"):
                 stop.set()
         gate = Gate(16000)
         def transcribe(model, audio):
-            stop.set()
+            self.assertEqual(len(audio), 5 * 1600)
             return "words" if audio is not None else ""
         with patch("worker.pick_mic", return_value=(None, 16000, 1)), patch("worker.Gate", return_value=gate), \
              patch("worker.emit", side_effect=record), patch("worker.decode", side_effect=transcribe):

@@ -1,3 +1,5 @@
+import { object } from "../trajectories/sanitize.ts";
+import { trajectorySink } from "../trajectories/capture.ts";
 import { hostScope, parseJournalEntry, type JournalCapability, type JournalScope } from "../saved-steps/journal.ts";
 import type { JournalEntry } from "../saved-steps/driver-wire.ts";
 import { COMPUTER_JOURNAL_PATH } from "../saved-steps/journal-tap.ts";
@@ -14,11 +16,17 @@ export function createComputerJournalRoutes(deps: {
   return async ({ res, path, method, json }) => {
     if (path !== COMPUTER_JOURNAL_PATH || method !== "POST") return PASS;
     const scope = hostScope(deps.capability);
-    if (!scope) return json(res, 403, { error: "only a host computer turn journals" });
-    if (!deps.enabled()) return json(res, 200, { ok: true, recorded: false });
-    const entry = parseJournalEntry(await deps.readBody());
+    const recorder = deps.capability.kind === "computer" ? trajectorySink() : undefined;
+    if (!scope && !recorder) return json(res, 403, { error: "only a host computer turn journals" });
+    if (!recorder && !deps.enabled()) return json(res, 200, { ok: true, recorded: false });
+    const raw = await deps.readBody();
+    const entry = parseJournalEntry(raw);
     if (!entry) return json(res, 400, { error: "malformed journal entry" });
-    deps.record(scope, entry);
+    const trace = object(raw) && object(raw.trajectory) ? raw.trajectory : undefined;
+    if (scope && deps.enabled() && trace?.replay !== false) deps.record(scope, entry);
+    recorder?.capture({ threadId: deps.capability.threadId, surface: "cua", tool: entry.tool, arguments: entry.arguments,
+      output: trace?.output ?? entry.result, ok: !entry.result.isError,
+      durationMs: typeof trace?.durationMs === "number" ? trace.durationMs : undefined });
     return json(res, 200, { ok: true });
   };
 }

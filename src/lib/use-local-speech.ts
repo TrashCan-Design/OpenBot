@@ -5,7 +5,7 @@ import { t } from "./i18n";
 export function spokenAnswer(messages: Message[], sendId: string) {
   const source = messages.findLast(m => m.role === "user" && m.sendId === sendId);
   if (!source || source.steered) return;
-  return messages.find(m => m.role === "bot" && m.kind === "text" && m.turnTerminal &&
+  return messages.find(m => m.role === "bot" && m.kind === "text" && m.turnTerminal && m.turnSucceeded !== undefined &&
     m.requestMessageId === source.id);
 }
 
@@ -15,19 +15,19 @@ export function speechText(text: string) {
     .replace(/^\s*(?:[-*•]|\d+[.)])\s+/gm, "").replace(/[*#`_]/g, "").trim().slice(0, 1200);
 }
 
-export function useLocalSpeech(draftId: string, text: string, edit: (value: string) => void, messages: Message[], blocked: boolean, eligible = true) {
+export function useLocalSpeech(draftId: string, text: string, edit: (value: string) => void, messages: Message[], blocked: boolean, eligible = true, busy = false) {
   const bridge = window.ogb?.localSpeech;
   const [menu, showMenu] = useState(false);
   const [voice, setVoice] = useState(false);
   const [error, setError] = useState("");
-  const [phase, setPhase] = useState<"starting" | "listening" | "speaking" | "waiting" | "idle">("idle");
+  const [phase, setPhase] = useState<"starting" | "listening" | "speaking" | "waiting" | "resuming" | "idle">("idle");
   const session = useRef<string | undefined>(undefined);
   const [automatic, setAutomatic] = useState(false);
   const [completed, setCompleted] = useState<string | undefined>(undefined);
   const pending = useRef<string | undefined>(undefined);
   const active = useRef<{ id: string; unsubscribe?: () => void } | undefined>(undefined);
-  const current = useRef({ draftId, text, edit, blocked, eligible });
-  current.current = { draftId, text, edit, blocked, eligible };
+  const current = useRef({ draftId, text, edit, blocked, eligible, busy });
+  current.current = { draftId, text, edit, blocked, eligible, busy };
   function cancel() {
     const task = active.current;
     active.current = undefined;
@@ -61,7 +61,7 @@ export function useLocalSpeech(draftId: string, text: string, edit: (value: stri
     const base = current.current.text;
     if (!read && withVoice) session.current ??= id;
     const voiceId = session.current;
-    const auto = !!voiceId && !read && !base && current.current.eligible;
+    const auto = !!voiceId && !read && !base && current.current.eligible && !current.current.busy;
     setAutomatic(auto);
     let last = base;
     let paused = false;
@@ -70,7 +70,15 @@ export function useLocalSpeech(draftId: string, text: string, edit: (value: stri
     const unsubscribe = read ? undefined : bridge.subscribe(line => {
       if (!live() || line.id !== id || current.current.text !== last || document.hidden) return;
       if (line.ready) setPhase("listening");
-      if (!line.text?.trim()) return;
+      if (!line.text?.trim()) {
+        if (line.partial === false && last !== base) {
+          paused = false;
+          current.current.text = last = base;
+          current.current.edit(base);
+          setVoice(false);
+        }
+        return;
+      }
       last = base ? base + (/\s$/.test(base) ? "" : " ") + line.text : line.text;
       paused = line.partial === false && line.paused === true;
       current.current.text = last;
@@ -88,17 +96,24 @@ export function useLocalSpeech(draftId: string, text: string, edit: (value: stri
         reset();
         if (!ok) setError(t("composer.speech.failed"));
       } else if (read) {
-        if (voiceId && session.current === voiceId && !current.current.text && current.current.eligible) start(undefined, true);
+        if (voiceId && session.current === voiceId) setPhase("resuming");
         else reset();
       } else if (last === base) {
         reset();
         setError(t("composer.speech.empty"));
-      } else if (auto && paused && current.current.text === last && current.current.eligible) {
+      } else if (auto && paused && current.current.text === last && current.current.eligible && !current.current.busy) {
         setCompleted(last);
       }
     });
   }
 
+  useEffect(() => {
+    if (phase !== "resuming" || !session.current) return;
+    if (!eligible || text || blocked) return reset();
+    if (!busy) return start(undefined, true);
+    const timer = setTimeout(reset, 5000);
+    return () => clearTimeout(timer);
+  }, [phase, eligible, text, blocked, busy]);
   useEffect(() => {
     if (!pending.current || blocked || phase !== "waiting") return;
     const answer = spokenAnswer(messages, pending.current);
@@ -118,15 +133,18 @@ export function useLocalSpeech(draftId: string, text: string, edit: (value: stri
     if (!text) setVoice(false);
   }, [text]);
   return {
-    enabled: !!bridge, menu, showMenu, voice, error, phase, cancel, reset, automatic, completed,
+    enabled: !!bridge, menu, showMenu, voice, error, phase: phase === "resuming" ? "waiting" as const : phase, cancel, reset, automatic, completed,
     takeCompleted: () => {
       setCompleted(undefined);
-      return !!session.current && !document.hidden && !blocked && eligible && !!completed && completed === text;
+      return !!session.current && !document.hidden && !blocked && eligible && !busy && !!completed && completed === text;
     },
     listen: (speak: boolean) => { reset(); start(undefined, speak); },
     finish: () => {
+      const task = active.current;
       if (session.current) reset();
-      else if (active.current) void bridge?.run({ id: active.current.id, mode: "finish" }).catch(reset);
+      else if (task) void bridge?.run({ id: task.id, mode: "finish" }).catch(() => {
+        if (active.current === task) reset();
+      });
     },
     sent: (id: string, speak: boolean) => {
       if (!speak || active.current) reset();

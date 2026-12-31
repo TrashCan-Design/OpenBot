@@ -7,8 +7,8 @@ import kotlinx.coroutines.runBlocking
 class LocalVoiceTest {
     @Test fun onlyReadsTheTerminalReplyForTheSelectedSend() {
         val user = Message("u", Message.Role.USER, Message.Kind.TEXT, 0.0, sendId = "local")
-        val bot = Message("b", Message.Role.BOT, Message.Kind.TEXT, 1.0, requestMessageId = "u", turnTerminal = true)
-        val transcript = listOf(user, bot.copy(requestMessageId = "other"), bot.copy(turnTerminal = false))
+        val bot = Message("b", Message.Role.BOT, Message.Kind.TEXT, 1.0, requestMessageId = "u", turnTerminal = true, turnSucceeded = true)
+        val transcript = listOf(user, bot.copy(requestMessageId = "other"), bot.copy(turnTerminal = false), bot.copy(turnSucceeded = null))
         assertNull(spokenAnswer(transcript, "local"))
         assertEquals(bot, spokenAnswer(transcript + bot, "local"))
         assertNull(spokenAnswer(transcript + bot, "elsewhere"))

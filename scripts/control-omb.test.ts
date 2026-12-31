@@ -1,11 +1,12 @@
 // What crosses from the launching shell into a fixture server: only what a
 // test scripted on purpose. A real OpenAI key must never reach a fixture that
 // could send it to OpenAI.
+import { mkdtempSync, readdirSync, readlinkSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { verificationServerEnvironment, verificationBrowserEnvironment } from "./control-omb.ts";
+import { launchVerificationServer, verificationServerEnvironment, verificationBrowserEnvironment } from "./control-omb.ts";
 
 const childEnv = (parentEnv: NodeJS.ProcessEnv) => verificationServerEnvironment(parentEnv, join(tmpdir(), "omb-fixture-env"), 9100);
 
@@ -73,4 +74,22 @@ describe("the fixture's X research relay", () => {
     expect(childEnv({ OMB_TREG_URL: " http://127.0.0.1:4300 " })).toMatchObject({ OMB_TREG_URL: "http://127.0.0.1:4300" });
     for (const url of ["https://treg.to", "http://localhost:4300", "http://127.0.0.1:4300/x", ""]) expect(childEnv({ OMB_TREG_URL: url }), url).not.toHaveProperty("OMB_TREG_URL");
   });
+});
+
+it("releases the log and temporary home if spawning the fixture throws", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "omb-launch-"));
+  try {
+    for (const key of ["TMP", "TEMP", "TMPDIR"]) vi.stubEnv(key, dir);
+    await expect(launchVerificationServer({ FAKE_CLAUDE_MODE: "bad\0mode" })).rejects.toThrow(/null bytes/i);
+    expect(readdirSync(dir)).toEqual(["openmausbot-verification-evidence"]);
+    if (process.platform === "linux") {
+      const files = readdirSync("/proc/self/fd").flatMap(fd => {
+        try { return [readlinkSync("/proc/self/fd/" + fd)]; } catch { return []; }
+      });
+      expect(files.some(file => file.startsWith(dir))).toBe(false);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

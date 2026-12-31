@@ -1,4 +1,9 @@
 {
+  "settings.trajectoryLogging.title": "Registrar trayectorias de ejecución",
+  "settings.trajectoryLogging.subtitle": "Guarda instrucciones, razonamientos, acciones, capturas y respuestas en el equipo donde se ejecuta OpenBot. Los registros pueden incluir datos privados y no tienen límite de almacenamiento.",
+  "settings.trajectoryLogging.usage": "{size} en uso · {turns} episodios · {steps} pasos · {frames} capturas",
+  "settings.trajectoryLogging.error": "No se pudo cargar o guardar la configuración del registro.",
+  "settings.trajectoryLogging.downloadError": "No se pudieron descargar los registros.",
   "browser.control.readOnly": "Solo lectura",
   "whop.description": "Productos, enlaces de pago, membresías y pagos mediante la integración oficial de Whop.",
   "whop.otherAppsSetup": "Whop está conectado. Configura o restablece el servicio de conexión para usar las demás apps.",

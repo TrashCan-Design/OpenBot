@@ -1,4 +1,9 @@
 {
+  "settings.trajectoryLogging.title": "Записувати хід виконання",
+  "settings.trajectoryLogging.subtitle": "Зберігає запити, міркування, дії, знімки екрана та відповіді на комп’ютері, де працює OpenBot. Записи можуть містити приватні дані. Обсяг сховища не обмежено.",
+  "settings.trajectoryLogging.usage": "Використано {size} · епізодів {turns} · кроків {steps} · знімків екрана {frames}",
+  "settings.trajectoryLogging.error": "Не вдалося завантажити або зберегти налаштування запису.",
+  "settings.trajectoryLogging.downloadError": "Не вдалося завантажити записи.",
   "browser.control.readOnly": "Лише читання",
   "highlevel.unavailable": "Тут недоступно.",
   "postiz.description": "Створюйте чернетки, плануйте й публікуйте дописи в соцмережах через Postiz.",

@@ -1,4 +1,9 @@
 {
+  "settings.trajectoryLogging.title": "Rejestruj przebieg wykonania",
+  "settings.trajectoryLogging.subtitle": "Zapisuje polecenia, rozumowanie, działania, zrzuty ekranu i odpowiedzi na komputerze z uruchomionym OpenBot. Nagrania mogą zawierać prywatne dane i zajmować dowolną ilość miejsca.",
+  "settings.trajectoryLogging.usage": "Zajęte miejsce {size} · epizody {turns} · kroki {steps} · zrzuty ekranu {frames}",
+  "settings.trajectoryLogging.error": "Nie udało się wczytać lub zapisać ustawień rejestrowania.",
+  "settings.trajectoryLogging.downloadError": "Nie udało się pobrać nagrań.",
   "browser.control.readOnly": "Tylko do odczytu",
   "whop.description": "Produkty, linki do zamówień, członkostwa i płatności dzięki oficjalnej integracji Whop.",
   "whop.otherAppsSetup": "Whop jest połączony. Skonfiguruj lub przywróć usługę połączenia, aby korzystać z pozostałych aplikacji.",

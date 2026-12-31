@@ -1,5 +1,6 @@
 // Claude Code over stream-json both ways: prompt on stdin, one retained CLI process per thread,
 // each turn settled by the CLI's own `result` frame.
+import { trajectorySink } from "../trajectories/capture.ts";
 import { permissionTimeout } from "../execution/approval-deadline.ts";
 import { builtinToolEnv } from "../tool-list-budget.ts";
 import { claudeAgentsMount } from "./agents-claude-defer.ts";
@@ -1586,6 +1587,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                   summary: commandSummary(b.input),
                   input: toolDetailPreview(b.input),
                 });
+                trajectorySink()?.native(threadId, currentTurnId(), b.id, b.input);
               }
             }
             if (msg.usage) {
@@ -1611,6 +1613,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             }
             for (const b of Array.isArray(o.message?.content) ? o.message.content : []) {
               if (b.type === "tool_result") {
+                trajectorySink()?.output(threadId, currentTurnId(), b.tool_use_id, b.content);
                 if (session.turn) session.turn.sawTool = true;
                 emit({ ...base(threadId, currentTurnId()), type: "item.completed", itemType: "tool", itemId: b.tool_use_id, ok: !b.is_error, output: toolDetailPreview(b.content) });
                 if (turnRequestsScreenshot(session.turn?.input)) {

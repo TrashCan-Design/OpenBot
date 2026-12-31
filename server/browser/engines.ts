@@ -1,6 +1,7 @@
 // The bots' browser runs on agent-browser or, with browserEngine.engine set to "chrome", on OpenBot's own Chrome
 // driver. A session's spec says which: the new engine's names the profile it drives. Everything that reaches a browser
 // goes through the two routers here, which keep the agent-browser engine's API.
+import { captureBrowser } from "../trajectories/capture.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
@@ -229,6 +230,10 @@ export class RuntimeRouter {
   rebindProfile(session: string): void { this.#profileEpochs.set(session, randomUUID().replaceAll("-", "")); }
 
   async agentRpc(session: string, spec: BrowserSpawnSpec, method: "tools/list" | "tools/call", params: unknown, beforeDispatch?: () => void, ctx?: StepContext): Promise<unknown> {
+    return captureBrowser(ctx, spec.env.AGENT_BROWSER_NAMESPACE, method, params, () => this.#dispatch(session, spec, method, params, beforeDispatch, ctx));
+  }
+
+  async #dispatch(session: string, spec: BrowserSpawnSpec, method: "tools/list" | "tools/call", params: unknown, beforeDispatch?: () => void, ctx?: StepContext): Promise<unknown> {
     const epoch = spec.env.AGENT_BROWSER_NAMESPACE === "qutebrowser" ? this.#profileEpochs.get(session) : undefined;
     if (epoch && method === "tools/call") {
       try { params = profileBrowserArguments(params, epoch); }

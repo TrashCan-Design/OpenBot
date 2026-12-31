@@ -26,6 +26,7 @@ export interface ToolCallContext {
   depth: number;
   /** A standing external runtime: its capability cannot reach the result cache, so big results are cut. */
   externalRuntime: boolean;
+  trajectory?: boolean;
   // Presentation only: the server still authenticates and scopes every call.
   sharedComputers: boolean;
   client: HarnessClient;
@@ -43,6 +44,7 @@ export function toolCallContextFromEnv(env: NodeJS.ProcessEnv): ToolCallContext 
     botId: profile.botId,
     threadId: env.OMB_THREAD_ID ?? "",
     depth: Number(env.OMB_TURN_DEPTH ?? "0") || 0,
+    ...(env.OMB_TRAJECTORY === "1" ? { trajectory: true } : {}),
     externalRuntime: env.OMB_EXTERNAL_RUNTIME === "1",
     sharedComputers: profile.sharedComputers,
     client: harnessClientFromEnv(env),
@@ -182,6 +184,25 @@ function recallWhen(at: unknown, dateOnly: boolean): string {
 
 export async function callTool(called: string, input: Json, context: ToolCallContext): Promise<ToolCallResult> {
   const { name, arguments: args } = resolveAgentsCall(called, input);
+  if (!context.trajectory) return dispatchTool(name, args, context);
+  const start = Date.now();
+  let result: ToolCallResult | undefined, failure: string | undefined;
+  try {
+    result = await dispatchTool(name, args, context);
+    return result;
+  } catch (error) {
+    failure = error instanceof Error ? error.message : "Tool failed";
+    throw error;
+  } finally {
+    try {
+      await context.client.apiResponse("/api/internal/trajectory-tool", { method: "POST", signal: AbortSignal.timeout(2000),
+        body: JSON.stringify({ tool: name, arguments: args, output: result?.passthrough ?? result?.text, ok: !!result && !result.isError,
+          error: failure, durationMs: Date.now() - start }) });
+    } catch {}
+  }
+}
+
+async function dispatchTool(name: string, args: Json, context: ToolCallContext): Promise<ToolCallResult> {
   const refused = outOfBounds(name, fullInputSchema(name), args);
   if (refused) return { text: refused, isError: true };
   const member = agentsCallMember(name, args);

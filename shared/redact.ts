@@ -5,7 +5,7 @@
 /** Keep repeated redaction byte-for-byte stable. Persisted payloads can pass
  * through both a content scrub and the store-wide scrub; re-masking our own
  * marker would change its reported length (and any hash over the payload). */
-const REDACTION_MARKER = /^«redacted \d+ chars»$/;
+const REDACTION_MARKER = /^(?:«redacted \d+ chars»|\[redacted\])$/;
 
 export const mask = (value: string) => (REDACTION_MARKER.test(value) ? value : `«redacted ${value.length} chars»`);
 

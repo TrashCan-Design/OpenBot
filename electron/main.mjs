@@ -1,5 +1,6 @@
 import { app, autoUpdater as nativeAutoUpdater, BrowserWindow, Tray, WebContentsView, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, utilityProcess, nativeTheme } from "electron";
 import { createRequire } from "node:module";
+import { createServerLog } from "./server-log.mjs";
 import { createLaptopControls } from "./execution-settings.mjs";
 import { stopUtilityServerProcess } from "./utility-server-stop.mjs";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -168,6 +169,8 @@ const serverUnavailableWindows = new WeakSet();
 let unreadCount = 0;
 let unreadOverlayIcon = null;
 
+const LOG_DIR = app.getPath("logs");
+const slog = createServerLog(LOG_DIR);
 const windowStateFile = createWindowStateFile({ file: () => path.join(app.getPath("userData"), "window-state.json"), log: message => slog(message) });
 
 function applyUnreadBadge(win = mainWindow) {
@@ -454,11 +457,8 @@ function composioBrokerUrl() {
   return managedComposioBrokerUrl(process.env.OMB_COMPOSIO_BROKER_URL, app.isPackaged);
 }
 
-// Finder/Explorer launches have no usable stdio, so the server child's output goes to server.log here.
-const LOG_DIR = app.getPath("logs");
 const DESKTOP_CRASH_LOG = path.join(LOG_DIR, "desktop-crashes.log");
 const DESKTOP_CRASH_LOG_MAX_BYTES = 512 * 1024;
-let logStream = null;
 let desktopShutdownStarted = false;
 import {
   companionAdvertisedHostedUrl,
@@ -516,17 +516,6 @@ const routineWake = createRoutineWakeHold({
   settings: () => routineWakeSettings(app.getPath("userData")),
   log: (line) => slog(line),
 });
-
-function slog(line) {
-  try {
-    if (!logStream) {
-      fs.mkdirSync(LOG_DIR, { recursive: true });
-      logStream = fs.createWriteStream(path.join(LOG_DIR, "server.log"), { flags: "a" });
-    }
-    logStream.write(`[${new Date().toISOString()}] ${line}\n`);
-  } catch {
-  }
-}
 
 // Synchronous: a fatal exception can end Electron before an async write flushes.
 // uncaughtExceptionMonitor observes Node's fatal path without handling it, so the process still exits.
@@ -3242,4 +3231,5 @@ function releaseDesktopDataDirLease() {
 // before-quit is too early (this app defers it); will-quit is Electron's last boundary, and the process hook covers app.exit().
 app.on("will-quit", releaseDesktopDataDirLease);
 app.on("will-quit", () => desktopTray?.destroy());
+app.on("will-quit", () => { void slog.close(); });
 process.once("exit", releaseDesktopDataDirLease);

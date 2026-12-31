@@ -1,4 +1,9 @@
 {
+  "settings.trajectoryLogging.title": "Ghi lại quá trình thực thi",
+  "settings.trajectoryLogging.subtitle": "Lưu yêu cầu, suy luận, hành động, ảnh chụp màn hình và phản hồi trên máy tính chạy OpenBot. Bản ghi có thể chứa dữ liệu riêng tư và không giới hạn dung lượng.",
+  "settings.trajectoryLogging.usage": "Đã dùng {size} · {turns} lượt · {steps} bước · {frames} ảnh chụp màn hình",
+  "settings.trajectoryLogging.error": "Không thể tải hoặc lưu cài đặt ghi.",
+  "settings.trajectoryLogging.downloadError": "Không thể tải bản ghi xuống.",
   "browser.control.readOnly": "Chỉ đọc",
   "whop.description": "Sản phẩm, liên kết thanh toán, tư cách thành viên và thanh toán thông qua tích hợp chính thức của Whop.",
   "whop.otherAppsSetup": "Whop đã được kết nối. Hãy thiết lập hoặc khôi phục dịch vụ kết nối để sử dụng các ứng dụng khác.",

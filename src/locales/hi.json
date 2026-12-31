@@ -1,4 +1,9 @@
 {
+  "settings.trajectoryLogging.title": "कार्य के चरण रिकॉर्ड करें",
+  "settings.trajectoryLogging.subtitle": "OpenBot चलाने वाले कंप्यूटर पर निर्देश, तर्क, कार्रवाइयाँ, स्क्रीनशॉट और जवाब सहेजता है। रिकॉर्डिंग में निजी डेटा हो सकता है और स्टोरेज की कोई सीमा नहीं है।",
+  "settings.trajectoryLogging.usage": "{size} इस्तेमाल हुआ · {turns} एपिसोड · {steps} चरण · {frames} स्क्रीनशॉट",
+  "settings.trajectoryLogging.error": "रिकॉर्डिंग सेटिंग लोड या सेव नहीं हो सकी।",
+  "settings.trajectoryLogging.downloadError": "रिकॉर्डिंग डाउनलोड नहीं हो सकी।",
   "execution.title": "सर्वर पर काम",
   "execution.git.title": "GitHub की सार्वजनिक ब्रांच जाँचें",
   "execution.git.notice": "जाँच के दौरान रिपॉज़िटरी और ब्रांच के नाम GitHub को भेजे जाते हैं। OpenBot इस बारी की पिछली पाँच जाँचें सहेजता है। मिलान से पता चलता है कि उस समय ब्रांच किस कमिट पर थी। इससे यह पुष्टि नहीं होती कि बदलाव किसने पुश किए या टास्क रुका है या नहीं।",

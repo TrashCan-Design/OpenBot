@@ -1,4 +1,9 @@
 {
+  "settings.trajectoryLogging.title": "Ausführungsverläufe aufzeichnen",
+  "settings.trajectoryLogging.subtitle": "Speichert Eingaben, Überlegungen, Aktionen, Bildschirmfotos und Antworten auf dem Computer, auf dem OpenBot läuft. Aufzeichnungen können private Daten enthalten und unbegrenzt Speicher belegen.",
+  "settings.trajectoryLogging.usage": "{size} belegt · {turns} Episoden · {steps} Schritte · {frames} Bildschirmfotos",
+  "settings.trajectoryLogging.error": "Aufzeichnungseinstellungen konnten nicht geladen oder gespeichert werden.",
+  "settings.trajectoryLogging.downloadError": "Aufzeichnungen konnten nicht heruntergeladen werden.",
   "execution.title": "Ausführung auf dem Server",
   "execution.git.title": "Öffentlichen GitHub-Branch prüfen",
   "execution.git.notice": "Bei der Prüfung werden die Namen von Repository und Branch an GitHub gesendet. OpenBot speichert die letzten fünf Prüfungen zu diesem Gesprächsschritt. Eine Übereinstimmung zeigt, auf welchen Commit der Branch damals verwies. Sie bestätigt weder, wer den Push ausgeführt hat, noch ob die Aufgabe gestoppt wurde.",

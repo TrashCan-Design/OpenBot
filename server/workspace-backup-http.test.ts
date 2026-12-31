@@ -162,3 +162,18 @@ it("accepts drafts between 1 and 2 MiB and enforces the preference cap in UTF-8 
   expect(archive.create).toHaveBeenCalledOnce();
   expect(readdirSync(join(dataDir, ".backups"))).toHaveLength(1);
 });
+
+it("reclaims an abandoned preview at expiry without a second backup request", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    const uploaded = await fetch(url + "/api/workspace-backup/upload", {
+      method: "POST", headers: { authorization: `Bearer ${admin.token}` }, body: "fixture bytes",
+    }).then(response => response.json()) as { id: string };
+    const preview = await post("/api/workspace-backup/preview", { id: uploaded.id, password: PASSWORD })
+      .then(response => response.json()) as { id: string };
+    const dir = join(dataDir, ".backups", preview.id);
+    expect(existsSync(dir)).toBe(true);
+    vi.advanceTimersByTime(60 * 60_000);
+    expect(existsSync(dir)).toBe(false);
+  } finally { vi.useRealTimers(); }
+});

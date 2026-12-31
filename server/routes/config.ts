@@ -24,7 +24,8 @@ import {
   type AppConfig,
 } from "../config.ts";
 import type { InstanceConfigMap, ModelSelection } from "../contracts.ts";
-import type { RequestAuth } from "../request-auth.ts";
+import { disableTrajectoryCapture } from "../trajectories/capture.ts";
+import { ownerOrAdmin, type RequestAuth } from "../request-auth.ts";
 import { DECIDER_KEY_REJECTED, deciderIncludedHere, deciderPatchKey, deciderSavePatch, deciderSharedKeyUsable, type Decider } from "../decider/index.ts";
 import type { ProviderRegistry } from "../harness/registry.ts";
 import { HOSTED_PROVIDER_SETTINGS_ERROR } from "../hosted-models.ts";
@@ -130,6 +131,7 @@ export function createConfigRoutes(deps: ConfigRouteDeps): RouteHandler {
       if (Object.hasOwn(body, "box")) return json(res, 410, { error: "Boat is unavailable in OpenBot" });
       if (hostedModels && ["instances", "anthropic", "openai", "openrouter", "openaiCompat", "xai", "mistral", "cerebras", "groq", "greenference", "meta", "opencodeGo"].some(key => Object.hasOwn(body, key))) return json(res, 403, { error: HOSTED_PROVIDER_SETTINGS_ERROR });
       const patch = parseConfigPatch(body);
+      if (patch.features?.trajectoryLogging !== undefined && !ownerOrAdmin(auth)) return json(res, 403, { error: "Owner access required" });
       if (patch.profile && ownProfile) {
         // The address is the verified claim's; a profile names no other.
         const { email: _email, ...own } = patch.profile;
@@ -405,6 +407,7 @@ export function createConfigRoutes(deps: ConfigRouteDeps): RouteHandler {
           syncCredentialEnv(patch);
           Object.assign(cfg, loadConfig());
         }
+        if (patch.features?.trajectoryLogging === false) disableTrajectoryCapture();
       } catch (error) {
         if (configWriteCommitted) {
           for (const request of browserCleanupRequests) {

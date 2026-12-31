@@ -2,11 +2,22 @@
 import { describe, expect, it } from "vitest";
 
 import { holdsCredential } from "../shared/redact.ts";
-import { redactSecrets } from "./redact.ts";
+import { addHeldSecretScrubber, redactSecrets } from "./redact.ts";
 
 const flat = (value: unknown) => JSON.stringify(value);
 
 describe("redactSecrets", () => {
+  it("scrubs siblings of named values and omits uninspected objects at the recursion limit", () => {
+    const release = addHeldSecretScrubber(text => text.replaceAll("fixture-value", "[masked]"));
+    try {
+      let nested: unknown = { note: "fixture-value" };
+      for (let i = 0; i < 14; i++) nested = { child: nested };
+      const log = redactSecrets([{ name: "display", value: "ok", note: "fixture-value", nested }]);
+      expect(log).toMatchObject([{ name: "display", value: "ok", note: "[masked]" }]);
+      expect(flat(log)).not.toContain("fixture-value");
+    } finally { release(); }
+  });
+
   it("omits private MCP descriptors even when a credential uses an ordinary header name", () => {
     const descriptor = JSON.stringify({ url: "https://example.test/mcp", headers: { "x-tenant": "private-synthetic-value" } });
     const record = `OMB_REMOTE_MCP_CONFIG_${"0".repeat(64)}`;
@@ -286,6 +297,7 @@ describe("redactSecretsInText", () => {
       apiKey: "abcdefgh12345678",
       env: [{ name: "OMB_COMMS_TOKEN", value: "abcdefghijklmnop" }],
     };
+    expect(redactSecrets({ password: "[redacted]" })).toEqual({ password: "[redacted]" });
     const once = redactSecrets(input);
 
     expect(redactSecrets(once)).toEqual(once);

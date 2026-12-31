@@ -8,6 +8,7 @@ import {
   BEFORE_CAP,
   DIFF_CAP,
   JOURNAL_DIR,
+  adoptMemoryJournal,
   beginMemoryTurn,
   endMemoryTurn,
   forgetBotMemoryJournal,
@@ -126,6 +127,25 @@ describe("unifiedDiff", () => {
     expect(diff.added).toBe(2500);
     expect(diff.removed).toBe(2500);
   });
+});
+
+it("imports ids once across the entire history, including duplicates in a single batch", async () => {
+  const bot = freshBot();
+  const entry = journalMemoryWrite(bot, "memory/a.md", "draft", { actor: "person", via: "ui" }).entry!;
+  const batch = Array.from({ length: 500 }, (_, at) => ({ ...entry, id: String(at), at }));
+  expect(await adoptMemoryJournal(bot, batch)).toBe(500);
+  expect(await adoptMemoryJournal(bot, [batch[0]!, batch[0]!])).toBe(0);
+  const extra = { ...entry, id: "extra" };
+  expect(await adoptMemoryJournal(bot, [extra, extra])).toBe(1);
+  expect(readFileSync(journalFile(bot), "utf8").trim().split("\n")).toHaveLength(502);
+});
+
+it("stops an import when the previous journal cannot be read", async () => {
+  const bot = freshBot();
+  const entry = journalMemoryWrite(freshBot(), "memory/a.md", "content", { actor: "person", via: "ui" }).entry!;
+  mkdirSync(journalFile(bot), { recursive: true });
+  await expect(adoptMemoryJournal(bot, [entry])).rejects.toMatchObject({ code: "EISDIR" });
+  expect(statSync(journalFile(bot)).isDirectory()).toBe(true);
 });
 
 describe("journalMemoryWrite / readMemoryJournal", () => {

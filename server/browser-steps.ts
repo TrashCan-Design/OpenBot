@@ -1,4 +1,5 @@
 // before() and after() run inside the call's lane, so no other call clears its lists or moves its page between them.
+import { browserObservation } from "./trajectories/capture.ts";
 import { join } from "node:path";
 import { readFileSync, unlinkSync } from "node:fs";
 
@@ -448,6 +449,8 @@ export class BrowserSteps {
         failure = answer?.error;
       }
       const page = geometry ?? parseGeometry((await read({ action: "evaluate", script: PAGE_SCRIPT }))?.data?.result);
+      const trace = browserObservation();
+      if (trace && page) { trace.url = sanitizeUrl(page.url); trace.title = page.title; }
       this.health.setPage(call.session, page?.url ?? null, page?.loadedAt ?? null);
       const delta = await this.health.read(call.session, read, call.ctx?.threadId ?? null, state.noDaemon);
       if (this.ports.takeStarted(call.session)) await this.started(call, steps, true, out);
@@ -577,6 +580,14 @@ export class BrowserSteps {
       return null;
     }
     const file = kept.image ? this.evidence.imageFile(ctx.threadId, ctx.generation, kept.image) : null;
+    const trace = browserObservation();
+    if (trace) {
+      trace.url = geometry ? sanitizeUrl(geometry.url) : undefined;
+      trace.title = geometry?.title;
+      trace.sensitive = !!(typed && (geometry?.focus?.secret || state.geometry?.focus?.secret || SECRET_TARGET.test(target?.name ?? ""))) ||
+        imageSkipped === "secret-on-screen" || imageSkipped === "code-recently-typed";
+      if (file && !trace.sensitive) { try { trace.frame = readFileSync(file); } catch {} }
+    }
     if (file) steps.image = { path: file, at: this.now() };
     return step;
   }

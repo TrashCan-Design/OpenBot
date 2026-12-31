@@ -188,7 +188,8 @@ fun PairingScreen(onCancel: () -> Unit) {
     // Session raises pairing problems through actionError; on this screen they
     // belong next to the form rather than in a modal on top of it.
     val actionError by session.actionErrorFlow.collectAsState()
-    LaunchedEffect(actionError) {
+    LaunchedEffect(actionError, pairing) {
+        if (pairing) return@LaunchedEffect
         val message = actionError ?: return@LaunchedEffect
         failure = message
         session.actionError = null

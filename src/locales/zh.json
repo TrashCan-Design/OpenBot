@@ -1,4 +1,9 @@
 {
+  "settings.trajectoryLogging.title": "记录执行轨迹",
+  "settings.trajectoryLogging.subtitle": "将提示词、推理、操作、屏幕截图和回复保存在运行 OpenBot 的计算机上。记录可能包含隐私数据，且存储空间用量无上限。",
+  "settings.trajectoryLogging.usage": "已用 {size} · {turns} 轮 · {steps} 步 · {frames} 张截图",
+  "settings.trajectoryLogging.error": "无法加载或保存记录设置。",
+  "settings.trajectoryLogging.downloadError": "无法下载记录。",
   "browser.control.readOnly": "只读",
   "connectedWorkspaces.localTitle": "这台电脑上的环境",
   "connectedWorkspaces.missing": "不存在",

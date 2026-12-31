@@ -105,6 +105,7 @@ tasks.configureEach {
 android {
     namespace = "com.openmausbot.companion"
     compileSdk = 37
+    buildToolsVersion = "37.0.0"
 
     defaultConfig {
         applicationId = "com.openmausbot.companion"

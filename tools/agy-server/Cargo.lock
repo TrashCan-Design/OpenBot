@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agy-server"
-version = "0.1.161"
+version = "0.1.162"
 dependencies = [
  "axum",
  "libc",

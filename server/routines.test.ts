@@ -581,6 +581,21 @@ describe("a run waiting on an approval nobody is there to give", () => {
     return h.manager.listRuns()[0]!.startedAt!;
   };
 
+  it("interrupts a timed-out approval even when the stop receipt cannot be saved", async () => {
+    const h = harness();
+    const at = await started(h);
+    h.manager.handleRuntimeEvent(opened("thread-1", "r1", "test"));
+    h.setNow(at + minutes(16));
+    rmSync(h.options.file!);
+    mkdirSync(h.options.file!);
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      h.manager.handleRuntimeEvent(resolved("thread-1", "r1", "timeout"));
+      await vi.waitFor(() => expect(report).toHaveBeenCalledWith("Routine stop failed", expect.any(String)));
+      expect(h.interruptedTurns).toEqual([{ botId: "maus-1", threadId: "thread-1" }]);
+    } finally { report.mockRestore(); }
+  });
+
   it("waits for the person without using up its run limit, then stops saying nobody answered", async () => {
     const h = harness();
     const at = await started(h);

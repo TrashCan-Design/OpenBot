@@ -96,7 +96,9 @@ impl Service {
             }
         }
         let mut slot = Slot::default();
-        Self::scan(&config.state, &mut slot, true)?;
+        for entry in fs::read_dir(&jobs)? {
+            Self::inspect_job(&config.state, &mut slot, entry?, true)?;
+        }
         Ok(Self {
             config: Arc::new(config),
             slot: Arc::new(Mutex::new(slot)),
@@ -137,73 +139,83 @@ impl Service {
         Ok(())
     }
 
-    fn scan(state: &Path, slot: &mut Slot, startup: bool) -> io::Result<()> {
-        let jobs = state.join("jobs");
-        for entry in fs::read_dir(&jobs)? {
-            let entry = entry?;
-            let dir = entry.path();
-            if !entry.file_type()?.is_dir() {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            let mut r = load(&dir)?;
-            Self::expire(&dir, slot, &mut r)?;
-            if startup {
-                for f in fs::read_dir(&dir)? {
-                    let f = f?;
-                    if f.file_type()?.is_file()
-                        && f.file_name().as_encoded_bytes().starts_with(b".pending-")
-                    {
-                        fs::remove_file(f.path())?;
-                    }
-                }
-                match r.status {
-                    Status::Staged => {
-                        if slot.current.replace(r.job_id.clone()).is_some() {
-                            return Err(io::ErrorKind::InvalidData.into());
-                        }
-                        r.challenge = Some(challenge()?);
-                        r.revision += 1;
-                        save(&dir, &r)?;
-                    }
-                    Status::Running | Status::Stopping => {
-                        r.advance(Status::Uncertain, Some("worker_interrupted"));
-                        save(&dir, &r)?;
-                    }
-                    _ => (),
+    fn inspect_job(
+        state: &Path,
+        slot: &mut Slot,
+        entry: fs::DirEntry,
+        startup: bool,
+    ) -> io::Result<()> {
+        let dir = entry.path();
+        if !entry.file_type()?.is_dir() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut r = load(&dir)?;
+        Self::expire(&dir, slot, &mut r)?;
+        if startup {
+            for f in fs::read_dir(&dir)? {
+                let f = f?;
+                if f.file_type()?.is_file()
+                    && f.file_name().as_encoded_bytes().starts_with(b".pending-")
+                {
+                    fs::remove_file(f.path())?;
                 }
             }
-            if matches!(
-                r.code.as_deref(),
-                Some("worker_interrupted" | "cleanup_unverified")
-            ) {
-                slot.closed = true;
-                continue;
+            match r.status {
+                Status::Staged => {
+                    if slot.current.replace(r.job_id.clone()).is_some() {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    r.challenge = Some(challenge()?);
+                    r.revision += 1;
+                    save(&dir, &r)?;
+                }
+                Status::Running | Status::Stopping => {
+                    r.advance(Status::Uncertain, Some("worker_interrupted"));
+                    save(&dir, &r)?;
+                }
+                _ => (),
             }
-            if !matches!(
-                r.status,
-                Status::Staged | Status::Running | Status::Stopping
-            ) {
-                files::clear(&dir.join("work"))?;
-                if r.result.is_some() {
-                    continue;
-                }
-                files::discard(&dir)?;
-                if now() > r.updated_at_ms.max(r.expires_at_ms) + REPLAY_DAYS * DAY {
-                    let expired = state
-                        .join("uploads")
-                        .join(format!("staging-expired-{}", r.job_id));
-                    fs::rename(dir, &expired)?;
-                    fs::File::open(&jobs)?.sync_all()?;
-                    fs::remove_dir_all(expired)?;
-                }
+        }
+        if matches!(
+            r.code.as_deref(),
+            Some("worker_interrupted" | "cleanup_unverified")
+        ) {
+            slot.closed = true;
+            return Ok(());
+        }
+        if !matches!(
+            r.status,
+            Status::Staged | Status::Running | Status::Stopping
+        ) {
+            files::clear(&dir.join("work"))?;
+            if r.result.is_some() {
+                return Ok(());
+            }
+            files::discard(&dir)?;
+            if now() > r.updated_at_ms.max(r.expires_at_ms) + REPLAY_DAYS * DAY {
+                let expired = state
+                    .join("uploads")
+                    .join(format!("staging-expired-{}", r.job_id));
+                fs::rename(dir, &expired)?;
+                fs::File::open(state.join("jobs"))?.sync_all()?;
+                fs::remove_dir_all(expired)?;
             }
         }
         Ok(())
     }
 
     pub async fn sweep(&self) -> io::Result<()> {
-        let mut slot = self.slot.lock().await;
-        Self::scan(&self.config.state, &mut slot, false)
+        let service = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let state = &service.config.state;
+            for entry in fs::read_dir(state.join("jobs"))? {
+                let entry = entry?;
+                let mut slot = service.slot.blocking_lock();
+                Self::inspect_job(state, &mut slot, entry, false)?;
+            }
+            Ok(())
+        })
+        .await?
     }
 
     pub async fn get(&self, id: &str) -> Api<Record> {

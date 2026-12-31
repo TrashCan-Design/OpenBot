@@ -109,14 +109,25 @@ describe("AppTriggerManager", () => {
   });
 
   it("turns a burst into at most three runs of up to twenty events, and skips past that", async () => {
-    const triggers = manager();
+    const client = brokerClient(() => ({ url: broker.url, token: owner.token }), (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      expect(url.origin).toBe(broker.url);
+      return broker.harness.fetch(url.pathname + url.search, init);
+    });
+    const triggers = manager({ broker: client });
     const trigger = await gmailTrigger(triggers);
-    for (let index = 0; index < 50; index += 1) await broker.deliver(trigger.remote.triggerId!, { subject: `Order #${index}`, sender: "j@acme.com" });
+    for (let index = 0; index < 50; index += 1) {
+      const delivery = await broker.deliver(trigger.remote.triggerId!, { subject: `Order #${index}`, sender: "j@acme.com" });
+      expect(delivery.status).toBe(200);
+    }
     await drain(triggers);
     const runs = runsOf(trigger.id);
     expect(runs).toHaveLength(3);
     expect(runs.map((run) => eventCount(run.prompt)).sort((a, b) => a - b)).toEqual([10, 20, 20]);
-    for (let index = 0; index < 30; index += 1) await broker.deliver(trigger.remote.triggerId!, { subject: `Late #${index}` });
+    for (let index = 0; index < 30; index += 1) {
+      const delivery = await broker.deliver(trigger.remote.triggerId!, { subject: `Late #${index}` });
+      expect(delivery.status).toBe(200);
+    }
     await drain(triggers);
     expect(runsOf(trigger.id)).toHaveLength(3);
     expect(runsOf(trigger.id).reduce((sum, run) => sum + eventCount(run.prompt), 0)).toBe(60);

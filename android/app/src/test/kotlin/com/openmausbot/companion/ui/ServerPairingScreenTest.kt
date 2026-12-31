@@ -139,9 +139,8 @@ class ServerPairingScreenTest {
         failFirstPair = true
         acceptScan()
         compose.onNodeWithText("Pair with this computer").performClick()
-        compose.waitUntil(5_000) { scene.session.actionError == null && requests.any { it.path == "/api/auth/pair" } }
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Could not finish connecting to the server. Try again with the same code.").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("Pair with this computer").performScrollTo().performClick()
+        compose.onNodeWithText("Pair with this computer").assertIsEnabled().performScrollTo().performClick()
         awaitPairing()
         val posts = requests.filter { it.path == "/api/auth/pair" }.map { it.body.readUtf8() }
         assertEquals(2, posts.size)

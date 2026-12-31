@@ -4,6 +4,7 @@
 // sessions over stdio. The person signs in once with `muse login` (or gives
 // the instance a META_API_KEY), and the models come from Muse itself, so a
 // new Muse model reaches the picker without an app release.
+import { trajectorySink } from "../trajectories/capture.ts";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -418,7 +419,9 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
             if (!seen) emit({ type: "item.started", threadId, turnId: active.turnId, itemId: item.itemId, itemType: "reasoning" });
           } else if (TOOL_KINDS.has(item.kind)) {
             if (!seen) emit({ type: "item.started", threadId, turnId: active.turnId, itemId: item.itemId, itemType: "tool", ...museToolStart(item) });
+            trajectorySink()?.native(threadId, active.turnId, item.itemId, parseArgs(item.args) ?? item.args ?? (item.commandText ? { command: item.commandText } : undefined));
             if (!isRunning(item.status) && (!seen || isRunning(seen.status))) {
+              trajectorySink()?.output(threadId, active.turnId, item.itemId, item.visibleOutput ?? item.result);
               emit({ type: "item.completed", threadId, turnId: active.turnId, itemId: item.itemId, itemType: "tool", ...museToolOutput(item) });
             }
           }
