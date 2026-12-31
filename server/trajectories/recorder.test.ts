@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -256,6 +257,43 @@ it("recovers an interrupted final line before the first export after a restart",
     const backup = readdirSync(root).find(name => name.endsWith(".partial"))!;
     expect(readFileSync(join(root, backup), "utf8")).toBe('{"steps":[');
   } finally { snapshot.close(); }
+});
+
+it("keeps a complete final record missing only its newline on restart", async () => {
+  start();
+  finish();
+  await recorder.storage.flush();
+  const intact = readFileSync(file(), "utf8");
+  writeFileSync(file(), intact.trimEnd());
+  writeFileSync(join(root, "stats.pending"), "");
+  expect(await new TrajectoryStorage(dir).status()).toMatchObject({ turns: 1, jsonlBytes: Buffer.byteLength(intact) });
+  expect(readFileSync(file(), "utf8")).toBe(intact);
+  expect(readdirSync(root).some(name => name.endsWith(".partial"))).toBe(false);
+});
+
+it("rolls back a partial append if the staged stream fails after writing the header", async () => {
+  start();
+  finish();
+  const storage = recorder.storage;
+  storage.stage("spill", "[]");
+  await storage.flush();
+  const intact = readFileSync(file());
+  const probe = await open(file(), "r");
+  await probe.close();
+  const stream = vi.spyOn(Object.getPrototypeOf(probe), "createReadStream").mockImplementationOnce(() => {
+    throw new Error("Staged read failed");
+  });
+  const report = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    storage.append(day, "chat", '{"steps":', { id: "spill", bytes: 2 }, "}\n", 0);
+    await expect(storage.status()).rejects.toThrow("could not be saved");
+    expect(stream).toHaveBeenCalledOnce();
+    expect(readFileSync(file())).toEqual(intact);
+  } finally {
+    stream.mockRestore();
+    report.mockRestore();
+  }
+  expect(await storage.status()).toMatchObject({ turns: 1, jsonlBytes: intact.length });
 });
 
 it("rejects a truncated spill without counting missing steps or corrupting adjacent turns", async () => {

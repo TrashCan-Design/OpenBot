@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type Stats as FileStats } from "node:fs";
 import { chmod, lstat, mkdir, open, opendir, readFile, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -47,7 +47,21 @@ export function threadFile(thread: string) {
     ? thread : createHash("sha256").update(thread).digest("hex")) + ".jsonl";
 }
 
-async function recoverTail(root: string, file: FileHandle, size: number) {
+async function withRepairFile(path: string, expected: FileStats, repair: (file: FileHandle) => Promise<void>) {
+  // Windows append handles lack the FILE_WRITE_DATA access required for truncation.
+  const file = await open(path, constants.O_RDWR | noFollow);
+  try {
+    const current = await file.stat();
+    if (!current.isFile() || current.nlink !== 1 || current.dev !== expected.dev ||
+      current.ino !== expected.ino || current.size !== expected.size) {
+      throw new Error("Trajectory changed during recovery");
+    }
+    await repair(file);
+  } finally { await file.close(); }
+}
+
+async function recoverTail(root: string, path: string, file: FileHandle, stat: FileStats) {
+  const { size } = stat;
   if (!size) return false;
   const last = Buffer.alloc(1);
   if ((await file.read(last, 0, 1, size - 1)).bytesRead !== 1) throw new Error("Incomplete trajectory read");
@@ -71,7 +85,9 @@ async function recoverTail(root: string, file: FileHandle, size: number) {
     try {
       const record = JSON.parse(text);
       if (record?.schema === "openbot.trajectory.v1" && Array.isArray(record.steps)) {
-        await file.writeFile("\n");
+        await withRepairFile(path, stat, async handle => {
+          if ((await handle.write("\n", size)).bytesWritten !== 1) throw new Error("Incomplete trajectory recovery");
+        });
         return true;
       }
     } catch (err) { if (!(err instanceof SyntaxError)) throw err; }
@@ -81,7 +97,7 @@ async function recoverTail(root: string, file: FileHandle, size: number) {
     for await (const chunk of tail()) await backup.writeFile(chunk);
     if ((await backup.stat()).size !== size - start) throw new Error("Incomplete trajectory recovery");
   } finally { await backup.close(); }
-  await file.truncate(start);
+  await withRepairFile(path, stat, handle => handle.truncate(start));
   return true;
 }
 
@@ -90,18 +106,7 @@ async function countEpisodes(root: string, path: string, stats: Stats) {
   try {
     const stat = await file.stat();
     if (!stat.isFile() || stat.nlink !== 1 || !stat.size) return;
-    const last = Buffer.alloc(1);
-    if ((await file.read(last, 0, 1, stat.size - 1)).bytesRead !== 1) throw new Error("Incomplete trajectory read");
-    if (last[0] !== 10) {
-      const damaged = await open(path, constants.O_RDWR | constants.O_APPEND | noFollow);
-      try {
-        const current = await damaged.stat();
-        if (current.nlink !== 1 || current.dev !== stat.dev || current.ino !== stat.ino || current.size !== stat.size) {
-          throw new Error("Trajectory changed during recovery");
-        }
-        await recoverTail(root, damaged, current.size);
-      } finally { await damaged.close(); }
-    }
+    await recoverTail(root, path, file, stat);
     const lines = createInterface({ input: file.createReadStream({ start: 0, autoClose: false }), crlfDelay: Infinity });
     for await (const line of lines) {
       try {
@@ -288,7 +293,7 @@ export class TrajectoryStorage {
         if (process.platform !== "win32" && stat.mode & 0o077) await file.chmod(0o600);
         let offset = stat.size;
         await this.changing(path, offset);
-        if (await recoverTail(this.root, file, offset)) {
+        if (await recoverTail(this.root, path, file, stat)) {
           offset = (await file.stat()).size;
           stats = await rebuild(this.root);
           this.stats = stats;
@@ -312,7 +317,10 @@ export class TrajectoryStorage {
         }
         size = (await file.stat()).size - offset;
       } catch (error) {
-        if (rollback !== undefined) await file.truncate(rollback);
+        if (rollback !== undefined) {
+          const current = await file.stat();
+          if (current.size > rollback) await withRepairFile(path, current, handle => handle.truncate(rollback));
+        }
         throw error;
       } finally {
         await file.close();
