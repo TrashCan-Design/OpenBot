@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -41,7 +42,8 @@ await import(pathToFileURL(process.argv[3]));
   const child = spawn(process.execPath, ["--no-global-search-paths", probe, join(server, "proxy-paths.js"), join(server, "index.js")], {
     cwd: home,
     env: {
-      PATH: "/usr/bin:/bin", HOME: home, USERPROFILE: home, OPENBOT_DATA_DIR: join(home, "data"),
+      PATH: join(home, "bin"), HOME: home, USERPROFILE: home, OPENBOT_DATA_DIR: join(home, "data"),
+      OMB_TEST_SEALED_PATH: "1", TMPDIR: home,
       OPENBOT_PORT: port, OPENBOT_WEBHOOK_PORT: webhook, OPENBOT_STATIC_DIR: staticDir,
       OPENBOT_SKILLS_DIR: join(root, "skills"), OPENBOT_LIGHTWEIGHT: "1", OMB_AI_CHECKS: "0",
     },
@@ -76,8 +78,20 @@ await import(pathToFileURL(process.argv[3]));
     if (!search.ok || !Array.isArray((await search.json()).hits)) throw new Error("Search worker unavailable");
     if (child.exitCode !== null) throw new Error("Headless process stopped");
   } finally {
-    child.kill("SIGKILL");
-    await exited;
+    child.kill("SIGTERM");
+    const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
+    try { await exited; } finally { clearTimeout(timer); }
+  }
+}
+
+async function removeFixture(root) {
+  const remove = () => rm(root, { recursive: true, force: true, maxRetries: 3 });
+  try {
+    await remove();
+  } catch (error) {
+    if (error.code !== "EACCES") throw error;
+    execFileSync("chmod", ["-R", "u+rwX", "--", root]);
+    await remove();
   }
 }
 
@@ -93,6 +107,6 @@ export async function smokeArchive(archive, version) {
     mkdirSync(home, { mode: 0o700 });
     await checkServer(root, home, version);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await removeFixture(root);
   }
 }

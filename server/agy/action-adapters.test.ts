@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { approvedActions, type Action } from "./actions.ts";
 import type { WorkerVps } from "../execution/worker-vps.ts";
 
+const posixTest = it.runIf(typeof process.getuid === "function");
 const jobId = "a".repeat(64), botId = randomUUID();
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const folders: string[] = [];
@@ -31,7 +32,7 @@ afterEach(() => {
   for (const directory of folders.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-it.each(["application", "deploy"] as const)("pins a %s endpoint and independently checks its exact receipt", async kind => {
+posixTest.each(["application", "deploy"] as const)("pins a %s endpoint and independently checks its exact receipt", async kind => {
   const { plan, actions } = fixture();
   const adapter = { type: "webhook", submit: "https://jobs.example/send", status: "https://jobs.example/results/", payload: { data: "approved" } };
   const { run, verify, scope, action } = plan(kind, adapter);
@@ -51,7 +52,7 @@ it.each(["application", "deploy"] as const)("pins a %s endpoint and independentl
   await expect(plan(kind, { ...adapter, status: "https://other.example/" }).run()).rejects.toThrow();
 });
 
-it("allows a pinned command on just its enrolled host and checks a job-specific artifact", async () => {
+posixTest("allows a pinned command on just its enrolled host and checks a job-specific artifact", async () => {
   const { plan, save, directory } = fixture();
   const program = save("program", '#!/bin/sh\numask 077\nprintf "%s" "$1" > "$OPENBOT_RESULT"\nchmod 600 "$OPENBOT_RESULT"\n');
   const uid = process.getuid!();
@@ -68,7 +69,7 @@ it("allows a pinned command on just its enrolled host and checks a job-specific 
   await expect(task.run()).rejects.toThrow();
 });
 
-it("requires a matching successful GitHub Actions run and refuses a changed branch", async () => {
+posixTest("requires a matching successful GitHub Actions run and refuses a changed branch", async () => {
   const { plan } = fixture();
   const head = "a".repeat(40), repo = "owner/repo";
   const task = plan("deploy", { type: "github", operation: { kind: "deploy", workflow: "release.yml", branch: "main", head } }, repo);
@@ -91,7 +92,7 @@ it("requires a matching successful GitHub Actions run and refuses a changed bran
   expect(http.mock.calls.filter(([, options]) => options.method === "POST")).toHaveLength(1);
 });
 
-it.each([["job", "career.example"], ["email", "mail.example"], ["linkedin", "www.linkedin.com"], ["whatsapp", "web.whatsapp.com"]])(
+posixTest.each([["job", "career.example"], ["email", "mail.example"], ["linkedin", "www.linkedin.com"], ["whatsapp", "web.whatsapp.com"]])(
   "checks each approved %s screen before input and reads a separate receipt", async (service, host) => {
     const { actions, plan } = fixture();
     const container = "c".repeat(64);
@@ -124,7 +125,7 @@ it.each([["job", "career.example"], ["email", "mail.example"], ["linkedin", "www
     expect(calls.slice(-7)).toEqual(["get_window_state", "verify_visible_page", "click", "open_bot_browser", "open_bot_browser", "get_window_state", "verify_visible_page"]);
   });
 
-it("submits provider field names and independently checks a job portal's application status", async () => {
+posixTest("submits provider field names and independently checks a job portal's application status", async () => {
   const { plan } = fixture();
   const http = vi.fn().mockResolvedValueOnce(new Response(null, { status: 201 }))
     .mockResolvedValueOnce(Response.json({ data: { role: 42, key: jobId, applicant: "owner", state: "draft", id: 7 } }))
@@ -141,7 +142,7 @@ it("submits provider field names and independently checks a job portal's applica
   expect(await task.verify()).toEqual({ state: "confirmed", receiptId: "7" });
 });
 
-it.each(["repository", "commit", "push", "pull_request", "merge"] as const)("reads back a GitHub %s operation from the approved repository", async kind => {
+posixTest.each(["repository", "commit", "push", "pull_request", "merge"] as const)("reads back a GitHub %s operation from the approved repository", async kind => {
   const { plan } = fixture();
   const repo = "owner/demo", branch = "feature", head = "1".repeat(40), next = "2".repeat(40), baseHead = "3".repeat(40);
   const pull = { branch, head, base: "main", baseHead };
@@ -182,7 +183,7 @@ it.each(["repository", "commit", "push", "pull_request", "merge"] as const)("rea
   expect(await task.verify()).toMatchObject({ state: "confirmed" });
 });
 
-it("separates a remote command from deployment permission and rejects another host's completion", async () => {
+posixTest("separates a remote command from deployment permission and rejects another host's completion", async () => {
   const { plan, actions } = fixture();
   const adapter = { type: "host-api", jobs: "https://worker.example/jobs/", program: "test", sha256: "b".repeat(64), args: ["suite"], resultSha256: digest("pass") };
   const task = plan("command", adapter, "build-host", "builder");

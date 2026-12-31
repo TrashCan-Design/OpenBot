@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { createHash } from "node:crypto";
 import { replaceWholeFile, replaceWindowsFile } from "./shared-atomic-replace.mjs";
 
-function fixture(code) {
+function fixture(code, output = "replaced") {
   const calls = [];
   const start = (command, args, options) => {
     const child = new EventEmitter();
@@ -21,7 +21,7 @@ function fixture(code) {
       final(next) {
         calls.push({ command, args, options, input });
         queueMicrotask(() => {
-          if (code === 0) child.stdout.emit("data", Buffer.from("replaced"));
+          child.stdout.emit("data", Buffer.from(output));
           child.emit("close", code);
         });
         next();
@@ -34,22 +34,46 @@ function fixture(code) {
 
 test("Windows replacement invokes a fixed ACL-preserving API with exact paths and expected hash", async () => {
   const { start, calls } = fixture(0);
-  const target = "C:\\Shared Folder\\report.txt", staged = "C:\\Shared Folder\\.openbot-temp.tmp";
-  const backup = "C:\\Shared Folder\\.openbot-temp.tmp.bak";
+  const target = "C:\\Shared Folder ü\\report.txt", staged = "C:\\Shared Folder ü\\.openbot-temp.tmp";
+  const backup = "C:\\Shared Folder ü\\.openbot-temp.tmp.bak";
   const expected = "a".repeat(64);
   const replacement = "b".repeat(64);
   await replaceWindowsFile(target, staged, backup, expected, replacement, new AbortController().signal, start);
   assert.equal(calls.length, 1);
   assert.match(calls[0].command, /\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/i);
-  assert.deepEqual(calls[0].args.slice(0, 4), ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand"]);
+  assert.deepEqual(calls[0].args.slice(0, -1), ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand"]);
+  assert.deepEqual(calls[0].options.stdio, ["pipe", "pipe", "ignore"]);
   assert.deepEqual(JSON.parse(calls[0].input), { target, staged, backup, expected, replacement });
-  const script = Buffer.from(calls[0].args[4], "base64").toString("utf16le");
+  const script = Buffer.from(calls[0].args.at(-1), "base64").toString("utf16le");
+  assert.match(script, /OpenStandardInput\(\), \[Text.Encoding\]::UTF8/);
   assert.match(script, /EntryPoint="ReplaceFileW"/);
   assert.match(script, /\$request\.expected/);
   assert.match(script, /\$request\.replacement/);
   assert.match(script, /\$request\.staged, \$request\.backup, 0,/);
   assert.match(script, /\[IO\.File\]::Move\(\$request\.backup, \$request\.target\)/);
   assert.doesNotMatch(script, /IGNORE_ACL_ERRORS/);
+});
+
+test("Windows PowerShell replaces a Unicode path and preserves the original as a backup", { skip: process.platform !== "win32" }, async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "omb-replace-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const target = path.join(directory, "résumé 文.txt");
+  const staged = path.join(directory, "new.tmp");
+  const backup = path.join(directory, "original.bak");
+  await fs.writeFile(target, "before");
+  await fs.writeFile(staged, "after");
+  await replaceWindowsFile(target, staged, backup, createHash("sha256").update("before").digest("hex"),
+    createHash("sha256").update("after").digest("hex"), new AbortController().signal);
+  assert.equal(await fs.readFile(target, "utf8"), "after");
+  assert.equal(await fs.readFile(backup, "utf8"), "before");
+});
+
+test("Windows replacement requires both a clean exit and an exact acknowledgment", async () => {
+  for (const [code, output] of [[0, ""], [0, "replaced twice"], [42, "replaced"], [null, "replaced"]]) {
+    const { start } = fixture(code, output);
+    await assert.rejects(replaceWindowsFile("original", "staged", "backup", "a".repeat(64), "b".repeat(64),
+      new AbortController().signal, start), /outcome is uncertain/);
+  }
 });
 
 test("Windows replacement rejects a failed expected-hash check", async () => {

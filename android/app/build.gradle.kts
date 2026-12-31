@@ -98,7 +98,8 @@ val prepareLocalSpeech by tasks.registering(Exec::class) {
 }
 
 tasks.configureEach {
-    if (name.startsWith("merge") && name.endsWith("Assets")) dependsOn(prepareLocalSpeech)
+    val mergesAssets = name.startsWith("merge") && name.endsWith("Assets")
+    if (mergesAssets || name.contains("lint", ignoreCase = true)) dependsOn(prepareLocalSpeech)
 }
 
 android {

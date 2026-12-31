@@ -107,6 +107,21 @@ describe.skipIf(process.platform !== "linux")("headless Linux archive", () => {
     await expect(smokeArchive(archive, source.version)).rejects.toThrow("exited during startup");
   });
 
+  it("removes private read-only directories even when the server fails during startup", async () => {
+    const { archive, put, build } = serverTree();
+    put("dist-server/index.js", `
+      import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+      import { join } from "node:path";
+      const cache = join(process.env.HOME, "cache");
+      mkdirSync(cache);
+      writeFileSync(join(cache, "file"), "fixture");
+      chmodSync(cache, 0o500);
+      process.exit(42);
+    `);
+    build();
+    await expect(smokeArchive(archive, source.version)).rejects.toThrow("exited during startup (42)");
+  });
+
   it.each(["dist-server/enterprise/LICENSE", "dist-server/workspace-backup.worker.js", "dist-server/drivers/agents-proxy.js", "dist/index.html"])(
     "requires %s", file => {
       const { root, build } = serverTree();

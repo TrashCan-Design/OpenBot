@@ -32,6 +32,7 @@ async function inspectedDigest(name, identity) {
 }
 
 const windowsScript = `$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -41,7 +42,9 @@ public static class OpenBotFileReplacement {
   public static extern bool Replace(string original, string staged, string backup, uint flags, IntPtr exclude, IntPtr reserved);
 }
 '@
-$request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
+try { $request = $reader.ReadToEnd() | ConvertFrom-Json }
+finally { $reader.Dispose() }
 $sha = [System.Security.Cryptography.SHA256]::Create()
 try {
   $source = [IO.File]::OpenRead($request.target)
@@ -65,8 +68,9 @@ export async function replaceWindowsFile(target, staged, backup, expected, repla
   signal.throwIfAborted();
   const root = process.env.SystemRoot || "C:\\Windows";
   const powershell = path.win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const child = start(powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand",
-    Buffer.from(windowsScript, "utf16le").toString("base64")], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  // Windows PowerShell 5.1 can write CLIXML progress to stderr even when ReplaceFileW succeeds.
+  const child = start(powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand",
+    Buffer.from(windowsScript, "utf16le").toString("base64")], { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
   let output = "", failed = false;
   const stop = () => child.kill();
   child.stdin.on("error", () => {});
@@ -78,7 +82,6 @@ export async function replaceWindowsFile(target, staged, backup, expected, repla
       child.once("error", reject);
       child.once("close", code => resolve(code));
       child.stdout.on("data", chunk => { output += chunk; if (output.length > 32) { failed = true; stop(); } });
-      child.stderr.on("data", chunk => { if (chunk.length) failed = true; });
     });
     child.stdin.end(JSON.stringify({ target, staged, backup, expected, replacement }));
     const code = await completion;

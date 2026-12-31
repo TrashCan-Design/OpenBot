@@ -44,6 +44,19 @@ class SharedFileSearchDialogTest {
     @Test
     fun pairedOwnerSearchesAnOnlineTextFolderAndDisconnectHidesTheMatches() {
         MockWebServer().use { server ->
+            val computer = "12345678-1234-1234-1234-123456789abc"
+            val folder = "23456789-1234-1234-1234-123456789abc"
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                    "/.well-known/openbot/environment" -> MockResponse().setBody(
+                        """{"environmentId":"search-fixture","label":"Fixture"}""")
+                    "/api/shared-computers" -> MockResponse().setBody(
+                        """{"computers":[{"id":"$computer","name":"Office PC","online":true,"scopes":{"folders":[{"id":"$folder","name":"Notes","fileText":true}]}}]}""")
+                    "/api/owner/shared-files/search" -> MockResponse().setBody(
+                        """{"matches":[{"path":"notes/a.md","line":2,"excerpt":"needle in a note"}],"truncated":false}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
             server.start()
             val connection = requireNotNull(Connection.parse(server.url("/").toString())).copy(
                 serverEnvironmentId = "search-fixture", serverScopes = listOf("client", "admin"),
@@ -60,18 +73,10 @@ class SharedFileSearchDialogTest {
                     if (showing.value) SharedFileSearchDialog(scene.session, connection.id) { showing.value = false }
                 }
             }
-            val identity = """{"environmentId":"search-fixture","label":"Fixture"}"""
-            server.enqueue(MockResponse().setBody(identity))
             compose.runOnIdle { scene.session.connect() }
             compose.waitUntil(20_000) { compose.runOnIdle { scene.session.status.value } == Session.Status.Live }
-            val computer = "12345678-1234-1234-1234-123456789abc"
-            val folder = "23456789-1234-1234-1234-123456789abc"
-            server.enqueue(MockResponse().setBody(identity))
-            server.enqueue(MockResponse().setBody("""{"computers":[{"id":"$computer","name":"Office PC","online":true,"scopes":{"folders":[{"id":"$folder","name":"Notes","fileText":true}]}}]}"""))
-            server.enqueue(MockResponse().setBody(identity))
-            server.enqueue(MockResponse().setBody("""{"matches":[{"path":"notes/a.md","line":2,"excerpt":"needle in a note"}],"truncated":false}"""))
             compose.runOnIdle { showing.value = true }
-            compose.waitUntil(10_000) { compose.onAllNodesWithText("Office PC · Notes").fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(20_000) { compose.onAllNodesWithText("Office PC · Notes").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Office PC · Notes").performClick()
             compose.onNode(hasSetTextAction()).performTextInput("needle")
             compose.onNodeWithText("Search").performClick()
@@ -79,7 +84,7 @@ class SharedFileSearchDialogTest {
             compose.onNodeWithText("needle in a note").assertExists()
             compose.runOnIdle { scene.session.disconnect() }
             compose.waitUntil(5_000) { compose.onAllNodesWithText("needle in a note").fetchSemanticsNodes().isEmpty() }
-            val paths = List(5) { server.takeRequest().path }
+            val paths = List(server.requestCount) { server.takeRequest().path }
             assertEquals(listOf("/.well-known/openbot/environment", "/.well-known/openbot/environment",
                 "/api/shared-computers", "/.well-known/openbot/environment", "/api/owner/shared-files/search"), paths)
         }
