@@ -396,3 +396,32 @@ outbox, feedback classifier and hosted account paths differ or are absent.
 Kept the pinned desktop runtime and excluded hosting, Boat and new features.
 
 The three affected test files passed all 125 checks.
+
+## Windows waveform follow-up — 31 December 2026 (UTC)
+
+Compared `milind-soni/OpenMausBot` at `9511d44e2f126079431de169c1a11dc1a2e44b23`
+with `60454527e` and the working tree. Both changes since `e1db4f961` concern
+test fixtures. This fork reads the fake Codex instructions directly from
+the environment and has no file read racing a startup notification
+(`52c59e916`). Its computer queue test reads each launch in order and
+checks resumed work in the runtime database, so it never reads the shared
+launch file after the two bots resume (`614ffff1d`). Neither fix applies.
+
+## Windows voice release follow-up — 2 January 2027 (UTC)
+
+Fetched `milind-soni/OpenMausBot` main at
+`56ae394b03875f6b760fe5df04fbd5855b2f4022` and compared its 39
+first-parent changes (974 commits in total) since `9511d44e2` with this fork
+at `60454527e` and the `0.1.163` working tree. No upstream branch was merged.
+
+| Upstream fix | Decision |
+| --- | --- |
+| `331e20c93`, `351b1fcd4` | Updated the retained server and broker to `ws` 8.23.4, the CSV reader to Papa Parse 5.7.2, and the packaged updater's `js-yaml` to 4.3.3. Rebuilt the checked-in updater bundle. |
+| `cc4ced12e`, `9fe05f9e2` | Adapted transient retry after an earlier tool call and embedded 5xx errors to this fork's OpenAI-compatible driver. An explicit invalid-request envelope, cancellation, out-of-room error or streamed output stays terminal. Earlier tool effects are not replayed. |
+| `a8d2a0d7a`, `739eed64e` | Adapted the scrim guard to the retained routine, webhook and new-automation editors. A stray press keeps a written request and its focus. |
+| `ed9038013` | Adapted the desktop server's 16-thread libuv pool, retaining a user-set size and keeping the desktop default out of programs the server starts. |
+| `fc81583bb`, `56ae394b0`, `60c16c7d1` | The upstream draft and memory fixes use newer answer, inbox and memory components. This fork still has a question card but not those supporting contracts; the larger state migration is not included in the voice release and is not claimed fixed here. |
+| Other first-parent changes | New hosted, routing, window, ACP, outbox, automation and release features require their own compatibility review. Removed vendor hosting and Boat integrations stay excluded. |
+
+Focused OpenAI-compatible driver, Electron launch and automation editor checks
+passed. The `0.1.163` release matrix runs in CI after the branch push.

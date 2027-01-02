@@ -1,28 +1,83 @@
-import { Mic, X } from "lucide-react";
+import { useState } from "react";
+import { AudioLines, Check, ChevronDown, Mic, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
-import { startLiveCall } from "@/lib/live-call-media";
 import type { useLocalSpeech } from "@/lib/use-local-speech";
+import { SidebarPopoverMenu } from "./SidebarPopoverMenu";
 import { SIMPLE_CONTROL } from "./composer-simple";
 
-export function SpeechMenu({ local, target }: {
-  local: ReturnType<typeof useLocalSpeech>;
-  target?: { botId: string; threadId: string };
-}) {
-  if (!local.enabled || (!local.menu && !local.voice && !local.error && local.phase === "idle")) return null;
+type LocalSpeech = ReturnType<typeof useLocalSpeech>;
+
+export function SpeechStatus({ local }: { local: LocalSpeech }) {
+  if (!local.enabled) return null;
+  if (local.error) return (
+    <div role="alert" className="pointer-events-auto mb-2 ml-auto flex w-fit items-center gap-2 rounded-xl bg-raised pl-3 text-[13px] text-ink">
+      {local.error}
+      <button type="button" className="p-2" onClick={local.reset} aria-label={t("common.close")}><X size={15} /></button>
+    </div>
+  );
+  if (local.phase === "idle" && !local.voice) return null;
+  const status = {
+    idle: "composer.speech.review",
+    starting: "composer.speech.starting",
+    listening: "composer.speech.listening",
+    speaking: "composer.speech.speaking",
+    waiting: "composer.speech.waiting",
+  } as const;
   return (
-    <div className="pointer-events-auto mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-raised p-2 text-[13px] text-ink" role="group" aria-label={t("composer.speech.choose")}>
-      {local.menu ? <>
-        <button className="rounded-lg bg-ink/10 px-3 py-2" onClick={() => local.listen(false)}>{t("composer.speech.dictate")}</button>
-        {target && <>
-          <button className="rounded-lg px-3 py-2 hover:bg-ink/10" onClick={() => local.listen(true)}>{t("composer.speech.voice")}</button>
-          <button className="rounded-lg px-3 py-2 hover:bg-ink/10" onClick={() => {
-            local.reset();
-            void startLiveCall(target);
-          }}>{t("composer.speech.online")}</button>
-        </>}
-      </> : <span role="status">{local.error || t(local.phase === "idle" ? "composer.speech.review" : local.automatic && local.phase === "listening" ? "composer.speech.automatic" : `composer.speech.${local.phase}`)}</span>}
-      <button className="ml-auto p-2" onClick={local.reset} aria-label={t("composer.speech.cancel")}><X size={15} /></button>
+    <span role="status" className="sr-only">
+      {t(status[local.phase])}
+      {local.automatic && local.phase === "listening" && ` ${t("composer.speech.voiceHint")}`}
+    </span>
+  );
+}
+
+function ActiveWave({ local }: { local: LocalSpeech }) {
+  return (
+    <svg ref={local.meter} viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"
+      className="speech-wave fill-current" data-phase={local.phase}>
+      {[6, 14, 22, 10, 17, 6].map((height, index) => (
+        <rect key={index} x={1 + 4 * index} y={12 - height / 2} width="2" height={height} rx="1"
+          style={{ animationDelay: `${index * -137}ms` }} />
+      ))}
+    </svg>
+  );
+}
+
+export function LocalSpeechButton({ local, allowVoice }: { local: LocalSpeech; allowVoice: boolean }) {
+  const [voiceMode, setVoiceMode] = useState(false);
+  const voice = allowVoice && voiceMode;
+  const capturing = local.phase === "starting" || local.phase === "listening";
+  const active = local.phase !== "idle" || local.voice;
+  const split = allowVoice && !active;
+  const label = active ? t(voice ? "composer.speech.cancel" : "composer.dictation.stop")
+    : t(voice ? "composer.speech.voice" : "composer.dictation.start");
+  const start = (speak: boolean) => {
+    setVoiceMode(speak);
+    local.listen(speak);
+  };
+  const modes = [
+    { key: "dictate", label: t("composer.speech.dictate"), note: t("composer.speech.dictateHint"), icon: <AudioLines />, speak: false },
+    { key: "voice", label: t("composer.speech.voice"), note: t("composer.speech.voiceHint"), icon: <AudioLines />, speak: true },
+  ];
+  return (
+    <div className="flex shrink-0 items-center gap-0.5">
+      <button type="button" aria-label={label} title={label}
+        onClick={() => capturing ? local.finish() : active ? local.reset() : start(voice)}
+        className={cn("grid size-8 place-items-center", split ? "rounded-l-3xl rounded-r-lg" : "rounded-full",
+          active ? "bg-blue-500/15 text-blue-500" : "bg-control text-ink hover:bg-raised-hover")}>
+        {active ? <ActiveWave local={local} /> : <AudioLines size={16} aria-hidden="true" />}
+      </button>
+      {split && <SidebarPopoverMenu
+        ariaLabel={t("composer.speech.choose")}
+        triggerTitle={t("composer.speech.choose")}
+        triggerClassName="grid size-8 place-items-center rounded-l-lg rounded-r-3xl bg-control text-ink-secondary hover:bg-raised-hover hover:text-ink"
+        renderTrigger={({ open }) => <ChevronDown size={13} className={cn("transition-transform", open && "rotate-180")} />}
+        items={modes.map(({ speak, ...item }) => ({
+          ...item, active: speak === voice, trailing: speak === voice ? <Check size={14} className="text-accent" /> : undefined,
+          onSelect: () => start(speak),
+        }))}
+      />}
     </div>
   );
 }

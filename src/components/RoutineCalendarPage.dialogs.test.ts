@@ -9,7 +9,8 @@ const fixture = vi.hoisted(() => {
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
   return { calls: [] as { ref: RefObject<unknown>; onClose: () => void }[] };
 });
-vi.mock("@/hooks/use-modal-dialog", () => ({
+vi.mock("@/hooks/use-modal-dialog", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/hooks/use-modal-dialog")>(),
   useModalDialog: (ref: RefObject<unknown>, onClose: () => void) => { fixture.calls.push({ ref, onClose }); },
 }));
 vi.mock("@/state/store", async (importOriginal) => {

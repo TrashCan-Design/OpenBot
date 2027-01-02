@@ -1294,17 +1294,20 @@ describe("structured tool execution boundaries", () => {
     expect(f.recorder.events.some((event) => event.type === "runtime.error" || (event.type === "item.completed" && event.itemType === "tool" && !event.ok))).toBe(true);
   });
 
-  it("never retries a provider error after a tool's effect has already happened", async () => {
+  it("retries a provider error after a tool's effect without repeating the effect", async () => {
     const f = await fixture((_body, response, round) => {
       if (round === 1) sse(response, [chunk({ tool_calls: [toolCall()] }, "tool_calls")]);
-      else { response.writeHead(503); response.end("Synthetic provider unavailable"); }
+      else if (round === 2) { response.writeHead(503); response.end("Synthetic provider unavailable"); }
+      else answer(response);
     }, "grok");
     await f.start();
     await f.decide();
-    expect(await f.completed()).toMatchObject({ ok: false });
+    expect(await f.completed()).toMatchObject({ ok: true });
     expect(f.effects()).toHaveLength(1);
-    expect(f.requests).toHaveLength(2);
-    expect(f.recorder.events.some((event) => event.type === "turn.retrying")).toBe(false);
+    expect(f.requests).toHaveLength(3);
+    expect(f.requests[2]).toEqual(f.requests[1]);
+    expect(f.requests[2].messages.at(-1)).toMatchObject({ role: "tool", tool_call_id: "call_write" });
+    expect(f.recorder.events.filter((event) => event.type === "turn.retrying")).toHaveLength(1);
     expect(f.recorder.events.filter((event) => event.type === "turn.completed")).toHaveLength(1);
   });
 

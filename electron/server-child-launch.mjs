@@ -1,6 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 
+export const serverPoolEnvironment = (env = process.env) => env.UV_THREADPOOL_SIZE
+  ? { OMB_DESKTOP_POOL_SIZE: "" }
+  : { UV_THREADPOOL_SIZE: "16", OMB_DESKTOP_POOL_SIZE: "1" };
+
 /** Node keys compile-cache entries by full path, and an AppImage or a translocated macOS app runs from a new path each launch: no cache there. */
 export function serverChildLaunch({ resourcesPath, userData, env = process.env, exists = fs.existsSync }) {
   const serverDir = path.join(resourcesPath, "server");
