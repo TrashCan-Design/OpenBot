@@ -111,6 +111,20 @@ describe("the phone composer", () => {
     expect(item("place")?.textContent).toContain("Works on");
   });
 
+  it("keeps online calls out of the narrow Windows composer and its plus menu", () => {
+    fixture.advanced = true;
+    window.ogb = { localSpeech: { run: async () => true, subscribe: () => () => {} } } as unknown as typeof window.ogb;
+    try {
+      render({ bot });
+      expect(fixture.call).toBeNull();
+      expect(container.querySelector('button[aria-label="Voice options"]')).not.toBeNull();
+      openPlus();
+      expect(item("call:live")).toBeNull();
+      expect(item("call:turns")).toBeNull();
+      expect(item("attach")).not.toBeNull();
+    } finally { delete window.ogb; }
+  });
+
   it("keeps Advanced mode's buttons in a row on a wider screen", () => {
     vi.stubGlobal("matchMedia", (query: string) => ({ matches: !query.includes("max-width"), addEventListener() {}, removeEventListener() {} }));
     fixture.advanced = true;

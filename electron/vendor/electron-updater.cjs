@@ -8,9 +8,9 @@ var __commonJS = (cb, mod) => function __require() {
   }
 };
 
-// node_modules/.pnpm/universalify@2.0.1/node_modules/universalify/index.js
+// ../universalify@2.0.1/node_modules/universalify/index.js
 var require_universalify = __commonJS({
-  "node_modules/.pnpm/universalify@2.0.1/node_modules/universalify/index.js"(exports2) {
+  "../universalify@2.0.1/node_modules/universalify/index.js"(exports2) {
     "use strict";
     exports2.fromCallback = function(fn) {
       return Object.defineProperty(function(...args) {
@@ -36,9 +36,9 @@ var require_universalify = __commonJS({
   }
 });
 
-// node_modules/.pnpm/graceful-fs@4.2.11/node_modules/graceful-fs/polyfills.js
+// ../graceful-fs@4.2.11/node_modules/graceful-fs/polyfills.js
 var require_polyfills = __commonJS({
-  "node_modules/.pnpm/graceful-fs@4.2.11/node_modules/graceful-fs/polyfills.js"(exports2, module2) {
+  "../graceful-fs@4.2.11/node_modules/graceful-fs/polyfills.js"(exports2, module2) {
     var constants = require("constants");
     var origCwd = process.cwd;
     var cwd = null;
@@ -324,9 +324,9 @@ var require_polyfills = __commonJS({
   }
 });
 
-// node_modules/.pnpm/graceful-fs@4.2.11/node_modules/graceful-fs/legacy-streams.js
+// ../graceful-fs@4.2.11/node_modules/graceful-fs/legacy-streams.js
 var require_legacy_streams = __commonJS({
-  "node_modules/.pnpm/graceful-fs@4.2.11/node_modules/graceful-fs/legacy-streams.js"(exports2, module2) {
+  "../graceful-fs@4.2.11/node_modules/graceful-fs/legacy-streams.js"(exports2, module2) {
     var Stream = require("stream").Stream;
     module2.exports = legacy;
     function legacy(fs) {
@@ -420,9 +420,9 @@ var require_legacy_streams = __commonJS({
   }
 });
 
-// node_modules/.pnpm/graceful-fs@4.2.11/node_modules/graceful-fs/clone.js
+// ../graceful-fs@4.2.11/node_modules/graceful-fs/clone.js
 var require_clone = __commonJS({
-  "node_modules/.pnpm/graceful-fs@4.2.11/node_modules/graceful-fs/clone.js"(exports2, module2) {
+  "../graceful-fs@4.2.11/node_modules/graceful-fs/clone.js"(exports2, module2) {
     "use strict";
     module2.exports = clone;
     var getPrototypeOf = Object.getPrototypeOf || function(obj) {
@@ -443,9 +443,9 @@ var require_clone = __commonJS({
   }
 });
 
-// node_modules/.pnpm/graceful-fs@4.2.11/node_modules/graceful-fs/graceful-fs.js
+// ../graceful-fs@4.2.11/node_modules/graceful-fs/graceful-fs.js
 var require_graceful_fs = __commonJS({
-  "node_modules/.pnpm/graceful-fs@4.2.11/node_modules/graceful-fs/graceful-fs.js"(exports2, module2) {
+  "../graceful-fs@4.2.11/node_modules/graceful-fs/graceful-fs.js"(exports2, module2) {
     var fs = require("fs");
     var polyfills = require_polyfills();
     var legacy = require_legacy_streams();
@@ -813,9 +813,9 @@ var require_graceful_fs = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/fs/index.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/fs/index.js
 var require_fs = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/fs/index.js"(exports2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/fs/index.js"(exports2) {
     "use strict";
     var u = require_universalify().fromCallback;
     var fs = require_graceful_fs();
@@ -916,9 +916,9 @@ var require_fs = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/mkdirs/utils.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/mkdirs/utils.js
 var require_utils = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/mkdirs/utils.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/mkdirs/utils.js"(exports2, module2) {
     "use strict";
     var path2 = require("path");
     module2.exports.checkPath = function checkPath(pth) {
@@ -934,9 +934,9 @@ var require_utils = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/mkdirs/make-dir.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/mkdirs/make-dir.js
 var require_make_dir = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/mkdirs/make-dir.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/mkdirs/make-dir.js"(exports2, module2) {
     "use strict";
     var fs = require_fs();
     var { checkPath } = require_utils();
@@ -962,9 +962,9 @@ var require_make_dir = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/mkdirs/index.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/mkdirs/index.js
 var require_mkdirs = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/mkdirs/index.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/mkdirs/index.js"(exports2, module2) {
     "use strict";
     var u = require_universalify().fromPromise;
     var { makeDir: _makeDir, makeDirSync } = require_make_dir();
@@ -981,9 +981,9 @@ var require_mkdirs = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/path-exists/index.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/path-exists/index.js
 var require_path_exists = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/path-exists/index.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/path-exists/index.js"(exports2, module2) {
     "use strict";
     var u = require_universalify().fromPromise;
     var fs = require_fs();
@@ -997,9 +997,9 @@ var require_path_exists = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/util/utimes.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/util/utimes.js
 var require_utimes = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/util/utimes.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/util/utimes.js"(exports2, module2) {
     "use strict";
     var fs = require_graceful_fs();
     function utimesMillis(path2, atime, mtime, callback) {
@@ -1024,9 +1024,9 @@ var require_utimes = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/util/stat.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/util/stat.js
 var require_stat = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/util/stat.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/util/stat.js"(exports2, module2) {
     "use strict";
     var fs = require_fs();
     var path2 = require("path");
@@ -1155,9 +1155,9 @@ var require_stat = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/copy/copy.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/copy/copy.js
 var require_copy = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/copy/copy.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/copy/copy.js"(exports2, module2) {
     "use strict";
     var fs = require_graceful_fs();
     var path2 = require("path");
@@ -1352,9 +1352,9 @@ var require_copy = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/copy/copy-sync.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/copy/copy-sync.js
 var require_copy_sync = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/copy/copy-sync.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/copy/copy-sync.js"(exports2, module2) {
     "use strict";
     var fs = require_graceful_fs();
     var path2 = require("path");
@@ -1486,9 +1486,9 @@ var require_copy_sync = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/copy/index.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/copy/index.js
 var require_copy2 = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/copy/index.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/copy/index.js"(exports2, module2) {
     "use strict";
     var u = require_universalify().fromCallback;
     module2.exports = {
@@ -1498,9 +1498,9 @@ var require_copy2 = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/remove/rimraf.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/remove/rimraf.js
 var require_rimraf = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/remove/rimraf.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/remove/rimraf.js"(exports2, module2) {
     "use strict";
     var fs = require_graceful_fs();
     var path2 = require("path");
@@ -1733,9 +1733,9 @@ var require_rimraf = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/remove/index.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/remove/index.js
 var require_remove = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/remove/index.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/remove/index.js"(exports2, module2) {
     "use strict";
     var fs = require_graceful_fs();
     var u = require_universalify().fromCallback;
@@ -1755,9 +1755,9 @@ var require_remove = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/empty/index.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/empty/index.js
 var require_empty = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/empty/index.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/empty/index.js"(exports2, module2) {
     "use strict";
     var u = require_universalify().fromPromise;
     var fs = require_fs();
@@ -1794,9 +1794,9 @@ var require_empty = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/file.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/file.js
 var require_file = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/file.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/file.js"(exports2, module2) {
     "use strict";
     var u = require_universalify().fromCallback;
     var path2 = require("path");
@@ -1856,9 +1856,9 @@ var require_file = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/link.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/link.js
 var require_link = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/link.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/link.js"(exports2, module2) {
     "use strict";
     var u = require_universalify().fromCallback;
     var path2 = require("path");
@@ -1918,9 +1918,9 @@ var require_link = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/symlink-paths.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/symlink-paths.js
 var require_symlink_paths = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/symlink-paths.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/symlink-paths.js"(exports2, module2) {
     "use strict";
     var path2 = require("path");
     var fs = require_graceful_fs();
@@ -1997,9 +1997,9 @@ var require_symlink_paths = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/symlink-type.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/symlink-type.js
 var require_symlink_type = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/symlink-type.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/symlink-type.js"(exports2, module2) {
     "use strict";
     var fs = require_graceful_fs();
     function symlinkType(srcpath, type, callback) {
@@ -2029,9 +2029,9 @@ var require_symlink_type = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/symlink.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/symlink.js
 var require_symlink = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/symlink.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/symlink.js"(exports2, module2) {
     "use strict";
     var u = require_universalify().fromCallback;
     var path2 = require("path");
@@ -2107,9 +2107,9 @@ var require_symlink = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/index.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/index.js
 var require_ensure = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/index.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/ensure/index.js"(exports2, module2) {
     "use strict";
     var { createFile, createFileSync } = require_file();
     var { createLink, createLinkSync } = require_link();
@@ -2134,9 +2134,9 @@ var require_ensure = __commonJS({
   }
 });
 
-// node_modules/.pnpm/jsonfile@6.2.1/node_modules/jsonfile/utils.js
+// ../jsonfile@6.2.1/node_modules/jsonfile/utils.js
 var require_utils2 = __commonJS({
-  "node_modules/.pnpm/jsonfile@6.2.1/node_modules/jsonfile/utils.js"(exports2, module2) {
+  "../jsonfile@6.2.1/node_modules/jsonfile/utils.js"(exports2, module2) {
     function stringify(obj, { EOL = "\n", finalEOL = true, replacer = null, spaces } = {}) {
       const EOF = finalEOL ? EOL : "";
       const str = JSON.stringify(obj, replacer, spaces);
@@ -2153,9 +2153,9 @@ var require_utils2 = __commonJS({
   }
 });
 
-// node_modules/.pnpm/jsonfile@6.2.1/node_modules/jsonfile/index.js
+// ../jsonfile@6.2.1/node_modules/jsonfile/index.js
 var require_jsonfile = __commonJS({
-  "node_modules/.pnpm/jsonfile@6.2.1/node_modules/jsonfile/index.js"(exports2, module2) {
+  "../jsonfile@6.2.1/node_modules/jsonfile/index.js"(exports2, module2) {
     var _fs;
     try {
       _fs = require_graceful_fs();
@@ -2225,9 +2225,9 @@ var require_jsonfile = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/json/jsonfile.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/json/jsonfile.js
 var require_jsonfile2 = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/json/jsonfile.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/json/jsonfile.js"(exports2, module2) {
     "use strict";
     var jsonFile = require_jsonfile();
     module2.exports = {
@@ -2240,9 +2240,9 @@ var require_jsonfile2 = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/output-file/index.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/output-file/index.js
 var require_output_file = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/output-file/index.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/output-file/index.js"(exports2, module2) {
     "use strict";
     var u = require_universalify().fromCallback;
     var fs = require_graceful_fs();
@@ -2279,9 +2279,9 @@ var require_output_file = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/json/output-json.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/json/output-json.js
 var require_output_json = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/json/output-json.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/json/output-json.js"(exports2, module2) {
     "use strict";
     var { stringify } = require_utils2();
     var { outputFile } = require_output_file();
@@ -2293,9 +2293,9 @@ var require_output_json = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/json/output-json-sync.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/json/output-json-sync.js
 var require_output_json_sync = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/json/output-json-sync.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/json/output-json-sync.js"(exports2, module2) {
     "use strict";
     var { stringify } = require_utils2();
     var { outputFileSync } = require_output_file();
@@ -2307,9 +2307,9 @@ var require_output_json_sync = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/json/index.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/json/index.js
 var require_json = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/json/index.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/json/index.js"(exports2, module2) {
     "use strict";
     var u = require_universalify().fromPromise;
     var jsonFile = require_jsonfile2();
@@ -2325,9 +2325,9 @@ var require_json = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/move/move.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/move/move.js
 var require_move = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/move/move.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/move/move.js"(exports2, module2) {
     "use strict";
     var fs = require_graceful_fs();
     var path2 = require("path");
@@ -2396,9 +2396,9 @@ var require_move = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/move/move-sync.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/move/move-sync.js
 var require_move_sync = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/move/move-sync.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/move/move-sync.js"(exports2, module2) {
     "use strict";
     var fs = require_graceful_fs();
     var path2 = require("path");
@@ -2448,9 +2448,9 @@ var require_move_sync = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/move/index.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/move/index.js
 var require_move2 = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/move/index.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/move/index.js"(exports2, module2) {
     "use strict";
     var u = require_universalify().fromCallback;
     module2.exports = {
@@ -2460,9 +2460,9 @@ var require_move2 = __commonJS({
   }
 });
 
-// node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/index.js
+// ../fs-extra@10.1.0/node_modules/fs-extra/lib/index.js
 var require_lib = __commonJS({
-  "node_modules/.pnpm/fs-extra@10.1.0/node_modules/fs-extra/lib/index.js"(exports2, module2) {
+  "../fs-extra@10.1.0/node_modules/fs-extra/lib/index.js"(exports2, module2) {
     "use strict";
     module2.exports = {
       // Export promiseified graceful-fs:
@@ -2481,9 +2481,9 @@ var require_lib = __commonJS({
   }
 });
 
-// node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/CancellationToken.js
+// ../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/CancellationToken.js
 var require_CancellationToken = __commonJS({
-  "node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/CancellationToken.js"(exports2) {
+  "../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/CancellationToken.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.CancellationError = exports2.CancellationToken = void 0;
@@ -2587,9 +2587,9 @@ var require_CancellationToken = __commonJS({
   }
 });
 
-// node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/error.js
+// ../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/error.js
 var require_error = __commonJS({
-  "node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/error.js"(exports2) {
+  "../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/error.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.newError = newError;
@@ -2601,9 +2601,9 @@ var require_error = __commonJS({
   }
 });
 
-// node_modules/.pnpm/ms@2.1.3/node_modules/ms/index.js
+// ../ms@2.1.3/node_modules/ms/index.js
 var require_ms = __commonJS({
-  "node_modules/.pnpm/ms@2.1.3/node_modules/ms/index.js"(exports2, module2) {
+  "../ms@2.1.3/node_modules/ms/index.js"(exports2, module2) {
     var s = 1e3;
     var m = s * 60;
     var h = m * 60;
@@ -2717,9 +2717,9 @@ var require_ms = __commonJS({
   }
 });
 
-// node_modules/.pnpm/debug@4.4.3/node_modules/debug/src/common.js
+// ../debug@4.4.3/node_modules/debug/src/common.js
 var require_common = __commonJS({
-  "node_modules/.pnpm/debug@4.4.3/node_modules/debug/src/common.js"(exports2, module2) {
+  "../debug@4.4.3/node_modules/debug/src/common.js"(exports2, module2) {
     function setup(env) {
       createDebug.debug = createDebug;
       createDebug.default = createDebug;
@@ -2894,9 +2894,9 @@ var require_common = __commonJS({
   }
 });
 
-// node_modules/.pnpm/debug@4.4.3/node_modules/debug/src/browser.js
+// ../debug@4.4.3/node_modules/debug/src/browser.js
 var require_browser = __commonJS({
-  "node_modules/.pnpm/debug@4.4.3/node_modules/debug/src/browser.js"(exports2, module2) {
+  "../debug@4.4.3/node_modules/debug/src/browser.js"(exports2, module2) {
     exports2.formatArgs = formatArgs;
     exports2.save = save;
     exports2.load = load;
@@ -3064,9 +3064,9 @@ var require_browser = __commonJS({
   }
 });
 
-// node_modules/.pnpm/has-flag@4.0.0/node_modules/has-flag/index.js
+// ../has-flag@4.0.0/node_modules/has-flag/index.js
 var require_has_flag = __commonJS({
-  "node_modules/.pnpm/has-flag@4.0.0/node_modules/has-flag/index.js"(exports2, module2) {
+  "../has-flag@4.0.0/node_modules/has-flag/index.js"(exports2, module2) {
     "use strict";
     module2.exports = (flag, argv = process.argv) => {
       const prefix = flag.startsWith("-") ? "" : flag.length === 1 ? "-" : "--";
@@ -3077,9 +3077,9 @@ var require_has_flag = __commonJS({
   }
 });
 
-// node_modules/.pnpm/supports-color@7.2.0/node_modules/supports-color/index.js
+// ../supports-color@7.2.0/node_modules/supports-color/index.js
 var require_supports_color = __commonJS({
-  "node_modules/.pnpm/supports-color@7.2.0/node_modules/supports-color/index.js"(exports2, module2) {
+  "../supports-color@7.2.0/node_modules/supports-color/index.js"(exports2, module2) {
     "use strict";
     var os = require("os");
     var tty = require("tty");
@@ -3179,9 +3179,9 @@ var require_supports_color = __commonJS({
   }
 });
 
-// node_modules/.pnpm/debug@4.4.3/node_modules/debug/src/node.js
+// ../debug@4.4.3/node_modules/debug/src/node.js
 var require_node = __commonJS({
-  "node_modules/.pnpm/debug@4.4.3/node_modules/debug/src/node.js"(exports2, module2) {
+  "../debug@4.4.3/node_modules/debug/src/node.js"(exports2, module2) {
     var tty = require("tty");
     var util = require("util");
     exports2.init = init;
@@ -3353,9 +3353,9 @@ var require_node = __commonJS({
   }
 });
 
-// node_modules/.pnpm/debug@4.4.3/node_modules/debug/src/index.js
+// ../debug@4.4.3/node_modules/debug/src/index.js
 var require_src = __commonJS({
-  "node_modules/.pnpm/debug@4.4.3/node_modules/debug/src/index.js"(exports2, module2) {
+  "../debug@4.4.3/node_modules/debug/src/index.js"(exports2, module2) {
     if (typeof process === "undefined" || process.type === "renderer" || process.browser === true || process.__nwjs) {
       module2.exports = require_browser();
     } else {
@@ -3364,9 +3364,9 @@ var require_src = __commonJS({
   }
 });
 
-// node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/ProgressCallbackTransform.js
+// ../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/ProgressCallbackTransform.js
 var require_ProgressCallbackTransform = __commonJS({
-  "node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/ProgressCallbackTransform.js"(exports2) {
+  "../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/ProgressCallbackTransform.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.ProgressCallbackTransform = void 0;
@@ -3423,9 +3423,9 @@ var require_ProgressCallbackTransform = __commonJS({
   }
 });
 
-// node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/httpExecutor.js
+// ../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/httpExecutor.js
 var require_httpExecutor = __commonJS({
-  "node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/httpExecutor.js"(exports2) {
+  "../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/httpExecutor.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.DigestTransform = exports2.HttpExecutor = exports2.HttpError = void 0;
@@ -3897,9 +3897,9 @@ Please double check that your authentication token is correct. Due to security r
   }
 });
 
-// node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/MemoLazy.js
+// ../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/MemoLazy.js
 var require_MemoLazy = __commonJS({
-  "node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/MemoLazy.js"(exports2) {
+  "../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/MemoLazy.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.MemoLazy = void 0;
@@ -3941,9 +3941,9 @@ var require_MemoLazy = __commonJS({
   }
 });
 
-// node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/publishOptions.js
+// ../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/publishOptions.js
 var require_publishOptions = __commonJS({
-  "node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/publishOptions.js"(exports2) {
+  "../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/publishOptions.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.githubUrl = githubUrl;
@@ -4015,9 +4015,9 @@ var require_publishOptions = __commonJS({
   }
 });
 
-// node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/retry.js
+// ../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/retry.js
 var require_retry = __commonJS({
-  "node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/retry.js"(exports2) {
+  "../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/retry.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.retry = retry;
@@ -4039,9 +4039,9 @@ var require_retry = __commonJS({
   }
 });
 
-// node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/rfc2253Parser.js
+// ../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/rfc2253Parser.js
 var require_rfc2253Parser = __commonJS({
-  "node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/rfc2253Parser.js"(exports2) {
+  "../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/rfc2253Parser.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.parseDn = parseDn;
@@ -4118,9 +4118,9 @@ var require_rfc2253Parser = __commonJS({
   }
 });
 
-// node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/uuid.js
+// ../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/uuid.js
 var require_uuid = __commonJS({
-  "node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/uuid.js"(exports2) {
+  "../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/uuid.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.nil = exports2.UUID = void 0;
@@ -4269,9 +4269,9 @@ var require_uuid = __commonJS({
   }
 });
 
-// node_modules/.pnpm/sax@1.6.1/node_modules/sax/lib/sax.js
+// ../sax@1.8.1/node_modules/sax/lib/sax.js
 var require_sax = __commonJS({
-  "node_modules/.pnpm/sax@1.6.1/node_modules/sax/lib/sax.js"(exports2) {
+  "../sax@1.8.1/node_modules/sax/lib/sax.js"(exports2) {
     (function(sax) {
       sax.parser = function(strict, opt) {
         return new SAXParser(strict, opt);
@@ -4321,6 +4321,7 @@ var require_sax = __commonJS({
         var parser = this;
         clearBuffers(parser);
         parser.q = parser.c = "";
+        parser.received = 0;
         parser.bufferCheckPosition = sax.MAX_BUFFER_LENGTH;
         parser.encoding = null;
         parser.opt = opt || {};
@@ -4330,6 +4331,7 @@ var require_sax = __commonJS({
         parser.opt.maxEntityDepth = parser.opt.maxEntityDepth || 4;
         parser.entityCount = parser.entityDepth = 0;
         parser.tags = [];
+        parser.openTagCounts = /* @__PURE__ */ Object.create(null);
         parser.closed = parser.closedRoot = parser.sawRoot = false;
         parser.tag = parser.error = null;
         parser.strict = !!strict;
@@ -4370,7 +4372,7 @@ var require_sax = __commonJS({
         var maxAllowed = Math.max(sax.MAX_BUFFER_LENGTH, 10);
         var maxActual = 0;
         for (var i = 0, l = buffers.length; i < l; i++) {
-          var len = parser[buffers[i]].length;
+          var len = parser[buffers[i]].length || 0;
           if (len > maxAllowed) {
             switch (buffers[i]) {
               case "textNode":
@@ -4391,7 +4393,7 @@ var require_sax = __commonJS({
           maxActual = Math.max(maxActual, len);
         }
         var m = sax.MAX_BUFFER_LENGTH - maxActual;
-        parser.bufferCheckPosition = m + parser.position;
+        parser.bufferCheckPosition = m + parser.received;
       }
       function clearBuffers(parser) {
         for (var i = 0, l = buffers.length; i < l; i++) {
@@ -4995,6 +4997,11 @@ var require_sax = __commonJS({
         emit(parser, "onerror", er);
         return parser;
       }
+      function fatalError(parser, message) {
+        error(parser, message);
+        parser.error = parser.error || new Error(message);
+        throw parser.error;
+      }
       function end(parser) {
         if (parser.sawRoot && !parser.closedRoot)
           strictFail(parser, "Unclosed root tag");
@@ -5037,11 +5044,26 @@ var require_sax = __commonJS({
         }
         return { prefix, local };
       }
+      function setAttribute(tag, name, value) {
+        if (name === "__proto__") {
+          Object.defineProperty(tag.attributes, name, {
+            value,
+            enumerable: true,
+            configurable: true,
+            writable: true
+          });
+        } else {
+          tag.attributes[name] = value;
+        }
+      }
       function attrib(parser) {
         if (!parser.strict) {
           parser.attribName = parser.attribName[parser.looseCase]();
         }
-        if (parser.attribList.indexOf(parser.attribName) !== -1 || parser.tag.attributes.hasOwnProperty(parser.attribName)) {
+        if (Object.prototype.hasOwnProperty.call(
+          parser.tag.attributes,
+          parser.attribName
+        )) {
           parser.attribName = parser.attribValue = "";
           return;
         }
@@ -5070,8 +5092,9 @@ var require_sax = __commonJS({
             }
           }
           parser.attribList.push([parser.attribName, parser.attribValue]);
+          setAttribute(parser.tag, parser.attribName, parser.attribValue);
         } else {
-          parser.tag.attributes[parser.attribName] = parser.attribValue;
+          setAttribute(parser.tag, parser.attribName, parser.attribValue);
           emitNode(parser, "onattribute", {
             name: parser.attribName,
             value: parser.attribValue
@@ -5124,14 +5147,18 @@ var require_sax = __commonJS({
               );
               a.uri = prefix;
             }
-            parser.tag.attributes[name] = a;
+            setAttribute(parser.tag, name, a);
             emitNode(parser, "onattribute", a);
           }
           parser.attribList.length = 0;
         }
         parser.tag.isSelfClosing = !!selfClosing;
         parser.sawRoot = true;
+        if (parser.opt.maxTagDepth && parser.tags.length >= parser.opt.maxTagDepth) {
+          fatalError(parser, "Max tag depth exceeded");
+        }
         parser.tags.push(parser.tag);
+        parser.openTagCounts[parser.tag.name] = (parser.openTagCounts[parser.tag.name] || 0) + 1;
         emitNode(parser, "onopentag", parser.tag);
         if (!selfClosing) {
           if (!parser.noscript && parser.tagName.toLowerCase() === "script") {
@@ -5168,6 +5195,10 @@ var require_sax = __commonJS({
           tagName = tagName[parser.looseCase]();
         }
         var closeTo = tagName;
+        if (!parser.openTagCounts[closeTo]) {
+          if (t > 0) strictFail(parser, "Unexpected close tag");
+          t = 0;
+        }
         while (t--) {
           var close = parser.tags[t];
           if (close.name !== closeTo) {
@@ -5187,11 +5218,8 @@ var require_sax = __commonJS({
         while (s2-- > t) {
           var tag = parser.tag = parser.tags.pop();
           parser.tagName = parser.tag.name;
+          parser.openTagCounts[parser.tagName]--;
           emitNode(parser, "onclosetag", parser.tagName);
-          var x = {};
-          for (var i in tag.ns) {
-            x[i] = tag.ns[i];
-          }
           var parent = parser.tags[parser.tags.length - 1] || parser;
           if (parser.opt.xmlns && tag.ns !== parent.ns) {
             Object.keys(tag.ns).forEach(function(p) {
@@ -5274,13 +5302,14 @@ var require_sax = __commonJS({
         }
         var i = 0;
         var c = "";
+        var reprocess = false;
         while (true) {
           c = charAt(chunk, i++);
           parser.c = c;
           if (!c) {
             break;
           }
-          if (parser.trackPosition) {
+          if (parser.trackPosition && !reprocess) {
             parser.position++;
             if (c === "\n") {
               parser.line++;
@@ -5289,6 +5318,7 @@ var require_sax = __commonJS({
               parser.column++;
             }
           }
+          reprocess = false;
           switch (parser.state) {
             case S.BEGIN:
               parser.state = S.BEGIN_WHITESPACE;
@@ -5381,12 +5411,15 @@ var require_sax = __commonJS({
                 parser.state = S.DOCTYPE_DTD;
                 parser.doctype += "<!" + parser.sgmlDecl + c;
                 parser.sgmlDecl = "";
-              } else if (CDATAre.test(parser.sgmlDecl + c)) {
+              } else if (parser.sgmlDecl.length < 7 && CDATAre.test(parser.sgmlDecl + c)) {
+                if (!parser.sawRoot || parser.closedRoot) {
+                  strictFail(parser, "CDATA section outside of root node.");
+                }
                 emitNode(parser, "onopencdata");
                 parser.state = S.CDATA;
                 parser.sgmlDecl = "";
                 parser.cdata = "";
-              } else if (DOCTYPEre.test(parser.sgmlDecl + c)) {
+              } else if (parser.sgmlDecl.length < 7 && DOCTYPEre.test(parser.sgmlDecl + c)) {
                 parser.state = S.DOCTYPE;
                 if (parser.doctype || parser.sawRoot) {
                   strictFail(
@@ -5402,6 +5435,7 @@ var require_sax = __commonJS({
                 parser.state = S.TEXT;
               } else if (isQuote(c)) {
                 parser.state = S.SGML_DECL_QUOTED;
+                parser.q = c;
                 parser.sgmlDecl += c;
               } else {
                 parser.sgmlDecl += c;
@@ -5558,7 +5592,13 @@ var require_sax = __commonJS({
                 validateXmlDeclarationEncoding(parser, procInstEndData);
                 emitNode(parser, "onprocessinginstruction", procInstEndData);
                 parser.procInstName = parser.procInstBody = "";
-                parser.state = S.TEXT;
+                if (parser.doctype && parser.doctype !== true) {
+                  parser.state = S.DOCTYPE_DTD;
+                } else {
+                  parser.state = S.TEXT;
+                }
+              } else if (c === "?") {
+                parser.procInstBody += "?";
               } else {
                 parser.procInstBody += "?" + c;
                 parser.state = S.PROC_INST_BODY;
@@ -5631,7 +5671,7 @@ var require_sax = __commonJS({
                 continue;
               } else {
                 strictFail(parser, "Attribute without value");
-                parser.tag.attributes[parser.attribName] = "";
+                setAttribute(parser.tag, parser.attribName, "");
                 parser.attribValue = "";
                 emitNode(parser, "onattribute", {
                   name: parser.attribName,
@@ -5768,23 +5808,29 @@ var require_sax = __commonJS({
               }
               if (c === ";") {
                 var parsedEntity = parseEntity(parser);
-                if (parser.opt.unparsedEntities && !Object.values(sax.XML_ENTITIES).includes(parsedEntity)) {
+                var isNumericEntity = parser.entity.charAt(0) === "#";
+                if (parser.opt.unparsedEntities && !isNumericEntity && // an unknown entity comes back as is, so it is text
+                parsedEntity !== "&" + parser.entity + ";" && !Object.values(sax.XML_ENTITIES).includes(parsedEntity)) {
+                  parser.entity = "";
+                  parser.state = returnState;
                   if ((parser.entityCount += 1) > parser.opt.maxEntityCount) {
-                    error(
+                    fatalError(
                       parser,
                       "Parsed entity count exceeds max entity count"
                     );
                   }
-                  if ((parser.entityDepth += 1) > parser.opt.maxEntityDepth) {
-                    error(
+                  if (parser.entityDepth >= parser.opt.maxEntityDepth) {
+                    fatalError(
                       parser,
                       "Parsed entity depth exceeds max entity depth"
                     );
                   }
-                  parser.entity = "";
-                  parser.state = returnState;
-                  parser.write(parsedEntity);
-                  parser.entityDepth -= 1;
+                  parser.entityDepth += 1;
+                  try {
+                    parser.write(parsedEntity);
+                  } finally {
+                    parser.entityDepth -= 1;
+                  }
                 } else {
                   parser[buffer] += parsedEntity;
                   parser.entity = "";
@@ -5794,7 +5840,13 @@ var require_sax = __commonJS({
                 parser.entity += c;
               } else {
                 strictFail(parser, "Invalid character in entity name");
-                parser[buffer] += "&" + parser.entity + c;
+                parser[buffer] += "&" + parser.entity;
+                if (parser.strict) {
+                  parser[buffer] += c;
+                } else {
+                  i--;
+                  reprocess = true;
+                }
                 parser.entity = "";
                 parser.state = returnState;
               }
@@ -5804,7 +5856,8 @@ var require_sax = __commonJS({
             }
           }
         }
-        if (parser.position >= parser.bufferCheckPosition) {
+        parser.received += chunk.length;
+        if (parser.received >= parser.bufferCheckPosition) {
           checkBufferLength(parser);
         }
         return parser;
@@ -5863,9 +5916,9 @@ var require_sax = __commonJS({
   }
 });
 
-// node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/xml.js
+// ../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/xml.js
 var require_xml = __commonJS({
-  "node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/xml.js"(exports2) {
+  "../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/xml.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.XElement = void 0;
@@ -5976,9 +6029,9 @@ var require_xml = __commonJS({
   }
 });
 
-// node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/objects.js
+// ../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/objects.js
 var require_objects = __commonJS({
-  "node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/objects.js"(exports2) {
+  "../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/objects.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.mapToObject = mapToObject;
@@ -6077,9 +6130,9 @@ var require_objects = __commonJS({
   }
 });
 
-// node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/index.js
+// ../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/index.js
 var require_out = __commonJS({
-  "node_modules/.pnpm/builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/index.js"(exports2) {
+  "../builder-util-runtime@9.7.0/node_modules/builder-util-runtime/out/index.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.CURRENT_APP_PACKAGE_FILE_NAME = exports2.CURRENT_APP_INSTALLER_FILE_NAME = exports2.objectToArgs = exports2.deepAssign = exports2.asArray = exports2.mapToObject = exports2.isValidKey = exports2.XElement = exports2.parseXml = exports2.UUID = exports2.parseDn = exports2.retry = exports2.githubTagPrefix = exports2.githubUrl = exports2.getS3LikeProviderBaseUrl = exports2.ProgressCallbackTransform = exports2.MemoLazy = exports2.safeStringifyJson = exports2.safeGetHeader = exports2.parseJson = exports2.isSensitiveFieldName = exports2.HttpExecutor = exports2.hashSensitiveValue = exports2.HttpError = exports2.DigestTransform = exports2.createHttpError = exports2.configureRequestUrl = exports2.configureRequestOptionsFromUrl = exports2.configureRequestOptions = exports2.newError = exports2.CancellationToken = exports2.CancellationError = void 0;
@@ -6189,9 +6242,9 @@ var require_out = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/common.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/common.js
 var require_common2 = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/common.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/common.js"(exports2, module2) {
     "use strict";
     function isNothing(subject) {
       return typeof subject === "undefined" || subject === null;
@@ -6233,9 +6286,9 @@ var require_common2 = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/exception.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/exception.js
 var require_exception = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/exception.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/exception.js"(exports2, module2) {
     "use strict";
     function formatError(exception, compact) {
       let where = "";
@@ -6271,9 +6324,9 @@ var require_exception = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/snippet.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/snippet.js
 var require_snippet = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/snippet.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/snippet.js"(exports2, module2) {
     "use strict";
     var common = require_common2();
     function getLine(buffer, lineStart, lineEnd, position, maxLineLength) {
@@ -6351,9 +6404,9 @@ var require_snippet = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/type.js
 var require_type = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/type.js"(exports2, module2) {
     "use strict";
     var YAMLException = require_exception();
     var TYPE_CONSTRUCTOR_OPTIONS = [
@@ -6415,9 +6468,9 @@ var require_type = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/schema.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/schema.js
 var require_schema = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/schema.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/schema.js"(exports2, module2) {
     "use strict";
     var YAMLException = require_exception();
     var Type = require_type();
@@ -6504,9 +6557,9 @@ var require_schema = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/str.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/type/str.js
 var require_str = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/str.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/type/str.js"(exports2, module2) {
     "use strict";
     var Type = require_type();
     module2.exports = new Type("tag:yaml.org,2002:str", {
@@ -6518,9 +6571,9 @@ var require_str = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/seq.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/type/seq.js
 var require_seq = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/seq.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/type/seq.js"(exports2, module2) {
     "use strict";
     var Type = require_type();
     module2.exports = new Type("tag:yaml.org,2002:seq", {
@@ -6532,9 +6585,9 @@ var require_seq = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/map.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/type/map.js
 var require_map = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/map.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/type/map.js"(exports2, module2) {
     "use strict";
     var Type = require_type();
     module2.exports = new Type("tag:yaml.org,2002:map", {
@@ -6546,9 +6599,9 @@ var require_map = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/schema/failsafe.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/schema/failsafe.js
 var require_failsafe = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/schema/failsafe.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/schema/failsafe.js"(exports2, module2) {
     "use strict";
     var Schema = require_schema();
     module2.exports = new Schema({
@@ -6561,9 +6614,9 @@ var require_failsafe = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/null.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/type/null.js
 var require_null = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/null.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/type/null.js"(exports2, module2) {
     "use strict";
     var Type = require_type();
     function resolveYamlNull(data) {
@@ -6604,9 +6657,9 @@ var require_null = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/bool.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/type/bool.js
 var require_bool = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/bool.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/type/bool.js"(exports2, module2) {
     "use strict";
     var Type = require_type();
     function resolveYamlBoolean(data) {
@@ -6641,9 +6694,9 @@ var require_bool = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/int.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/type/int.js
 var require_int = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/int.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/type/int.js"(exports2, module2) {
     "use strict";
     var common = require_common2();
     var Type = require_type();
@@ -6757,9 +6810,9 @@ var require_int = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/float.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/type/float.js
 var require_float = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/float.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/type/float.js"(exports2, module2) {
     "use strict";
     var common = require_common2();
     var Type = require_type();
@@ -6842,9 +6895,9 @@ var require_float = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/schema/json.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/schema/json.js
 var require_json2 = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/schema/json.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/schema/json.js"(exports2, module2) {
     "use strict";
     module2.exports = require_failsafe().extend({
       implicit: [
@@ -6857,17 +6910,17 @@ var require_json2 = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/schema/core.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/schema/core.js
 var require_core = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/schema/core.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/schema/core.js"(exports2, module2) {
     "use strict";
     module2.exports = require_json2();
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/timestamp.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/type/timestamp.js
 var require_timestamp = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/timestamp.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/type/timestamp.js"(exports2, module2) {
     "use strict";
     var Type = require_type();
     var YAML_DATE_REGEXP = new RegExp(
@@ -6927,9 +6980,9 @@ var require_timestamp = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/merge.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/type/merge.js
 var require_merge = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/merge.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/type/merge.js"(exports2, module2) {
     "use strict";
     var Type = require_type();
     function resolveYamlMerge(data) {
@@ -6942,9 +6995,9 @@ var require_merge = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/binary.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/type/binary.js
 var require_binary = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/binary.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/type/binary.js"(exports2, module2) {
     "use strict";
     var Type = require_type();
     var BASE64_MAP = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=\n\r";
@@ -7034,9 +7087,9 @@ var require_binary = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/omap.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/type/omap.js
 var require_omap = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/omap.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/type/omap.js"(exports2, module2) {
     "use strict";
     var Type = require_type();
     var _hasOwnProperty = Object.prototype.hasOwnProperty;
@@ -7073,9 +7126,9 @@ var require_omap = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/pairs.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/type/pairs.js
 var require_pairs = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/pairs.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/type/pairs.js"(exports2, module2) {
     "use strict";
     var Type = require_type();
     var _toString = Object.prototype.toString;
@@ -7111,9 +7164,9 @@ var require_pairs = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/set.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/type/set.js
 var require_set = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/type/set.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/type/set.js"(exports2, module2) {
     "use strict";
     var Type = require_type();
     var _hasOwnProperty = Object.prototype.hasOwnProperty;
@@ -7138,9 +7191,9 @@ var require_set = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/schema/default.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/schema/default.js
 var require_default = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/schema/default.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/schema/default.js"(exports2, module2) {
     "use strict";
     module2.exports = require_core().extend({
       implicit: [
@@ -7157,9 +7210,9 @@ var require_default = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/loader.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/loader.js
 var require_loader = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/loader.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/loader.js"(exports2, module2) {
     "use strict";
     var common = require_common2();
     var YAMLException = require_exception();
@@ -7173,6 +7226,8 @@ var require_loader = __commonJS({
     var CHOMPING_CLIP = 1;
     var CHOMPING_STRIP = 2;
     var CHOMPING_KEEP = 3;
+    var MAX_SEQ_KEY_ITEMS = 20;
+    var MAX_SEQ_KEY_LENGTH = 256;
     var PATTERN_NON_PRINTABLE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x84\x86-\x9F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/;
     var PATTERN_NON_ASCII_LINE_BREAKS = /[\x85\u2028\u2029]/;
     var PATTERN_FLOW_INDICATORS = /[,\[\]{}]/;
@@ -7461,43 +7516,70 @@ var require_loader = __commonJS({
         state.result += _result;
       }
     }
+    function chargeMergeWork(state) {
+      state.totalMergeKeys++;
+      if (state.maxTotalMergeKeys !== -1 && state.totalMergeKeys > state.maxTotalMergeKeys) {
+        throwError(state, "merge keys exceeded maxTotalMergeKeys (" + state.maxTotalMergeKeys + ")");
+      }
+    }
     function mergeMappings(state, destination, source, overridableKeys) {
       if (!common.isObject(source)) {
         throwError(state, "cannot merge mappings; the provided source object is unacceptable");
       }
+      chargeMergeWork(state);
       const sourceKeys = Object.keys(source);
       for (let index = 0, quantity = sourceKeys.length; index < quantity; index += 1) {
         const key = sourceKeys[index];
-        if (state.maxTotalMergeKeys !== -1 && ++state.totalMergeKeys > state.maxTotalMergeKeys) {
-          throwError(state, "merge keys exceeded maxTotalMergeKeys (" + state.maxTotalMergeKeys + ")");
-        }
+        chargeMergeWork(state);
         if (!_hasOwnProperty.call(destination, key)) {
           setProperty(destination, key, source[key]);
           overridableKeys[key] = true;
         }
       }
     }
-    function storeMappingPair(state, _result, overridableKeys, keyTag, keyNode, valueNode, startLine, startLineStart, startPos) {
-      if (Array.isArray(keyNode)) {
-        keyNode = Array.prototype.slice.call(keyNode);
-        for (let index = 0, quantity = keyNode.length; index < quantity; index += 1) {
-          if (Array.isArray(keyNode[index])) {
-            throwError(state, "nested arrays are not supported inside keys");
+    function normalizeKey(key) {
+      if (Array.isArray(key)) {
+        let result = "";
+        for (let index = 0; index < key.length; index++) {
+          if (index === MAX_SEQ_KEY_ITEMS || result.length === MAX_SEQ_KEY_LENGTH) return result + "...";
+          let item = key[index];
+          if (Array.isArray(item)) return null;
+          if (index > 0) result += ",";
+          const remaining = MAX_SEQ_KEY_LENGTH - result.length;
+          if (item === null || item === void 0) {
+            item = "";
+          } else if (typeof item === "object") {
+            const cls = _class(item);
+            if (cls === "[object Object]") item = "[object Object]";
+            else if (cls === "[object Uint8Array]") item = "[Binary]";
           }
-          if (typeof keyNode === "object" && _class(keyNode[index]) === "[object Object]") {
-            keyNode[index] = "[object Object]";
-          }
+          const part = String(item);
+          if (part.length > remaining) return result + part.slice(0, remaining) + "...";
+          result += part;
         }
+        return result;
       }
-      if (typeof keyNode === "object" && _class(keyNode) === "[object Object]") {
-        keyNode = "[object Object]";
+      if (typeof key === "object" && key !== null) {
+        const cls = _class(key);
+        if (cls === "[object Object]") return "[object Object]";
+        if (cls === "[object Uint8Array]") return null;
       }
-      keyNode = String(keyNode);
+      return String(key);
+    }
+    function storeMappingPair(state, _result, overridableKeys, keyTag, keyNode, valueNode, startLine, startLineStart, startPos) {
+      const normalizedKey = normalizeKey(keyNode);
+      if (normalizedKey === null) {
+        throwError(state, Array.isArray(keyNode) ? "nested arrays are not supported inside keys" : "binary keys are not supported");
+      }
+      keyNode = normalizedKey;
       if (_result === null) {
         _result = {};
       }
       if (keyTag === "tag:yaml.org,2002:merge") {
         if (Array.isArray(valueNode)) {
+          if (valueNode.length > 100) {
+            throwError(state, "abnormal merge sequence size");
+          }
           for (let index = 0, quantity = valueNode.length; index < quantity; index += 1) {
             mergeMappings(state, _result, valueNode[index], overridableKeys);
           }
@@ -8529,9 +8611,9 @@ var require_loader = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/dumper.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/lib/dumper.js
 var require_dumper = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/lib/dumper.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/lib/dumper.js"(exports2, module2) {
     "use strict";
     var common = require_common2();
     var YAMLException = require_exception();
@@ -9182,9 +9264,9 @@ var require_dumper = __commonJS({
   }
 });
 
-// node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/index.js
+// ../js-yaml@4.3.3/node_modules/js-yaml/index.js
 var require_js_yaml = __commonJS({
-  "node_modules/.pnpm/js-yaml@4.3.1/node_modules/js-yaml/index.js"(exports2, module2) {
+  "../js-yaml@4.3.3/node_modules/js-yaml/index.js"(exports2, module2) {
     "use strict";
     var loader = require_loader();
     var dumper = require_dumper();
@@ -9224,9 +9306,9 @@ var require_js_yaml = __commonJS({
   }
 });
 
-// node_modules/.pnpm/lazy-val@1.0.5/node_modules/lazy-val/out/main.js
+// ../lazy-val@1.0.5/node_modules/lazy-val/out/main.js
 var require_main = __commonJS({
-  "node_modules/.pnpm/lazy-val@1.0.5/node_modules/lazy-val/out/main.js"(exports2) {
+  "../lazy-val@1.0.5/node_modules/lazy-val/out/main.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.Lazy = void 0;
@@ -9255,9 +9337,9 @@ var require_main = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/internal/constants.js
+// ../semver@7.7.4/node_modules/semver/internal/constants.js
 var require_constants = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/internal/constants.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/internal/constants.js"(exports2, module2) {
     "use strict";
     var SEMVER_SPEC_VERSION = "2.0.0";
     var MAX_LENGTH = 256;
@@ -9287,9 +9369,9 @@ var require_constants = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/internal/debug.js
+// ../semver@7.7.4/node_modules/semver/internal/debug.js
 var require_debug = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/internal/debug.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/internal/debug.js"(exports2, module2) {
     "use strict";
     var debug = typeof process === "object" && process.env && process.env.NODE_DEBUG && /\bsemver\b/i.test(process.env.NODE_DEBUG) ? (...args) => console.error("SEMVER", ...args) : () => {
     };
@@ -9297,9 +9379,9 @@ var require_debug = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/internal/re.js
+// ../semver@7.7.4/node_modules/semver/internal/re.js
 var require_re = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/internal/re.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/internal/re.js"(exports2, module2) {
     "use strict";
     var {
       MAX_SAFE_COMPONENT_LENGTH,
@@ -9385,9 +9467,9 @@ var require_re = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/internal/parse-options.js
+// ../semver@7.7.4/node_modules/semver/internal/parse-options.js
 var require_parse_options = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/internal/parse-options.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/internal/parse-options.js"(exports2, module2) {
     "use strict";
     var looseOption = Object.freeze({ loose: true });
     var emptyOpts = Object.freeze({});
@@ -9404,9 +9486,9 @@ var require_parse_options = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/internal/identifiers.js
+// ../semver@7.7.4/node_modules/semver/internal/identifiers.js
 var require_identifiers = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/internal/identifiers.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/internal/identifiers.js"(exports2, module2) {
     "use strict";
     var numeric = /^[0-9]+$/;
     var compareIdentifiers = (a, b) => {
@@ -9429,9 +9511,9 @@ var require_identifiers = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/classes/semver.js
+// ../semver@7.7.4/node_modules/semver/classes/semver.js
 var require_semver = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/classes/semver.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/classes/semver.js"(exports2, module2) {
     "use strict";
     var debug = require_debug();
     var { MAX_LENGTH, MAX_SAFE_INTEGER } = require_constants();
@@ -9708,9 +9790,9 @@ var require_semver = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/parse.js
+// ../semver@7.7.4/node_modules/semver/functions/parse.js
 var require_parse = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/parse.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/parse.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var parse = (version, options, throwErrors = false) => {
@@ -9730,9 +9812,9 @@ var require_parse = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/valid.js
+// ../semver@7.7.4/node_modules/semver/functions/valid.js
 var require_valid = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/valid.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/valid.js"(exports2, module2) {
     "use strict";
     var parse = require_parse();
     var valid = (version, options) => {
@@ -9743,9 +9825,9 @@ var require_valid = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/clean.js
+// ../semver@7.7.4/node_modules/semver/functions/clean.js
 var require_clean = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/clean.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/clean.js"(exports2, module2) {
     "use strict";
     var parse = require_parse();
     var clean = (version, options) => {
@@ -9756,9 +9838,9 @@ var require_clean = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/inc.js
+// ../semver@7.7.4/node_modules/semver/functions/inc.js
 var require_inc = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/inc.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/inc.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var inc = (version, release, options, identifier, identifierBase) => {
@@ -9780,9 +9862,9 @@ var require_inc = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/diff.js
+// ../semver@7.7.4/node_modules/semver/functions/diff.js
 var require_diff = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/diff.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/diff.js"(exports2, module2) {
     "use strict";
     var parse = require_parse();
     var diff = (version1, version2) => {
@@ -9824,9 +9906,9 @@ var require_diff = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/major.js
+// ../semver@7.7.4/node_modules/semver/functions/major.js
 var require_major = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/major.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/major.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var major = (a, loose) => new SemVer(a, loose).major;
@@ -9834,9 +9916,9 @@ var require_major = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/minor.js
+// ../semver@7.7.4/node_modules/semver/functions/minor.js
 var require_minor = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/minor.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/minor.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var minor = (a, loose) => new SemVer(a, loose).minor;
@@ -9844,9 +9926,9 @@ var require_minor = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/patch.js
+// ../semver@7.7.4/node_modules/semver/functions/patch.js
 var require_patch = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/patch.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/patch.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var patch = (a, loose) => new SemVer(a, loose).patch;
@@ -9854,9 +9936,9 @@ var require_patch = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/prerelease.js
+// ../semver@7.7.4/node_modules/semver/functions/prerelease.js
 var require_prerelease = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/prerelease.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/prerelease.js"(exports2, module2) {
     "use strict";
     var parse = require_parse();
     var prerelease = (version, options) => {
@@ -9867,9 +9949,9 @@ var require_prerelease = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/compare.js
+// ../semver@7.7.4/node_modules/semver/functions/compare.js
 var require_compare = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/compare.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/compare.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var compare = (a, b, loose) => new SemVer(a, loose).compare(new SemVer(b, loose));
@@ -9877,9 +9959,9 @@ var require_compare = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/rcompare.js
+// ../semver@7.7.4/node_modules/semver/functions/rcompare.js
 var require_rcompare = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/rcompare.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/rcompare.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var rcompare = (a, b, loose) => compare(b, a, loose);
@@ -9887,9 +9969,9 @@ var require_rcompare = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/compare-loose.js
+// ../semver@7.7.4/node_modules/semver/functions/compare-loose.js
 var require_compare_loose = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/compare-loose.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/compare-loose.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var compareLoose = (a, b) => compare(a, b, true);
@@ -9897,9 +9979,9 @@ var require_compare_loose = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/compare-build.js
+// ../semver@7.7.4/node_modules/semver/functions/compare-build.js
 var require_compare_build = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/compare-build.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/compare-build.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var compareBuild = (a, b, loose) => {
@@ -9911,9 +9993,9 @@ var require_compare_build = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/sort.js
+// ../semver@7.7.4/node_modules/semver/functions/sort.js
 var require_sort = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/sort.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/sort.js"(exports2, module2) {
     "use strict";
     var compareBuild = require_compare_build();
     var sort = (list, loose) => list.sort((a, b) => compareBuild(a, b, loose));
@@ -9921,9 +10003,9 @@ var require_sort = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/rsort.js
+// ../semver@7.7.4/node_modules/semver/functions/rsort.js
 var require_rsort = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/rsort.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/rsort.js"(exports2, module2) {
     "use strict";
     var compareBuild = require_compare_build();
     var rsort = (list, loose) => list.sort((a, b) => compareBuild(b, a, loose));
@@ -9931,9 +10013,9 @@ var require_rsort = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/gt.js
+// ../semver@7.7.4/node_modules/semver/functions/gt.js
 var require_gt = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/gt.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/gt.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var gt = (a, b, loose) => compare(a, b, loose) > 0;
@@ -9941,9 +10023,9 @@ var require_gt = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/lt.js
+// ../semver@7.7.4/node_modules/semver/functions/lt.js
 var require_lt = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/lt.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/lt.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var lt = (a, b, loose) => compare(a, b, loose) < 0;
@@ -9951,9 +10033,9 @@ var require_lt = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/eq.js
+// ../semver@7.7.4/node_modules/semver/functions/eq.js
 var require_eq = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/eq.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/eq.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var eq = (a, b, loose) => compare(a, b, loose) === 0;
@@ -9961,9 +10043,9 @@ var require_eq = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/neq.js
+// ../semver@7.7.4/node_modules/semver/functions/neq.js
 var require_neq = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/neq.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/neq.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var neq = (a, b, loose) => compare(a, b, loose) !== 0;
@@ -9971,9 +10053,9 @@ var require_neq = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/gte.js
+// ../semver@7.7.4/node_modules/semver/functions/gte.js
 var require_gte = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/gte.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/gte.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var gte = (a, b, loose) => compare(a, b, loose) >= 0;
@@ -9981,9 +10063,9 @@ var require_gte = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/lte.js
+// ../semver@7.7.4/node_modules/semver/functions/lte.js
 var require_lte = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/lte.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/lte.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var lte = (a, b, loose) => compare(a, b, loose) <= 0;
@@ -9991,9 +10073,9 @@ var require_lte = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/cmp.js
+// ../semver@7.7.4/node_modules/semver/functions/cmp.js
 var require_cmp = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/cmp.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/cmp.js"(exports2, module2) {
     "use strict";
     var eq = require_eq();
     var neq = require_neq();
@@ -10041,9 +10123,9 @@ var require_cmp = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/coerce.js
+// ../semver@7.7.4/node_modules/semver/functions/coerce.js
 var require_coerce = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/coerce.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/coerce.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var parse = require_parse();
@@ -10087,9 +10169,9 @@ var require_coerce = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/internal/lrucache.js
+// ../semver@7.7.4/node_modules/semver/internal/lrucache.js
 var require_lrucache = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/internal/lrucache.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/internal/lrucache.js"(exports2, module2) {
     "use strict";
     var LRUCache = class {
       constructor() {
@@ -10125,9 +10207,9 @@ var require_lrucache = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/classes/range.js
+// ../semver@7.7.4/node_modules/semver/classes/range.js
 var require_range = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/classes/range.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/classes/range.js"(exports2, module2) {
     "use strict";
     var SPACE_CHARACTERS = /\s+/g;
     var Range = class _Range {
@@ -10502,9 +10584,9 @@ var require_range = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/classes/comparator.js
+// ../semver@7.7.4/node_modules/semver/classes/comparator.js
 var require_comparator = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/classes/comparator.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/classes/comparator.js"(exports2, module2) {
     "use strict";
     var ANY = /* @__PURE__ */ Symbol("SemVer ANY");
     var Comparator = class _Comparator {
@@ -10615,9 +10697,9 @@ var require_comparator = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/satisfies.js
+// ../semver@7.7.4/node_modules/semver/functions/satisfies.js
 var require_satisfies = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/functions/satisfies.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/functions/satisfies.js"(exports2, module2) {
     "use strict";
     var Range = require_range();
     var satisfies = (version, range, options) => {
@@ -10632,9 +10714,9 @@ var require_satisfies = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/to-comparators.js
+// ../semver@7.7.4/node_modules/semver/ranges/to-comparators.js
 var require_to_comparators = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/to-comparators.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/ranges/to-comparators.js"(exports2, module2) {
     "use strict";
     var Range = require_range();
     var toComparators = (range, options) => new Range(range, options).set.map((comp) => comp.map((c) => c.value).join(" ").trim().split(" "));
@@ -10642,9 +10724,9 @@ var require_to_comparators = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/max-satisfying.js
+// ../semver@7.7.4/node_modules/semver/ranges/max-satisfying.js
 var require_max_satisfying = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/max-satisfying.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/ranges/max-satisfying.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var Range = require_range();
@@ -10671,9 +10753,9 @@ var require_max_satisfying = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/min-satisfying.js
+// ../semver@7.7.4/node_modules/semver/ranges/min-satisfying.js
 var require_min_satisfying = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/min-satisfying.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/ranges/min-satisfying.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var Range = require_range();
@@ -10700,9 +10782,9 @@ var require_min_satisfying = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/min-version.js
+// ../semver@7.7.4/node_modules/semver/ranges/min-version.js
 var require_min_version = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/min-version.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/ranges/min-version.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var Range = require_range();
@@ -10759,9 +10841,9 @@ var require_min_version = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/valid.js
+// ../semver@7.7.4/node_modules/semver/ranges/valid.js
 var require_valid2 = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/valid.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/ranges/valid.js"(exports2, module2) {
     "use strict";
     var Range = require_range();
     var validRange = (range, options) => {
@@ -10775,9 +10857,9 @@ var require_valid2 = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/outside.js
+// ../semver@7.7.4/node_modules/semver/ranges/outside.js
 var require_outside = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/outside.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/ranges/outside.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var Comparator = require_comparator();
@@ -10844,9 +10926,9 @@ var require_outside = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/gtr.js
+// ../semver@7.7.4/node_modules/semver/ranges/gtr.js
 var require_gtr = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/gtr.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/ranges/gtr.js"(exports2, module2) {
     "use strict";
     var outside = require_outside();
     var gtr = (version, range, options) => outside(version, range, ">", options);
@@ -10854,9 +10936,9 @@ var require_gtr = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/ltr.js
+// ../semver@7.7.4/node_modules/semver/ranges/ltr.js
 var require_ltr = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/ltr.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/ranges/ltr.js"(exports2, module2) {
     "use strict";
     var outside = require_outside();
     var ltr = (version, range, options) => outside(version, range, "<", options);
@@ -10864,9 +10946,9 @@ var require_ltr = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/intersects.js
+// ../semver@7.7.4/node_modules/semver/ranges/intersects.js
 var require_intersects = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/intersects.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/ranges/intersects.js"(exports2, module2) {
     "use strict";
     var Range = require_range();
     var intersects = (r1, r2, options) => {
@@ -10878,9 +10960,9 @@ var require_intersects = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/simplify.js
+// ../semver@7.7.4/node_modules/semver/ranges/simplify.js
 var require_simplify = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/simplify.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/ranges/simplify.js"(exports2, module2) {
     "use strict";
     var satisfies = require_satisfies();
     var compare = require_compare();
@@ -10928,9 +11010,9 @@ var require_simplify = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/subset.js
+// ../semver@7.7.4/node_modules/semver/ranges/subset.js
 var require_subset = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/ranges/subset.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/ranges/subset.js"(exports2, module2) {
     "use strict";
     var Range = require_range();
     var Comparator = require_comparator();
@@ -11090,9 +11172,9 @@ var require_subset = __commonJS({
   }
 });
 
-// node_modules/.pnpm/semver@7.7.4/node_modules/semver/index.js
+// ../semver@7.7.4/node_modules/semver/index.js
 var require_semver2 = __commonJS({
-  "node_modules/.pnpm/semver@7.7.4/node_modules/semver/index.js"(exports2, module2) {
+  "../semver@7.7.4/node_modules/semver/index.js"(exports2, module2) {
     "use strict";
     var internalRe = require_re();
     var constants = require_constants();
@@ -11185,9 +11267,9 @@ var require_semver2 = __commonJS({
   }
 });
 
-// node_modules/.pnpm/lodash.isequal@4.5.0/node_modules/lodash.isequal/index.js
+// ../lodash.isequal@4.5.0/node_modules/lodash.isequal/index.js
 var require_lodash = __commonJS({
-  "node_modules/.pnpm/lodash.isequal@4.5.0/node_modules/lodash.isequal/index.js"(exports2, module2) {
+  "../lodash.isequal@4.5.0/node_modules/lodash.isequal/index.js"(exports2, module2) {
     var LARGE_ARRAY_SIZE = 200;
     var HASH_UNDEFINED = "__lodash_hash_undefined__";
     var COMPARE_PARTIAL_FLAG = 1;
@@ -11886,9 +11968,9 @@ var require_lodash = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/DownloadedUpdateHelper.js
+// node_modules/electron-updater/out/DownloadedUpdateHelper.js
 var require_DownloadedUpdateHelper = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/DownloadedUpdateHelper.js"(exports2) {
+  "node_modules/electron-updater/out/DownloadedUpdateHelper.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.DownloadedUpdateHelper = void 0;
@@ -12049,9 +12131,9 @@ var require_DownloadedUpdateHelper = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/AppAdapter.js
+// node_modules/electron-updater/out/AppAdapter.js
 var require_AppAdapter = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/AppAdapter.js"(exports2) {
+  "node_modules/electron-updater/out/AppAdapter.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.getAppCacheDir = getAppCacheDir;
@@ -12072,9 +12154,9 @@ var require_AppAdapter = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/ElectronAppAdapter.js
+// node_modules/electron-updater/out/ElectronAppAdapter.js
 var require_ElectronAppAdapter = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/ElectronAppAdapter.js"(exports2) {
+  "node_modules/electron-updater/out/ElectronAppAdapter.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.ElectronAppAdapter = void 0;
@@ -12119,9 +12201,9 @@ var require_ElectronAppAdapter = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/electronHttpExecutor.js
+// node_modules/electron-updater/out/electronHttpExecutor.js
 var require_electronHttpExecutor = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/electronHttpExecutor.js"(exports2) {
+  "node_modules/electron-updater/out/electronHttpExecutor.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.ElectronHttpExecutor = exports2.NET_SESSION_NAME = void 0;
@@ -12195,9 +12277,9 @@ var require_electronHttpExecutor = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/util.js
+// node_modules/electron-updater/out/util.js
 var require_util = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/util.js"(exports2) {
+  "node_modules/electron-updater/out/util.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.newBaseUrl = newBaseUrl;
@@ -12227,9 +12309,9 @@ var require_util = __commonJS({
   }
 });
 
-// node_modules/.pnpm/lodash.escaperegexp@4.1.2/node_modules/lodash.escaperegexp/index.js
+// ../lodash.escaperegexp@4.1.2/node_modules/lodash.escaperegexp/index.js
 var require_lodash2 = __commonJS({
-  "node_modules/.pnpm/lodash.escaperegexp@4.1.2/node_modules/lodash.escaperegexp/index.js"(exports2, module2) {
+  "../lodash.escaperegexp@4.1.2/node_modules/lodash.escaperegexp/index.js"(exports2, module2) {
     var INFINITY = 1 / 0;
     var symbolTag = "[object Symbol]";
     var reRegExpChar = /[\\^$.*+?()[\]{}|]/g;
@@ -12269,9 +12351,9 @@ var require_lodash2 = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/providers/Provider.js
+// node_modules/electron-updater/out/providers/Provider.js
 var require_Provider = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/providers/Provider.js"(exports2) {
+  "node_modules/electron-updater/out/providers/Provider.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.Provider = void 0;
@@ -12411,9 +12493,9 @@ var require_Provider = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/providers/GenericProvider.js
+// node_modules/electron-updater/out/providers/GenericProvider.js
 var require_GenericProvider = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/providers/GenericProvider.js"(exports2) {
+  "node_modules/electron-updater/out/providers/GenericProvider.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.GenericProvider = void 0;
@@ -12464,9 +12546,9 @@ var require_GenericProvider = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/providers/BitbucketProvider.js
+// node_modules/electron-updater/out/providers/BitbucketProvider.js
 var require_BitbucketProvider = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/providers/BitbucketProvider.js"(exports2) {
+  "node_modules/electron-updater/out/providers/BitbucketProvider.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.BitbucketProvider = void 0;
@@ -12510,9 +12592,9 @@ var require_BitbucketProvider = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/providers/GitHubProvider.js
+// node_modules/electron-updater/out/providers/GitHubProvider.js
 var require_GitHubProvider = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/providers/GitHubProvider.js"(exports2) {
+  "node_modules/electron-updater/out/providers/GitHubProvider.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.GitHubProvider = exports2.BaseGitHubProvider = void 0;
@@ -12726,9 +12808,9 @@ ${feedXml}`, "ERR_UPDATER_INVALID_RELEASE_FEED");
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/providers/GitLabProvider.js
+// node_modules/electron-updater/out/providers/GitLabProvider.js
 var require_GitLabProvider = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/providers/GitLabProvider.js"(exports2) {
+  "node_modules/electron-updater/out/providers/GitLabProvider.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.GitLabProvider = void 0;
@@ -12980,9 +13062,9 @@ var require_GitLabProvider = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/providers/KeygenProvider.js
+// node_modules/electron-updater/out/providers/KeygenProvider.js
 var require_KeygenProvider = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/providers/KeygenProvider.js"(exports2) {
+  "node_modules/electron-updater/out/providers/KeygenProvider.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.KeygenProvider = void 0;
@@ -13030,9 +13112,9 @@ var require_KeygenProvider = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/providers/PrivateGitHubProvider.js
+// node_modules/electron-updater/out/providers/PrivateGitHubProvider.js
 var require_PrivateGitHubProvider = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/providers/PrivateGitHubProvider.js"(exports2) {
+  "node_modules/electron-updater/out/providers/PrivateGitHubProvider.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.PrivateGitHubProvider = void 0;
@@ -13125,9 +13207,9 @@ var require_PrivateGitHubProvider = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/providerFactory.js
+// node_modules/electron-updater/out/providerFactory.js
 var require_providerFactory = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/providerFactory.js"(exports2) {
+  "node_modules/electron-updater/out/providerFactory.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.isUrlProbablySupportMultiRangeRequests = isUrlProbablySupportMultiRangeRequests;
@@ -13196,9 +13278,9 @@ var require_providerFactory = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/differentialDownloader/downloadPlanBuilder.js
+// node_modules/electron-updater/out/differentialDownloader/downloadPlanBuilder.js
 var require_downloadPlanBuilder = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/differentialDownloader/downloadPlanBuilder.js"(exports2) {
+  "node_modules/electron-updater/out/differentialDownloader/downloadPlanBuilder.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.OperationKind = void 0;
@@ -13305,9 +13387,9 @@ rel: ${lastOperation.start - min} until ${lastOperation.end - min} and ${operati
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/differentialDownloader/DataSplitter.js
+// node_modules/electron-updater/out/differentialDownloader/DataSplitter.js
 var require_DataSplitter = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/differentialDownloader/DataSplitter.js"(exports2) {
+  "node_modules/electron-updater/out/differentialDownloader/DataSplitter.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.DataSplitter = void 0;
@@ -13527,9 +13609,9 @@ var require_DataSplitter = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/differentialDownloader/multipleRangeDownloader.js
+// node_modules/electron-updater/out/differentialDownloader/multipleRangeDownloader.js
 var require_multipleRangeDownloader = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/differentialDownloader/multipleRangeDownloader.js"(exports2) {
+  "node_modules/electron-updater/out/differentialDownloader/multipleRangeDownloader.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.executeTasksUsingMultipleRangeRequests = executeTasksUsingMultipleRangeRequests;
@@ -13643,9 +13725,9 @@ var require_multipleRangeDownloader = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/differentialDownloader/ProgressDifferentialDownloadCallbackTransform.js
+// node_modules/electron-updater/out/differentialDownloader/ProgressDifferentialDownloadCallbackTransform.js
 var require_ProgressDifferentialDownloadCallbackTransform = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/differentialDownloader/ProgressDifferentialDownloadCallbackTransform.js"(exports2) {
+  "node_modules/electron-updater/out/differentialDownloader/ProgressDifferentialDownloadCallbackTransform.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.ProgressDifferentialDownloadCallbackTransform = void 0;
@@ -13734,9 +13816,9 @@ var require_ProgressDifferentialDownloadCallbackTransform = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/differentialDownloader/DifferentialDownloader.js
+// node_modules/electron-updater/out/differentialDownloader/DifferentialDownloader.js
 var require_DifferentialDownloader = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/differentialDownloader/DifferentialDownloader.js"(exports2) {
+  "node_modules/electron-updater/out/differentialDownloader/DifferentialDownloader.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.DifferentialDownloader = void 0;
@@ -13983,9 +14065,9 @@ var require_DifferentialDownloader = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/differentialDownloader/GenericDifferentialDownloader.js
+// node_modules/electron-updater/out/differentialDownloader/GenericDifferentialDownloader.js
 var require_GenericDifferentialDownloader = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/differentialDownloader/GenericDifferentialDownloader.js"(exports2) {
+  "node_modules/electron-updater/out/differentialDownloader/GenericDifferentialDownloader.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.GenericDifferentialDownloader = void 0;
@@ -13999,9 +14081,9 @@ var require_GenericDifferentialDownloader = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/types.js
+// node_modules/electron-updater/out/types.js
 var require_types = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/types.js"(exports2) {
+  "node_modules/electron-updater/out/types.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.UpdaterSignal = exports2.UPDATE_DOWNLOADED = exports2.DOWNLOAD_PROGRESS = exports2.CancellationToken = void 0;
@@ -14047,9 +14129,9 @@ var require_types = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/AppUpdater.js
+// node_modules/electron-updater/out/AppUpdater.js
 var require_AppUpdater = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/AppUpdater.js"(exports2) {
+  "node_modules/electron-updater/out/AppUpdater.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.NoOpLogger = exports2.AppUpdater = void 0;
@@ -14674,9 +14756,9 @@ var require_AppUpdater = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/BaseUpdater.js
+// node_modules/electron-updater/out/BaseUpdater.js
 var require_BaseUpdater = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/BaseUpdater.js"(exports2) {
+  "node_modules/electron-updater/out/BaseUpdater.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.BaseUpdater = void 0;
@@ -14819,9 +14901,9 @@ var require_BaseUpdater = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/differentialDownloader/FileWithEmbeddedBlockMapDifferentialDownloader.js
+// node_modules/electron-updater/out/differentialDownloader/FileWithEmbeddedBlockMapDifferentialDownloader.js
 var require_FileWithEmbeddedBlockMapDifferentialDownloader = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/differentialDownloader/FileWithEmbeddedBlockMapDifferentialDownloader.js"(exports2) {
+  "node_modules/electron-updater/out/differentialDownloader/FileWithEmbeddedBlockMapDifferentialDownloader.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.FileWithEmbeddedBlockMapDifferentialDownloader = void 0;
@@ -14860,9 +14942,9 @@ var require_FileWithEmbeddedBlockMapDifferentialDownloader = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/AppImageUpdater.js
+// node_modules/electron-updater/out/AppImageUpdater.js
 var require_AppImageUpdater = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/AppImageUpdater.js"(exports2) {
+  "node_modules/electron-updater/out/AppImageUpdater.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.AppImageUpdater = void 0;
@@ -14983,9 +15065,9 @@ var require_AppImageUpdater = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/LinuxUpdater.js
+// node_modules/electron-updater/out/LinuxUpdater.js
 var require_LinuxUpdater = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/LinuxUpdater.js"(exports2) {
+  "node_modules/electron-updater/out/LinuxUpdater.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.LinuxUpdater = void 0;
@@ -15094,9 +15176,9 @@ var require_LinuxUpdater = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/DebUpdater.js
+// node_modules/electron-updater/out/DebUpdater.js
 var require_DebUpdater = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/DebUpdater.js"(exports2) {
+  "node_modules/electron-updater/out/DebUpdater.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.DebUpdater = void 0;
@@ -15178,9 +15260,9 @@ var require_DebUpdater = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/PacmanUpdater.js
+// node_modules/electron-updater/out/PacmanUpdater.js
 var require_PacmanUpdater = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/PacmanUpdater.js"(exports2) {
+  "node_modules/electron-updater/out/PacmanUpdater.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.PacmanUpdater = void 0;
@@ -15245,9 +15327,9 @@ var require_PacmanUpdater = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/RpmUpdater.js
+// node_modules/electron-updater/out/RpmUpdater.js
 var require_RpmUpdater = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/RpmUpdater.js"(exports2) {
+  "node_modules/electron-updater/out/RpmUpdater.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.RpmUpdater = void 0;
@@ -15314,9 +15396,9 @@ var require_RpmUpdater = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/MacUpdater.js
+// node_modules/electron-updater/out/MacUpdater.js
 var require_MacUpdater = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/MacUpdater.js"(exports2) {
+  "node_modules/electron-updater/out/MacUpdater.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.MacUpdater = void 0;
@@ -15562,9 +15644,9 @@ var require_MacUpdater = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/windowsExecutableCodeSignatureVerifier.js
+// node_modules/electron-updater/out/windowsExecutableCodeSignatureVerifier.js
 var require_windowsExecutableCodeSignatureVerifier = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/windowsExecutableCodeSignatureVerifier.js"(exports2) {
+  "node_modules/electron-updater/out/windowsExecutableCodeSignatureVerifier.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.verifySignature = verifySignature;
@@ -15677,9 +15759,9 @@ var require_windowsExecutableCodeSignatureVerifier = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/NsisUpdater.js
+// node_modules/electron-updater/out/NsisUpdater.js
 var require_NsisUpdater = __commonJS({
-  "node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/NsisUpdater.js"(exports2) {
+  "node_modules/electron-updater/out/NsisUpdater.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.NsisUpdater = void 0;
@@ -15842,7 +15924,7 @@ var require_NsisUpdater = __commonJS({
   }
 });
 
-// node_modules/.pnpm/electron-updater@6.8.9/node_modules/electron-updater/out/main.js
+// node_modules/electron-updater/out/main.js
 var __createBinding = exports && exports.__createBinding || (Object.create ? (function(o, m, k, k2) {
   if (k2 === void 0) k2 = k;
   var desc = Object.getOwnPropertyDescriptor(m, k);

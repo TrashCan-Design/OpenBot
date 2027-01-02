@@ -995,6 +995,20 @@ describe("createOpenAIChatRuntime rejected keys", () => {
     } finally { await instance.dispose(); }
   });
 
+  it.each([false, true])("only retries an embedded 503 before output (partial=%s)", async partial => {
+    const instance = await create("fixture-embedded-unavailable");
+    let requests = 0;
+    const delta = 'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n';
+    answer(() => ++requests === 1
+      ? sse((partial ? delta : "") + 'data: {"error":{"code":503,"message":"Provider unavailable"}}\n\n')
+      : sse('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+    try {
+      const events = await turn(instance);
+      expect(requests).toBe(partial ? 1 : 2);
+      expect(events.at(-1)).toMatchObject({ type: "turn.completed", ok: !partial });
+    } finally { await instance.dispose(); }
+  });
+
   it("a 401 marks the key until a later request with it succeeds; a new key is never marked", async () => {
     const instance = await create("fixture-revoked-key");
     expect(await instance.snapshot()).toMatchObject({ state: "available", authenticated: true });

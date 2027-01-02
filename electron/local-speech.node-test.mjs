@@ -40,6 +40,18 @@ test("only the owning window and matching capture can stop the mic", async () =>
   assert.equal(f.messages.length, 1);
 });
 
+test("forwards finite microphone levels only to the active listener", async () => {
+  const f = fixture(), id = randomUUID();
+  const listening = f.send("listen", id);
+  const child = f.children[0];
+  child.stdout.write('{"level":0.65}\n{"level":0}\n{"level":"invalid"}\n');
+  assert.deepEqual(f.messages, [{ id, level: 0.65 }, { id, level: 0 }]);
+  f.close();
+  assert.equal(await listening, false);
+  child.stdout.write('{"level":0.7}\n');
+  assert.equal(f.messages.length, 2);
+});
+
 test("replaces capture, bounds text and passes no speech on the command line", async () => {
   const f = fixture(), id = randomUUID();
   assert.equal(f.send("read", id, "x".repeat(1201)), false);

@@ -54,6 +54,26 @@ function press(box: HTMLTextAreaElement, init: KeyboardEventInit = {}) {
 }
 
 describe("New automation box with an input method", () => {
+  it("keeps a written request when the scrim is pressed and still closes with Escape", () => {
+    const { onClose, box } = open();
+    const scrim = box.closest('[role="dialog"]')!.parentElement!;
+    const untouched = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    flushSync(() => scrim.dispatchEvent(untouched));
+    expect(onClose).toHaveBeenCalledOnce();
+
+    type(box, "Every Monday, collect the open invoices.");
+    box.focus();
+    const written = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    flushSync(() => scrim.dispatchEvent(written));
+    expect(written.defaultPrevented).toBe(true);
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(box.value).toBe("Every Monday, collect the open invoices.");
+    expect(document.activeElement).toBe(box);
+
+    flushSync(() => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     { name: "composition", init: { isComposing: true } },
     { name: "IME key code", init: { keyCode: 229 } },

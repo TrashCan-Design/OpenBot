@@ -1,7 +1,7 @@
 import { RoomMessageSchedule } from "./RoomMessageSchedule";
 import { SideQuestionPanel } from "./SideQuestionPanel";
 import { directMessageSent, roomMessageSent } from "@/lib/product-events";
-import { MicrophoneButton, SpeechMenu } from "./ComposerSpeech";
+import { LocalSpeechButton, MicrophoneButton, SpeechStatus } from "./ComposerSpeech";
 import { useLocalSpeech } from "@/lib/use-local-speech";
 import { useComposerDictation } from "@/lib/use-composer-dictation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from "react";
@@ -132,9 +132,7 @@ export function Composer({
   const { threads, currentBotId } = useThreadRefs();
   const { capabilities } = useDesktopCapabilities();
   const advanced = useAdvancedMode();
-  // On a phone the composer is a dock: a round + (attach and every other tool), then one pill with the field, the mic and the voice button.
   const singleRow = useMediaQuery(PHONE_LAYOUT);
-  // Simple mode on a wider screen: one pill holding a round +, the field, the mic and one round button in the bot's colour.
   const simpleDock = !advanced && !singleRow;
   const sendKey = useSendKey();
   const sendLabel = sendKeyLabel(sendKey);
@@ -541,16 +539,9 @@ export function Composer({
   const capturing = local.phase === "listening" || local.phase === "starting";
   const recording = nativeRecording || capturing;
   const stopDictation = () => { stopNative(); local.cancel(); };
-  const toggleMic = () => {
-    if (!local.enabled) toggleNative();
-    else if (capturing) local.finish();
-    else if (local.phase !== "idle") local.reset();
-    else local.showMenu(!local.menu);
-  };
   const stoppable = busy || Boolean(!group && bot?.waitingForTeammates);
-  // Simple mode's round button is the call, Send while there is text, and Stop while the bot works.
   const stopInSlot = simpleDock && stoppable && !locked && !hasContent && !calling;
-  const callShown = !simpleDock || (!hasContent && !stopInSlot);
+  const callShown = !local.enabled && (!simpleDock || (!hasContent && !stopInSlot));
   const slot = slotColors(bot?.color, Boolean(group));
   const sendNames = sendLabels({ simple: !advanced, busy, canSteer, name: busyName, sendLabel });
   const dispatchSend = (message: Omit<FailedComposerSend, "id">, onError: () => void, voiceReply = false) => {
@@ -711,7 +702,7 @@ export function Composer({
 
   return (
     <div className={cn("pointer-events-none relative px-5", simpleDock ? "pb-4" : "pb-3")}>
-      <SpeechMenu local={local} target={bot && !group && effectiveChannelMode === "chat" ? { botId: bot.id, threadId } : undefined} />
+      <SpeechStatus local={local} />
       {speechError && (
         <div className="pointer-events-auto mb-2 w-full rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12px] text-warning">
           {speechError}
@@ -808,7 +799,7 @@ export function Composer({
               goal={goal}
               teach={!advanced && canLearn ? teachTask : undefined}
               approval={approvalChoice && modeBot && { name: modeBot.name, choice: approvalChoice }}
-              callBotId={bot && !group ? bot.id : undefined}
+              callBotId={!local.enabled && bot && !group ? bot.id : undefined}
               place={modeBot && !remoteClient && advanced ? {
                 bot: modeBot,
                 task: composerTask,
@@ -976,8 +967,11 @@ export function Composer({
             <Square size={simpleDock ? 10 : 14} className="fill-current" />
           </button>
         )}
-        {!locked && (!busy || capturing) && (local.enabled ? !onCall && !isLiveCallRunning(media.phase) : capabilities.dictation.available) && (
-          <MicrophoneButton toggleMic={toggleMic} recording={recording} simpleDock={simpleDock} plain={advanced || singleRow} />
+        {!locked && local.enabled && !onCall && !isLiveCallRunning(media.phase) && (!busy || local.phase !== "idle") && (
+          <LocalSpeechButton key={draftId} local={local} allowVoice={!!bot && !group && effectiveChannelMode === "chat"} />
+        )}
+        {!locked && !local.enabled && !busy && capabilities.dictation.available && (
+          <MicrophoneButton toggleMic={toggleNative} recording={nativeRecording} simpleDock={simpleDock} plain={advanced || singleRow} />
         )}
         {group && !group.dm && !locked && <RoomMessageSchedule key={draftId} group={group} members={members ?? []}
           text={!replyTo && !attachments.length && !attachmentPending && effectiveChannelMode === "chat" ? text : ""} onScheduled={() => editText("")} />}

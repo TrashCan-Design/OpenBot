@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 from scipy.signal import resample_poly
-from worker import capture, Gate, Bella, decode, load, pick_mic
+from worker import capture, Gate, Bella, decode, load, pick_mic, send_cue
 
 
 class SpeechTest(unittest.TestCase):
@@ -83,6 +83,51 @@ class SpeechTest(unittest.TestCase):
         self.assertTrue(gate.push(silent))
         self.assertTrue(gate.paused)
 
+    def test_go_ahead_requires_two_consecutive_words_at_the_end(self):
+        for text in ["Go ahead", "Send this. GO AHEAD!", "go  ahead."]:
+            self.assertTrue(send_cue(text))
+        for text in ["go", "ahead", "go right ahead", "ago ahead", "go ahead of me", "go-ahead", "go aheadnow"]:
+            self.assertFalse(send_cue(text))
+
+    def test_go_ahead_shortens_only_a_voice_pause(self):
+        quiet = np.zeros((1600, 1))
+        tone = np.sin(np.arange(1600) * 0.3).reshape(-1, 1) * 0.2
+        for voice, words, expected in [(True, "Go ahead.", 4), (False, "Go ahead.", 13),
+                                       (True, "Go ahead with it.", 30)]:
+            gate = Gate(16000, voice)
+            events = []
+            frames = iter([quiet]*7 + [tone]*10 + [quiet]*31)
+            class Stream:
+                def __init__(self, **kwargs):
+                    self.callback = kwargs["callback"]
+
+                def __enter__(self):
+                    return self
+
+                @property
+                def active(self):
+                    frame = next(frames)
+                    self.callback(frame, len(frame), None, SimpleNamespace(input_overflow=False))
+                    return True
+
+                def __exit__(self, *args):
+                    pass
+
+            def submit(fn, *args):
+                result = fn(*args)
+                return SimpleNamespace(done=lambda: True, result=lambda: result)
+
+            with patch("worker.pick_mic", return_value=(None, 16000, 1)), patch("worker.Gate", return_value=gate), \
+                 patch("worker.emit", side_effect=lambda **info: events.append(info)), \
+                 patch("worker.ThreadPoolExecutor.submit", side_effect=submit):
+                capture(SimpleNamespace(InputStream=Stream), SimpleNamespace(recognize=lambda *a, **kw: words),
+                        threading.Event(), voice)
+            self.assertEqual(gate.quiet, expected)
+            self.assertTrue(any(event.get("level", 0) > 0 for event in events))
+            self.assertTrue(any(event.get("level") == 0 for event in events))
+            self.assertEqual([event for event in events if event.get("partial") is False],
+                             [{"text": words, "partial": False, **({"paused": True} if voice else {})}])
+
     def test_caps_continuous_speech(self):
         gate = Gate(16000)
         for _ in range(7):
@@ -99,7 +144,8 @@ class SpeechTest(unittest.TestCase):
         self.assertFalse(decode(model, np.zeros(16000, dtype=np.float32)))
         self.assertEqual(list(voice.generate("  ")), [])
         for phrase, expected in [("The blue train arrives at nine tomorrow.", "blue train"),
-                                 ("Your report is ready. Should I save it?", "report is ready")]:
+                                 ("Your report is ready. Should I save it?", "report is ready"),
+                                 ("Go ahead.", "go ahead")]:
             clip = np.concatenate(list(voice.generate(phrase)))
             self.assertTrue(np.isfinite(clip).all())
             gate = Gate(48000)

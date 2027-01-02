@@ -411,6 +411,41 @@ describe("the Advanced composer", () => {
   });
 });
 
+const openSpeech = () => click(container.querySelector(`button[aria-label="${t("composer.speech.choose")}"]`));
+
+it.each([false, true])("replaces the call controls with one local speech menu (advanced %s)", advanced => {
+  fixture.advanced = advanced;
+  const run = vi.fn(() => new Promise<boolean>(() => {}));
+  window.ogb = { localSpeech: { run, subscribe: () => () => {} } } as unknown as typeof window.ogb;
+  try {
+    render({ bot });
+    expect(fixture.call).toBeNull();
+    expect(container.querySelector(".lucide-mic")).toBeNull();
+    openSpeech();
+    expect([...document.querySelectorAll('[role="menuitem"]')].map(b => b.getAttribute("data-menu-key"))).toEqual(["dictate", "voice"]);
+    expect(popover()?.textContent).not.toMatch(/OpenAI|Take turns|Live/);
+    expect(popover()?.querySelectorAll(".lucide-audio-lines")).toHaveLength(2);
+    expect(container.querySelectorAll("[data-composer-actions] .lucide-audio-lines")).toHaveLength(1);
+    expect(run).not.toHaveBeenCalled();
+    click(item("dictate"));
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({ mode: "listen", voiceId: undefined }));
+    click(container.querySelector('button[aria-label="Stop dictation"]'));
+    expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ mode: "finish" }));
+  } finally { delete window.ogb; }
+});
+
+it("dictates directly in rooms without offering voice replies or a second call button", () => {
+  const run = vi.fn(() => new Promise<boolean>(() => {}));
+  window.ogb = { localSpeech: { run, subscribe: () => () => {} } } as unknown as typeof window.ogb;
+  try {
+    render({ group: room, members: [bot, peer] });
+    expect(fixture.groupCall).toBeNull();
+    expect(container.querySelector(`button[aria-label="${t("composer.speech.choose")}"]`)).toBeNull();
+    click(container.querySelector('button[aria-label="Start dictation"]'));
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({ mode: "listen", voiceId: undefined }));
+  } finally { delete window.ogb; }
+});
+
 it.each([false, true])("asks for a spoken reply only after Voice mode is chosen (%s)", (read) => {
   type Bridge = NonNullable<NonNullable<Window["ogb"]>["localSpeech"]>;
   let notify!: Parameters<Bridge["subscribe"]>[0];
@@ -419,11 +454,9 @@ it.each([false, true])("asks for a spoken reply only after Voice mode is chosen 
   window.ogb = { localSpeech } as typeof window.ogb;
   try {
     render({ bot });
-    click(container.querySelector('button[aria-label="Start dictation"]'));
-    const options = Array.from(container.querySelectorAll("button"));
-    expect(options.some(b => b.textContent === "OpenAI Live · Online")).toBe(true);
+    openSpeech();
     expect(run).not.toHaveBeenCalled();
-    click(options.find(b => b.textContent === (read ? "Voice mode · Local" : "Dictate · Local")) ?? null);
+    click(item(read ? "voice" : "dictate"));
     flushSync(() => notify({ id: run.mock.calls[0]![0].id, text: "Train time", partial: false }));
     expect(container.querySelector("textarea")!.value).toBe("Train time");
     expect(fixture.dispatch.mock.calls.some(([a]) => a.type === "send")).toBe(false);
@@ -446,10 +479,18 @@ it("sends a finalized pause exactly once, reads only its reply, then listens for
   const sends = () => fixture.dispatch.mock.calls.filter(([a]) => a.type === "send");
   try {
     render({ bot });
-    click(container.querySelector('button[aria-label="Start dictation"]'));
-    click(Array.from(container.querySelectorAll("button")).find(b => b.textContent === "Voice mode · Local") ?? null);
+    openSpeech();
+    click(item("voice"));
     const id = run.mock.calls[0]![0].id;
     expect(run.mock.calls[0]![0].voiceId).toBe(id);
+    flushSync(() => notify({ id, ready: true }));
+    expect(container.querySelector('[role="status"]')?.classList.contains("sr-only")).toBe(true);
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(t("composer.speech.voiceHint"));
+    const wave = container.querySelector<SVGSVGElement>('.speech-wave[data-phase="listening"]')!;
+    flushSync(() => notify({ id, level: 0.8 }));
+    expect(wave.style.getPropertyValue("--speech-level")).toBe("0.8");
+    flushSync(() => notify({ id: "other", level: 0 }));
+    expect(wave.style.getPropertyValue("--speech-level")).toBe("0.8");
     flushSync(() => notify({ id, text: "Train at nine PM", partial: true }));
     expect(sends()).toHaveLength(0);
     flushSync(() => notify({ id, text: "Train tomorrow", partial: false, paused: true }));
@@ -472,10 +513,10 @@ it("sends a finalized pause exactly once, reads only its reply, then listens for
     await vi.waitFor(() => expect(run.mock.calls[2]?.[0]).toMatchObject({ mode: "listen", voiceId: id }));
     const next = run.mock.calls[2]![0].id;
     expect(next).not.toBe(id);
-    flushSync(() => notify({ id: next, text: "Second question", partial: false, paused: true }));
+    flushSync(() => notify({ id: next, text: "Go ahead.", partial: false, paused: true }));
     settle[2]!(true);
     await vi.waitFor(() => expect(sends()).toHaveLength(2));
-    expect(sends()[1]![0]).toMatchObject({ voiceReply: true, text: "Second question" });
+    expect(sends()[1]![0]).toMatchObject({ voiceReply: true, text: "Go ahead." });
     click(container.querySelector('button[aria-label="Stop voice mode"]'));
     expect(run.mock.lastCall?.[0].mode).toBe("cancel");
   } finally { delete window.ogb; }
@@ -491,8 +532,8 @@ it.each(["draft", "stop", "partial", "failure", "command"])("never auto-sends on
   try {
     if (reason === "draft") restoreComposerDraft(`bot:${bot.id}:${bot.threadId}`, { text: "Unsent", attachments: [] });
     render({ bot });
-    click(container.querySelector('button[aria-label="Start dictation"]'));
-    click(Array.from(container.querySelectorAll("button")).find(b => b.textContent === "Voice mode · Local") ?? null);
+    openSpeech();
+    click(item("voice"));
     const id = run.mock.calls[0]![0].id;
     if (reason === "stop") click(container.querySelector('button[aria-label="Stop voice mode"]'));
     flushSync(() => notify({ id, text: reason === "command" ? "  /clear" : "Speech", partial: reason === "partial", paused: true }));

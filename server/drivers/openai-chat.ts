@@ -22,6 +22,7 @@ import { plainFailureMessage } from "./engine-errors.ts";
 import { toolFailureMessage } from "./tool-failure.ts";
 import { refusesRequestSize, RequestTooLargeError, sizeChange, smallerResend } from "./chat-size-limit.ts";
 import { requestTooLargeMessage } from "../../shared/request-too-large.ts";
+import { isClientCancellation } from "../../shared/client-cancel.ts";
 import { toolSchemaProfileFor } from "../tool-schema-profile.ts";
 import { classifyContinuable, writeTurnHandoff } from "../turn-continuation.ts";
 import { KEY_REJECTED_REASON, keyRejected, noteKeyAccepted, noteKeyRejected, rejectsKey } from "../key-rejections.ts";
@@ -65,6 +66,7 @@ interface NativeLog {
 // or body bytes, whatever its signal allows. A local model sends nothing until its first token.
 const FETCH_LIMIT_MS = 300_000;
 const LIVENESS_MISSES = 3;
+const SERVER_OUT_OF_ROOM = /\bcontext size has been exceeded\b|\bfailed to find (?:a )?(?:free )?(?:memory|kv) slot\b|\bno (?:free |idle )?slots? (?:is )?available\b/i;
 let unlimitedAgent: Agent | undefined;
 function fetchPastLimit(url: string, init: RequestInit): Promise<Response> {
   unlimitedAgent ??= new Agent({ headersTimeout: 0, bodyTimeout: 0 });
@@ -173,9 +175,18 @@ const toolCallRefusal = (error: unknown) => {
   return body?.code === "tool_use_failed" ? body : undefined;
 };
 
+const invalidRequestEnvelope = (error: unknown) => {
+  const body = object(error);
+  return body?.type === "invalid_request_error" || body?.code === "invalid_request_error";
+};
+
 function refusedToolCall(status: number, body: string) {
   if (status !== 400) return undefined;
   try { return toolCallRefusal(object(JSON.parse(body))?.error); } catch { return undefined; }
+}
+
+function invalidRequestBody(body: string) {
+  try { return invalidRequestEnvelope(object(JSON.parse(body))?.error); } catch { return false; }
 }
 
 function completionError(json: CompletionJson, label: string): Error | null {
@@ -183,8 +194,11 @@ function completionError(json: CompletionJson, label: string): Error | null {
   if (!message) return null;
   const text = `provider returned a ${label}: ${message.slice(0, 200)}`;
   const code = object(json.error)?.code;
-  if ((code === 429 || code === "rate_limit_exceeded") && classifyError({ text: `HTTP 429: ${message}` }).transient) {
-    return new Error(`HTTP 429: ${text}`);
+  const status = code === "rate_limit_exceeded" ? 429 : code;
+  if (typeof status === "number" && (status === 429 || status >= 500 && status < 600)
+    && !invalidRequestEnvelope(json.error) && !isClientCancellation(message) && !SERVER_OUT_OF_ROOM.test(message)
+    && classifyError({ text: `HTTP ${status}: ${message}` }).transient) {
+    return new Error(`HTTP ${status}: ${text}`);
   }
   const refusal = toolCallRefusal(json.error);
   return refusal ? new RejectedToolCallError(text, refusal) : new ChatProtocolError(text);
@@ -305,6 +319,7 @@ function createRuntime<Config>(options: RuntimeOptions<Config>, workerComputer?:
         if (messages.some((entry) => entry.reasoning_content !== undefined) && rejectsReasoningReplay(response.status, body)) {
           throw new UnsupportedReasoningReplayError(message);
         }
+        if (invalidRequestBody(body)) throw new ChatProtocolError(message);
         let retryAfterMs: number | undefined;
         if (response.status === 429) {
           const retryHeader = response.headers.get("retry-after");
@@ -684,9 +699,8 @@ function createRuntime<Config>(options: RuntimeOptions<Config>, workerComputer?:
                 continue;
               }
               const isTruncated = error instanceof StreamTruncatedError || (error instanceof ChatProtocolError && error.message === "Stream ended before completion");
-              const retryable = !streamed && !seenCalls.size && isTruncated;
-              // Once a call has been handled, never replay it through a turn retry.
-              if (options.retryScale === undefined || abort.signal.aborted || streamed || seenCalls.size ||
+              const retryable = !streamed && isTruncated;
+              if (options.retryScale === undefined || abort.signal.aborted || streamed ||
                   (error instanceof ChatProtocolError && !retryable) || (!verdict.transient && !retryable) || attempt >= RETRY_MAX_ATTEMPTS - 1) throw error;
               const delayMs = (error as { retryAfterMs?: number }).retryAfterMs ?? computeBackoff(attempt);
               attempt++;

@@ -54,7 +54,7 @@ export function installLocalSpeech({ ipcMain, localOrHome, resourcesPath, launch
         if (current?.child !== child || owner.isDestroyed() || mode !== "listen") return;
         try {
           const result = JSON.parse(line);
-          if (result.ready || typeof result.text === "string") owner.send("local-speech:update", { ...result, id });
+          if (result.ready || typeof result.text === "string" || Number.isFinite(result.level)) owner.send("local-speech:update", { ...result, id });
         } catch { stop(); }
       });
       child.stdin.write(JSON.stringify({ mode, voice: mode === "listen" && !!request.voiceId, text: mode === "read" ? text : undefined }) + "\n");

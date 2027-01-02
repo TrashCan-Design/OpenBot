@@ -2,6 +2,7 @@ import json
 import math
 from pathlib import Path
 import queue
+import re
 import sys
 import threading
 import time
@@ -38,6 +39,7 @@ class Gate:
     def __init__(self, rate, voice=False):
         self.voice = voice
         self.speaking = False
+        self.level = 0
         divisor = math.gcd(rate, 16000)
         self.ratio = 16000 // divisor, rate // divisor
         self.filter = butter(2, 40, btype="highpass", fs=16000, output="sos")
@@ -66,6 +68,8 @@ class Gate:
             self.quiet = 0 if rms > self.threshold else self.quiet + 1
         else:
             self.pre.append((audio, rms))
+        if len(self.calibration) == 4:
+            self.level = round(min(1.0, max(0.0, rms / self.threshold - 1) ** 0.5 / 3), 2)
         return self.paused or (not self.voice and len(self.frames) >= 150)
 
     @property
@@ -100,6 +104,10 @@ def emit(**values):
     print(json.dumps(values), flush=True)
 
 
+def send_cue(text):
+    return bool(re.search(r"(?<![\w-])go\s+ahead[.!?,…]*\s*$", text, re.IGNORECASE))
+
+
 def capture(sd, model, stop, voice=False):
     device, rate, channels = pick_mic(sd)
     gate = Gate(rate, voice)
@@ -122,10 +130,13 @@ def capture(sd, model, stop, voice=False):
         worker = None
         segments = []
 
-        def transcript(tail):
-            return " ".join(filter(None, [*(part.result() for part in segments), tail])).strip()
+        def transcript(tail, parts=segments):
+            return " ".join(filter(None, [*(part.result() for part in parts), tail])).strip()
 
         last = 0
+        level = 0
+        cue_check = None
+        confirmed = None
         with sd.InputStream(device=device, samplerate=rate, channels=channels, dtype="float32",
                             blocksize=round(rate / 10), callback=receive) as stream:
             ready = False
@@ -145,6 +156,21 @@ def capture(sd, model, stop, voice=False):
                 if not ready and len(gate.calibration) == 4:
                     ready = True
                     emit(ready=True)
+                if gate.level != level:
+                    level = gate.level
+                    emit(level=level)
+                if voice:
+                    if gate.quiet == 0:
+                        cue_check = None
+                    elif gate.quiet == 4:
+                        cue_check = pool.submit(decode, model, gate.snapshot())
+                        cue_segments = segments.copy()
+                    if cue_check and cue_check.done() and pending.empty():
+                        candidate = transcript(cue_check.result(), cue_segments)
+                        cue_check = None
+                        if send_cue(candidate):
+                            confirmed = candidate
+                            break
                 if worker and worker.done():
                     emit(text=transcript(worker.result()), partial=True)
                     worker = None
@@ -154,11 +180,11 @@ def capture(sd, model, stop, voice=False):
                 elif len(gate.frames) >= 3 and not worker and time.monotonic() - last >= 0.35:
                     last = time.monotonic()
                     worker = pool.submit(decode, model, gate.snapshot())
-        final = pool.submit(decode, model, gate.snapshot()).result()
-        if voice and gate.paused and not stop.is_set() and not overflow.is_set():
-            emit(text=transcript(final), partial=False, paused=True)
+        final = confirmed or transcript(pool.submit(decode, model, gate.snapshot()).result())
+        if voice and (confirmed or gate.paused) and not stop.is_set() and not overflow.is_set():
+            emit(text=final, partial=False, paused=True)
         else:
-            emit(text=transcript(final), partial=False)
+            emit(text=final, partial=False)
 
 
 def main():

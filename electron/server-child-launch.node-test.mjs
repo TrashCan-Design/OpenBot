@@ -8,10 +8,19 @@ import { test } from "node:test";
 import vm from "node:vm";
 
 import { openBotDataDir } from "./openbot-data-path.mjs";
-import { serverChildLaunch } from "./server-child-launch.mjs";
+import { serverChildLaunch, serverPoolEnvironment } from "./server-child-launch.mjs";
 
 const bootstrapSource = fileURLToPath(new URL("../scripts/desktop-server-entry.mjs", import.meta.url));
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+test("desktop gives its server a larger pool unless the user set one", () => {
+  const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  const start = main.indexOf("async function startServerOn(port,");
+  const body = main.slice(start, main.indexOf("utilityProcess.fork(entry", start));
+  assert.ok(body.indexOf("...serverPoolEnvironment(),") > body.indexOf("...process.env,"));
+  assert.deepEqual(serverPoolEnvironment({}), { UV_THREADPOOL_SIZE: "16", OMB_DESKTOP_POOL_SIZE: "1" });
+  assert.deepEqual(serverPoolEnvironment({ UV_THREADPOOL_SIZE: "8" }), { OMB_DESKTOP_POOL_SIZE: "" });
+});
 
 test("the packaged server forks the bootstrap with a compile cache under userData", () => {
   const resourcesPath = path.join("/Applications", "OpenMausBot.app", "Contents", "Resources");
@@ -275,6 +284,7 @@ test("the desktop parent pins both child data-directory names and retains its pr
   const context = {
     desktopShutdownStarted: false,
     serverChildLaunch: () => ({ entry: "/fixture/desktop-entry.mjs", compileCacheDir: null }),
+    serverPoolEnvironment: () => ({ UV_THREADPOOL_SIZE: "16", OMB_DESKTOP_POOL_SIZE: "1" }),
     app: { getPath: () => "/fixture-user-data", getVersion: () => "0.1.144" },
     process: { resourcesPath: "/fixture-resources", env: {
       OPENBOT_DATA_DIR: "/ambient-primary", OMB_DATA_DIR: "/ambient-legacy",
@@ -293,7 +303,27 @@ test("the desktop parent pins both child data-directory names and retains its pr
   assert.equal(childEnv.OMB_DESKTOP_PARENT, "1");
   assert.equal(childEnv.OMB_DESKTOP_LAUNCH_ID, "fixture-launch");
   assert.equal(childEnv.OPENMAUSBOT_INTERNAL_DATA_DIR_LEASE, "fixture-lease");
+  assert.equal(childEnv.UV_THREADPOOL_SIZE, "16");
+  assert.equal(childEnv.OMB_DESKTOP_POOL_SIZE, "1");
   assert.equal("OMB_BROWSER_CONNECTION" in childEnv, false);
+});
+
+const REPORTING_POOL = `
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
+const child = JSON.parse(execFileSync(process.execPath, ["-p", "JSON.stringify([process.env.UV_THREADPOOL_SIZE ?? null, process.env.OMB_DESKTOP_POOL_SIZE ?? null])"], { encoding: "utf8" }));
+const tasks = "/proc/self/task";
+console.log(JSON.stringify({ child, threads: existsSync(tasks) ? readdirSync(tasks).length : null }));
+`;
+
+test("the desktop pool size stays in the server and does not pass to its children", (t) => {
+  const dir = stage(t, REPORTING_POOL);
+  const start = (own) => runEntry(dir, undefined, { ...own, ...serverPoolEnvironment(own) }).report;
+  const usual = runEntry(dir, undefined, { UV_THREADPOOL_SIZE: "4" }).report;
+  const desktop = start({ UV_THREADPOOL_SIZE: "" });
+  assert.deepEqual(desktop.child, [null, null]);
+  if (process.platform === "linux") assert.ok(desktop.threads >= usual.threads + 12, JSON.stringify([usual, desktop]));
+  assert.deepEqual(start({ UV_THREADPOOL_SIZE: "8" }).child, ["8", null]);
 });
 
 test("desktop mutation capabilities keep the server's accepted private IPC wire format", () => {

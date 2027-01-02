@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useRef, type FormEvent, type MouseEvent, type RefObject } from "react";
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]';
 
@@ -40,4 +40,16 @@ export function useModalDialog(dialogRef: RefObject<HTMLElement | null>, onClose
       previousFocus?.focus();
     };
   }, [dialogRef]);
+}
+
+export function useScrimClose(onClose: () => void) {
+  const written = useRef(false);
+  return {
+    onInput: (event: FormEvent) => { if (event.target instanceof HTMLTextAreaElement) written.current = true; },
+    onMouseDown: (event: MouseEvent) => {
+      if (event.target !== event.currentTarget) return;
+      event.preventDefault();
+      if (!written.current) onClose();
+    },
+  };
 }

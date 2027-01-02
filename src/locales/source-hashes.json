@@ -2816,7 +2816,12 @@
       "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
       "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
       "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
-      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62",
+      "composer.speech.choose": "811b8b955556caa0699e4b1063a51c96b9901cdfc59ce04d5dec71bd9e9b9a7b",
+      "composer.speech.dictate": "0b7004c8459afc3af4f4509f70882ebe107951ac2c21332fe85446cd8674712a",
+      "composer.speech.voice": "5c6aea379fa2521aacad21f5ac0b3005a2b030c79effd550533c4155ca421164",
+      "composer.speech.dictateHint": "1fd7567e4bc2a2e3fd081d0a7187128bb57fd85123970e3743ba308bc92cbf91",
+      "composer.speech.voiceHint": "3a2337c71a56d04866223ae1e9175626cf7c0971dd02a9f9368babe04877b896"
     },
     "es": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -8531,7 +8536,12 @@
       "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
       "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
       "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
-      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62",
+      "composer.speech.choose": "811b8b955556caa0699e4b1063a51c96b9901cdfc59ce04d5dec71bd9e9b9a7b",
+      "composer.speech.dictate": "0b7004c8459afc3af4f4509f70882ebe107951ac2c21332fe85446cd8674712a",
+      "composer.speech.voice": "5c6aea379fa2521aacad21f5ac0b3005a2b030c79effd550533c4155ca421164",
+      "composer.speech.dictateHint": "1fd7567e4bc2a2e3fd081d0a7187128bb57fd85123970e3743ba308bc92cbf91",
+      "composer.speech.voiceHint": "3a2337c71a56d04866223ae1e9175626cf7c0971dd02a9f9368babe04877b896"
     },
     "fr": {
       "highlevel.unavailable": "87b8ac7f7610e6dd69f520bc59058fd92f307b9f4bcf804075f25d08bcaa7533",
@@ -11298,7 +11308,12 @@
       "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
       "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
       "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
-      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62",
+      "composer.speech.choose": "811b8b955556caa0699e4b1063a51c96b9901cdfc59ce04d5dec71bd9e9b9a7b",
+      "composer.speech.dictate": "0b7004c8459afc3af4f4509f70882ebe107951ac2c21332fe85446cd8674712a",
+      "composer.speech.voice": "5c6aea379fa2521aacad21f5ac0b3005a2b030c79effd550533c4155ca421164",
+      "composer.speech.dictateHint": "1fd7567e4bc2a2e3fd081d0a7187128bb57fd85123970e3743ba308bc92cbf91",
+      "composer.speech.voiceHint": "3a2337c71a56d04866223ae1e9175626cf7c0971dd02a9f9368babe04877b896"
     },
     "hi": {
       "highlevel.unavailable": "87b8ac7f7610e6dd69f520bc59058fd92f307b9f4bcf804075f25d08bcaa7533",
@@ -14065,7 +14080,12 @@
       "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
       "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
       "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
-      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62",
+      "composer.speech.choose": "811b8b955556caa0699e4b1063a51c96b9901cdfc59ce04d5dec71bd9e9b9a7b",
+      "composer.speech.dictate": "0b7004c8459afc3af4f4509f70882ebe107951ac2c21332fe85446cd8674712a",
+      "composer.speech.voice": "5c6aea379fa2521aacad21f5ac0b3005a2b030c79effd550533c4155ca421164",
+      "composer.speech.dictateHint": "1fd7567e4bc2a2e3fd081d0a7187128bb57fd85123970e3743ba308bc92cbf91",
+      "composer.speech.voiceHint": "3a2337c71a56d04866223ae1e9175626cf7c0971dd02a9f9368babe04877b896"
     },
     "ja": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -20703,7 +20723,12 @@
       "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
       "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
       "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
-      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62",
+      "composer.speech.choose": "811b8b955556caa0699e4b1063a51c96b9901cdfc59ce04d5dec71bd9e9b9a7b",
+      "composer.speech.dictate": "0b7004c8459afc3af4f4509f70882ebe107951ac2c21332fe85446cd8674712a",
+      "composer.speech.voice": "5c6aea379fa2521aacad21f5ac0b3005a2b030c79effd550533c4155ca421164",
+      "composer.speech.dictateHint": "1fd7567e4bc2a2e3fd081d0a7187128bb57fd85123970e3743ba308bc92cbf91",
+      "composer.speech.voiceHint": "3a2337c71a56d04866223ae1e9175626cf7c0971dd02a9f9368babe04877b896"
     },
     "pt-br": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -27099,7 +27124,12 @@
       "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
       "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
       "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
-      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62",
+      "composer.speech.choose": "811b8b955556caa0699e4b1063a51c96b9901cdfc59ce04d5dec71bd9e9b9a7b",
+      "composer.speech.dictate": "0b7004c8459afc3af4f4509f70882ebe107951ac2c21332fe85446cd8674712a",
+      "composer.speech.voice": "5c6aea379fa2521aacad21f5ac0b3005a2b030c79effd550533c4155ca421164",
+      "composer.speech.dictateHint": "1fd7567e4bc2a2e3fd081d0a7187128bb57fd85123970e3743ba308bc92cbf91",
+      "composer.speech.voiceHint": "3a2337c71a56d04866223ae1e9175626cf7c0971dd02a9f9368babe04877b896"
     },
     "zh": {
       "highlevel.unavailable": "87b8ac7f7610e6dd69f520bc59058fd92f307b9f4bcf804075f25d08bcaa7533",
@@ -30717,7 +30747,12 @@
       "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
       "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
       "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
-      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62",
+      "composer.speech.choose": "811b8b955556caa0699e4b1063a51c96b9901cdfc59ce04d5dec71bd9e9b9a7b",
+      "composer.speech.dictate": "0b7004c8459afc3af4f4509f70882ebe107951ac2c21332fe85446cd8674712a",
+      "composer.speech.voice": "5c6aea379fa2521aacad21f5ac0b3005a2b030c79effd550533c4155ca421164",
+      "composer.speech.dictateHint": "1fd7567e4bc2a2e3fd081d0a7187128bb57fd85123970e3743ba308bc92cbf91",
+      "composer.speech.voiceHint": "3a2337c71a56d04866223ae1e9175626cf7c0971dd02a9f9368babe04877b896"
     },
     "zh-tw": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -35315,7 +35350,12 @@
       "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
       "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
       "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
-      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62",
+      "composer.speech.choose": "811b8b955556caa0699e4b1063a51c96b9901cdfc59ce04d5dec71bd9e9b9a7b",
+      "composer.speech.dictate": "0b7004c8459afc3af4f4509f70882ebe107951ac2c21332fe85446cd8674712a",
+      "composer.speech.voice": "5c6aea379fa2521aacad21f5ac0b3005a2b030c79effd550533c4155ca421164",
+      "composer.speech.dictateHint": "1fd7567e4bc2a2e3fd081d0a7187128bb57fd85123970e3743ba308bc92cbf91",
+      "composer.speech.voiceHint": "3a2337c71a56d04866223ae1e9175626cf7c0971dd02a9f9368babe04877b896"
     },
     "uk": {
       "highlevel.unavailable": "87b8ac7f7610e6dd69f520bc59058fd92f307b9f4bcf804075f25d08bcaa7533",
@@ -38525,7 +38565,12 @@
       "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
       "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
       "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
-      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62",
+      "composer.speech.choose": "811b8b955556caa0699e4b1063a51c96b9901cdfc59ce04d5dec71bd9e9b9a7b",
+      "composer.speech.dictate": "0b7004c8459afc3af4f4509f70882ebe107951ac2c21332fe85446cd8674712a",
+      "composer.speech.voice": "5c6aea379fa2521aacad21f5ac0b3005a2b030c79effd550533c4155ca421164",
+      "composer.speech.dictateHint": "1fd7567e4bc2a2e3fd081d0a7187128bb57fd85123970e3743ba308bc92cbf91",
+      "composer.speech.voiceHint": "3a2337c71a56d04866223ae1e9175626cf7c0971dd02a9f9368babe04877b896"
     },
     "vi": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -43731,7 +43776,12 @@
       "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
       "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
       "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
-      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62",
+      "composer.speech.choose": "811b8b955556caa0699e4b1063a51c96b9901cdfc59ce04d5dec71bd9e9b9a7b",
+      "composer.speech.dictate": "0b7004c8459afc3af4f4509f70882ebe107951ac2c21332fe85446cd8674712a",
+      "composer.speech.voice": "5c6aea379fa2521aacad21f5ac0b3005a2b030c79effd550533c4155ca421164",
+      "composer.speech.dictateHint": "1fd7567e4bc2a2e3fd081d0a7187128bb57fd85123970e3743ba308bc92cbf91",
+      "composer.speech.voiceHint": "3a2337c71a56d04866223ae1e9175626cf7c0971dd02a9f9368babe04877b896"
     },
     "tr": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -48937,7 +48987,12 @@
       "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
       "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
       "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
-      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62",
+      "composer.speech.choose": "811b8b955556caa0699e4b1063a51c96b9901cdfc59ce04d5dec71bd9e9b9a7b",
+      "composer.speech.dictate": "0b7004c8459afc3af4f4509f70882ebe107951ac2c21332fe85446cd8674712a",
+      "composer.speech.voice": "5c6aea379fa2521aacad21f5ac0b3005a2b030c79effd550533c4155ca421164",
+      "composer.speech.dictateHint": "1fd7567e4bc2a2e3fd081d0a7187128bb57fd85123970e3743ba308bc92cbf91",
+      "composer.speech.voiceHint": "3a2337c71a56d04866223ae1e9175626cf7c0971dd02a9f9368babe04877b896"
     },
     "pl": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -55472,7 +55527,12 @@
       "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
       "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
       "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
-      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62",
+      "composer.speech.choose": "811b8b955556caa0699e4b1063a51c96b9901cdfc59ce04d5dec71bd9e9b9a7b",
+      "composer.speech.dictate": "0b7004c8459afc3af4f4509f70882ebe107951ac2c21332fe85446cd8674712a",
+      "composer.speech.voice": "5c6aea379fa2521aacad21f5ac0b3005a2b030c79effd550533c4155ca421164",
+      "composer.speech.dictateHint": "1fd7567e4bc2a2e3fd081d0a7187128bb57fd85123970e3743ba308bc92cbf91",
+      "composer.speech.voiceHint": "3a2337c71a56d04866223ae1e9175626cf7c0971dd02a9f9368babe04877b896"
     },
     "ru": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -62088,7 +62148,12 @@
       "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
       "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
       "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
-      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62",
+      "composer.speech.choose": "811b8b955556caa0699e4b1063a51c96b9901cdfc59ce04d5dec71bd9e9b9a7b",
+      "composer.speech.dictate": "0b7004c8459afc3af4f4509f70882ebe107951ac2c21332fe85446cd8674712a",
+      "composer.speech.voice": "5c6aea379fa2521aacad21f5ac0b3005a2b030c79effd550533c4155ca421164",
+      "composer.speech.dictateHint": "1fd7567e4bc2a2e3fd081d0a7187128bb57fd85123970e3743ba308bc92cbf91",
+      "composer.speech.voiceHint": "3a2337c71a56d04866223ae1e9175626cf7c0971dd02a9f9368babe04877b896"
     },
     "it": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -68502,7 +68567,12 @@
       "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
       "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
       "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
-      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62",
+      "composer.speech.choose": "811b8b955556caa0699e4b1063a51c96b9901cdfc59ce04d5dec71bd9e9b9a7b",
+      "composer.speech.dictate": "0b7004c8459afc3af4f4509f70882ebe107951ac2c21332fe85446cd8674712a",
+      "composer.speech.voice": "5c6aea379fa2521aacad21f5ac0b3005a2b030c79effd550533c4155ca421164",
+      "composer.speech.dictateHint": "1fd7567e4bc2a2e3fd081d0a7187128bb57fd85123970e3743ba308bc92cbf91",
+      "composer.speech.voiceHint": "3a2337c71a56d04866223ae1e9175626cf7c0971dd02a9f9368babe04877b896"
     },
     "ko": {
       "connectedWorkspaces.localTitle": "7d6deafeab011d734c3fdd1bfd6f69544fbb746a004019269bdb48544b01164b",
@@ -75637,7 +75707,12 @@
       "settings.trajectoryLogging.subtitle": "d3dc66d8a3a73a082e69af00e4e7eecdfa873bf67f9935fa5a3510373b780d7d",
       "settings.trajectoryLogging.usage": "f953b32cce9002b28a58640f0d605c3c8243b524d3acf574a5e99dd971e91c27",
       "settings.trajectoryLogging.error": "24d8568460d1899b5caa95298a0ab2b387c4f0ab73c425be570b9b80d497b6ea",
-      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62"
+      "settings.trajectoryLogging.downloadError": "27ef3a806569d08614766e3b6f1cbae76d09723ce9e423cf953f448f563e9e62",
+      "composer.speech.choose": "811b8b955556caa0699e4b1063a51c96b9901cdfc59ce04d5dec71bd9e9b9a7b",
+      "composer.speech.dictate": "0b7004c8459afc3af4f4509f70882ebe107951ac2c21332fe85446cd8674712a",
+      "composer.speech.voice": "5c6aea379fa2521aacad21f5ac0b3005a2b030c79effd550533c4155ca421164",
+      "composer.speech.dictateHint": "1fd7567e4bc2a2e3fd081d0a7187128bb57fd85123970e3743ba308bc92cbf91",
+      "composer.speech.voiceHint": "3a2337c71a56d04866223ae1e9175626cf7c0971dd02a9f9368babe04877b896"
     }
   }
 }

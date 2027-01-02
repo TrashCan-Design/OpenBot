@@ -17,7 +17,7 @@ export function speechText(text: string) {
 
 export function useLocalSpeech(draftId: string, text: string, edit: (value: string) => void, messages: Message[], blocked: boolean, eligible = true, busy = false) {
   const bridge = window.ogb?.localSpeech;
-  const [menu, showMenu] = useState(false);
+  const meter = useRef<SVGSVGElement>(null);
   const [voice, setVoice] = useState(false);
   const [error, setError] = useState("");
   const [phase, setPhase] = useState<"starting" | "listening" | "speaking" | "waiting" | "resuming" | "idle">("idle");
@@ -44,7 +44,6 @@ export function useLocalSpeech(draftId: string, text: string, edit: (value: stri
   }
   function reset() {
     cancel();
-    showMenu(false);
     setError("");
   }
   useEffect(() => {
@@ -70,6 +69,9 @@ export function useLocalSpeech(draftId: string, text: string, edit: (value: stri
     const unsubscribe = read ? undefined : bridge.subscribe(line => {
       if (!live() || line.id !== id || current.current.text !== last || document.hidden) return;
       if (line.ready) setPhase("listening");
+      if (line.level !== undefined && Number.isFinite(line.level)) {
+        meter.current?.style.setProperty("--speech-level", String(Math.min(1, Math.max(0, line.level))));
+      }
       if (!line.text?.trim()) {
         if (line.partial === false && last !== base) {
           paused = false;
@@ -133,7 +135,7 @@ export function useLocalSpeech(draftId: string, text: string, edit: (value: stri
     if (!text) setVoice(false);
   }, [text]);
   return {
-    enabled: !!bridge, menu, showMenu, voice, error, phase: phase === "resuming" ? "waiting" as const : phase, cancel, reset, automatic, completed,
+    enabled: !!bridge, meter, voice, error, phase: phase === "resuming" ? "waiting" as const : phase, cancel, reset, automatic, completed,
     takeCompleted: () => {
       setCompleted(undefined);
       return !!session.current && !document.hidden && !blocked && eligible && !busy && !!completed && completed === text;
